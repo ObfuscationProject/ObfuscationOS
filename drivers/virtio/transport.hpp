@@ -3,7 +3,7 @@
 // Modern (version 1) Virtio transports for the display and input driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
-// Every queue is polled; these drivers bind no interrupt line.
+// Display queues are polled; input can also bind an interrupt line.
 //
 // Claiming: the kernel rescue console drives the first Virtio keyboard and
 // mouse of a virt board itself (docs/modules/display-input.md in the kernel).
@@ -704,10 +704,26 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
 }
 #endif
 
-// Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
-inline ok::Status negotiate(Transport& transport)
+template <class Device>
+ok::Status reset(Device& transport)
 {
     transport.status(0);
+    auto start = ok::arch::monotonic_nanoseconds();
+    while (transport.status())
+    {
+        auto now = ok::arch::monotonic_nanoseconds();
+        if (!start || !now || now.value() - start.value() >= 2'000'000'000)
+        {
+            return ok::Status::io_error("Virtio reset did not complete");
+        }
+    }
+    barrier();
+    return ok::Status::success();
+}
+
+// Negotiate only after observing status zero.
+inline ok::Status negotiate(Transport& transport)
+{
     transport.status(status_acknowledge | status_driver);
     transport.features(0, 0);
     if (!(transport.features(1) & 1))

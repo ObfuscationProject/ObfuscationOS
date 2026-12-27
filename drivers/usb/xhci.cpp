@@ -134,6 +134,7 @@ public:
         {
             return Status::unsupported("xHCI BAR0 is not a memory BAR");
         }
+        bar0_ = pci_.config32(0x10);
         operational_ = base_ + read8(base_);
         runtime_ = base_ + (read32(base_ + 0x18) & ~u32{0x1f});
         doorbells_ = base_ + (read32(base_ + 0x14) & ~u32{3});
@@ -147,18 +148,10 @@ public:
         }
         context_words_ = (read32(base_ + 0x10) & 4) ? 16 : 8;
 
-        // Halt, reset, wait until ready.
-        write32(operational_, read32(operational_) & ~u32{1});
-        if (!wait([&] { return (read32(operational_ + 4) & 1) != 0; }))
+        if (auto status = halt_reset(); !status)
         {
-            return Status::io_error("xHCI did not halt");
+            return status;
         }
-        write32(operational_, 2);
-        if (!wait([&] { return (read32(operational_) & 2) == 0 && (read32(operational_ + 4) & (1u << 11)) == 0; }))
-        {
-            return Status::io_error("xHCI did not reset");
-        }
-
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_.dcbaa));
         init_ring(memory_.command);
@@ -176,6 +169,7 @@ public:
             return Status::io_error("xHCI did not run");
         }
 
+        running_ = true;
         for (u8 port = 1; port <= ports_ && count_ < usb::max_devices; ++port)
         {
             if (auto status = enumerate(port); !status && status.code() != StatusCode::not_found)
@@ -184,6 +178,27 @@ public:
             }
         }
         return Status::success();
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+        if (!running_ || !base_ || pci_.bar(0) != base_ || pci_.config32(0x10) != bar0_
+            || ((bar0_ & 4) && pci_.config32(0x14)) || (pci_.config32(4) & 0x406) != 0x406
+            || (pci_.config32(8) >> 8) != 0x0c0330 || operational_ != base_ + read8(base_)
+            || (read32(operational_) & 3) != 1 || (read32(operational_ + 4) & (1 | 4 | (1u << 11) | (1u << 12))))
+        {
+            return Status::unsupported("xHCI controller is no longer running");
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return {};
+            case ModuleShutdownPhase::stop:
+                running_ = false;
+                return halt_reset();
+        }
+        return Status::unsupported();
     }
 
     usize device_count() const override
@@ -198,6 +213,10 @@ public:
 
     Status control(usize index, const usb::Setup& setup, std::span<u8> data) override
     {
+        if (!running_)
+        {
+            return Status::no_device("xHCI submissions closed");
+        }
         if (index >= count_)
         {
             return Status::invalid_argument("no such USB device");
@@ -207,6 +226,10 @@ public:
 
     Status start_interrupt(usize index) override
     {
+        if (!running_)
+        {
+            return Status::no_device("xHCI submissions closed");
+        }
         if (index >= count_)
         {
             return Status::invalid_argument("no such USB device");
@@ -258,6 +281,10 @@ public:
 
     Result<usize> interrupt(usize index, std::span<u8> report) override
     {
+        if (!running_)
+        {
+            return Status::no_device("xHCI submissions closed");
+        }
         if (index >= count_)
         {
             return Status::invalid_argument("no such USB device");
@@ -286,6 +313,28 @@ public:
     }
 
 private:
+    Status halt_reset()
+    {
+        write32(operational_, read32(operational_) & ~u32{1});
+        if (!wait(
+                [&]
+                {
+                    const auto state = read32(operational_ + 4);
+                    return state != ~u32{0} && (state & 1);
+                }
+            ))
+        {
+            return Status::io_error("xHCI did not halt");
+        }
+        write32(operational_, 2);
+        if (!wait([&] { return (read32(operational_) & 2) == 0 && (read32(operational_ + 4) & (1u << 11)) == 0; }))
+        {
+            return Status::io_error("xHCI did not reset");
+        }
+
+        return {};
+    }
+
     // --- Registers (little-endian MMIO) ---
     static u8 read8(uptr address)
     {
@@ -393,6 +442,7 @@ private:
             {
                 break;
             }
+            vio::barrier(); // The cycle bit publishes the rest of the TRB.
             const auto parameter = little(event.parameter);
             const auto status = little(event.status);
             const auto type = (control >> 10) & 0x3f;
@@ -734,12 +784,23 @@ private:
     u32 event_cycle_{1};
     usize count_{0};
     Status report_failure_{};
+    u32 bar0_{};
+    bool running_{};
 };
 
 Xhci host;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    return host.shutdown(phase);
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     if (auto status = host.initialize(); !status)
     {
         return status;

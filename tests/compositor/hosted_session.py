@@ -48,7 +48,7 @@ class Hosted(Peer):
     object is sessiond and starts the clients, all as the invoking user."""
 
     def __init__(self, work: Path, bin_dir: Path, xkb_root: Path, options: list[str] | None = None,
-                 mode: tuple[int, int] = (640, 480), env_extra: dict | None = None):
+                 mode: tuple[int, int] = (640, 480), env_extra: dict | None = None, defer_ready: bool = False):
         super().__init__()
         self.work, self.bin, self.mode = work, bin_dir, mode
         self.greeter_uid = self.user_uid = self.other_session_uid = os.getuid()
@@ -81,14 +81,23 @@ class Hosted(Peer):
             pass_fds=[ready_write])
         os.close(ready_write)
         self.watch(self.process)
+        self.ready = ready
+        if not defer_ready:
+            self.wait_ready()
+        else:
+            self.wait(r"seatd=unreachable path=\S+ errno=\d+\n")
+        self.connect()
+
+    def wait_ready(self) -> None:
+        ready = self.ready
         readable, _, _ = select.select([ready], [], [], 30)
         byte = os.read(ready, 1) if readable else b""
         os.close(ready)
+        self.ready = -1
         if byte != b"R":
             self.pump()
             self.kill()
             raise AssertionError(f"no readiness byte: {byte!r}\n{self.output}")
-        self.connect()
 
     def watch(self, process: subprocess.Popen) -> None:
         self.streams[process.stdout.fileno()] = process
@@ -202,6 +211,8 @@ class Hosted(Peer):
             process.stdout.close()
             if process.stdin:
                 process.stdin.close()
+        if self.ready >= 0:
+            os.close(self.ready)
         os.close(self.fifo)
         (self.work / "output.txt").write_text(self.output)
 
@@ -324,24 +335,48 @@ def lock_waits_for_the_vblank(peer: Hosted) -> str:
 def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
     """OKSEAT1 against a scripted seatd."""
     work.mkdir(parents=True)
-    path, busy = work / "seatd.sock", work / "busy"
-    peer = Hosted(work / "c", bin_dir, xkb_root, ["--seatd", str(path)], env_extra={"COMPOSITOR_FAKE_BUSY": str(busy)})
+    # No surfaces or callbacks to drive another repaint after a lost vblank.
+    path = work / "hold.sock"
+    peer = Hosted(work / "held", bin_dir, xkb_root, ["--seatd", str(path)], defer_ready=True)
     try:
-        # Ready without a seat: sessiond can connect before the seat is granted.
-        peer.wait(r"seatd=unreachable path=\S+ errno=\d+\n")
+        seatd = Seatd(path, peer)
+        seatd.accept()
+        expect(seatd.line(), "OKSEAT1 OPEN", "the registration")
+        seatd.say("OKSEAT1 OPENED id=1")
+        peer.input("lose")
+        expect(bool(select.select([peer.ready], [], [], 10)[0]), True, "waiting for SWITCH")
+        expect(os.read(peer.ready, 1), b"W", "waiting without readiness")
+        seatd.say("OKSEAT1 ENABLE grant=1")
+        peer.wait_ready()
+        peer.wait(r"present=watchdog", "lost background")
+        expect(peer.frame().name, "frame-2.ppm", "replacement background")
+        seatd.stop()
+    finally:
+        peer.close()
+    path, busy = work / "seatd.sock", work / "busy"
+    peer = Hosted(work / "c", bin_dir, xkb_root, ["--seatd", str(path)], env_extra={"COMPOSITOR_FAKE_BUSY": str(busy)}, defer_ready=True)
+    try:
+        peer.input("vblank hold")
+        # The control socket accepts sessiond before service readiness.
         display = peer.ctl(f"GREETER uid={peer.greeter_uid}", r"OKCOMP1 OK display=(\S+)").group(1)
         peer.client("greeter", peer.greeter_uid, display)
         peer.tell("greeter", "layer lock 3 15 0 0 0 2 0x102030")
         peer.wait(r"name=greeter mapped key=lock\n")
         time.sleep(0.3)
         expect(peer.frame(), None, "a frame without the lease")
+        expect(select.select([peer.ready], [], [], 0)[0], [], "readiness before the lease")
         seatd = Seatd(path, peer)
         seatd.accept()
         expect(seatd.line(), "OKSEAT1 OPEN", "the registration")
         seatd.say("OKSEAT1 OPENED id=4")
         peer.act()
         seatd.say("OKSEAT1 ENABLE grant=11")
-        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=11 generation=1", "the acquisition")
+        peer.wait(r"OK_FAKE held sequence=1\n", "the first frame in flight")
+        expect(select.select([peer.ready], [], [], 0)[0], [], "readiness before the first vblank")
+        expect(select.select([seatd.connection], [], [], 0)[0], [], "confirmation before the first vblank")
+        peer.input("vblank go")
+        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=11 generation=1", "the first picture")
+        peer.wait_ready()
         peer.wait(r"shown=greeter id=0\n")
         peer.wait(r"name=greeter presented key=lock\n")
         peer.pixels({(9, 9): 0x102030}, "the greeter with the lease")
@@ -372,8 +407,11 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         seatd.say("OKSEAT1 ENABLE grant=12")
         expect(seatd.line(), "OKSEAT1 ACQUIRE-FAILED grant=12 errno=16", "a busy seat")
         expect(peer.frame(), frames, "a frame without the lease")
+        seatd.say("OKSEAT1 DISABLE grant=12")
+        expect(seatd.line(), "OKSEAT1 DISABLED grant=12", "retirement of the busy grant")
         busy.unlink()
-        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=12 generation=2", "the retried acquisition")
+        seatd.say("OKSEAT1 ENABLE grant=13")
+        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=13 generation=2", "the retried acquisition")
         peer.wait(r"shown=greeter id=0\n")
         peer.pixels({(9, 9): 0x102030, (300, 230): 0x102030}, "locked after the seat came back")
         # The key held at DISABLE does not appear pressed or stuck.
@@ -385,15 +423,15 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         # The rescue chord: the kernel takes the lease; the compositor stays and reports it.
         peer.act()
         peer.input("revoke")
-        expect(seatd.line(), "OKSEAT1 ACQUIRE-FAILED grant=12 errno=13", "the report of a revoked lease")
+        expect(seatd.line(), "OKSEAT1 ACQUIRE-FAILED grant=13 errno=13", "the report of a revoked lease")
         peer.wait(r"seat=released reason=rescue-chord\n")
         time.sleep(1.2)
         peer.absent(r"seat lease=pass", "the lease taken back against the chord")
-        seatd.say("OKSEAT1 DISABLE grant=12")
-        expect(seatd.line(), "OKSEAT1 DISABLED grant=12", "the acknowledgement without a lease")
+        seatd.say("OKSEAT1 DISABLE grant=13")
+        expect(seatd.line(), "OKSEAT1 DISABLED grant=13", "the acknowledgement without a lease")
         peer.act()
-        seatd.say("OKSEAT1 ENABLE grant=13")
-        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=13 generation=3", "the seat after the chord")
+        seatd.say("OKSEAT1 ENABLE grant=14")
+        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=14 generation=3", "the seat after the chord")
         peer.wait(r"shown=user id=1\n")
         peer.pixels({(300, 230): 0x20a040}, "the session after the chord")
         # A new seatd.

@@ -500,6 +500,13 @@ static void focus(void* user, int focused)
 
 static void close_request(void* user);
 
+static void pointer_cancel(void* user)
+{
+    struct terminal* terminal = user;
+    terminal->select.dragging = 0;
+    gui_window_redraw(terminal->window);
+}
+
 /* The title bar's squares: close asks the shell to hang up, minimise asks
  * the compositor. On the text, a press starts a selection. */
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -734,6 +741,7 @@ int main(int argc, char** argv)
         .close = close_request,
         .focus = focus,
         .pointer_button = pointer_button,
+        .pointer_cancel = pointer_cancel,
         .pointer_motion = pointer_motion,
         .wheel = wheel,
         .paste = paste,

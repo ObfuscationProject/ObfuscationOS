@@ -233,6 +233,7 @@ int ok_getsockopt(int fd, int level, int option, void* value, ok_socklen_t* leng
 
 int host_pipe_transport;
 int host_send_result = -2;
+int host_sends;
 
 ssize_t ok_sendmsg(int fd, const struct ok_msghdr* m, int flags)
 {
@@ -240,6 +241,7 @@ ssize_t ok_sendmsg(int fd, const struct ok_msghdr* m, int flags)
     (void)flags;
     if (host_send_result >= -1)
     {
+        ++host_sends;
         errno = host_send_result < 0 ? EPIPE : ENOENT;
         return host_send_result;
     }
@@ -301,6 +303,15 @@ int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
         usleep(timeout_ms * 1000);
         errno = ETIMEDOUT;
         return -1;
+    }
+    snprintf(path, sizeof(path), "%s/stall", base());
+    if (access(path, F_OK) == 0)
+    {
+        snprintf(path, sizeof(path), "%s/waiting", base());
+        FILE* file = fopen(path, "w");
+        fprintf(file, "%d", getpid());
+        fclose(file);
+        sleep(10);
     }
     lock->directory = 1;
     return 0;
@@ -517,6 +528,18 @@ int ok_password_verify(
     if (ok_password_derive(password, size, salt, derived))
     {
         return -1;
+    }
+    char path[256];
+    snprintf(path, sizeof(path), "%s/change", base());
+    if (access(path, F_OK) == 0)
+    {
+        struct ok_account_store store;
+        ok_account_store_open(&store);
+        store.account.verifier[0] ^= 1;
+        snprintf(path, sizeof(path), "%s/account", base());
+        FILE* file = fopen(path, "wb");
+        fwrite(&store.account, sizeof(store.account), 1, file);
+        fclose(file);
     }
     return !memcmp(derived, expected, sizeof(derived));
 }

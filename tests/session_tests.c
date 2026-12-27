@@ -194,9 +194,8 @@ static void table(void)
     struct ss_session* b = ss_create(&t, 1000, 1000, 60, 60, "pts1");
     struct ss_session* c = ss_create(&t, 0, 0, 70, 70, "console");
     assert(b && c && ss_count(&t) == 3 && ss_find_sid(&t, 60) == b && ss_find(&t, c->id) == c);
-    t.active = b->id;
     /* The uid's runtime directory goes only with its last session. */
-    assert(ss_remove(&t, b) == 0 && t.active == 0);
+    assert(ss_remove(&t, b) == 0 && !ss_find(&t, 2));
     assert(ss_remove(&t, a) == 1);
     assert(ss_create(&t, 5, 5, 80, 80, "x") && ss_create(&t, 6, 6, 81, 81, "y") && ss_create(&t, 7, 7, 82, 82, "z"));
     for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS; ++sid)

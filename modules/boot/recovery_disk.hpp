@@ -30,6 +30,10 @@ public:
 
     ok::Status attach(ok::driver::BlockDevice& device)
     {
+        if (device_)
+        {
+            return ok::Status::busy("raw recovery disk already attached");
+        }
         const auto geometry = device.geometry();
         if (geometry.block_size != sector || !geometry.block_count || !geometry.writable)
         {
@@ -64,11 +68,11 @@ public:
     ok::Status flush()
     {
         auto status = device_->flush();
-        if (status || status.code() == ok::StatusCode::unsupported)
+        if (status)
         {
             dirty_ = false;
         }
-        return status.code() == ok::StatusCode::unsupported ? ok::Status{} : status;
+        return status;
     }
 
 private:

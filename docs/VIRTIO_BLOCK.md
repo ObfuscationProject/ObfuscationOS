@@ -77,15 +77,19 @@ this driver, retires its single static queue when a request outlives it. A
 device is writable only when it also supports FLUSH. The driver does not
 format a disk.
 
-The driver runs one queue on the boot CPU. The kernel starts its interrupt
-service before it mounts the root, so the first request, which reads the
-superblock, binds the device's line, and every request sleeps in the kernel's
-idle wait. The bottom half reads the ISR and, when the device had raised its
-interrupt (a PCI INTx line is shared), signals the request, which rechecks
-the used ring only after its own line fired, not on ticks or other lines.
-Without the service or a line, or with the `virtio_polling` build option,
-requests are polled; the kernel counts every wait by how it waited
-(`OK_IRQ_COMPLETIONS`). It relies on the coherent DMA model and identity/direct mappings of
+One typed block IRQ binding owns the request gate. Requests on any CPU
+serialize the shared queue and bounce buffer with the shutdown health
+snapshot. PREPARE checks the original writable disk, FLUSH support, status,
+capacity and errors. Only drained preflight requires idle queue indices.
+
+Block and RNG requests use a fresh completion per descriptor. The bottom
+half owns the ISR while bound. A refused sleep falls back to polling with
+the original deadline, leaving the binding intact. An immediately ready
+bound request counts as interrupt driven. Retired IRQs, a missing binding
+and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
+late storage operations during seal.
+
+It relies on the coherent DMA model and identity/direct mappings of
 these QEMU profiles. Physical board discovery, IOMMU mappings, noncoherent
 cache maintenance, hardware SMP synchronization and multiple disks are not
 claimed.

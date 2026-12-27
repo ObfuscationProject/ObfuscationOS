@@ -32,7 +32,14 @@ public:
 
     ok::driver::BlockGeometry geometry() const override
     {
+        ++storage_seam::geometry_reads;
         return geometry_value;
+    }
+
+    ok::Status flush() override
+    {
+        ++storage_seam::flushes;
+        return storage_seam::flush_status;
     }
 
     ok::Status read_blocks(ok::u64, std::span<std::byte>) override
@@ -44,7 +51,7 @@ public:
     {
         return {};
     }
-} disk;
+} disk, other_disk;
 
 ok::fs::VirtualFileSystem vfs;
 std::string console;
@@ -78,7 +85,9 @@ void reset()
     journal_vfs = &vfs;
     journal_device = &disk;
     journal_geometry = disk.geometry();
-    journal_registration = {};
+    journal_registration.emplace();
+    raw_disk_published = false;
+    storage_seam::capabilities = storage_seam::geometry_reads = storage_seam::inspections = 0;
     journal_constructed = journal_boot_complete = true;
     durable_root = false;
     durable_vfs = nullptr;
@@ -116,6 +125,7 @@ void action_policy()
     for (auto action : {Action::none, static_cast<Action>(255)})
     {
         reset();
+        assert(ok_shutdown_storage_capability(vfs, action).code() == Code::invalid_argument);
         assert(ok_shutdown_storage_preflight(vfs, action).code() == Code::invalid_argument);
         untouched();
         assert(seal(ticket(action)).code() == Code::invalid_argument);
@@ -486,6 +496,12 @@ public:
         return disk;
     }
 
+    ok::Status shutdown_capability() const override
+    {
+        ++storage_seam::capabilities;
+        return transport_status;
+    }
+
     ok::Status preflight_shutdown() const override
     {
         ++transport_preflights;
@@ -591,6 +607,14 @@ void durable_controls(ok::SystemPowerAction action)
         root_filesystem.frozen = false;
     };
     durable_reset();
+    storage_seam::geometry_reads = 0;
+    transport_status = ok::Status::fault();
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    transport_status = {};
+    assert(ok_shutdown_storage_capability(vfs, action) && !storage_seam::geometry_reads && !transport_preflights);
+    durable_device = &other_disk;
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    durable_device = &disk;
     assert(ok_shutdown_storage_preflight(vfs, action));
     untouched();
     for (unsigned fault = 0; fault < 8; ++fault)
@@ -638,7 +662,11 @@ void durable_controls(ok::SystemPowerAction action)
     assert((storage_seam::calls == std::vector<unsigned>{1, 2, 4, 5}));
     assert(storage_seam::freezes == 1 && storage_seam::stops == 1 && root_filesystem.frozen);
     assert(storage_shutdown_phase == StorageShutdownPhase::sealed);
-    assert(console == "OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
+    assert(
+        console
+        == "OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n"
+           "OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed\n"
+    );
     for (unsigned failing = 1; failing <= 4; ++failing)
     {
         durable_reset();
@@ -648,11 +676,82 @@ void durable_controls(ok::SystemPowerAction action)
     root_filesystem.durable = false;
 }
 
+void live_controls(ok::SystemPowerAction action)
+{
+    reset();
+    storage_seam::active_reader = true;
+    journal_registry.owner.in_flight = 1;
+    original_journal_root().buffer_state.transaction_active = true;
+    for (int i = 0; i < 2; ++i)
+    {
+        assert(ok_shutdown_storage_capability(vfs, action));
+    }
+    assert(
+        storage_seam::capabilities == 2 && !transport_preflights && !storage_seam::inspections
+        && !storage_seam::geometry_reads && !storage_seam::preflights
+    );
+    untouched();
+    assert(!ok_shutdown_storage_preflight(vfs, action));
+    storage_seam::active_reader = false;
+    journal_registry.owner.in_flight = 0;
+    original_journal_root().buffer_state.transaction_active = false;
+    assert(ok_shutdown_storage_preflight(vfs, action));
+    transport_status = ok::Status::unsupported("no FLUSH");
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    transport_status = {};
+    journal_device = &other_disk;
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    journal_device = &disk;
+    journal_registration.reset();
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    reset();
+    journal_geometry.block_size = 4096;
+    assert(!ok_shutdown_storage_capability(vfs, action));
+}
+
+void raw_controls()
+{
+    constexpr auto action = ok::SystemPowerAction::halt;
+    reset();
+    journal_constructed = false;
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    assert(publish_raw_disk(vfs, disk));
+    assert(!raw_disk.attach(other_disk) && raw_disk.device() == &disk);
+    auto* node = raw_disk.root().lookup("vda");
+    std::array<std::byte, 512> data{};
+    assert(node && node->write(0, data));
+    storage_seam::geometry_reads = 0;
+    ok::fs::VirtualFileSystem other;
+    assert(!ok_shutdown_storage_capability(other, action));
+    transport_status = ok::Status::fault();
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    transport_status = {};
+    assert(ok_shutdown_storage_capability(vfs, action) && raw_disk.dirty());
+    assert(!storage_seam::flushes && !storage_seam::geometry_reads && !transport_preflights);
+    untouched();
+    for (auto failure : {ok::Status::unsupported(), ok::Status::io_error()})
+    {
+        storage_seam::flush_status = failure;
+        assert(ok_shutdown_storage_preflight(vfs, action).code() == failure.code() && raw_disk.dirty());
+    }
+    storage_seam::flush_status = {};
+    assert(ok_shutdown_storage_preflight(vfs, action) && !raw_disk.dirty() && storage_seam::flushes == 3);
+    assert(node->write(0, data));
+    assert(!seal(ticket(action)) && storage_seam::flushes == 3 && !storage_seam::stops);
+    assert(!ok_shutdown_storage_capability(vfs, action));
+    reset();
+    raw_disk_published = true;
+    assert(ok_shutdown_storage_preflight(vfs, action) && storage_seam::flushes == 4);
+    assert(seal(ticket(action)) && storage_seam::flushes == 4 && storage_seam::stops == 1);
+}
+
 int main()
 {
+    raw_controls();
     action_policy();
     for (auto action : {ok::SystemPowerAction::halt, ok::SystemPowerAction::reboot, ok::SystemPowerAction::poweroff})
     {
+        live_controls(action);
         terminal_controls(action);
         preflight_controls(action);
         seal_controls(action);

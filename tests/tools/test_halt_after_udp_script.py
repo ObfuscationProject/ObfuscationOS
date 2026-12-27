@@ -10,6 +10,15 @@ ARCHES = ('i386', 'x86_64', 'aarch64', 'arm32', 'rv64', 'rv32', 'loongarch64', '
 
 
 class HaltAfterUdpScriptTests(unittest.TestCase):
+    def test_waits_for_the_terminal_result(self):
+        self.assertIsNone(halt.halt_result(b"OK_INIT_CONTROL 1 OK\n" + halt.SEAL))
+        failure = b"OK_SHUTDOWN failed=NIC transmit drain timed out"
+        self.assertIsNone(halt.halt_result(failure))
+        self.assertEqual(halt.halt_result(failure + b"\r\n"), "drain-timeout")
+        self.assertEqual(halt.halt_result(b"OK_SHUTDOWN failed=reset failed\n"), "shutdown-failed")
+        self.assertEqual(halt.halt_result(b"OK_INIT_CONTROL 1 ERROR code=unsupported\n"), "refused-unsupported")
+        self.assertEqual(halt.halt_result(halt.SEAL + b"\n" + halt.CLEAN), "clean-halt")
+
     def test_default_keeps_the_gate_command(self):
         for arch in ARCHES:
             self.assertEqual(halt.nic_args(arch, 'default'), [])

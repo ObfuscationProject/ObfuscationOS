@@ -48,51 +48,57 @@ static int open_stores(void)
     return 0;
 }
 
-int ac_state(int (*report)(void*, uint32_t, const char*), void* context, struct ac_failure* failure)
+static void add_user(struct ac_result* snapshot, uint32_t uid, const char* name)
+{
+    snapshot->users[snapshot->count].uid = uid;
+    memcpy(snapshot->users[snapshot->count++].name, name, strlen(name) + 1);
+}
+
+static int ac_state(struct ac_result* snapshot, int listing)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     uint64_t start, end;
-    int timed = failure && st_clock(&start) == 0;
+    int timed = snapshot && st_clock(&start) == 0;
     int result = ok_account_lock(&lock, SERVER_LOCK_MS);
     int saved = errno;
-    if (failure)
+    const char* code = saved == ETIMEDOUT ? "lock-timeout" : "account-lock";
+    if (timed && st_clock(&end) == 0 && end >= start)
     {
-        failure->wait_ms = timed && st_clock(&end) == 0 && end >= start ? end - start : 0;
-        failure->code = saved == ETIMEDOUT ? "lock-timeout" : "account-lock";
+        snapshot->wait_ms = end - start;
     }
-    if (result < 0)
+    if (!result)
     {
-        errno = saved;
-        return -1;
-    }
-
-    const char* code = "account-store";
-    result = ok_account_store_open(&store);
-    if (!result && store.account.state != OK_ACCOUNT_UNCONFIGURED)
-    {
-        result = 1;
-    }
-    if (result == 1 && report)
-    {
-        code = "user-store";
-        result = ok_users_store_open(&users, store.account.name);
-        if (!result)
+        code = "account-store";
+        result = ok_account_store_open(&store);
+        if (!result && store.account.state != OK_ACCOUNT_UNCONFIGURED)
         {
-            code = "send";
-            result = report(context, 0, store.account.name);
-            /* A staged addition is not a user yet. */
-            for (uint32_t i = 0; !result && i < users.observed.count; ++i)
+            result = 1;
+            if (listing)
             {
-                result = report(context, users.observed.entries[i].uid, users.observed.entries[i].name);
+                code = "user-store";
+                if (ok_users_store_open(&users, store.account.name) < 0)
+                {
+                    result = -1;
+                }
+                else
+                {
+                    add_user(snapshot, 0, store.account.name);
+                    /* A staged addition is not a user yet. */
+                    for (uint32_t i = 0; i < users.observed.count; ++i)
+                    {
+                        add_user(snapshot, users.observed.entries[i].uid, users.observed.entries[i].name);
+                    }
+                }
             }
-            result = result < 0 ? -1 : 1;
         }
+        saved = errno;
+        close_stores();
+        ok_account_unlock(&lock);
     }
-    close_stores();
-    ok_account_unlock(&lock);
-    if (failure)
+    if (result < 0 && snapshot)
     {
-        failure->code = code;
+        snapshot->error = saved;
+        memcpy(snapshot->reason, code, strlen(code) + 1);
     }
     return result;
 }
@@ -140,6 +146,15 @@ static int select_account(const char* name, struct candidate* c)
     return AC_GRANTED;
 }
 
+/* The parent may kill this child until it grants the whole transaction. */
+static int output, permission;
+
+static int may_commit(void)
+{
+    char answer;
+    return write(output, "C", 1) == 1 && read(permission, &answer, 1) == 1 && answer == 'C';
+}
+
 /* Recheck under lock after derivation, including when no rename is needed. */
 static int finish_login(const char* name, const struct candidate* checked)
 {
@@ -152,6 +167,10 @@ static int finish_login(const char* name, const struct candidate* checked)
         if (!c.publish)
         {
             result = c.administrator ? ok_account_store_confirm(&store) : ok_users_store_confirm(&users);
+        }
+        else if (!may_commit())
+        {
+            result = -1;
         }
         else if (!c.administrator)
         {
@@ -198,6 +217,7 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
     }
     int verified = ok_password_verify(secret, size, c.salt, c.verifier);
     verdict = verified < 0 ? AC_FAILED : verified == 1 && c.known ? AC_GRANTED : AC_DENIED;
+    /* A console password change during derivation takes precedence. */
     if (verdict == AC_GRANTED)
     {
         if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0 || finish_login(name, &c) < 0)
@@ -224,7 +244,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
         return AC_NAME;
     }
     /* Refuse early; the check that counts is the one under the lock below. */
-    int state = ac_state(0, 0, 0);
+    int state = ac_state(0, 0);
     if (state == 1)
     {
         return AC_CONFIGURED;
@@ -250,7 +270,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
         {
             verdict = AC_CONFIGURED;
         }
-        else if (ok_account_store_commit(&store, &next) == 0)
+        else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
             next.state = OK_ACCOUNT_ACTIVE;
             if (ok_account_store_commit(&store, &next) == 0)
@@ -279,11 +299,25 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
     return verdict;
 }
 
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* descriptor)
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    int* descriptor,
+    int* permit
+)
 {
     int channel[2];
     if (pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0)
     {
+        return -1;
+    }
+    int gate[2];
+    if (pipe2(gate, O_CLOEXEC) < 0)
+    {
+        close(channel[0]);
+        close(channel[1]);
         return -1;
     }
     pid_t pid = fork();
@@ -291,25 +325,39 @@ pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret,
     {
         int error = errno;
         close(channel[1]);
+        close(gate[0]);
         if (pid < 0)
         {
             close(channel[0]);
+            close(gate[1]);
         }
         else
         {
             *descriptor = channel[0];
+            *permit = gate[1];
         }
         errno = error;
         return pid;
     }
     /* No connection, no guard pipe: nothing of sessiond stays open in here. */
-    pr_close_from(channel[1]);
+    output = channel[1];
+    permission = gate[0];
+    pr_close_from(output, permission);
     unsigned char copy[SS_SECRET];
     char account[SS_NAME] = {0};
     struct ac_result result = {0};
     memcpy(copy, secret, size);
     memcpy(account, name, strlen(name));
-    if (kind == SS_ENROLL || kind == SS_ENROLL_LOGIN)
+    if (kind == SS_STATE)
+    {
+        int state = ac_state(&result, 0);
+        result.verdict = state < 0 ? AC_FAILED : state ? AC_CONFIGURED : AC_UNCONFIGURED;
+    }
+    else if (kind == SS_USERS)
+    {
+        result.verdict = ac_state(&result, 1) < 0 ? AC_FAILED : AC_GRANTED;
+    }
+    else if (kind == SS_ENROLL || kind == SS_ENROLL_LOGIN)
     {
         result.verdict = enroll(account, copy, size, kind == SS_ENROLL_LOGIN ? &result : 0);
     }

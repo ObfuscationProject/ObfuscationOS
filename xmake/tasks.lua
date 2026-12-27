@@ -570,9 +570,10 @@ task_end()
 
 task("qemu-desktop")
     set_menu {
-        usage = "xmake qemu-desktop [--size=1024x768] [--fresh]",
+        usage = "xmake qemu-desktop [--smp=1] [--size=1024x768] [--fresh]",
         description = "Build the desktop image and run it in a window; the machine keeps its disk between runs",
         options = {
+            {nil, "smp", "kv", "1", "Number of guest CPUs"},
             {nil, "size", "kv", "1024x768", "Screen size: 640x480, 800x600 or 1024x768"},
             {nil, "memory", "kv", nil, "RAM, such as 1024M (default: 512M on most profiles)"},
             {nil, "fresh", "k", nil, "Start over with a new disk; accounts and documents on the old one are lost"},
@@ -602,6 +603,7 @@ task("qemu-desktop")
         local args = {"-B", path.join(os.projectdir(), "scripts", "qemu_desktop.py"), "--arch", arch, "--qemu", qemu,
             "--kernel", path.join(build, "distro", "kernel.bin"),
             "--rootfs", path.join(build, "rootfs.desktop.img"),
+            "--smp", option.get("smp") or "1",
             "--disk", option.get("disk") or path.join(build, "desktop-disk.img"),
             "--size", option.get("size") or "1024x768", "--display", option.get("display") or "sdl"}
         if option.get("memory") then

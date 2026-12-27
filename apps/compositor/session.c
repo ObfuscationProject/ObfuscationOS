@@ -405,15 +405,12 @@ void comp_session_update_shown(struct comp_server* server)
     {
         comp_window_grab_end(server, comp_now_ms());
     }
-    if (server->shown)
-    {
-        comp_input_method_hidden(server->shown);
-    }
+    comp_seat_reset_input(server);
     comp_seat_focus_keyboard(server, NULL);
     comp_seat_release_pointer(server);
     server->shown = next;
     server->last_input_ms = comp_now_ms();
-    comp_damage_all(server);
+    comp_new_picture(server);
     comp_log("OK_COMPOSITOR shown=%s id=%u\n", next ? kind_name(next) : "none", next ? next->id : 0);
     comp_focus_update(server);
     comp_seat_pointer_update(server, comp_now_ms());

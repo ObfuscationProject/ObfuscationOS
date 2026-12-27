@@ -66,14 +66,14 @@ const char* sb_state_name(enum sb_state state)
     return "invalid";
 }
 
-static void enable(struct sb_broker* broker, int slot, struct sb_actions* actions)
+static void enable(struct sb_broker* broker, int slot, uint64_t deadline, struct sb_actions* actions)
 {
     struct sb_client* client = &broker->clients[slot];
     client->state = SB_ACTIVE;
     client->grant = ++broker->next_grant;
     client->generation = 0;
     client->acquire_error = 0;
-    client->deadline = 0;
+    client->deadline = deadline;
     broker->active = slot;
     ++broker->enables;
     push(actions, SB_SEND_ENABLE, slot, &broker->clients[slot], "enable");
@@ -101,21 +101,37 @@ static int usable(const struct sb_client* client)
     return client->state == SB_IDLE && client->connected;
 }
 
-/* The seat became free: the pending target, else (unless held) the oldest idle client. */
-static void seat_free(struct sb_broker* broker, struct sb_actions* actions)
+/* A failed grant never wins its own handback. */
+static void seat_free(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
 {
     int next = -1;
+    uint64_t deadline = now + SB_SWITCH_MS;
     broker->active = -1;
-    if (broker->target >= 0 && usable(&broker->clients[broker->target]))
+    if (broker->hold)
+    {
+        return;
+    }
+    if (broker->target >= 0 && now >= broker->target_deadline)
+    {
+        broker->clients[broker->target].acquire_error = ETIMEDOUT;
+    }
+    else if (broker->target >= 0 && usable(&broker->clients[broker->target]))
     {
         next = broker->target;
+        deadline = broker->target_deadline;
     }
     broker->target = -1;
-    if (next < 0 && !broker->hold)
+    int previous = sb_find(broker, broker->previous);
+    if (next < 0 && previous >= 0 && usable(&broker->clients[previous]) && !broker->clients[previous].acquire_error)
+    {
+        next = previous;
+    }
+    if (next < 0)
     {
         for (int slot = 0; slot < SB_CLIENTS; ++slot)
         {
-            if (usable(&broker->clients[slot]) && (next < 0 || broker->clients[slot].id < broker->clients[next].id))
+            if (usable(&broker->clients[slot]) && !broker->clients[slot].acquire_error
+                && (next < 0 || broker->clients[slot].id < broker->clients[next].id))
             {
                 next = slot;
             }
@@ -123,13 +139,12 @@ static void seat_free(struct sb_broker* broker, struct sb_actions* actions)
     }
     if (next >= 0)
     {
-        enable(broker, next, actions);
+        enable(broker, next, deadline, actions);
     }
 }
 
 int sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid, uint64_t now, struct sb_actions* actions)
 {
-    (void)now;
     if (pid <= 0)
     {
         errno = EINVAL;
@@ -151,7 +166,7 @@ int sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid, u
         client->connected = 1;
         if (broker->active < 0 && broker->target < 0 && !broker->hold)
         {
-            enable(broker, slot, actions);
+            enable(broker, slot, now + SB_SWITCH_MS, actions);
         }
         return slot;
     }
@@ -167,10 +182,22 @@ int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t gen
         return -1;
     }
     struct sb_client* client = &broker->clients[slot];
-    if (client->state != SB_ACTIVE || client->grant != grant || (!error && !generation) || error < 0)
+    if (client->state != SB_ACTIVE || client->grant != grant || client->acquire_error || (!error && !generation)
+        || error < 0)
     {
         errno = ESTALE;
         return -1;
+    }
+    if (!error)
+    {
+        broker->previous = client->id;
+        client->deadline = 0;
+    }
+    else if (client->generation && error == EACCES)
+    {
+        /* The rescue chord leaves the console in charge. */
+        broker->hold = 1;
+        broker->previous = 0;
     }
     client->generation = error ? 0 : generation;
     client->acquire_error = error;
@@ -179,7 +206,6 @@ int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t gen
 
 int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now, struct sb_actions* actions)
 {
-    (void)now;
     if (slot < 0 || slot >= SB_CLIENTS)
     {
         errno = EINVAL;
@@ -197,7 +223,7 @@ int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now
     push(actions, SB_LOG, slot, client, "released");
     if (broker->active == slot)
     {
-        seat_free(broker, actions);
+        seat_free(broker, now, actions);
     }
     return 0;
 }
@@ -234,7 +260,7 @@ void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, stru
             clear(client);
             if (broker->active == slot)
             {
-                seat_free(broker, actions);
+                seat_free(broker, now, actions);
             }
             return;
     }
@@ -242,7 +268,6 @@ void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, stru
 
 void sb_gone(struct sb_broker* broker, int slot, uint64_t now, struct sb_actions* actions)
 {
-    (void)now;
     if (slot < 0 || slot >= SB_CLIENTS || broker->clients[slot].state != SB_KILLING)
     {
         return;
@@ -251,7 +276,7 @@ void sb_gone(struct sb_broker* broker, int slot, uint64_t now, struct sb_actions
     clear(&broker->clients[slot]);
     if (broker->active == slot)
     {
-        seat_free(broker, actions);
+        seat_free(broker, now, actions);
     }
 }
 
@@ -274,15 +299,35 @@ int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_act
     if (broker->active < 0)
     {
         broker->target = -1;
-        enable(broker, slot, actions);
+        enable(broker, slot, now + SB_SWITCH_MS, actions);
         return 0;
     }
     broker->target = slot;
+    broker->target_deadline = now + SB_SWITCH_MS;
     if (broker->clients[broker->active].state == SB_ACTIVE)
     {
         disable(broker, broker->active, now, actions);
     }
     return 0;
+}
+
+int sb_switch_result(const struct sb_broker* broker, uint32_t id, uint64_t grant)
+{
+    int slot = sb_find(broker, id);
+    if (slot < 0 || !broker->clients[slot].connected)
+    {
+        return -1;
+    }
+    const struct sb_client* client = &broker->clients[slot];
+    if (slot == broker->target && grant == broker->next_grant + 1)
+    {
+        return 0;
+    }
+    if (slot != broker->active || client->state != SB_ACTIVE || client->grant != grant || client->acquire_error)
+    {
+        return -1;
+    }
+    return client->generation != 0;
 }
 
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error)
@@ -293,6 +338,7 @@ int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions
         return -1;
     }
     broker->hold = 1;
+    broker->previous = 0;
     broker->target = -1;
     ++broker->revocations;
     if (broker->clients[broker->active].state == SB_ACTIVE)
@@ -307,7 +353,16 @@ void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
     for (int slot = 0; slot < SB_CLIENTS; ++slot)
     {
         struct sb_client* client = &broker->clients[slot];
-        if (client->state == SB_DISABLING && now >= client->deadline)
+        if (client->state == SB_ACTIVE && !client->generation && !broker->hold
+            && (client->acquire_error || now >= client->deadline))
+        {
+            if (!client->acquire_error)
+            {
+                client->acquire_error = ETIMEDOUT;
+            }
+            disable(broker, slot, now, actions);
+        }
+        else if (client->state == SB_DISABLING && now >= client->deadline)
         {
             kill_holder(broker, slot, now, actions, "forced-revoke-timeout");
         }
@@ -320,7 +375,7 @@ void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
             clear(client);
             if (broker->active == slot)
             {
-                seat_free(broker, actions);
+                seat_free(broker, now, actions);
             }
         }
     }

@@ -283,14 +283,14 @@ static void pointer_leave(void* data, struct wl_pointer* pointer, uint32_t seria
 {
     (void)pointer, (void)serial, (void)surface;
     gui_window* window = data;
-    /* The compositor took the pointer from a held button (a window move):
-     * the application still sees the drag end. */
+    /* A leave can cancel a grab. Releasing inside would click. */
+    window->clicks = 0;
     if (window->left_down)
     {
         window->left_down = 0;
-        if (window->handlers.pointer_button)
+        if (window->handlers.pointer_cancel)
         {
-            window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, BTN_LEFT, 0);
+            window->handlers.pointer_cancel(window->user);
         }
     }
 }

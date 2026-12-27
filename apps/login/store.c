@@ -1,6 +1,6 @@
 #include "store.h"
 
-#include <ok/storage.h>
+#include "staging.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -47,17 +47,6 @@ static int protected_directory(int descriptor, int home)
     }
     if (!S_ISDIR(info.st_mode) || info.st_uid || info.st_gid || (info.st_mode & 07022)
         || (home && (info.st_mode & 07777) != 0700))
-    {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
-}
-
-static int protected_file(const struct stat* info)
-{
-    if (!S_ISREG(info->st_mode) || (info->st_mode & 07777) != 0600 || info->st_uid || info->st_gid
-        || info->st_nlink != 1)
     {
         errno = EACCES;
         return -1;
@@ -345,9 +334,7 @@ int ok_account_store_recover(struct ok_account_store* store)
 static int write_transaction(struct ok_account_store* store, const struct ok_account* next)
 {
     unsigned char bytes[OK_ACCOUNT_FILE_MAX];
-    struct stat info;
-    int descriptor = -1, size, result = -1, saved;
-    size_t used = 0;
+    int size, result = -1, saved;
     size = ok_account_encode(next, bytes, sizeof(bytes));
     if (size < 0)
     {
@@ -359,56 +346,21 @@ static int write_transaction(struct ok_account_store* store, const struct ok_acc
     {
         goto done;
     }
-    descriptor = openat(
+    result = stage_record(
         store->directory,
+        OK_ACCOUNT_DRAFT,
         OK_ACCOUNT_STAGING,
-        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-        0600
+        bytes,
+        (size_t)size,
+        OK_ACCOUNT_STORE_UNCERTAIN
     );
-    if (descriptor < 0)
+    if (result < 0)
     {
         goto done;
     }
-    result = OK_ACCOUNT_STORE_UNCERTAIN;
-    if (fstat(descriptor, &info) < 0 || protected_file(&info) < 0)
-    {
-        goto done;
-    }
-    while (used < (size_t)size)
-    {
-        ssize_t count = write(descriptor, bytes + used, (size_t)size - used);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count < 0)
-        {
-            goto done;
-        }
-        if (!count)
-        {
-            errno = EIO;
-            goto done;
-        }
-        used += (size_t)count;
-    }
-    if (ok_sync_persistent(descriptor) < 0)
-    {
-        goto done;
-    }
-    if (close(descriptor) < 0)
-    {
-        descriptor = -1;
-        goto done;
-    }
-    descriptor = -1;
     result = publish(store, next);
 done:
     saved = errno;
-    if (descriptor >= 0 && close(descriptor) < 0)
-    {
-        saved = errno;
-    }
     if (result < 0)
     {
         store->ready = 0;

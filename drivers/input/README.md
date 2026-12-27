@@ -5,7 +5,7 @@ kernel's input UAPI (`ok/uapi/input.h`, `/dev/input/eventN`, read by the seat
 lease holder). Each implements the kernel's `ok::display::InputDevice`
 (`ok/display/device.hpp`) and publishes it with `ModuleDeviceClass::input` and
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
-(64 events, drops counted) when seat0 reads it.
+(512 events, drops counted) when seat0 reads it.
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
@@ -22,3 +22,16 @@ in `src/driver` never drove hardware and remain model coverage there.
 Ctrl+Alt+Backspace on any seat device is the kernel's rescue chord: it
 revokes the lease and gives the displays and the lent i8042 back to the
 rescue console.
+
+Virtio input reposts every consumed buffer. Its IRQ binding reports only
+records successfully staged during that callback. Polling, lease changes,
+empty shared interrupts and dropped events add no wake records.
+
+On i386 and x86_64 the first PC lease borrows the rescue controller with
+its IRQ enables and three- or four-byte mouse protocol intact. The module
+shares both firmware-routed ISA lines 1 and 12 across leases. Either line
+can drain both ports under one lock. The callback reports the surviving
+keyboard and pointer records separately through its binding. Polling covers
+an unavailable pair. Returning the last loan leaves pending bytes for
+rescue, even if no interrupt arrived. Malta uses polling only and configures
+its own three-byte stream.

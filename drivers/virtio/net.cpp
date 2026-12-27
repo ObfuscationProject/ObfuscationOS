@@ -4,6 +4,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include "../pci/window.hpp"
+#include "net_events.hpp"
 #include "net_queue.hpp"
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
@@ -602,41 +603,19 @@ struct Queue
 alignas(4096) Queue rx{}, tx{};
 ReceivedPackets received{};
 VirtioNetDevice* owner{};
-// When the device last made transmit progress: the first descriptor of an
-// idle ring was published, or a completion was reaped. Zero: not sampled
-// (the clock failed), which never counts as a stall.
-u64 transmit_progress_ns{};
-
-void note_transmit_progress()
-{
-    const auto now = arch::monotonic_nanoseconds();
-    transmit_progress_ns = now ? (now.value() ? now.value() : 1) : 0;
-}
-
 // Once the kernel's interrupt service runs, RX and TX completions raise the
 // device's line: its bottom half acknowledges the device, signals a waiting
 // transmit and posts the kernel's network event source, whose loop then
 // serves the TX ledger and RX queue; it no longer polls them. An interrupt
 // another device raised on a shared line does neither.
-bool interrupt_attempted{}, interrupt_bound{};
+constinit std::atomic<u32> interrupt_attempted{0};
+constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
 // the copied RX queue. A ring operation holds it for memory work and device
 // register access only, never across a wait; bottom halves take nothing here.
 constinit smp::RankedSpinLock<smp::LockRank::device> device_lock{};
 using DeviceGuard = smp::RankedSpinLock<smp::LockRank::device>::Guard;
-// The bound line, for waits that end only on it.
-interrupt::IrqLine bound_line{};
-
-void serve_interrupt(void*, interrupt::IrqLine)
-{
-    if (!transport.acknowledge())
-    {
-        return;
-    }
-    signalled.raise();
-    interrupt::post_event(interrupt::EventSource::network);
-}
 
 u16 used_index(Queue& queue)
 {
@@ -645,9 +624,9 @@ u16 used_index(Queue& queue)
     return little(value);
 }
 
-UsedElement used_element(Queue& queue)
+UsedElement used_element(Queue& queue, u16 index)
 {
-    auto& entry = queue.ring.used.ring[queue.ownership.consumed() % queue_size];
+    auto& entry = queue.ring.used.ring[index % queue_size];
     const auto id = *reinterpret_cast<volatile u32*>(&entry.id);
     const auto length = *reinterpret_cast<volatile u32*>(&entry.length);
     barrier();
@@ -691,25 +670,53 @@ Status reset()
 }
 } // namespace
 
+void VirtioNetDevice::serve_interrupt(void*, interrupt::IrqLine)
+{
+    if (!transport.acknowledge())
+    {
+        return;
+    }
+    signalled.raise();
+    network_events.post();
+}
+
+Status VirtioNetDevice::capability_locked() const
+{
+    const bool owned = owner == this;
+    return net_shutdown_capability(
+        {owned, active_, retired_ || (owner && !owned), owned && active_ && transport.status() == 15}
+    );
+}
+
+Status VirtioNetDevice::shutdown_capability() const
+{
+    const DeviceGuard guard(device_lock);
+    return capability_locked();
+}
+
+Status VirtioNetDevice::check_transmit(bool final) const
+{
+    const DeviceGuard guard(device_lock);
+    if (auto status = capability_locked(); !status || !active_)
+    {
+        return status;
+    }
+    return net_shutdown_transmit(
+        tx.ownership,
+        used_index(tx),
+        final,
+        [](u16 index) { return used_element(tx, index); }
+    );
+}
+
+Status VirtioNetDevice::shutdown_transmit_idle() const
+{
+    return check_transmit(false);
+}
+
 Status VirtioNetDevice::shutdown_preflight() const
 {
-    // Read-only: the ledger under the ring lock, the status register and the
-    // TX used index. Descriptors the device used but nobody reaped yet are
-    // not in flight; published ones it has not used are.
-    const DeviceGuard guard(device_lock);
-    const bool owned = owner == this, live = owned && active_;
-    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
-    bool stalled = false;
-    if (in_flight && transmit_progress_ns)
-    {
-        if (const auto now = arch::monotonic_nanoseconds(); now && now.value() >= transmit_progress_ns)
-        {
-            stalled = now.value() - transmit_progress_ns >= net_shutdown_stall_ns;
-        }
-    }
-    return net_shutdown_admission(
-        {owned, active_, retired_ || (owner && !owned), live && transport.status() == 15, in_flight, stalled}
-    );
+    return check_transmit(true);
 }
 
 Status VirtioNetDevice::start()
@@ -803,17 +810,19 @@ Status VirtioNetDevice::start()
     // The link binds its line as it starts, so the kernel loop serves the
     // device only after an interrupt from its first pass on. One post covers
     // frames the device used while its rings still suppressed interrupts.
-    attach_interrupt();
-    if (interrupt_bound)
+    if (network_events.bound())
     {
         // On a start after stop(), discover() set the INTx disable bit again and
-        // the queue setup above set the rings' no-interrupt flags, while the
-        // line stays bound, so attach_interrupt() returned early: clear them.
+        // the queue setup above set the rings' no-interrupt flags.
         transport.enable_interrupts();
         rx.ring.available.flags = 0;
         tx.ring.available.flags = 0;
         barrier();
-        interrupt::post_event(interrupt::EventSource::network);
+        network_events.post();
+    }
+    else
+    {
+        attach_interrupt();
     }
     return Status::success();
 }
@@ -834,7 +843,6 @@ Status VirtioNetDevice::stop()
     rx = {};
     tx = {};
     received.reset();
-    transmit_progress_ns = 0;
     owner = nullptr;
     retired_ = false;
     return Status::success();
@@ -883,11 +891,6 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return status;
     }
-    // The first outstanding descriptor starts the transmit stall clock.
-    if (static_cast<u16>(tx.ownership.published() - used_index(tx)) == 1)
-    {
-        note_transmit_progress();
-    }
     transport.notify(1);
     return id;
 }
@@ -925,7 +928,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     const auto index = used_index(tx);
     while (reaped < budget && index != tx.ownership.consumed())
     {
-        const auto used = used_element(tx);
+        const auto used = used_element(tx, tx.ownership.consumed());
         const auto completed = tx.ownership.complete_transmit(index, used.id, used.length);
         if (!completed)
         {
@@ -935,11 +938,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         }
         ++reaped;
     }
-    if (reaped)
-    {
-        note_transmit_progress();
-    }
-    if (reaped && !interrupt_bound)
+    if (reaped && !network_events.bound())
     {
         transport.acknowledge(); // Bound: the bottom half reads the ISR.
     }
@@ -948,11 +947,11 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
 
 void VirtioNetDevice::attach_interrupt()
 {
-    if (interrupt_attempted || !interrupt::platform_irqs_started())
+    if (interrupt_attempted.load(std::memory_order_relaxed) || !interrupt::platform_irqs_started()
+        || interrupt_attempted.exchange(1, std::memory_order_relaxed))
     {
         return;
     }
-    interrupt_attempted = true;
     if (detail::polling_selected)
     {
         return;
@@ -962,17 +961,15 @@ void VirtioNetDevice::attach_interrupt()
     {
         return;
     }
-    if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, serve_interrupt, nullptr))
+    if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
     {
         return;
     }
-    bound_line = line.value().line;
     transport.enable_interrupts();
     rx.ring.available.flags = 0;
     tx.ring.available.flags = 0;
     barrier();
-    interrupt_bound = true;
-    interrupt::drive_events(interrupt::EventSource::network);
+    network_events.publish();
 }
 
 Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
@@ -1016,9 +1013,10 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     };
     const auto clock = [] { return arch::monotonic_nanoseconds(); };
     const auto signalled_now = [] { return signalled.take(); };
-    const auto wait = [] { return detail::wait_for_device_line(bound_line); };
+    interrupt::DeviceCompletion completion_wait{irq_};
+    const auto wait = [&] { return completion_wait.wait(); };
     auto status =
-        interrupt_bound
+        completion_wait.interrupt_mode()
             ? detail::wait_until(
                   detail::network_transmit,
                   ready,
@@ -1041,7 +1039,7 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     // still retire the link.
     if (status)
     {
-        interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
+        interrupt::count_device_wait(completion_wait);
     }
     return status;
 }
@@ -1091,7 +1089,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
     usize adopted{};
     while (adopted < budget && received.credit() && index != rx.ownership.consumed())
     {
-        const auto used = used_element(rx);
+        const auto used = used_element(rx, rx.ownership.consumed());
         if (used.id >= queue_size || used.length > header_size + frame_capacity || used.length < header_size + 14)
         {
             active_ = false;
@@ -1132,7 +1130,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
         }
         ++adopted;
     }
-    if (adopted && !interrupt_bound)
+    if (adopted && !network_events.bound())
     {
         transport.acknowledge();
     }

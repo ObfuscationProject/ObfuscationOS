@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-from qemu_distro import command_for, normalize_arch
+from qemu_distro import SMP_PROFILES, command_for, normalize_arch, smp_fields, smp_problem
 from test_display_input import MMIO, seat_devices
 
 # The sizes the virtio-gpu driver offers (drivers/display/virtio_gpu.cpp).
@@ -37,13 +37,14 @@ def network_card(arch: str, backend: str) -> list[str]:
 
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
-                    text_console: bool = False, restart: bool = False, memory: str | None = None) -> list[str]:
+                    text_console: bool = False, restart: bool = False, memory: str | None = None,
+                    cpus: int = 1) -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
     relative pointer beside the tablet, for which the RISC-V boards have no
     virtio-mmio slot left; `restart` lets the guest restart;
     `memory` a QEMU -m value in place of the profile's."""
-    command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
+    command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc", cpus=cpus)
     if memory:
         command[command.index("-m") + 1] = memory
     if "ramfb" in command:
@@ -68,6 +69,18 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
     return [command[0], *devices, *command[1:]] if arch in MMIO else [*command, *devices]
 
 
+def check_smp(serial: bytes, arch: str, cpus: int) -> dict[str, str]:
+    """Require an SMP boot for each multi-CPU test run."""
+    for line in serial.decode(errors="replace").splitlines():
+        fields = smp_fields(line)
+        if fields is not None:
+            problem = smp_problem(fields, arch, cpus)
+            if problem or arch not in SMP_PROFILES:
+                raise RuntimeError(problem or f"{arch} only supports one online CPU")
+            return fields
+    raise RuntimeError("missing OK_SMP hardware report")
+
+
 def has_user_network(qemu: Path) -> bool:
     found = subprocess.run([str(qemu), "-netdev", "help"], capture_output=True, text=True)
     return "user" in (found.stdout + found.stderr).split()
@@ -76,6 +89,7 @@ def has_user_network(qemu: Path) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True)
+    parser.add_argument("--smp", type=int, default=1, help="Number of guest CPUs (default 1)")
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img")
@@ -104,7 +118,8 @@ def main() -> int:
                   "Another QEMU can be chosen with --qemu.")
     size = tuple(int(value) for value in re.findall(r"\d+", args.size))
     command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
-                              network=network, text_console=args.text_console, restart=True, memory=args.memory)
+                              network=network, text_console=args.text_console, restart=True, memory=args.memory,
+                              cpus=args.smp)
     if args.print_only:
         print(" ".join(command))
         return 0

@@ -10,6 +10,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "compositor.h"
+#include "input_dispatch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +28,7 @@ static struct
     struct ok_display_buffer_request scanout;
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
+    struct input_losses lost[OK_INPUT_MAX_DEVICES];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
     char nodes[OK_INPUT_MAX_DEVICES][24];
     /* On the loop only while the lease is held: without it the nodes poll as
@@ -92,26 +94,11 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
-    for (;;)
+    if (device < seat0.inputs && server->lease_held)
     {
-        struct ok_input_event events[16];
-        ssize_t count = read(fd, events, sizeof(events));
-        if (count <= 0)
-        {
-            return 0;
-        }
-        for (size_t index = 0; index < (size_t)count / sizeof(events[0]); ++index)
-        {
-            comp_seat_input(
-                server,
-                device,
-                events[index].type,
-                events[index].code,
-                events[index].value,
-                events[index].timestamp_ns
-            );
-        }
+        dispatch_input(server, device, fd, &seat0.lost[device]);
     }
+    return 0;
 }
 
 /* The X and Y ranges of an absolute device; an axis without one is ignored. */
@@ -243,6 +230,7 @@ int backend_open(struct comp_server* server)
         }
         memcpy(seat0.nodes[seat0.inputs], node, sizeof(node));
         seat0.capabilities[seat0.inputs] = info.capabilities;
+        seat0.lost[seat0.inputs].seat = info.dropped;
         seat0.input_fds[seat0.inputs++] = fd;
     }
     server->device_count = seat0.inputs;
@@ -268,6 +256,12 @@ int backend_acquire(struct comp_server* server)
     if (ioctl(seat0.seat_fd, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
     {
         return -1;
+    }
+    /* ACQUIRE replaced the queues, including any snapshot being discarded. */
+    for (unsigned i = 0; i < seat0.inputs; ++i)
+    {
+        seat0.lost[i].discard = 0;
+        seat0.lost[i].resnapshot = 0;
     }
     seat0.leased = 1;
     server->lease_generation = lease.generation;
@@ -345,6 +339,11 @@ void backend_release(struct comp_server* server)
         return;
     }
     const int released = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) == 0;
+    if (!released)
+    {
+        /* Only exit can now confirm that the lease is gone. */
+        server->quit = 1;
+    }
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", released ? "pass" : "fail", server->presents);
 }
 

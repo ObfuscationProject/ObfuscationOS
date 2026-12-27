@@ -30,17 +30,19 @@
  *   OK_SEAT_CLIENT waiting_revoke
  *
  * --input-burst=N (scripts/test_input_burst.py) replaces steps 2-5: with the
- * lease held it reads N key events from the keyboards, spinning
+ * lease held it reads N letter transitions from the keyboards, spinning
  * --input-busy-us=U microseconds of CPU after each read (a client busy
  * rendering), and reports them in arrival order with each device's drop
  * counter and the most records one read returned, then releases the lease.
  * Each read asks for --input-read-events=R records (1-512, default 16):
  *   OK_INPUT_BURST ready devices=N
- *   OK_INPUT_BURST keys=N device=NAME sequence=CODE:VALUE,... dropped=D queued=Q elapsed_ms=T max_read=M
+ *   OK_INPUT_BURST keys=N device=NAME sequence=... dropped=D driver_dropped=L queued=Q
+ *                  elapsed_ms=T max_read=M recovery=R
  *   OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass   (or release=pass)
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../../drivers/input/loss.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -517,7 +519,9 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
     printf("OK_INPUT_BURST ready devices=%d\n", count);
     static char sequence[8192];
     size_t used = 0;
-    int keys = 0, source = -1;
+    int keys = 0, source = -1, loss_source = -1;
+    unsigned recovery[MAX_INPUTS] = {0};
+    uint32_t lost[MAX_INPUTS] = {0};
     long max_read = 0;
     static struct ok_input_event events[BURST_READ_MAX];
     struct timespec start;
@@ -555,7 +559,26 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
             }
             for (ssize_t item = 0; item < got / (ssize_t)sizeof(events[0]); ++item)
             {
+                if (events[item].type == OK_INPUT_TYPE_SYN && events[item].code == OS_INPUT_SYN_DROPPED)
+                {
+                    loss_source = map[at];
+                    lost[map[at]] = (uint32_t)events[item].value;
+                }
                 if (events[item].type != OK_INPUT_TYPE_KEY)
+                {
+                    continue;
+                }
+                const unsigned code = events[item].code;
+                const int value = events[item].value;
+                if (!value && (code == 29 || code == 97 || code == 56 || code == 100))
+                {
+                    loss_source = map[at];
+                    ++recovery[map[at]];
+                    continue;
+                }
+                /* Only QWERTY letter rows belong to this workload. */
+                if (!((code >= 16 && code <= 25) || (code >= 30 && code <= 38) || (code >= 44 && code <= 50))
+                    || (value != 0 && value != 1))
                 {
                     continue;
                 }
@@ -567,17 +590,22 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
                 {
                     continue;
                 }
-                if (used + 16 < sizeof(sequence))
+                char record[20];
+                size_t length = 0;
+                if (keys)
                 {
-                    if (keys)
-                    {
-                        sequence[used++] = ',';
-                    }
-                    used = append_number(sequence, used, events[item].code);
-                    sequence[used++] = ':';
-                    used = append_number(sequence, used, (unsigned)events[item].value);
-                    sequence[used] = '\0';
+                    record[length++] = ',';
                 }
+                length = append_number(record, length, events[item].code);
+                record[length++] = ':';
+                length = append_number(record, length, (unsigned)events[item].value);
+                if (length >= sizeof(sequence) - used)
+                {
+                    return fail("burst-truncated");
+                }
+                memcpy(sequence + used, record, length);
+                used += length;
+                sequence[used] = '\0';
                 ++keys;
             }
             if (got > 0 && busy_us > 0)
@@ -589,19 +617,26 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
     struct ok_input_device_info info;
     memset(&info, 0, sizeof(info));
     info.size = sizeof(info);
+    if (source < 0)
+    {
+        source = loss_source;
+    }
     if (source >= 0 && ioctl(inputs[source].fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
     {
         return fail("burst-info");
     }
     printf(
-        "OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u queued=%u elapsed_ms=%ld max_read=%ld\n",
+        "OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u driver_dropped=%u queued=%u elapsed_ms=%ld "
+        "max_read=%ld recovery=%u\n",
         keys,
         source >= 0 ? info.name : "-",
         used ? sequence : "-",
         (unsigned)info.dropped,
+        source >= 0 ? (unsigned)lost[source] : 0,
         (unsigned)info.queued,
         elapsed_ms(&start),
-        max_read
+        max_read,
+        source >= 0 ? recovery[source] : 0
     );
     for (int index = 0; index < MAX_INPUTS; ++index)
     {

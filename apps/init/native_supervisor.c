@@ -465,7 +465,7 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
     {
         return -1;
     }
-    runtime->graph.services[index].launched_ms = runtime->now;
+    runtime->graph.services[index].progress_ms = runtime->graph.services[index].launched_ms = runtime->now;
     runtime->lifecycle.children = NC_CHILDREN_UNKNOWN;
     return ns_event(runtime, sg_token(&runtime->graph, index), "launch", 0, 0);
 }
@@ -513,6 +513,25 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
     if (count < 0)
     {
         return -1;
+    }
+    /* The deadline can pass between exec publication and this read. */
+    sg_settle(&runtime->graph, runtime->now);
+    struct sg_service* service = &runtime->graph.services[index];
+    if (service->phase != SG_STARTING && service->phase != SG_READY)
+    {
+        return ns_close(&channel->ready_fd);
+    }
+    /* A registered compositor can wait indefinitely for an administrative SWITCH. */
+    if (count > 0 && message[0] == 'W' && service->phase == SG_STARTING && !channel->notified
+        && !strcmp(runtime->graph.specs[index].executable, "/bin/compositor"))
+    {
+        service->progress_ms = runtime->now;
+        if (count == 1 || message[1] == 'W')
+        {
+            return 0;
+        }
+        message[0] = message[1];
+        --count;
     }
     if (count == 1 && message[0] == 'R' && !channel->notified)
     {

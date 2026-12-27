@@ -6,17 +6,23 @@
 
 static int run_worker(enum ss_kind kind, const char* name, const char* password)
 {
-    int fd;
+    int fd, permit;
     struct ac_result result;
-    pid_t pid = ac_start(kind, name, (const unsigned char*)password, strlen(password), &fd);
+    pid_t pid = ac_start(kind, name, (const unsigned char*)password, strlen(password), &fd, &permit);
+    assert(pid > 0 && write(permit, "C", 1) == 1);
+    close(permit);
     assert(pid > 0 && waitpid(pid, NULL, 0) == pid);
-    assert(read(fd, &result, sizeof(result)) == sizeof(result));
+    unsigned char data[sizeof(result) + 1];
+    ssize_t count = read(fd, data, sizeof(data));
+    assert(count == sizeof(result) || (count == sizeof(data) && data[0] == 'C'));
+    memcpy(&result, data + (count == sizeof(data)), sizeof(result));
     close(fd);
     return result.verdict;
 }
 
-static void check_launch(int success)
+static void check_launch(int scenario)
 {
+    int success = scenario == 1, shutdown = scenario == 2;
     int client[2], compositor[2], records[2];
     extern int host_pipe_transport;
     host_pipe_transport = 1;
@@ -37,6 +43,11 @@ static void check_launch(int success)
     {
         compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
     }
+    if (shutdown)
+    {
+        struct client root = {.fd = -1};
+        request_power(&root, NC_POWEROFF);
+    }
     launch_step();
     char reply[128] = {0};
     assert(read(client[0], reply, sizeof(reply)) > 0);
@@ -44,15 +55,22 @@ static void check_launch(int success)
     {
         assert(!strcmp(reply, "OKSESS1 CREATED id=1\n"));
         struct ss_session* s = ss_find_graphical(&table);
-        assert(s && table.active == s->id && graphical.mapped);
+        assert(s && s->id == 1 && graphical.mapped);
         assert(!kill(s->leader, SIGKILL));
         assert(waitpid(s->leader, NULL, 0) == s->leader);
     }
     else
     {
-        assert(!strcmp(reply, "OKSESS1 ERROR code=failed\n"));
-        assert(!ss_count(&table) && !table.active);
-        assert(waitpid(-1, NULL, 0) > 0);
+        assert(!strcmp(reply, shutdown ? "OKSESS1 ERROR code=shutdown\n" : "OKSESS1 ERROR code=failed\n"));
+        power_step();
+        assert(!power.next);
+        assert(!ss_count(&table) && collecting > 0);
+        while (collecting)
+        {
+            reap_children();
+        }
+        power_step();
+        assert(power.next == (shutdown ? UINT64_MAX : 0));
         int32_t changes[4];
         assert(read(records[0], changes, sizeof(changes)) == sizeof(changes));
         assert(changes[0] == changes[2] && changes[1] == 1 && changes[3] == 0);
@@ -68,11 +86,13 @@ int main(int argc, char** argv, char** env)
     }
     if (argc == 3 && !strcmp(argv[1], "users"))
     {
-        extern int host_send_result;
+        extern int host_send_result, host_sends;
         host_send_result = atoi(argv[2]);
-        struct client c = {.fd = -1};
-        struct ss_message list = {.kind = SS_USERS};
-        request(&c, &list, &(struct ok_ucred){.uid = OK_SYSTEM_GREETER_UID});
+        clients[0] = (struct client){.fd = 100, .state = WAIT_QUERY};
+        query.kind = SS_USERS;
+        struct ac_result snapshot = {.verdict = AC_GRANTED, .count = 2, .users = {{0, "ada"}, {1000, "bob"}}};
+        worker_done(&query, &snapshot);
+        assert(clients[0].fd == -1 && host_sends == 1);
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "launch"))

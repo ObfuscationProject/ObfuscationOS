@@ -27,7 +27,8 @@ extern "C" ok::Status ok_boot_entropy(ok::posix::PosixService& posix)
     auto driver = os::boot::acquire_entropy_driver();
     if (!driver)
     {
-        if (driver.status().code() == ok::StatusCode::not_found)
+        if (driver.status().code() == ok::StatusCode::not_found
+            && !ok::native_module_loader().info(os::drivers::entropy_module))
         {
             report("OK_ENTROPY source=none state=unavailable\n");
             return ok::Status::success();

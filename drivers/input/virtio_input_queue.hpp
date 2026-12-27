@@ -6,11 +6,11 @@
 // The device writes one event per posted buffer and needs a free buffer for
 // each event it reports; without one, QEMU drops the event. The harvester
 // moves every completed event into a staging ring and gives its buffer back
-// to the device at once. With an interrupt line the interrupt handler is the
-// only harvester, so the device's buffers are refilled when the events
+// to the device at once. With an interrupt line the interrupt handler normally
+// harvests, so the device's buffers are refilled when the events
 // arrive, not when seat0 is next serviced; without a line poll() harvests.
-// seat0 consumes the staging ring through poll(). The staging ring has one
-// producer (the harvester) and one consumer (poll), so it needs no lock.
+// seat0 consumes the staging ring through poll(). Normal traffic has one
+// producer and one consumer. Inserting a loss marker excludes the harvester.
 
 #include <ok/core/types.hpp>
 
@@ -77,6 +77,12 @@ public:
         }
     }
 
+    // Lease boundary, with the producer excluded.
+    void discard()
+    {
+        tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+    }
+
     // Consumer side (poll).
     [[nodiscard]] bool pop(Staged& out)
     {
@@ -106,9 +112,9 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
-    void count_drop()
+    void count_drop(u32 count = 1)
     {
-        dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        dropped_.store(dropped_.load(std::memory_order_relaxed) + count, std::memory_order_relaxed);
     }
 
 private:
@@ -117,15 +123,20 @@ private:
 };
 
 // Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring until the used ring is empty. A buffer is
+// buffers to the available ring, up to one ring per lock hold. A buffer is
 // always reposted, so the device never runs out; an event that finds the
 // staging ring full is dropped and counted (seat0 itself drops beyond its
-// own queue). `used` and `available` are the driver's running indices. Returns the
-// number moved; the caller notifies the device when it is not zero. `Ring` is
+// own queue). `used` and `available` are the driver's running indices. Notify the
+// device for moved descriptors and the seat for added records. `Ring` is
 // a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
 // orders the ring accesses as the transport's barrier does.
+struct Harvest
+{
+    usize moved{}, added{};
+};
+
 template <u16 Size, typename Ring, usize Capacity, typename Barrier>
-usize harvest(
+Harvest harvest(
     Ring& ring,
     const Event* buffers,
     u16& used,
@@ -134,14 +145,15 @@ usize harvest(
     Barrier&& barrier
 )
 {
-    usize moved = 0;
-    for (;;)
+    Harvest result{};
+    while (result.moved < Size)
     {
         barrier();
         if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
         {
             break;
         }
+        barrier(); // The used index publishes both the element and its event.
         const auto element = ring.used.ring[used % Size];
         ++used;
         const auto id = static_cast<u16>(little(element.id) % Size);
@@ -152,13 +164,14 @@ usize harvest(
         }
         else
         {
+            ++result.added;
             staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
         }
         ring.available.ring[available % Size] = little(id);
         barrier();
         *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
-        ++moved;
+        ++result.moved;
     }
-    return moved;
+    return result;
 }
 } // namespace os::drivers::input_detail

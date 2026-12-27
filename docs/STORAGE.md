@@ -91,11 +91,15 @@ new blocks before the commit, overwrites after it). `sync` also empties the
 journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
 clean.
 
-`service-ctl halt`, `reboot` and `poweroff` run the storage preflight and
-clean seal: detach `/run`, then freeze the durable root in place (commit,
-write back, empty the journal, clear needs_recovery; later writes fail) and
-report `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0
-writer=durable`.
+For `service-ctl halt`, `reboot` and `poweroff`, PREPARE checks the selected
+action, original mount and device identity, saved geometry and gated
+transport health. It permits active I/O and performs no flush or detach.
+Drained preflight checks live geometry, ownership and queue idleness.
+A dirty raw recovery disk must complete FLUSH here, before IRQ closure.
+Seal rejects subsequent dirt. For a durable writer, seal detaches `/run`,
+freezes the volume in place, clears needs_recovery and stops the disk.
+Success reports `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed
+platform=0 writer=durable`.
 
 The legacy non-journalled filesystem marks itself unclean before mutation and
 clean after successful synchronization when no unlinked open inode remains.

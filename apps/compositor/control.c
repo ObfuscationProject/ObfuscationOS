@@ -196,8 +196,8 @@ static void request_lock(struct comp_server* server, struct comp_session* sessio
      * flight has the previous number. */
     control.pending = PENDING_LOCK;
     control.pending_id = session->id;
-    control.lock_frame = server->frame_serial + 1;
-    comp_damage_all(server);
+    comp_new_picture(server);
+    control.lock_frame = server->picture_frame;
 }
 
 static void request_unlock(struct comp_server* server, struct comp_session* session)

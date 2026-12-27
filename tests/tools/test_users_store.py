@@ -250,10 +250,10 @@ class UsersStoreTests(unittest.TestCase):
                 self.assertEqual(self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user)), 0)
                 operations = self.lib.account_test_trace().decode().splitlines()
                 self.assertNotIn('rename:users.db', operations)
-                write = operations.index('write:.users.next')
-                sync = operations.index('sync:.users.next', write)
-                close = operations.index('close:.users.next', sync)
-                self.assertEqual(operations[close + 1], 'sync:etc')
+                write = operations.index('write:.users.tmp')
+                sync = operations.index('sync:.users.tmp', write)
+                close = operations.index('close:.users.tmp', sync)
+                self.assertEqual(operations[close + 1:close + 3], ['rename:.users.next', 'sync:etc'])
                 self.assertEqual((store.ready, store.recovering, store.recovery_kind, store.change_index), (1, 1, 1, index))
                 self.assertEqual(self.wire(store.observed), EMPTY if before is None else before)
                 self.assertEqual(self.wire(store.users), after)
@@ -363,11 +363,11 @@ class UsersStoreTests(unittest.TestCase):
                     store = self.open()
                     self.lib.account_test_fault(point, errno.EIO)
                     result = self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user))
-                    self.assertEqual(result, -2 if self.next.exists() else -1)
+                    self.assertEqual(result, -2 if self.next.exists() or (self.root / 'etc/.users.tmp').exists() else -1)
                     self.assertEqual(store.ready, 0)
                     self.assertEqual(self.db.read_bytes() if self.db.exists() else None, before)
                     retained = self.next.read_bytes() if self.next.exists() else None
-                    self.assertNotIn(b'rename:', self.lib.account_test_trace())
+                    self.assertNotIn(b'rename:users.db', self.lib.account_test_trace())
                     self.assertEqual(self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user)), -1)
                     self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), -1)
                     self.close(store)
@@ -481,9 +481,9 @@ class UsersStoreTests(unittest.TestCase):
         self.lib.account_test_fault(0, errno.EIO)
         self.assertEqual(self.lib.ok_users_store_add(ctypes.byref(store), ctypes.byref(user)), 0)
         operations = self.lib.account_test_trace().decode().splitlines()
-        written = operations.index('write:.users.next')
-        synced = operations.index('sync:.users.next', written)
-        closed = operations.index('close:.users.next', synced)
+        written = operations.index('write:.users.tmp')
+        synced = operations.index('sync:.users.tmp', written)
+        closed = operations.index('close:.users.tmp', synced)
         directory_synced = operations.index('sync:etc', closed)
         renamed = operations.index('rename:users.db')
         self.assertLess(directory_synced, renamed)
@@ -497,12 +497,11 @@ class UsersStoreTests(unittest.TestCase):
         database = self.db.read_bytes() if self.db.exists() else None
         staging = self.next.read_bytes() if self.next.exists() else None
         self.assertIn(database, (before, after))
-        if staging is not None and staging != after:
-            self.assertTrue(after.startswith(staging))
-            self.open(-1)
-            self.assertEqual(self.next.read_bytes(), staging)
-            return
+        self.assertIn(staging, (None, after))
+        draft = self.root / 'etc/.users.tmp'
+        present = draft.exists()
         reopened = self.open()
+        self.assertEqual(draft.exists(), present)
         self.assertEqual(self.wire(reopened.users), after if staging is not None or database == after else EMPTY if before is None else before)
         if reopened.recovering:
             self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(reopened)), 0)
@@ -551,7 +550,7 @@ class UsersStoreTests(unittest.TestCase):
                     self.assert_reopen_state(BASE, after)
 
     def test_short_io_eintr_zero_write_and_rename_after_effect(self):
-        for failure_event in (None, 'read:users.db', 'write:.users.next'):
+        for failure_event in (None, 'read:users.db', 'write:.users.tmp'):
             self.reset(BASE)
             store = self.open()
             user = self.user(ROTATED)

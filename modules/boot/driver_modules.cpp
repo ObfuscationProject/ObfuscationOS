@@ -22,6 +22,44 @@ struct DriverSlot
     ok::ModuleDeviceRef reference{};
     ok::Status status{ok::Status::not_initialized("driver module was not loaded")};
     bool attempted{false};
+    bool loaded{false};
+
+    void remember_absence(ok::Status reason)
+    {
+        if (!attempted)
+        {
+            attempted = true;
+            status = reason;
+        }
+    }
+
+    bool retained() const
+    {
+        return driver && reference.valid() && reference.slot < ok::max_native_module_devices
+               && reference.object == driver;
+    }
+
+    ok::Status check(std::string_view name, const ok::Result<ok::NativeModuleInfo>& info, bool optional) const
+    {
+        if (!info)
+        {
+            if (optional && attempted && !loaded && !driver && !reference.valid() && !reference.object
+                && status.code() == ok::StatusCode::not_found && info.status().code() == ok::StatusCode::not_found)
+            {
+                return {};
+            }
+            return ok::Status::unsupported("shutdown driver absence is unqualified");
+        }
+        const auto& owner = info.value();
+        const auto address = reinterpret_cast<ok::uptr>(driver);
+        if (!attempted || !loaded || !status || !retained() || owner.state != ok::NativeModuleState::live
+            || owner.name.view() != name || !owner.references || !owner.devices || !owner.base || address < owner.base
+            || address - owner.base >= owner.bytes)
+        {
+            return ok::Status::unsupported("shutdown driver owner differs from boot");
+        }
+        return {};
+    }
 };
 
 DriverSlot<drivers::BlockDriver> block_slot;
@@ -41,6 +79,10 @@ ok::Result<Interface*> acquire(
 {
     if (slot.driver != nullptr)
     {
+        if (!slot.retained())
+        {
+            return ok::Status::fault("invalid cached module device");
+        }
         return slot.driver;
     }
     if (slot.attempted)
@@ -52,6 +94,7 @@ ok::Result<Interface*> acquire(
     {
         return slot.status = status;
     }
+    slot.loaded = true;
     auto reference = ok::native_module_loader().acquire_device(device_class, device, interface);
     if (!reference)
     {
@@ -59,6 +102,10 @@ ok::Result<Interface*> acquire(
     }
     slot.reference = reference.value();
     slot.driver = static_cast<Interface*>(reference.value().object);
+    if (!slot.retained())
+    {
+        return slot.status = ok::Status::fault("invalid module device reference");
+    }
     slot.status = ok::Status::success();
     return slot.driver;
 }
@@ -161,6 +208,22 @@ ok::Status preload_driver_modules()
         if (!status && !absent(status))
         {
             return status;
+        }
+        // The disk root can hide the archive before entropy is requested.
+        if (!status)
+        {
+            if (module == drivers::entropy_module)
+            {
+                entropy_slot.remember_absence(status);
+            }
+            else if (module == drivers::ethernet_module)
+            {
+                ethernet_slot.remember_absence(status);
+            }
+            else
+            {
+                block_slot.remember_absence(status);
+            }
         }
     }
     // The network driver is first used from a UDP or TCP call, which runs
@@ -311,19 +374,46 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
     );
 }
 
+ok::Status shutdown_driver_inventory()
+{
+    auto& loader = ok::native_module_loader();
+    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), false); !status)
+    {
+        return status;
+    }
+    if (auto status = entropy_slot.check(drivers::entropy_module, loader.info(drivers::entropy_module), true); !status)
+    {
+        return status;
+    }
+    if (auto status = ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
+        !status)
+    {
+        return status;
+    }
+    if (auto host = loader.info(drivers::usb::host_module); host || usb_host_slot.loaded)
+    {
+        if (auto status = usb_host_slot.check(drivers::usb::host_module, host, false); !status)
+        {
+            return status;
+        }
+        return usb_hid_slot.check(drivers::usb::hid_module, loader.info(drivers::usb::hid_module), true);
+    }
+    return {};
+}
+
 drivers::BlockDriver* block_driver()
 {
-    return block_slot.driver;
+    return block_slot.retained() ? block_slot.driver : nullptr;
 }
 
 drivers::EntropyDriver* entropy_driver()
 {
-    return entropy_slot.driver;
+    return entropy_slot.retained() ? entropy_slot.driver : nullptr;
 }
 
 drivers::EthernetDriver* ethernet_driver()
 {
-    return ethernet_slot.driver;
+    return ethernet_slot.retained() ? ethernet_slot.driver : nullptr;
 }
 
 } // namespace os::boot

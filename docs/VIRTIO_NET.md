@@ -14,17 +14,30 @@ nonoverlapping modern common, notify, ISR and net-device capabilities, and a
 bounded queue notification offset. It rejects legacy-only devices. Both
 transports require VERSION_1 and a stable MAC, negotiate no checksum or
 segmentation offloads, and use two eight-entry split rings. Once the kernel's
-interrupt service runs, starting the link binds the device's line
+interrupt service runs, the kernel network service gate protects start
+and delayed attachment of the typed transmit binding
 (`virtio_mmio_line`, `pci_intx_line`), clears `VIRTQ_AVAIL_F_NO_INTERRUPT`
 and the PCI INTx disable bit (again after a restart, whose rediscovery sets
 the INTx disable bit and whose queue setup sets the no-interrupt flags),
-and posts the kernel's network event source once for frames used before. The
+and posts the kernel's network event source once for frames used before.
+A shared line can fire during binding. The driver publishes the binding
+after `drive_events` returns, so the bottom half only calls `post_event`
+after the kernel has enabled accounting for the source. The initial post
+covers early completions. The kernel owns the counters and must synchronize
+posts from multiple CPUs, including reposts by the receive loop. The
 bottom half then reads the ISR and, when the device had raised its interrupt,
 signals a waiting transmit and posts the source, so the kernel reads the RX
-queue and the TX ledger only after the device interrupted. Without the
-service or a line, or with the `virtio_polling` build option, the boot CPU
-polls. A reset must acknowledge
-DMA quiescence before static queue storage is reused.
+queue and the TX ledger. Without a line or with `virtio_polling`, the
+caller polls. A refused sleep switches only that transmit completion to
+polling against its original deadline. The binding retains ISR ownership.
+A reset must acknowledge DMA quiescence before static queue storage is reused.
+
+PREPARE and module preflight check ownership and health even with TX in
+flight. For configured UDP the kernel then samples TX up to 65536 times.
+Each sample checks the used range and validates completions on a copy of
+the ledger without reaping frames. A stalled backend still owns its
+descriptors. Only `would_block` permits a retry. A bad completion or timeout
+prevents seal. Final distribution preflight requires idle TX before reset.
 
 A synchronous `transmit()` waits up to 120 s (`detail::request_deadline_ns`)
 for its completion; resets keep a 2 s register poll. QEMU completes a transmit
@@ -49,6 +62,6 @@ serial hashes, external captures and actual execution status. A compile-only
 switch makes no execution claim. The older `virtio-net-mmio-test` entry point
 remains available for the four MMIO profiles.
 
-This is a raw Ethernet device boundary. There is no IP stack, userspace socket
-service, IRQ-driven path, noncoherent-DMA proof, physical hardware
-qualification, SMP qualification or distro desktop network integration.
+The driver exposes raw Ethernet. The kernel owns the UDP stack and
+network event accounting. Hosted tests do not qualify physical hardware,
+noncoherent DMA or SMP guest execution.

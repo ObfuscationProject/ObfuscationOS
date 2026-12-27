@@ -4,29 +4,26 @@
 // On the PC the kernel rescue console reads the same controller. The devices
 // therefore take the controller only while a seat lease holder reads input:
 // the first activate() asks the kernel to lend it (ok::display::lend_rescue_input)
-// and the last deactivate() gives it back; the kernel then sets its mouse up
-// again. Malta has an i8042 the kernel does not use; the module sets it up.
-//
-// Keyboard: QEMU's controller translates to scan code set 1, whose make codes
-// for the main block equal the evdev key codes of ok/uapi/input.h; E0-prefixed
-// keys go through a table. Mouse: on activation the module sets the standard
-// three-byte stream (defaults, then enable reporting) and reports REL_X,
-// REL_Y and the three buttons. Both devices share one controller: whichever is
-// polled moves every pending byte to the queue of the device it belongs to.
-//
-// Interrupts: the PC's lines 1 and 12 belong to the kernel (bound at boot);
-// they still end the kernel's idle wait, after which seat0's service pass
-// drains the controller. Malta's controller is drained on the tick.
+// and the last deactivate() returns it without disturbing the stream.
+// Either shared PC line can drain both ports. Malta owns its configuration
+// and polls a three-byte mouse stream.
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include <ok/interrupt/platform.hpp>
+#include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "loss.hpp"
 
 namespace
 {
 using namespace ok;
 
 #if defined(__x86_64__) || defined(__i386__)
+#if defined(OS_PS2_HOSTED_PORTS)
+u8 inb(u16 port);
+void outb(u16 port, u8 value);
+#else
 u8 inb(u16 port)
 {
     u8 value = 0;
@@ -38,6 +35,8 @@ void outb(u16 port, u8 value)
 {
     asm volatile("outb %0, %1" : : "a"(value), "Nd"(port) : "memory");
 }
+
+#endif
 
 u8 status()
 {
@@ -139,20 +138,22 @@ struct Ring
     static constexpr usize capacity = 64;
     display::InputRecord records[capacity]{};
     usize head{0}, count{0};
+    u32 dropped{0};
+    os::drivers::input_detail::Loss loss{};
 
     void push(display::InputRecord record)
     {
         if (count == capacity)
         {
-            head = (head + 1) % capacity;
-            --count;
+            dropped += count;
+            head = count = 0;
         }
         records[(head + count++) % capacity] = record;
     }
 
     usize pop(std::span<display::InputRecord> out)
     {
-        usize moved = 0;
+        usize moved = loss.emit(dropped, out);
         while (moved < out.size() && count)
         {
             out[moved++] = records[head];
@@ -165,7 +166,16 @@ struct Ring
     void clear()
     {
         head = count = 0;
+        loss.clear(dropped);
     }
+};
+
+using PumpLock = smp::RankedSpinLock<smp::LockRank::device>;
+PumpLock pump_lock;
+
+struct Counts
+{
+    usize keys{}, pointer{};
 };
 
 class Controller
@@ -193,28 +203,34 @@ public:
                 return Status::io_error("i8042 did not enable its auxiliary port");
             }
         }
+        ready_ = true;
         return Status::success();
 #endif
     }
 
-    // The first user takes the controller (and sets the mouse up), the last gives it back.
+    bool ready_{};
+    bool attempted_{}, bound_{};
+    usize users_{};
+    usize packet_size_{3};
+
     void take(bool mouse)
     {
         if (!users_++)
         {
-            if (lend_from_kernel)
+            if constexpr (lend_from_kernel)
             {
-                ok::display::lend_rescue_input(true);
+                packet_size_ = display::lend_rescue_input(true);
             }
             keyboard.clear();
             pointer.clear();
             extended_ = false;
 #if !defined(OS_PS2_ABSENT)
             packet_index_ = 0;
+            buttons_ = 0;
 #endif
         }
 #if !defined(OS_PS2_ABSENT)
-        if (mouse)
+        if (owns_configuration && mouse)
         {
             setup_mouse();
         }
@@ -232,13 +248,15 @@ public:
     }
 
     // Moves every pending byte to its device's ring.
-    void pump()
+    Counts pump_locked()
     {
 #if !defined(OS_PS2_ABSENT)
         if (!users_)
         {
-            return;
+            return {};
         }
+        const auto old_keys = keyboard.count, old_pointer = pointer.count;
+        const auto key_loss = keyboard.dropped, pointer_loss = pointer.dropped;
         for (usize guard = 0; guard < 128; ++guard)
         {
             const auto flags = status();
@@ -256,6 +274,13 @@ public:
                 keyboard_byte(byte);
             }
         }
+        // An overflow discarded everything staged before the last clear.
+        return {
+            keyboard.count - (key_loss == keyboard.dropped ? old_keys : 0),
+            pointer.count - (pointer_loss == pointer.dropped ? old_pointer : 0)
+        };
+#else
+        return {};
 #endif
     }
 
@@ -377,12 +402,12 @@ private:
     void mouse_byte(u8 byte)
     {
         // A packet starts with bit 3 set; anything else resynchronizes.
-        if (packet_index_ == 0 && !(byte & 0x08))
+        if (packet_index_ == 0 && (!(byte & 0x08) || byte == 0xfa || byte == 0xfe))
         {
             return;
         }
         packet_[packet_index_++] = byte;
-        if (packet_index_ < 3)
+        if (packet_index_ < packet_size_)
         {
             return;
         }
@@ -390,6 +415,8 @@ private:
         const u8 header = packet_[0];
         if (header & 0xc0)
         {
+            pointer.dropped += pointer.count + 1;
+            pointer.head = pointer.count = 0;
             return; // Overflow.
         }
         const i32 dx = (header & 0x10) ? static_cast<i32>(packet_[1]) - 256 : packet_[1];
@@ -415,15 +442,18 @@ private:
         pointer.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
-    u8 packet_[3]{};
+    u8 packet_[4]{};
     usize packet_index_{0};
     u8 buttons_{0};
 #endif
     bool extended_{false};
-    usize users_{0};
 };
 
 Controller controller;
+
+#if defined(__x86_64__) || defined(__i386__)
+void attach_lines();
+#endif
 
 class Ps2Device final : public display::InputDevice
 {
@@ -440,16 +470,37 @@ public:
 
     Status activate() override
     {
-        if (!active_)
         {
-            controller.take(mouse_);
+            const PumpLock::Guard guard(pump_lock);
+            if (!controller.ready_)
+            {
+                return Status::no_device("i8042 is stopped");
+            }
+            if (!active_)
+            {
+                controller.take(mouse_);
+                if (controller.packet_size_ != 3 && controller.packet_size_ != 4)
+                {
+                    controller.give_back();
+                    return Status::unsupported("unknown i8042 packet format");
+                }
+                active_ = true;
+            }
         }
-        active_ = true;
-        return Status::success();
+#if defined(__x86_64__) || defined(__i386__)
+        attach_lines();
+#endif
+        return {};
+    }
+
+    bool active_locked() const
+    {
+        return active_;
     }
 
     Status deactivate() override
     {
+        const PumpLock::Guard guard(pump_lock);
         if (active_)
         {
             controller.give_back();
@@ -460,11 +511,12 @@ public:
 
     usize poll(std::span<display::InputRecord> out) override
     {
-        if (!active_)
+        const PumpLock::Guard guard(pump_lock);
+        if (!active_ || !controller.ready_)
         {
             return 0;
         }
-        controller.pump();
+        controller.pump_locked();
         return (mouse_ ? controller.pointer : controller.keyboard).pop(out);
     }
 
@@ -475,11 +527,97 @@ private:
 
 Ps2Device keyboard{false};
 Ps2Device mouse{true};
+#if defined(__x86_64__) || defined(__i386__)
+void serve_ps2(interrupt::InputIrq& binding)
+{
+    Counts counts{};
+    {
+        const PumpLock::Guard guard(pump_lock);
+        if (!controller.users_)
+        {
+            return;
+        }
+        counts = controller.pump_locked();
+    }
+    binding.post_records(counts.keys, counts.pointer);
+}
+
+interrupt::Ps2Irqs lines{keyboard, mouse, serve_ps2};
+
+void attach_lines()
+{
+    // The BKL serializes activation. A callback may run inside bind.
+    if (!interrupt::platform_irqs_started())
+    {
+        return;
+    }
+    {
+        const PumpLock::Guard guard(pump_lock);
+        if (controller.attempted_)
+        {
+            return;
+        }
+        controller.attempted_ = true;
+    }
+    const auto status = interrupt::bind_ps2_irqs(lines);
+    const PumpLock::Guard guard(pump_lock);
+    controller.bound_ = status.ok();
+}
+#endif
+
+Status shutdown(ModuleShutdownPhase phase)
+{
+    {
+        const PumpLock::Guard guard(pump_lock);
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                if (!controller.ready_ || (controller.bound_ && !controller.attempted_)
+                    || controller.users_ != usize{keyboard.active_locked()} + usize{mouse.active_locked()}
+                    || (controller.users_ && controller.packet_size_ != 3 && controller.packet_size_ != 4))
+                {
+                    return Status::unsupported("i8042 loan or binding differs");
+                }
+                return {};
+            case ModuleShutdownPhase::stop:
+                controller.ready_ = false;
+                if (controller.users_)
+                {
+                    controller.users_ = 0;
+                    if constexpr (lend_from_kernel)
+                    {
+                        display::lend_rescue_input(false);
+                    }
+                }
+                if (!controller.bound_)
+                {
+                    return {};
+                }
+                break;
+            default:
+                return Status::unsupported();
+        }
+    }
+#if defined(__x86_64__) || defined(__i386__)
+    auto status = interrupt::unbind_ps2_irqs(lines);
+    const PumpLock::Guard guard(pump_lock);
+    controller.bound_ = !status;
+    return status;
+#else
+    return Status::unsupported();
+#endif
+}
+
 constexpr std::string_view keyboard_name{"ps2-keyboard0"};
 constexpr std::string_view mouse_name{"ps2-mouse0"};
 
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     if (auto status = controller.probe(); !status)
     {
         return status;
@@ -506,6 +644,10 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
+    if (auto status = shutdown(ModuleShutdownPhase::stop); !status)
+    {
+        return status;
+    }
     if (auto status = native_module_withdraw_device(context, mouse_name); !status)
     {
         return status;

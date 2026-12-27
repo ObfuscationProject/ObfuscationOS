@@ -18,6 +18,11 @@ public:
         return *device_;
     }
 
+    Status shutdown_capability() const override
+    {
+        return os::drivers::capability_virtio_block_shutdown(*device_);
+    }
+
     Status preflight_shutdown() const override
     {
         return os::drivers::preflight_virtio_block_shutdown(*device_);
@@ -33,8 +38,29 @@ public:
 
 Block block;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    if (!block.device_)
+    {
+        return Status::unsupported("missing virtio-block owner");
+    }
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            return block.shutdown_capability();
+        case ModuleShutdownPhase::stop:
+            return block.shutdown_capability();
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     auto device = os::drivers::probe_virtio_block();
     if (!device)
     {

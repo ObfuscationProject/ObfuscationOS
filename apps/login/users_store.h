@@ -4,6 +4,7 @@
 #include "users.h"
 
 #define OK_USERS_DATABASE "users.db"
+#define OK_USERS_DRAFT ".users.tmp"
 #define OK_USERS_STAGING ".users.next"
 
 enum ok_users_change

@@ -1288,6 +1288,16 @@ int gui_ui_pointer_motion(gui_ui* ui, int x, int y)
     return 1;
 }
 
+void gui_ui_pointer_cancel(gui_ui* ui)
+{
+    ui->drag = -1;
+    for (int i = 0; i < ui->count; ++i)
+    {
+        ui->widgets[i].pressed = 0;
+    }
+    ui->dirty = 1;
+}
+
 int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed)
 {
     ui->pointer_x = x;

@@ -60,14 +60,14 @@ its directory under lock. A visible rename alone cannot establish that the
 last publication completed its barriers. Mutation and recovery
 require persistent sync before changing either name and retain the file
 and directory barriers. Mutation checks the retained predecessor,
-creates staging exclusively, writes the full canonical successor, synchronizes
-the file, closes it and synchronizes the containing directory. Publication
-rechecks staging and predecessor, renames staging, synchronizes the directory
-and verifies the resulting database. A possible post-creation failure returns
+creates `.users.tmp` exclusively, writes the full canonical successor, syncs
+and closes the file, renames it to `.users.next` and syncs the directory.
+Publication rechecks staging and predecessor, renames staging, syncs the
+directory and verifies the database. A possible post-creation failure returns
 `OK_USERS_STORE_UNCERTAIN`; every failed transaction poisons that store so the
-caller must close/reopen and inspect, never retry blindly. A partial file remains
-for refusal; this API does not delete or reseed it. These ordering rules do not
-claim arbitrary power-loss durability.
+caller must reopen and inspect the store before retrying. Only the next writer
+reclaims a protected leftover draft under the account lock. Malformed `.users.next`
+still fails closed. These rules do not claim arbitrary power-loss durability.
 
 Keep `struct ok_users_store` in static storage: its explicit registry/read
 workspace is 8392 bytes on the checked x86_64 ABI. Parsing uses one temporary

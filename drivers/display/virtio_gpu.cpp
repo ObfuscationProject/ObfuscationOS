@@ -11,6 +11,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
 
 namespace
@@ -133,9 +134,7 @@ struct alignas(4096) Memory
     alignas(64) std::array<std::byte, 512> response{};
 };
 
-// Zero-initialized at namespace scope so they stay in .bss, not in the
-// module file.
-Memory memory_{};
+vio::DmaQueue<Memory> memory_{};
 alignas(4096) u32 framebuffer_[max_width * max_height]{};
 
 Header header(u32 type)
@@ -151,27 +150,50 @@ Rect rect(u32 x, u32 y, u32 w, u32 h)
 class VirtioGpu final : public display::ScanoutDevice
 {
 public:
-    Status initialize()
+    Status initialize(const NativeModuleContext& context)
     {
-        if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
+        if (claimed_)
         {
-            return status;
+            return Status::busy("virtio-gpu needs a confirmed reset");
         }
+        if (!discovered_)
+        {
+            if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
+            {
+                return status;
+            }
+            discovered_ = true;
+        }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
         }
+        if (auto status = vio::reset(transport_); !status)
+        {
+            return status;
+        }
+        if (auto status = memory_.allocate(context); !status)
+        {
+            return status;
+        }
+        return start(true);
+    }
+
+private:
+    Status start(bool initial)
+    {
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
         }
-        memory_.control.available.flags = vio::little(u16{1}); // Polled: no interrupts.
+        memory_->control.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         if (auto status = transport_.setup(
                 0,
                 queue_size,
-                memory_.control.descriptors,
-                &memory_.control.available,
-                &memory_.control.used
+                memory_->control.descriptors,
+                &memory_->control.available,
+                &memory_->control.used
             );
             !status)
         {
@@ -180,12 +202,15 @@ public:
         transport_.status(transport_.status() | vio::status_driver_ok);
         ready_ = true;
 
-        auto request = header(get_display_info);
-        if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
+        if (initial)
         {
-            return fail(status);
+            auto request = header(get_display_info);
+            if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
+            {
+                return fail(status);
+            }
+            active_ = preferred_mode();
         }
-        active_ = preferred_mode();
         if (auto status = create_resource(1, modes[active_]); !status)
         {
             return fail(status);
@@ -194,6 +219,29 @@ public:
         return Status::success();
     }
 
+    Status recover()
+    {
+        if (stopped_)
+        {
+            return Status::no_device("virtio-gpu shut down");
+        }
+        if (ready_)
+        {
+            return Status::success();
+        }
+        if (!claimed_ || !memory_)
+        {
+            return Status::no_device("virtio-gpu is detached");
+        }
+        if (auto status = stop(); !status)
+        {
+            return status;
+        }
+        rebuilding_ = true;
+        return start(false);
+    }
+
+public:
     display::ScanoutMode mode() const override
     {
         return mode_at(active_);
@@ -201,7 +249,16 @@ public:
 
     usize mode_count() const override
     {
-        return mode_total;
+        // Give other scanouts a turn after a failed rebuild.
+        if (!ready_ && rebuilding_)
+        {
+            auto now = arch::monotonic_nanoseconds();
+            if (!now || now.value() < retry_at_)
+            {
+                return 0;
+            }
+        }
+        return resetting_ && transport_.status() ? 0 : mode_total;
     }
 
     display::ScanoutMode mode_at(usize index) const override
@@ -226,13 +283,13 @@ public:
         {
             return Status::invalid_argument("no such virtio-gpu mode");
         }
-        if (index == active_)
-        {
-            return Status::success();
-        }
         if (!ready_)
         {
             return Status::no_device("virtio-gpu is not ready");
+        }
+        if (index == active_)
+        {
+            return Status::success();
         }
         const u32 next = resource_ == 1 ? 2 : 1;
         if (auto status = create_resource(next, modes[index]); !status)
@@ -240,34 +297,48 @@ public:
             return status;
         }
         const auto previous = resource_;
+        const auto old_mode = active_;
         resource_ = next;
         active_ = index;
         if (showing_)
         {
             if (auto status = scanout(resource_); !status)
             {
+                resource_ = previous;
+                active_ = old_mode;
                 return status;
             }
         }
         Unref unref{header(resource_unref), vio::little(previous), 0};
-        return submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata);
+        auto status = submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata);
+        if (!status)
+        {
+            active_ = old_mode;
+            return status;
+        }
+        return status;
     }
 
     u32* framebuffer() override
     {
-        return framebuffer_;
+        return ready_ ? framebuffer_ : nullptr;
     }
 
     Status activate() override
     {
-        showing_ = true;
-        return scanout(resource_);
+        if (auto status = recover(); !status)
+        {
+            return status;
+        }
+        auto status = scanout(resource_);
+        showing_ = static_cast<bool>(status);
+        return status;
     }
 
     Status deactivate() override
     {
         showing_ = false;
-        return scanout(0);
+        return stopped_ ? Status{} : scanout(0);
     }
 
     Status flush(u32 x, u32 y, u32 w, u32 h) override
@@ -301,17 +372,66 @@ public:
             return status;
         }
         Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_), 0};
-        return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        auto status = submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        if (status)
+        {
+            rebuilding_ = false;
+        }
+        return status;
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+        if (stopped_ || !claimed_ || !ready_ || resetting_ || !memory_ || transport_.status() != 15)
+        {
+            return Status::unsupported("virtio-gpu shutdown owner is not ready");
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return {};
+            case ModuleShutdownPhase::stop:
+                stopped_ = true;
+                return stop();
+        }
+        return Status::unsupported();
     }
 
     Status reset()
     {
-        ready_ = false;
-        transport_.status(0);
-        return Status::success();
+        if (auto status = stop(); !status)
+        {
+            return status;
+        }
+        rebuilding_ = false;
+        claimed_ = false;
+        return memory_.release();
     }
 
 private:
+    Status stop()
+    {
+        ready_ = false;
+        if (!claimed_)
+        {
+            return Status::success();
+        }
+        resetting_ = true;
+        if (auto status = vio::reset(transport_); !status)
+        {
+            return status;
+        }
+        resetting_ = false;
+        if (memory_)
+        {
+            memory_->control.available.index = memory_->control.used.index = 0;
+        }
+        used_ = available_ = 0;
+        showing_ = false;
+        return Status::success();
+    }
+
     // From the get_display_info response in memory_: the host's size of
     // scanout 0. The smallest mode without one, or when nothing fits.
     usize preferred_mode() const
@@ -320,7 +440,7 @@ private:
         auto* target = reinterpret_cast<std::byte*>(&info);
         for (usize index = 0; index < sizeof(info); ++index)
         {
-            target[index] = memory_.response[index];
+            target[index] = memory_->response[index];
         }
         const auto& host = info.modes[0];
         usize best = 0;
@@ -382,28 +502,32 @@ private:
     // One request/response pair on the control queue, polled to completion.
     Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
     {
-        if (request_bytes > memory_.request.size() || response_bytes > memory_.response.size())
+        if (!ready_)
+        {
+            return Status::no_device("virtio-gpu is not ready");
+        }
+        if (request_bytes > memory_->request.size() || response_bytes > memory_->response.size())
         {
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
         }
         const auto* source = static_cast<const std::byte*>(request);
         for (usize index = 0; index < request_bytes; ++index)
         {
-            memory_.request[index] = source[index];
+            memory_->request[index] = source[index];
         }
-        for (auto& byte : memory_.response)
+        for (auto& byte : memory_->response)
         {
             byte = std::byte{};
         }
-        auto& ring = memory_.control;
+        auto& ring = memory_->control;
         ring.descriptors[0] = {
-            vio::little(vio::physical(memory_.request.data())),
+            vio::little(vio::physical(memory_->request.data())),
             vio::little(static_cast<u32>(request_bytes)),
             vio::little(vio::descriptor_next),
             vio::little(u16{1})
         };
         ring.descriptors[1] = {
-            vio::little(vio::physical(memory_.response.data())),
+            vio::little(vio::physical(memory_->response.data())),
             vio::little(static_cast<u32>(response_bytes)),
             vio::little(vio::descriptor_write),
             0
@@ -416,7 +540,7 @@ private:
         auto started = arch::monotonic_nanoseconds();
         if (!started)
         {
-            return started.status();
+            return fail(started.status());
         }
         for (;;)
         {
@@ -428,24 +552,25 @@ private:
             auto now = arch::monotonic_nanoseconds();
             if (!now)
             {
-                return now.status();
+                return fail(now.status());
             }
             if (now.value() - started.value() > command_timeout_ns)
             {
-                return Status::io_error("virtio-gpu command timed out");
+                return fail(Status::io_error("virtio-gpu command timed out"));
             }
         }
+        vio::barrier();
         ++used_;
         transport_.acknowledge();
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
         for (usize index = 0; index < sizeof(answer); ++index)
         {
-            target[index] = memory_.response[index];
+            target[index] = memory_->response[index];
         }
         if (vio::little(answer.type) != expected)
         {
-            return Status::io_error("virtio-gpu refused a command");
+            return fail(Status::io_error("virtio-gpu refused a command"));
         }
         return Status::success();
     }
@@ -453,33 +578,58 @@ private:
     Status fail(Status status)
     {
         ready_ = false;
+        if (rebuilding_)
+        {
+            auto now = arch::monotonic_nanoseconds();
+            retry_at_ = now ? now.value() + 30'000'000'000ULL : 0;
+        }
         transport_.status(transport_.status() | vio::status_failed);
         return status;
     }
 
+    bool stopped_{};
+    bool rebuilding_{};
+    u64 retry_at_{};
     vio::Transport transport_{};
     u16 available_{0}, used_{0};
     u32 resource_{0};
     usize active_{0};
-    bool ready_{false}, showing_{false};
+    bool discovered_{false}, claimed_{false}, resetting_{false}, ready_{false}, showing_{false};
 };
 
 VirtioGpu gpu;
 constexpr std::string_view device_name{"virtio-gpu0"};
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    return gpu.shutdown(phase);
+}
+
 Status init(NativeModuleContext& context)
 {
-    if (auto status = gpu.initialize(); !status)
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
     {
         return status;
     }
-    return native_module_publish_device(
-        context,
-        ModuleDeviceClass::display,
-        device_name,
-        display::scanout_interface,
-        static_cast<display::ScanoutDevice*>(&gpu)
-    );
+    auto status = gpu.initialize(context);
+    if (status)
+    {
+        status = native_module_publish_device(
+            context,
+            ModuleDeviceClass::display,
+            device_name,
+            display::scanout_interface,
+            static_cast<display::ScanoutDevice*>(&gpu)
+        );
+    }
+    if (!status)
+    {
+        if (auto reset = gpu.reset(); !reset)
+        {
+            return reset;
+        }
+    }
+    return status;
 }
 
 Status exit(NativeModuleContext& context)

@@ -59,7 +59,7 @@ socket or a first published state:
 | `devd` | `/bin/devd` | first inventory published in `/run/devd/devices` | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `sessiond` | `/bin/sessiond` | `/run/wayland` made, `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
-| `compositor` | `/bin/compositor` (static musl) | control socket listening | [COMPOSITOR](COMPOSITOR.md) |
+| `compositor` | `/bin/compositor` (static musl) | lease acquired and first frame presented | [COMPOSITOR](COMPOSITOR.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
 | `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
@@ -71,11 +71,13 @@ operator restarts: `service-ctl restart` restarts dependents, so
 
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
-byte (`SG_READY_MS`); then PID1 stops and restarts it. The bound is generous
-because the compositor maps its buffers and probes its seat first, on an
-emulated CPU. An orderly shutdown has 34 s for the whole graph and every
-adopted process: a TERM and a KILL period for each possible service and one
-more (`NC_QUIESCE_MS`).
+byte (`SG_READY_MS`); then PID1 stops and restarts it.
+PID1 discards a late acknowledgement during retirement. Before readiness,
+only `/bin/compositor` can renew the timer with `W` while registered and
+waiting for ENABLE. Only `R` releases dependents. The timeout allows for
+mapping buffers and probing the seat under emulation. An orderly shutdown
+has 34 s for the whole graph and every adopted process, allowing a TERM and
+a KILL period for each possible service and one more (`NC_QUIESCE_MS`).
 Before a power action PID1 ends whatever is left when the graph has stopped, such as
 a program left in the background at the console: SIGTERM to every process, SIGKILL
 1.5 s later. `quiesce` signals only the services and waits for the rest.

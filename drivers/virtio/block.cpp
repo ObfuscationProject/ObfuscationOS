@@ -697,6 +697,12 @@ public:
 
     Status read_blocks(u64 first, std::span<std::byte> out) override
     {
+        // The shared bounce buffer belongs to the whole transfer.
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (auto result = validate(first, out.size()); !result)
         {
             return result;
@@ -723,6 +729,11 @@ public:
 
     Status write_blocks(u64 first, std::span<const std::byte> in) override
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (!writable_)
         {
             return Status::denied("Virtio block is read-only or lacks FLUSH");
@@ -753,6 +764,11 @@ public:
 
     Status flush() override
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (!flush_)
         {
             return Status::unsupported("Virtio block FLUSH is unavailable");
@@ -760,7 +776,20 @@ public:
         return request(4, 0, 0);
     }
 
+    Status capability_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? capability_locked() : gate.status();
+    }
+
     Status preflight_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? preflight_locked() : gate.status();
+    }
+
+private:
+    Status capability_locked()
     {
         if (shutdown_started_)
         {
@@ -774,6 +803,20 @@ public:
         {
             return Status::unsupported("Virtio block shutdown requires the ready writable FLUSH transport");
         }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
+        {
+            return Status::unsupported("Virtio block shutdown transport state is not qualified");
+        }
+        return {};
+    }
+
+    Status preflight_locked()
+    {
+        if (auto status = capability_locked(); !status)
+        {
+            return status;
+        }
         if (busy_ || available_ != used_)
         {
             return Status::busy("Virtio block shutdown has an outstanding request");
@@ -784,21 +827,22 @@ public:
         {
             return Status::busy("Virtio block shutdown queue ownership differs");
         }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
-        {
-            return Status::unsupported("Virtio block shutdown transport state is not qualified");
-        }
         return {};
     }
 
+public:
     Status stop_shutdown()
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (shutdown_started_)
         {
             return shutdown_finished_ ? shutdown_status_ : Status::busy("Virtio block shutdown is active");
         }
-        if (auto status = preflight_shutdown(); !status)
+        if (auto status = preflight_locked(); !status)
         {
             return status;
         }
@@ -854,14 +898,6 @@ private:
 
     Status request(u32 type, u64 sector, usize size)
     {
-        // One request in flight (kernel rank block_request, a serving gate): a
-        // second CPU waits serving its interrupts, since the holder may wait
-        // for a line routed to it; a re-entry on the holding CPU is busy.
-        const RequestGate::Guard gate(request_gate_);
-        if (!gate.status())
-        {
-            return Status::busy("Virtio block request is already active");
-        }
         if (shutdown_started_)
         {
             return Status::would_block("Virtio block shutdown closed admission");
@@ -911,9 +947,10 @@ private:
         };
         const auto clock = [] { return arch::monotonic_nanoseconds(); };
         const auto signalled = [&] { return signalled_.take(); };
-        const auto wait = [&] { return detail::wait_for_device_line(line_); };
+        interrupt::DeviceCompletion completion_wait{irq_};
+        const auto wait = [&] { return completion_wait.wait(); };
         const auto completed =
-            interrupt_bound_
+            completion_wait.interrupt_mode()
                 ? detail::wait_until(
                       detail::block_request,
                       ready,
@@ -932,14 +969,14 @@ private:
         {
             return fail(completed.message());
         }
-        interrupt::count_device_wait(interrupt::DeviceWait::block, interrupt_bound_);
+        interrupt::count_device_wait(completion_wait);
         const auto observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
         const auto element = queue_.used.ring[used_ % queue_size];
         ++used_;
         // With the line bound only the bottom half reads the ISR: a read here
         // drops INTx under an interrupt the CPU has not taken yet, and the
         // 8259 then delivers it as spurious.
-        if (!interrupt_bound_)
+        if (!irq_.bound())
         {
             transport_.acknowledge();
         }
@@ -979,15 +1016,13 @@ private:
         {
             return;
         }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioBlock::serve_interrupt, this))
+        if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
         {
             return;
         }
-        line_ = line.value().line;
         transport_.enable_interrupts();
         queue_.available.flags = 0;
         barrier();
-        interrupt_bound_ = true;
     }
 
     static void serve_interrupt(void* context, interrupt::IrqLine)
@@ -1001,11 +1036,10 @@ private:
 
     Transport transport_{};
     Queue& queue_;
-    bool interrupt_attempted_{}, interrupt_bound_{};
-    interrupt::IrqLine line_{};
+    bool interrupt_attempted_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
-    RequestGate request_gate_{};
+    interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &VirtioBlock::serve_interrupt};
     u16 available_{}, used_{};
     u64 capacity_{};
     bool writable_{}, flush_{}, ready_{}, busy_{}, shutdown_started_{}, shutdown_finished_{};
@@ -1047,11 +1081,29 @@ Result<driver::BlockDevice*> probe_virtio_block()
     return static_cast<driver::BlockDevice*>(disk);
 }
 
-Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)
+static Status check_block_owner(const driver::BlockDevice& device)
 {
     if (!disk || static_cast<const driver::BlockDevice*>(disk) != &device)
     {
         return Status::unsupported("shutdown block device is not the original published Virtio transport");
+    }
+    return {};
+}
+
+Status capability_virtio_block_shutdown(const driver::BlockDevice& device)
+{
+    if (auto status = check_block_owner(device); !status)
+    {
+        return status;
+    }
+    return disk->capability_shutdown();
+}
+
+Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)
+{
+    if (auto status = check_block_owner(device); !status)
+    {
+        return status;
     }
     return disk->preflight_shutdown();
 }

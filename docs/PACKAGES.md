@@ -168,8 +168,10 @@ the hosted tests and the guest gate.
   root on ordinary images, `/target` on the recovery image (both report
   `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
   `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
-  disk it flushes the device (`OK_RECOVERY_SHUTDOWN target=raw
-  state=flushed`). Every installer boot ends with a clean halt.
+  disk it flushes dirty data after drain and before IRQ closure
+  (`OK_RECOVERY_SHUTDOWN target=raw
+  state=flushed`). A missing or failed FLUSH leaves the disk dirty and
+  blocks shutdown. Seal refuses any writes since that flush.
 
 ## Build and run
 

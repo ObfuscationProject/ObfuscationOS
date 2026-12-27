@@ -319,7 +319,7 @@ class SessiondTests(unittest.TestCase):
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
         desktop.unlink()
-        for case in ('exec', 'home', 'success'):
+        for case in ('exec', 'home', 'success', 'shutdown'):
             with self.subTest(case=case):
                 if case == 'home':
                     desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')
@@ -327,11 +327,11 @@ class SessiondTests(unittest.TestCase):
                     (self.base / 'root/root').rmdir()
                 elif case == 'success':
                     (self.base / 'root/root').mkdir()
-                result = subprocess.run([self.program, 'launch', str(int(case == 'success'))],
+                result = subprocess.run([self.program, 'launch', {'success': '1', 'shutdown': '2'}.get(case, '0')],
                                         env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
                                         capture_output=True, timeout=12)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                if case != 'success':
+                if case in ('exec', 'home'):
                     self.assertIn(f'step={case}'.encode(), result.stdout)
                     self.assertNotIn(b'event=created', result.stdout)
 

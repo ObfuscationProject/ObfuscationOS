@@ -15,9 +15,12 @@ Wrong current credentials retain the existing KDF cost and one-second monotonic
 retry delay. Mismatching, empty or oversized new passwords cause another prompt
 without starting a store transaction.
 
-The protected account store durably stages the replacement before publishing
-it. An interrupted save may require the new password on the next sign-in:
-a complete same-account active staging record is authenticated before recovery.
+The writer creates a private `.accounts.tmp` file, syncs and closes it, then
+renames it to `.accounts.next` and syncs `/etc`. Under the account lock, the next writer
+discards a protected leftover draft even if all its bytes reached disk.
+Only a rename from `.accounts.next` replaces `accounts.db`. An interrupted
+save may require the new password on the next sign-in. Recovery authenticates
+a complete active staging record for the same account before publishing it.
 Partial, malformed or conflicting staging keeps login closed and is never
 automatically discarded. A failed save does not promise the old password is
 still selected. This bounded single-administrator flow adds no offline reset,
@@ -192,10 +195,12 @@ the `direct-child-v1` event profile; other graphs use `dependency-graph-v1`.
 
 The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`; a oneshot becomes ready
-only after a successful exit. Dependents launch after their dependencies are
-ready. Losing a dependency retires the affected generation with native TERM,
-then KILL if its deadline expires, and waits for reap before replacement. The
-same retirement mechanism handles startup failure and timeout. Independent
+only after a successful exit. While registered and waiting for a seat grant,
+the compositor sends periodic `W` bytes to renew its startup deadline. Only
+`R` after a completed presentation releases its dependents. Losing a
+dependency retires the affected generation with native TERM, then KILL if
+its deadline expires, and waits for reap before replacement. The same
+retirement mechanism handles startup failure and timeout. Independent
 services retain their own restart state. This requires an SDK with
 `native_termination_profile=bootcpu-positive-pid-probe-term-kill-deferred-v1`;
 the module ABI number alone does not establish this service.
@@ -405,16 +410,19 @@ Ordinary QUIESCE retains its existing service-only behavior and open control
 endpoint. The kernel owns the final platform action and interrupt-disabled
 terminal fallback if a qualified reset fails.
 
-The storage callback admits HALT and REBOOT for the original owned journalled
-root and runtime attachments, using the same action gate for preflight and
-seal. Original provider, registry/session, device/buffer identity, geometry,
-idle FLUSH-capable transport and exact one-shot barrier checks remain required.
-It detaches `/run`, detaches `/`, freezes that original provider clean, then
-stops its original transport. Poweroff, archive/nonjournalled roots and
-unqualified owners remain unsupported. Storage admission alone does not grant
-platform reboot support: kernel PREPARE must admit every owner and backend
-before the service graph changes. The optional x86_64 PC 8042 reboot backend
-requires an explicit qualified profile; all other profiles retain refusal.
+HALT, REBOOT and POWEROFF require a selected terminal backend and every
+owner's admission. PREPARE checks capabilities on PID 1's current CPU.
+Refusal leaves services running. A queued COMMIT confirms the ticket only.
+CPU 0 must drain work, check producers and storage, retire interrupts and
+stop producers before sealing. An outstanding NIC transmission can delay
+that final check. Exhausting the drain budget prevents seal.
+
+Storage qualifies the original durable root or recovery `/target`, the
+owned journalled root, or the published raw recovery disk. Seal detaches
+`/run`, freezes the durable writer in place or detaches and freezes the
+journalled provider, and resets the original disk. Raw recovery requires
+a checked flush of dirty data before IRQ closure and refuses new dirt at
+seal. An archive root alone cannot qualify.
 
 The public power wrapper uses the existing UAPI and a matching exported SDK.
 Hosted controls in `test_native_halt.py` exercise both actions through the
@@ -531,8 +539,8 @@ rechecks it under lock and syncs the database and its directory. This
 completes the barriers even if an earlier rename returned an uncertain result.
 Commit, rotation and recovery require persistent sync before mutation and
 retain the file and directory barriers through publication.
-It writes an exclusive same-directory staging file, completes file persistent
-sync and close, renames it, then syncs the parent. Any attempted mutation that
+The writer syncs and closes an exclusive draft before installing it as
+staging, then syncs the parent. Any attempted mutation that
 fails poisons the current store; reopening inspects actual state. A complete
 legal staged successor retains its chosen identity and requires password
 authentication before recovery. Malformed or conflicting staged content holds
@@ -571,11 +579,9 @@ The `ok_sync_persistent` wrapper uses UAPI0.9 with
 Its six syscall words are explicit. Strict consumer and rehashed-contract
 rejection tests passed in the prior ABI68 qualification, including twenty
 architecture/mode SDK producers, their independent readers and twenty OS
-consumers. The current shutdown development cohort requires ABI69 and rebuilt
-extensions; those historical ABI68 results do not qualify its changed object
-layouts. Installation has a separate exact evidence gate and reversible
-predecessor retention. Consult the installed SDK manifest for the active cohort.
-UAPI remains 0.9.0 and no native power syscall is assigned by the ABI69 bump.
+consumers. Rebuild the extension and all modules against the matching exported
+SDK for each profile and mode. Earlier ABI results do not qualify changed
+object layouts. These callback changes add no power syscall.
 
 After service quiescence, synchronized shutdown still needs a kernel workload
 admission barrier, complete resource retirement, ordered runtime/root mount

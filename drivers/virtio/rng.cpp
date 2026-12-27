@@ -662,7 +662,7 @@ public:
         // One request in flight (kernel rank block_request, a serving gate):
         // another CPU waits serving its interrupts; a re-entry on the holding
         // CPU would block.
-        const RequestGate::Guard gate(request_gate_);
+        const RequestGate::Guard gate(irq_.request_gate());
         if (!gate.status())
         {
             return Status::would_block("Virtio RNG request is already active");
@@ -717,23 +717,24 @@ public:
             };
             const auto clock = [] { return arch::monotonic_nanoseconds(); };
             const auto signalled = [&] { return signalled_.take(); };
-            const auto wait = [&] { return detail::wait_for_device_line(line_); };
-            auto waited = interrupt_bound_ ? detail::wait_until(
-                                                 detail::entropy_request,
-                                                 ready,
-                                                 signalled,
-                                                 clock,
-                                                 started.value(),
-                                                 detail::request_deadline_ns,
-                                                 wait
-                                             )
-                                           : detail::poll_until(
-                                                 detail::entropy_request,
-                                                 ready,
-                                                 clock,
-                                                 started.value(),
-                                                 detail::request_deadline_ns
-                                             );
+            interrupt::DeviceCompletion completion_wait{irq_};
+            const auto wait = [&] { return completion_wait.wait(); };
+            auto waited = completion_wait.interrupt_mode() ? detail::wait_until(
+                                                                 detail::entropy_request,
+                                                                 ready,
+                                                                 signalled,
+                                                                 clock,
+                                                                 started.value(),
+                                                                 detail::request_deadline_ns,
+                                                                 wait
+                                                             )
+                                                           : detail::poll_until(
+                                                                 detail::entropy_request,
+                                                                 ready,
+                                                                 clock,
+                                                                 started.value(),
+                                                                 detail::request_deadline_ns
+                                                             );
             barrier();
             // A lost request retires the source for good: its one descriptor
             // still names the static DMA buffer, and a late completion could
@@ -743,12 +744,12 @@ public:
                 busy_ = false;
                 return fail(waited.message());
             }
-            interrupt::count_device_wait(interrupt::DeviceWait::entropy, interrupt_bound_);
+            interrupt::count_device_wait(completion_wait);
             const u16 observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
             const UsedElement raw = queue_.used.ring[used_ % queue_size];
             const UsedElement element{little(raw.id), little(raw.length)};
             ++used_;
-            if (!interrupt_bound_)
+            if (!irq_.bound())
             {
                 transport_.acknowledge(); // Bound: the bottom half reads the ISR.
             }
@@ -771,11 +772,38 @@ public:
         return Status::success();
     }
 
-    Status preflight_shutdown() const
+    Status capability_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? capability_locked() : gate.status();
+    }
+
+    Status preflight_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? preflight_locked() : gate.status();
+    }
+
+private:
+    Status capability_locked()
     {
         if (shutdown_started_ || !ready_)
         {
             return Status::unsupported("Virtio RNG shutdown owner is not active and qualified");
+        }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)))
+        {
+            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
+        }
+        return {};
+    }
+
+    Status preflight_locked()
+    {
+        if (auto status = capability_locked(); !status)
+        {
+            return status;
         }
         if (busy_ || available_ != used_)
         {
@@ -787,21 +815,22 @@ public:
         {
             return Status::busy("Virtio RNG shutdown queue ownership differs");
         }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)))
-        {
-            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
-        }
         return {};
     }
 
+public:
     Status stop_shutdown()
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (shutdown_started_)
         {
             return shutdown_finished_ ? shutdown_status_ : Status::busy("Virtio RNG shutdown is active");
         }
-        if (auto status = preflight_shutdown(); !status)
+        if (auto status = preflight_locked(); !status)
         {
             return status;
         }
@@ -853,15 +882,13 @@ private:
         {
             return;
         }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioRng::serve_interrupt, this))
+        if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
         {
             return;
         }
-        line_ = line.value().line;
         transport_.enable_interrupts();
         queue_.available.flags = 0;
         barrier();
-        interrupt_bound_ = true;
     }
 
     static void serve_interrupt(void* context, interrupt::IrqLine)
@@ -875,11 +902,10 @@ private:
 
     Queue& queue_;
     u16 available_{}, used_{};
-    bool interrupt_attempted_{}, interrupt_bound_{};
-    interrupt::IrqLine line_{};
+    bool interrupt_attempted_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
-    RequestGate request_gate_{};
+    interrupt::DeviceIrq<interrupt::DeviceWait::entropy> irq_{*this, &VirtioRng::serve_interrupt};
     bool ready_{}, busy_{}, shutdown_started_{}, shutdown_finished_{};
     Status shutdown_status_{};
 };
@@ -913,7 +939,7 @@ Result<driver::EntropySource*> probe_virtio_rng()
     return static_cast<driver::EntropySource*>(rng);
 }
 
-Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+static Status check_rng_owner(const driver::EntropySource* source)
 {
     if (!rng)
     {
@@ -926,6 +952,24 @@ Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
     if (source != static_cast<const driver::EntropySource*>(rng))
     {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    }
+    return {};
+}
+
+Status capability_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
+    }
+    return rng->capability_shutdown();
+}
+
+Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
     }
     return rng->preflight_shutdown();
 }

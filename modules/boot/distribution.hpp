@@ -9,6 +9,11 @@
 #include "ok/core/extension.hpp"
 #include "ok/core/kernel.hpp"
 
+namespace os::drivers
+{
+class EthernetDriver;
+} // namespace os::drivers
+
 namespace os::boot
 {
 
@@ -17,6 +22,8 @@ class DistributionRuntime : public ok::KernelExtension
 public:
     ok::Status self_test(ok::Kernel& kernel) override;
     ok::Status start(ok::Kernel& kernel) override;
+    ok::Status shutdown_capability(ok::Kernel& kernel) override;
+    ok::Status shutdown_transmit_idle(ok::Kernel& kernel) override;
     ok::Status shutdown_preflight(ok::Kernel& kernel) override;
     ok::Status shutdown_stop_producers(ok::Kernel& kernel) override;
     ok::Result<ok::net::NativeUdpLink> network_link(ok::Kernel& kernel) override;
@@ -39,6 +46,8 @@ protected:
     bool shutdown_started_{false};
 
 private:
+    ok::Status check_inventory(ok::Kernel& kernel, bool final);
+    drivers::EthernetDriver* network_owner_{};
     bool boot_announced_{false};
     bool network_started_{false};
     bool shutdown_stopped_{false};

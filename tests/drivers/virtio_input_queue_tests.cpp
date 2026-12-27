@@ -102,7 +102,7 @@ struct Device
     // The device and the harvester share this thread; the staging ring is
     // the cross-thread part (the last scenario), so a compiler barrier serves.
     template <usize Capacity>
-    usize harvest(Staging<Capacity>& staging)
+    Harvest harvest(Staging<Capacity>& staging)
     {
         return os::drivers::input_detail::harvest<size>(
             ring,
@@ -159,6 +159,45 @@ bool in_order(const std::vector<Staged>& events, u32 keys)
 
 int main()
 {
+    {
+        Device device;
+        Staging<2> staging;
+        auto check_counts = [&](usize moved, usize added)
+        {
+            auto result = device.harvest(staging);
+            CHECK(result.moved == moved && result.added == added);
+        };
+        check_counts(0, 0);
+        device.send(1, 1, 1);
+        check_counts(1, 1);
+        send_key(device, 0);
+        check_counts(2, 1);
+        send_key(device, 1);
+        check_counts(2, 0);
+        CHECK(staging.dropped() == 3);
+    }
+    // The device makes the completion visible first, then its payload.
+    {
+        Device device;
+        Staging<256> staging;
+        unsigned fences = 0;
+        auto barrier = [&]
+        {
+            if (++fences == 1)
+            {
+                device.ring.used.index = little(u16{1});
+            }
+            if (fences == 2)
+            {
+                device.ring.used.ring[0].id = little(u32{7});
+                device.buffers[7] = {little(u16{1}), little(u16{30}), little(u32{1})};
+            }
+        };
+        harvest<size>(device.ring, device.buffers, device.driver_used, device.driver_available, staging, barrier);
+        Staged event{};
+        CHECK(staging.pop(event) && event.type == 1 && event.code == 30 && event.value == 1);
+        CHECK(little(device.ring.available.ring[0]) == 7);
+    }
     // A burst of 100 key events (200 records with their SYN reports) with an
     // interrupt per event: every buffer is reposted at once, nothing is lost,
     // the order holds, and seat0 can read them all later.
@@ -239,7 +278,8 @@ int main()
         for (u32 n = 0; n < 70000; ++n)
         {
             send_key(device, n);
-            device.harvest(staging);
+            auto result = device.harvest(staging);
+            CHECK(result.moved == 2 && result.added == 2);
             if (n % 50 == 49)
             {
                 for (auto& event : drain(staging))

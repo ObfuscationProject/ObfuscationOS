@@ -21,6 +21,7 @@ class BlockDevice
 {
 public:
     virtual ~BlockDevice() = default;
+    virtual Status flush() = 0;
     virtual BlockGeometry geometry() const = 0;
     virtual Status read_blocks(u64, std::span<std::byte>) = 0;
     virtual Status write_blocks(u64, std::span<const std::byte>) = 0;
@@ -30,7 +31,9 @@ public:
 namespace storage_seam
 {
 inline std::vector<unsigned> calls;
-inline unsigned fail_call{}, preflights{}, freezes{}, stops{}, reference_checks{};
+inline unsigned fail_call{}, capabilities{}, preflights{}, freezes{}, stops{}, reference_checks{};
+inline unsigned geometry_reads{}, flushes{}, inspections{};
+inline ok::Status flush_status{};
 inline bool bad_seal{}, active_reader{}, bad_policy{}, published{true};
 inline ok::Status failure = ok::Status::io_error("injected original storage failure");
 
@@ -61,14 +64,110 @@ enum class FileSystemMode
 enum class NodeType
 {
     directory,
+    regular,
     symlink
 };
 inline constexpr unsigned mode_permission_mask = 07777;
 
+enum class Attribute
+{
+    inode,
+    blocks512,
+    access_time,
+    modification_time,
+    change_time
+};
+enum class TimestampSource
+{
+    kernel_fixed
+};
+
+struct FileAttributes
+{
+    struct Time
+    {
+        u64 seconds{}, nanoseconds{};
+        TimestampSource source{};
+    } access{}, modification{}, change{};
+
+    u64 inode{};
+
+    void mark(Attribute)
+    {
+    }
+};
+
+inline unsigned mode_for(NodeType, unsigned mode)
+{
+    return mode;
+}
+
+inline constexpr unsigned metadata_block_size = 4096;
+
 struct Metadata
 {
     NodeType type{NodeType::directory};
-    unsigned uid{}, gid{}, mode{0755}, link_count{1};
+    usize size{};
+    unsigned mode{0755}, uid{}, gid{}, link_count{1}, block_size{};
+    u64 blocks{};
+    FileAttributes attributes{};
+};
+
+struct FileBuffer
+{
+    std::array<std::byte, 4096> data{};
+    usize size{};
+};
+enum class DirectoryReadIntent
+{
+};
+
+struct DirectoryListing
+{
+    struct Entry
+    {
+        struct Name
+        {
+            Status assign(std::string_view)
+            {
+                return {};
+            }
+        } name;
+
+        Metadata metadata{};
+    } entries[1]{};
+
+    usize count{};
+};
+
+class Node
+{
+public:
+    virtual std::string_view name() const = 0;
+    virtual Metadata metadata() const = 0;
+    virtual Result<FileBuffer> read(usize, usize) const = 0;
+    virtual Status write(usize, std::span<const std::byte>) = 0;
+
+    virtual Status truncate(usize)
+    {
+        return Status::unsupported();
+    }
+
+    virtual Status sync()
+    {
+        return {};
+    }
+
+    virtual Result<DirectoryListing> list(DirectoryReadIntent) const
+    {
+        return Status::unsupported();
+    }
+
+    virtual const void* filesystem_identity() const = 0;
+    virtual Node* lookup(std::string_view) = 0;
+    virtual Status create(std::string_view, NodeType) = 0;
+    virtual Status chmod(u32) = 0;
+    virtual Status chown(u32, u32) = 0;
 };
 
 struct Credentials
@@ -178,6 +277,11 @@ public:
     Result<VfsMountHandle> mount_owned(const char*, int)
     {
         return VfsMountHandle{1};
+    }
+
+    Status mount(const char*, Node&)
+    {
+        return {};
     }
 
     Status mount(const char*, int&)
@@ -430,6 +534,7 @@ public:
 
         Result<StorageOwner> inspect(Registration) const
         {
+            ++storage_seam::inspections;
             return inspect_status ? Result<StorageOwner>{owner} : Result<StorageOwner>{inspect_status};
         }
     };

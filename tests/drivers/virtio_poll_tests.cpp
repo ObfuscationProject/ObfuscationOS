@@ -7,6 +7,37 @@
 using namespace ok;
 using namespace os::drivers::detail;
 
+namespace ok::interrupt
+{
+bool sleep_allowed{}, retired{};
+usize drains{}, polled{}, driven{};
+
+Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
+{
+    binding.line_ = line;
+    binding.bound_ = true;
+    return {};
+}
+
+bool wait_for_line(IrqLine line)
+{
+    assert(line == 7);
+    return sleep_allowed && !retired;
+}
+
+usize drain_platform_irqs()
+{
+    return ++drains;
+}
+
+void count_device_wait(DeviceCompletion& completion)
+{
+    assert(!completion.counted_);
+    ++(completion.interrupt_mode() && !retired ? driven : polled);
+    completion.counted_ = true;
+}
+} // namespace ok::interrupt
+
 int main()
 {
     u64 count = 0;
@@ -93,6 +124,35 @@ int main()
     auto awake = [] { return false; };
     assert(wait_until(block_request, [&] { return count == 6; }, always, healthy, 0, 10, awake));
     assert(wait_until(block_request, [] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
+    {
+        using namespace ok::interrupt;
+        int device{};
+        DeviceIrq<DeviceWait::block> irq{device, [](void*, IrqLine) {}};
+        const auto complete = [&](u64 at)
+        {
+            count = 0;
+            DeviceCompletion token{irq};
+            const auto ready = [&] { return count >= at; };
+            const auto result =
+                token.interrupt_mode()
+                    ? wait_until(block_request, ready, always, healthy, 0, 10, [&] { return token.wait(); })
+                    : poll_until(block_request, ready, healthy, 0, 10);
+            if (result)
+            {
+                count_device_wait(token);
+            }
+            return result.ok();
+        };
+        assert(complete(0) && polled == 1);
+        assert(bind_device_irq(irq, 7, IrqTrigger::edge));
+        assert(complete(0) && driven == 1);
+        assert(!complete(11) && count == 10);
+        assert(complete(4) && polled == 2 && drains == 0 && irq.bound());
+        sleep_allowed = true;
+        assert(complete(1) && driven == 2 && drains == 1);
+        retired = true;
+        assert(complete(0) && polled == 3 && irq.bound());
+    }
     // A host stall: QEMU waits on a host fdatasync while the guest clock
     // (host time under TCG) runs on, and the vCPU resumes before the device
     // completes. The block request deadline outlasts the stall, which the
