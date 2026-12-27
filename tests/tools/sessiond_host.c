@@ -441,6 +441,48 @@ void ok_password_clear(void* memory, size_t size)
     explicit_bzero(memory, size);
 }
 
+/* A host SIGCHLD wakes the same poll as the clients. Only waitpid reaps. */
+static int events[2];
+
+static void notify_exit(int number)
+{
+    (void)number;
+    int saved = errno;
+    (void)!write(events[1], "x", 1);
+    errno = saved;
+}
+
+long ok_syscall6(long number, long a, long b, long c, long d, long e, long f)
+{
+    if (number != 1036 || a || b || c || d || e || f)
+    {
+        return -EINVAL;
+    }
+    struct sigaction action = {.sa_handler = notify_exit, .sa_flags = SA_NOCLDSTOP | SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    if (pipe2(events, O_NONBLOCK | O_CLOEXEC) < 0 || sigaction(SIGCHLD, &action, 0) < 0)
+    {
+        return -errno;
+    }
+    return events[0];
+}
+
+int host_poll(struct pollfd* fds, nfds_t count, int timeout)
+{
+    int watched = count >= 2 && fds[1].fd == events[0] && fds[1].events == POLLIN;
+    if (watched && timeout < 0)
+    {
+        (void)!write(1, "idle wait\n", 10);
+    }
+    int result = poll(fds, count, timeout);
+    if (watched && result > 0 && fds[1].revents)
+    {
+        char buffer[128];
+        (void)!read(events[0], buffer, sizeof(buffer));
+    }
+    return result;
+}
+
 long ok_syscall1(long number, long value)
 {
     return number == OK_SYS_UMASK ? (long)umask((mode_t)value) : -ENOSYS;

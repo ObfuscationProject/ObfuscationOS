@@ -37,6 +37,8 @@
  *   OK_SESSIOND event=power operation=NAME result=NAME
  */
 #include "../init/native_control_client.h"
+#include "../lib/child_events.h"
+#include "../lib/server_wait.h"
 #include "../login/password.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
@@ -70,7 +72,7 @@ enum
 {
     REQUEST_MS = 5000, /* a client's whole request line */
     SEAT_MS = 1000,    /* seatd's answers for ACTIVATE */
-    TICK_MS = 100,
+    PROBE_MS = 100,
     CLIENTS = 12,
     CLIENTS_PER_USER = 5,
     COMPOSITOR_MS = SESSIOND_COMPOSITOR_MS, /* one answer; LOCK waits for a software-rendered frame */
@@ -1661,6 +1663,53 @@ static void power_step(void)
     }
 }
 
+static int wait_timeout(void)
+{
+    /* Console leaders and other session members need not be our children. */
+    int timeout = greeter.kill.sid || graphical.kill.sid ? PROBE_MS : -1;
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        const struct ss_session* session = &table.sessions[i];
+        /* A sweep can time out with nonchildren still alive. */
+        if (session->id && (session->phase == SS_CONSOLE || (session->phase == SS_ENDING && graphical.closed)))
+        {
+            timeout = PROBE_MS;
+        }
+    }
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        if (clients[i].fd >= 0 && clients[i].state == READING)
+        {
+            timeout = poll_until(timeout, now, clients[i].deadline);
+        }
+    }
+    if (control.fd < 0)
+    {
+        timeout = poll_until(timeout, now, control.retry);
+    }
+    else if (control.count)
+    {
+        timeout = poll_until(timeout, now, control.queue[0].deadline);
+    }
+    struct ss_session* s = ss_find_graphical(&table);
+    if (control.fd >= 0 && s && s->phase == SS_RUNNING && greeter.pid && !greeter.lock && !graphical.mapped
+        && !greeter.kill.sid)
+    {
+        timeout = poll_until(timeout, now, graphical.mapped_by);
+    }
+    uint32_t id;
+    enum wanted want = greeter_wanted(&id);
+    if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    {
+        timeout = poll_until(timeout, now, greeter.next);
+    }
+    if (power.operation && power.next != UINT64_MAX && !s && !greeter.pid && !greeter.kill.sid && worker.fd < 0)
+    {
+        timeout = poll_until(timeout, now, power.next);
+    }
+    return timeout;
+}
+
 static int ready_descriptor(char** environment)
 {
     const char* value = 0;
@@ -1718,6 +1767,12 @@ int main(int argc, char** argv, char** environment)
         perror("sessiond: listen");
         return 1;
     }
+    int children = child_events_open();
+    if (children < 0)
+    {
+        perror("sessiond: child events");
+        return 1;
+    }
     if (guard_start() < 0)
     {
         perror("sessiond: guard");
@@ -1744,12 +1799,13 @@ int main(int argc, char** argv, char** environment)
     emit(&t);
     for (;;)
     {
-        struct pollfd wait[3 + CLIENTS];
+        struct pollfd wait[4 + CLIENTS];
         struct client* owner[CLIENTS];
         unsigned count = 0;
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
+        wait[1] = (struct pollfd){.fd = children, .events = POLLIN};
         /* Negative descriptors are left out: not every poll ignores them. */
-        unsigned used = 1, control_at = 0, worker_at = 0;
+        unsigned used = 2, control_at = 0, worker_at = 0;
         if (control.fd >= 0)
         {
             control_at = used;
@@ -1769,7 +1825,21 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = clients[i].fd, .events = POLLIN};
             }
         }
-        int events = poll(wait, used, TICK_MS);
+        if (st_clock(&now) < 0)
+        {
+            perror("sessiond: clock");
+            return 1;
+        }
+        int events = poll(wait, used, wait_timeout());
+        if (events < 0 && (errno == ENOMEM || errno == EAGAIN))
+        {
+            if (st_clock(&now) < 0 || server_backoff(wait_timeout()) < 0)
+            {
+                perror("sessiond: backoff");
+                return 1;
+            }
+            events = 0;
+        }
         if (events < 0 && errno != EINTR)
         {
             perror("sessiond: poll");
@@ -1782,6 +1852,11 @@ int main(int argc, char** argv, char** environment)
         }
         if (events > 0)
         {
+            if (wait[1].revents & (POLLERR | POLLHUP | POLLNVAL))
+            {
+                fputs("sessiond: lost child events\n", stderr);
+                return 1;
+            }
             for (unsigned i = 0; i < count; ++i)
             {
                 if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd)

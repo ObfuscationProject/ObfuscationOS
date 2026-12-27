@@ -114,6 +114,7 @@ class SessiondTests(unittest.TestCase):
         include.mkdir(parents=True)
         (include / 'dirent.h').write_text('')
         cls.program = out / 'sessiond'
+        cls.wait_model = out / 'wait-model'
         flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500', '-I', str(ROOT / 'tests/tools'),
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
@@ -122,12 +123,19 @@ class SessiondTests(unittest.TestCase):
         subprocess.run(['cc', *flags, '-include', f'{host}.h', *(str(ROOT / source) for source in SOURCES),
                         str(out / 'host.o'), '-o', str(cls.program)], check=True)
 
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_wait_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
+                        '-o', str(cls.wait_model)], check=True)
+
+    def test_wait_model(self):
+        subprocess.run([str(self.wait_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
     @classmethod
     def tearDownClass(cls):
         cls.build.cleanup()
 
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix='sd-', dir='/tmp'))  # short: socket paths are bounded
+        self.base = Path(tempfile.mkdtemp(prefix='s'))  # short: socket paths are bounded
         root = self.base / 'root'
         for directory in ('uid', 'gid', 'owner', 'root/run', 'root/bin', 'root/root', 'root/home/bob'):
             (self.base / directory).mkdir(parents=True)
@@ -418,6 +426,14 @@ class SessiondTests(unittest.TestCase):
         (self.base / 'linger').touch()
         self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 CREATED id=1'])
+
+    def test_idle_wait_wakes_for_a_child_alone(self):
+        self.start()
+        greeter = self.greeter()
+        self.until(lambda: 'idle wait' in self.output(), 'an untimed child and client wait')
+        os.kill(greeter['pid'], signal.SIGKILL)
+        self.until(lambda: 'event=greeter-exit' in self.output(), 'greeter exit without a client request')
+        self.assertNotEqual(self.greeter(2)['pid'], greeter['pid'])
 
     def test_a_dying_greeter_backs_off(self):
         (self.base / 'wlgreeter-exits').touch()

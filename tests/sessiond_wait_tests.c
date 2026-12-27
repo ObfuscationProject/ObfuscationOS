@@ -1,0 +1,66 @@
+#define main sessiond_main
+#include "../apps/sessiond/main.c"
+#undef main
+
+#include <assert.h>
+
+int main(void)
+{
+    ss_init(&table);
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        clients[i].fd = -1;
+    }
+    now = 1000;
+    control.retry = now + 50;
+    assert(wait_timeout() == 50);
+    control.fd = 8;
+    greeter.pid = 42;
+    assert(wait_timeout() == -1);
+
+    control.count = 1;
+    control.queue[0].deadline = now + 350;
+    assert(wait_timeout() == 350);
+    clients[1] = (struct client){.fd = 9, .deadline = now + 7};
+    assert(wait_timeout() == 7);
+    now += 7;
+    assert(!wait_timeout());
+    clients[1].state = WATCHING;
+    control.count = 0;
+    table.sessions[0] = (struct ss_session){.id = 1, .phase = SS_CONSOLE};
+    assert(wait_timeout() == PROBE_MS);
+    table.sessions[0].phase = SS_RUNNING;
+    graphical.mapped_by = now + 300;
+    assert(wait_timeout() == 300);
+    graphical.mapped = 1;
+    assert(wait_timeout() == -1);
+    graphical.kill.sid = 42;
+    assert(wait_timeout() == PROBE_MS);
+    graphical.kill.sid = 0;
+    table.sessions[0].phase = SS_ENDING;
+    graphical.closed = 1;
+    assert(wait_timeout() == PROBE_MS);
+    table.sessions[0].id = greeter.pid = 0;
+    greeter.next = now + 250;
+    assert(wait_timeout() == 250);
+    power.operation = NC_HALT;
+    power.next = now + 1000;
+    assert(wait_timeout() == 1000);
+
+    int children = child_events_open();
+    assert(children >= 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid)
+    {
+        _Exit(17);
+    }
+    siginfo_t info;
+    assert(!waitid(P_PID, pid, &info, WEXITED | WNOWAIT));
+    struct pollfd wait[] = {{-1, POLLIN, 0}, {children, POLLIN, 0}};
+    assert(poll(wait, 2, 1000) == 1 && wait[1].revents == POLLIN);
+    int status;
+    assert(waitpid(-1, &status, WNOHANG) == pid && WEXITSTATUS(status) == 17);
+    assert(!poll(wait, 2, 0));
+    return 0;
+}

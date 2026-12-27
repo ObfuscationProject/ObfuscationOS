@@ -110,6 +110,16 @@ before reusing the registration slot.
 
 ## sessiond
 
+Before starting the guard, sessiond opens a native child event descriptor
+(syscall 1036, version 1). It polls for exits alongside the listener, clients,
+account pipe and compositor. Only `waitpid` collects status. An idle login
+screen needs no timer. Requests, compositor replies and reconnects, the first
+surface, greeter backoff and power retries supply deadlines. While a console
+session or a termination sweep needs checks on nonchildren, sessiond also
+wakes at most 100 ms later. If a sweep times out with members still alive,
+the session stays closed and these checks continue. Poll allocation pressure backs off for up to
+50 ms within the next deadline.
+
 | Source | Holds |
 | --- | --- |
 | `apps/session/session.c` | the session table and the `OKSESS1` wire format (pure) |

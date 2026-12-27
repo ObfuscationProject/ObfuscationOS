@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -41,6 +42,8 @@ ssize_t host_getdents64(int fd, void* buffer, size_t size);
 _Noreturn void host_exit(int status);
 
 #ifndef SESSIOND_HOST_IMPLEMENTATION
+int host_poll(struct pollfd* fds, nfds_t count, int timeout);
+#define poll host_poll
 #define open host_open
 #define mkdir host_mkdir
 #define rmdir host_rmdir
