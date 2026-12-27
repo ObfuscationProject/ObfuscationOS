@@ -71,7 +71,8 @@ operator restarts: `service-ctl restart` restarts dependents, so
 
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
-byte (`SG_READY_MS`); then PID1 stops and restarts it. The bound is generous
+byte (`SG_READY_MS`); then PID1 stops and restarts it.
+An acknowledgement at or after expiry is discarded during retirement. The bound is generous
 because the compositor maps its buffers and probes its seat first, on an
 emulated CPU. An orderly shutdown has 34 s for the whole graph and every
 adopted process: a TERM and a KILL period for each possible service and one

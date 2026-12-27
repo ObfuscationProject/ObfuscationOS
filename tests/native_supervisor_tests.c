@@ -639,6 +639,18 @@ static void dependencies_and_restarts(void)
     assert(ns_step(&runtime) < 0 && runtime.graph.services[2].pid == 11 && !runtime.graph.services[2].term_sent);
 }
 
+static void late_ready(void)
+{
+    struct ns_runtime runtime = actor_config("OK_SERVICE_MANIFEST 1\nservice delayed notify /bin/notify -\n");
+    assert(!launch_next(&runtime, 0) && !ns_collect(&runtime));
+    struct test_pipe* p = &descriptors[runtime.channels[0].ready_fd];
+    *p = (struct test_pipe){.bytes = {'R'}, .size = 1};
+    time_ms(1000 + SG_READY_MS);
+    assert(!ns_drain_ready(&runtime, 0));
+    assert(runtime.graph.services[0].phase == SG_RETIRING && !runtime.channels[0].notified);
+    assert(!ns_step(&runtime) && signals == 1);
+}
+
 static void independent_failure_and_notify(void)
 {
     struct ns_runtime runtime = actor_config(
@@ -713,6 +725,7 @@ int main(void)
     launch_failures();
     pure_boundaries();
     dependencies_and_restarts();
+    late_ready();
     independent_failure_and_notify();
     permanent_child_identities();
     missing_configuration_fallback();

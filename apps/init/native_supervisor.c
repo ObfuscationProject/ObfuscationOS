@@ -514,6 +514,13 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
     {
         return -1;
     }
+    /* The deadline can pass between exec publication and this read. */
+    sg_settle(&runtime->graph, runtime->now);
+    struct sg_service* service = &runtime->graph.services[index];
+    if (service->phase != SG_STARTING && service->phase != SG_READY)
+    {
+        return ns_close(&channel->ready_fd);
+    }
     if (count == 1 && message[0] == 'R' && !channel->notified)
     {
         if (sg_ack(&runtime->graph, sg_token(&runtime->graph, index), runtime->now))
