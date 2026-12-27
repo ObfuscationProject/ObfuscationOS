@@ -73,10 +73,12 @@ SESSION_STAND_IN = "session-stand-in"
 USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 
-OS_RELEASE = """NAME=ObfuscationOS
+# The version of the images and of the packages tools/build_release.py makes.
+VERSION = "0.1.0-alpha.1"
+OS_RELEASE = f"""NAME=ObfuscationOS
 ID=obfuscationos
-VERSION_ID=0.1.0-userland
-PRETTY_NAME="ObfuscationOS userland MVP"
+VERSION_ID={VERSION}
+PRETTY_NAME="ObfuscationOS {VERSION}"
 """
 
 # Enrollment is explicit. Images never contain an imported account or password.
@@ -297,13 +299,13 @@ def main() -> int:
                         help="Explicit static musl network programs build (tools/build_net_services.py)")
     parser.add_argument("--net-services-manifest-sha256")
     parser.add_argument("--compositor-build", type=Path,
-                        help="full: explicit compositor build (tools/build_compositor.py), staged as /bin/compositor")
+                        help="full, release: explicit compositor build (tools/build_compositor.py), staged as /bin/compositor")
     parser.add_argument("--compositor-manifest-sha256")
     parser.add_argument("--desktop-build", type=Path,
-                        help="full: explicit desktop applications build (tools/build_desktop.py), with the compositor")
+                        help="full, release: explicit desktop applications build (tools/build_desktop.py), with the compositor")
     parser.add_argument("--desktop-manifest-sha256")
     parser.add_argument("--desktop-session", action="store_true",
-                        help="full: boot the graphical service graph (config/services-desktop.conf) with the console login")
+                        help="full, release: boot the graphical service graph (config/services-desktop.conf) with the console login")
     parser.add_argument("--no-desktop", action="store_true",
                         help="full: the distribution image of a configuration without the desktop builds: the console "
                              "login, which says so")
@@ -341,13 +343,14 @@ def main() -> int:
         raise SystemExit("compositor and desktop builds need their exact manifest hashes")
     if args.desktop_build and not args.compositor_build:
         raise SystemExit("the desktop applications are staged with the compositor they run under")
-    if args.compositor_build and (args.profile != "full" or args.console_login or not args.arch or not args.objcopy):
-        raise SystemExit("the desktop is staged in the full maintenance tree only, with --arch and --objcopy")
-    if args.session_stand_ins and (not args.desktop_session or args.compositor_build):
-        raise SystemExit("the session stand-ins replace the desktop builds of a --desktop-session tree")
-    if args.desktop_session and (args.profile != "full" or args.console_login or args.acceptance or
+    if args.compositor_build and (args.profile == "rescue" or args.console_login or not args.arch or not args.objcopy):
+        raise SystemExit("the desktop is staged in the full and release trees only, with --arch and --objcopy")
+    if args.session_stand_ins and (not args.desktop_session or args.compositor_build or args.profile != "full"):
+        raise SystemExit("the session stand-ins replace the desktop builds of a full --desktop-session tree")
+    if args.desktop_session and (args.profile == "rescue" or args.console_login or args.acceptance or
                                  args.managed_init_build or args.service_graph_build):
-        raise SystemExit("the desktop session is staged in the full tree with the ordinary native PID1 and no startup acceptance")
+        raise SystemExit("the desktop session is staged in the full and release trees with the ordinary native PID1 and no "
+                         "startup acceptance")
     if args.no_desktop and (args.desktop_session or args.desktop_build or args.compositor_build or args.profile != "full" or
                             args.console_login or args.acceptance or args.managed_init_build or args.service_graph_build):
         raise SystemExit("an image without a desktop is staged in the full tree with the ordinary native PID1, "

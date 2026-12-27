@@ -673,7 +673,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     -- applications join the full maintenance tree when both are configured.
     local compositor = get_config("compositor_build")
     local desktop = get_config("desktop_build")
-    if desktop and profile == "full" and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
+    if desktop and (profile == "full" or session == true) and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
         if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
             raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
         end
@@ -743,6 +743,25 @@ if not startup_acceptance then
                 end
             end
             run_python(batchcmds, "mkext4.py", args)
+        end)
+    target_end()
+end
+
+-- The image a release hands out (tools/build_release.py): the graphical session
+-- without the test programs, with room for the user's files.
+if desktop_session == true and not startup_acceptance then
+    target("rootfs-product")
+        set_kind("phony")
+        set_default(false)
+        set_policy("build.fence", true)
+        add_deps("apps")
+        on_buildcmd(function (target, batchcmds)
+            stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
+            run_python(batchcmds, "mkext4.py", {
+                "--root", path.join(build, "rootfs-product"),
+                "--out", path.join(build, "rootfs.product.img"),
+                "--format", "journalled", "--size", "256M",
+            })
         end)
     target_end()
 end
