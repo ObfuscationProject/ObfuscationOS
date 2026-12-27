@@ -200,10 +200,10 @@ static void keyboard_enter(
 
 static void cancel_pointer(gui_window* window)
 {
-    window->clicks = 0;
     if (window->left_down)
     {
         window->left_down = 0;
+        window->clicks = 0;
         if (window->handlers.pointer_cancel)
         {
             window->handlers.pointer_cancel(window->user);
