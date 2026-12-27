@@ -135,8 +135,9 @@ replacement start. Punctuation examines the digit before that edge.
 Ctrl+Space switches modes. An application command finishes outstanding
 letters before passing the shortcut. New fields keep the session mode
 and learned words. Spelling, selection and quote state belong to a field.
-The engine can update mode or learning while preparing a proposal.
-The ordered marker controls document mutation.
+A key proposal uses a private copy of mode, spelling, candidates and
+learning. The engine publishes its changes only on the matching context
+after dispatch. Rejection or retirement discards the pending effects.
 
 Only the desktop engine opens candidate fonts. It creates KIND_CANDIDATE
 for the current field and waits for CONFIGURE. Use the resolved width

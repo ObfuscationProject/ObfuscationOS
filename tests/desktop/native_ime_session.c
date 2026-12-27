@@ -126,6 +126,13 @@ static void session(const char* path, ime_learn* learn)
         r.tag.kind = TI_CONTEXT_READY;
         ++r.tag.sequence;
     }
+    /* The final context confirms the choice. A subsequent offer is the barrier. */
+    assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+    field.serial++;
+    field.values[0] = 49;
+    assert(write(desktop[1], &field, sizeof(field)) == sizeof(field));
+    struct pollfd pending = {.fd = client[0], .events = POLLIN};
+    assert(poll(&pending, 1, 5000) == 1 && read(client[0], &reply, sizeof(reply)) == sizeof(reply));
     close(decisions[0]);
     close(decisions[1]);
     close(desktop[1]);

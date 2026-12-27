@@ -23,6 +23,11 @@ struct ime_service
     uint32_t window;
     struct ime_stream* owner;
     ti_event key;
+    ime_engine trial;
+    ime_word candidates[IME_CANDIDATES];
+    ime_learn learning;
+    ime_learned entries[IME_LEARNED];
+    int tentative;
 #ifndef OK_IME_HEADLESS
     struct ti_popup popup;
 #endif

@@ -70,6 +70,42 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
     fill_page(engine, reply);
 }
 
+/* Search scratch can be shared. The candidate list and learned words cannot. */
+static ime_engine* prepare(struct ime_service* s)
+{
+    s->trial = s->engine;
+    s->trial.candidates = s->candidates;
+    memcpy(s->candidates, s->engine.candidates, s->engine.count * sizeof(*s->candidates));
+    s->learning = *s->engine.learn;
+    s->learning.changed = 0;
+    s->learning.entries = s->entries;
+    memcpy(s->entries, s->engine.learn->entries, s->learning.count * sizeof(*s->entries));
+    s->trial.learn = &s->learning;
+    s->tentative = 1;
+    return &s->trial;
+}
+
+static void confirm(struct ime_service* s)
+{
+    if (!s->tentative)
+    {
+        return;
+    }
+    s->tentative = 0;
+    ime_learn* live = s->engine.learn;
+    if (s->learning.changed)
+    {
+        memcpy(live->entries, s->entries, s->learning.count * sizeof(*s->entries));
+        live->changed = 1;
+        live->count = s->learning.count;
+        live->clock = s->learning.clock;
+    }
+    s->trial.learn = live;
+    s->trial.candidates = s->engine.candidates;
+    memcpy(s->trial.candidates, s->candidates, s->trial.count * sizeof(*s->candidates));
+    s->engine = s->trial;
+}
+
 static void reset(struct ime_service* service)
 {
 #ifndef OK_IME_HEADLESS
@@ -77,6 +113,7 @@ static void reset(struct ime_service* service)
 #endif
     ime_engine_reset(&service->engine);
     service->engine.quote_open = service->engine.double_quote_open = 0;
+    service->tentative = 0;
     service->owner = NULL;
     service->ready = service->waiting = service->claimed = 0;
     service->context = (struct ti_request){0};
@@ -187,7 +224,7 @@ int ime_offer(struct ime_service* s, struct ime_stream* stream, int fd)
         | (mask & OK_WINDOW_MODIFIER_CAPS_LOCK ? GUI_MOD_CAPS : 0);
     gui_key key;
     gui_key_translate(s->key.values[0], mods, 1, &key);
-    ime_answer(&s->engine, &s->context, key, &s->proposal);
+    ime_answer(prepare(s), &s->context, key, &s->proposal);
     s->proposal.tag.serial = s->key.serial;
     s->ready = 0;
     s->waiting = 1;
@@ -235,6 +272,7 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
         }
         if (tag.kind == TI_REJECTED)
         {
+            s->tentative = 0;
             ime_engine_reset(&s->engine);
             s->proposal.rows = 0;
         }
@@ -247,6 +285,7 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
     {
         return 0;
     }
+    confirm(s);
 #ifndef OK_IME_HEADLESS
     /* Fresh context follows application of the previous decision. */
     ti_popup_show(&s->popup, s->windows, &s->proposal);
