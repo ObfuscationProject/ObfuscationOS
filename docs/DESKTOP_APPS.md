@@ -118,7 +118,9 @@ Each file has one size-checked allocation. The shell shares the immutable bytes
 across sizes. The font set reads the OpenType line metrics up front, including
 fallback metrics, so switching scripts cannot move a baseline. A coverage
 lookup opens HarfBuzz faces in order until a glyph is found. Only drawing a
-glyph opens its FreeType face. Both are reused at that size.
+glyph opens its FreeType face. Both are reused at that size. Only a fully
+initialized raster face is cached. If opening or sizing it fails, the next
+glyph draw retries without reopening the font set.
 
 The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
 character the input method can write is drawn. It is 1852052 bytes, 823928

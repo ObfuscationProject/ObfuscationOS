@@ -41,7 +41,6 @@ struct gui_font
     const unsigned char* data;
     size_t size;
     FT_Face face;
-    int tried_face;
     hb_font_t* hb_font;
 };
 
@@ -473,12 +472,19 @@ int gui_fontset_cover(gui_fontset* fonts, uint32_t codepoint)
 static FT_Face raster_face(gui_fontset* fonts, int index)
 {
     struct gui_font* font = &fonts->fonts[index];
-    if (!font->tried_face)
+    if (!font->face)
     {
-        font->tried_face = 1;
+        if (!fonts->library)
+        {
+            FT_Library library;
+            if (FT_Init_FreeType(&library))
+            {
+                return NULL;
+            }
+            fonts->library = library;
+        }
         FT_Face face;
-        if ((!fonts->library && FT_Init_FreeType(&fonts->library))
-            || FT_New_Memory_Face(fonts->library, font->data, (FT_Long)font->size, 0, &face))
+        if (FT_New_Memory_Face(fonts->library, font->data, (FT_Long)font->size, 0, &face))
         {
             return NULL;
         }
