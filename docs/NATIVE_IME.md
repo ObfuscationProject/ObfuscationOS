@@ -151,6 +151,11 @@ replacement start. Punctuation examines the digit before that edge.
    retain a staged edit through its ordered decision, recovery or reset.
    A recovered key has its old field and zero decision. Drop the edit and
    type the original key once. There is no local key timer or replay.
+   Keep the old binding through its ordered reset even if the engine
+   observes retirement first. Ordinary focus transfer needs the paired
+   service to recover unanswered presses to the old live owner before
+   focus-out. The original ABI 103 implementation cancels them. Lock,
+   desktop withdrawal and owner destruction must still cancel offers.
 
 ## Engine and candidates
 

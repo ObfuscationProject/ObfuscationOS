@@ -456,6 +456,20 @@ int main(void)
     assert(input);
     gui_text_input_attach(input, 1, 5, &ui);
     ordering();
+    assert(!gui_set_text(entry, ""));
+    start();
+    ti_event earlier = offer(30, 0);
+    /* The engine observes retirement before the program drains its keys. */
+    field = 0;
+    activation(0);
+    gui_text_input_sync(input);
+    dispatch(earlier);
+    reset();
+    focus(0);
+    assert(!strcmp(entry->text, "a") && !ui.preedit.length);
+    focus(1);
+    assert(gui_text_input_event(input, &earlier));
+    assert(!strcmp(entry->text, "a"));
     start();
     assert(service.engine.chinese);
     ti_event toggle = offer(57, OK_WINDOW_MODIFIER_CONTROL);

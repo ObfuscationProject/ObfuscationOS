@@ -405,7 +405,8 @@ void gui_text_input_sync(struct gui_text_input* input)
     {
         /* The kernel may have queued the decision before the peer died. */
         disconnect(input);
-        if (!input->pending)
+        /* A retired field can still have recovered keys ahead of its reset. */
+        if (!input->pending && current(input))
         {
             retire(input);
         }
