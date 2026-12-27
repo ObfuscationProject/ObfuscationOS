@@ -281,7 +281,8 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
     ed->length = ed->length - (to - from) + length;
-    ed->caret = from + length;
+    /* A drag still held selects from the caret on: the text of its press moved. */
+    ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
     ed->quit_armed = 0;
     return 0;
@@ -822,7 +823,7 @@ void editor_open(editor* ed, const char* path)
     {
         ed->data[ed->length] = 0;
     }
-    ed->caret = 0;
+    ed->caret = ed->press_from = ed->press_to = 0;
     ed->marked = 0;
     ed->dirty = 0;
     forget_changes(ed);

@@ -1046,6 +1046,50 @@ static void point_of(const editor* ed, int line, size_t start, size_t offset, in
     *y = text->y + 2 + 6 + line * (gui_fontset_line_height(ed->fonts) + 2) + 4;
 }
 
+/* The text changes while the button that selected it is still down: what the
+ * drag extends is gone, and the selection never leaves the document. */
+static void test_editor_drag(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.path = "/root/short.txt", .data = "ab", .length = 2, .exists = 1};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
+    editor_open(&ed, "/root/note.txt");
+    type(&ed, "one two\nthree four\nlast");
+    int x0, y0, x1, y1;
+    point_of(&ed, 0, 0, 4, &x0, &y0);
+    point_of(&ed, 2, 19, 23, &x1, &y1);
+    for (int way = 0; way < 3; ++way)
+    {
+        editor_pointer_button(&ed, x1, y1, 0x110, 3);
+        CHECK(ed.mark == 19 && ed.caret == 23);
+        if (way == 0)
+        {
+            editor_press(&ed, 111, 0); /* Delete */
+        }
+        else if (way == 1)
+        {
+            editor_press(&ed, 44, GUI_MOD_CTRL); /* undo, back to the empty document */
+        }
+        else
+        {
+            editor_open(&ed, "/root/short.txt");
+        }
+        CHECK(ed.length < 23);
+        editor_pointer_motion(&ed, x1 + 1, y1);
+        CHECK(ed.mark <= ed.length && ed.caret <= ed.length);
+        editor_pointer_motion(&ed, x0, y0);
+        CHECK(ed.mark <= ed.length && ed.caret <= ed.length);
+        editor_pointer_button(&ed, x0, y0, 0x110, 0);
+        const size_t length = ed.length;
+        type(&ed, "z");
+        CHECK(ed.length <= length + 1);
+        editor_open(&ed, "/root/note.txt");
+        type(&ed, "one two\nthree four\nlast");
+    }
+    editor_free(&ed);
+}
+
 static void test_editor_selection(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
@@ -2322,6 +2366,7 @@ int main(int argc, char** argv)
     test_damage(ui, mono, argv[1]);
     test_editor(ui);
     test_editor_selection(ui);
+    test_editor_drag(ui);
     test_text_input(ui);
     test_files(ui);
     test_logs(ui);
