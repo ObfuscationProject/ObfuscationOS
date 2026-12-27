@@ -121,6 +121,7 @@ static struct task seatd_task, native_tasks[ACTORS];
 static ucontext_t driver;
 static struct task* running;
 static struct process *self, *holder;
+static struct process* probed;                 /* seatd is about to ask whether this killed process is gone */
 static uint64_t time_ms, seatd_ms, generation; /* now, and when seatd last looked */
 static uint32_t random_state, model_seed;
 static int stalled, calm, collecting;
@@ -408,6 +409,7 @@ static void pass_time(uint64_t milliseconds)
 static int model_kill(int pid, int signal)
 {
     struct process* p = &processes[pid - 100];
+    probed = !signal && p->doomed && p->life == RUNNING ? p : NULL;
     pause_here();
     if (p->life == REAPED)
     {
@@ -882,6 +884,32 @@ static struct process* any_process(void)
     return process_count ? &processes[process_count - 1 - model_random(process_count < 8 ? process_count : 8)] : NULL;
 }
 
+/* The narrowest race of all: a last report, the exit and its collection fall
+ * between seatd's last look at the socket and its question. */
+static void last_moment(void)
+{
+    struct process* p = probed;
+    probed = NULL;
+    if (!p || p->life != RUNNING || model_random(4))
+    {
+        return;
+    }
+    if (holder == p)
+    {
+        chord();
+    }
+    for (int actor = 0; actor < ACTORS; ++actor)
+    {
+        for (int steps = 8; actors[actor] == p && steps; --steps)
+        {
+            run_actor((enum actor)actor);
+        }
+    }
+    end_process(p);
+    trace("reaped", p->pid, "", 0);
+    p->life = REAPED;
+}
+
 static void random_event(void)
 {
     static const unsigned waits[] = {1, 20, 50, 400, 1000, 2000, 3000, 6000};
@@ -956,6 +984,7 @@ static void random_event(void)
             break;
         default:
             resume(&seatd_task, NULL);
+            last_moment();
             break;
     }
 }
@@ -1100,7 +1129,7 @@ void model_seat_start(uint32_t seed)
     memset(sockets, 0, sizeof(sockets));
     memset(actors, 0, sizeof(actors));
     process_count = waiting_count = 0;
-    holder = suspended = NULL;
+    holder = suspended = probed = NULL;
     self = NULL;
     control = -1;
     stalled = calm = report_unread = last_words = model_no_source = 0;
