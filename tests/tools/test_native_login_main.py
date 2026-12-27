@@ -485,6 +485,13 @@ int ok_users_store_sync_add(struct ok_users_store *store)
  event('Z');check(lock_held && users_live && store->recovering && store->recovery_kind==OK_USERS_ADD && verify_calls);
  return user_failures&USERS_STAGE_ERROR ? -1 : 0;
 }
+int ok_users_store_cancel_add(struct ok_users_store *store)
+{
+ event('D');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
+ check(store->recovery_kind==OK_USERS_ADD && !strcmp(names,"chosen_admin"));
+ if(user_failures&USERS_RECOVER_ERROR)return -1;
+ store->recovering=0;store->users=store->observed;return 0;
+}
 int ok_users_store_recover(struct ok_users_store *store)
 {
  event('Y');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
@@ -504,6 +511,8 @@ int ok_login_user_next_uid(const struct ok_users *users,uint32_t *uid)
 { event('N');check(users->count==2); if(user_failures&USERS_UID_ERROR){errno=EIO;return -1;}*uid=1002;return 0; }
 int ok_login_home_available(const struct ok_user *user)
 {event('A');check(!strcmp(user->name,"carol"));if(user_failures&USERS_AVAILABLE_ERROR){errno=EEXIST;return -1;}return 0;}
+int ok_login_home_confirm_absent(const struct ok_user *user)
+{event('P');check(lock_held && !strcmp(user->name,"bob"));return user_failures&USERS_AVAILABLE_ERROR ? -1 : 0;}
 int ok_login_home_prepare(const struct ok_user *user)
 {event('B');check(lock_held && !strcmp(user->name,user_mode==2?"bob":"carol"));if(user_failures&USERS_HOME_ERROR){errno=EIO;return -1;}return 0;}
 int ok_login_home_enter(const char *name,uint32_t uid,uint32_t gid)
@@ -1184,6 +1193,19 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertLess(events.index(b'B'),events.index(b'Y'))
         self.assertNotIn(b'T',events)
         self.assertNotIn(b'E',events)
+
+    def test_admin_can_cancel_only_an_unstarted_home(self):
+        lines = [b':canceladd', b'alice', b'secret', b'chosen_admin', b'secret']
+        result, events = self.run_login(user_mode=2, user_failures=4, lines=lines)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.lib.login_main_verifies(), 2)
+        self.assertIn(b'ZPD', events)
+        self.assertFalse(set(events) & set(b'BY'))
+        self.assertIn(b'Account addition cancelled.', self.lib.login_main_output())
+        for fault, forbidden in ((2, b'PDX'), (256, b'DX'), (8, b'X'), (512, b'PDX')):
+            result, events = self.run_login(user_mode=2, user_failures=fault, lines=lines)
+            self.assertEqual(result, 1)
+            self.assertFalse(set(events) & set(forbidden), events)
 
     def test_staged_add_sync_failure_precedes_home(self):
         result, events = self.run_login(user_mode=2, user_failures=2)

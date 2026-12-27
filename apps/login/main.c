@@ -495,8 +495,13 @@ static int login_authenticate(
     {
         goto done;
     }
+    int adding = users->recovering && users->recovery_kind == OK_USERS_ADD;
     if (store->account.state == OK_ACCOUNT_ACTIVE && !store->recovering)
     {
+        if (adding && ok_login_write(STDOUT_FILENO, "Enter :canceladd to cancel an addition without a home.\n") < 0)
+        {
+            goto done;
+        }
         if (ok_login_write(STDOUT_FILENO, "Enter :passwd at Login to change an account password.\n") < 0
             || ok_login_write(STDOUT_FILENO, "Enter :useradd to create an ordinary account as administrator.\n") < 0)
         {
@@ -516,6 +521,9 @@ static int login_authenticate(
                         : name_status == OK_LOGIN_INPUT_OK && name_size == sizeof(":useradd") - 1
                                 && !memcmp(name, ":useradd", name_size)
                             ? 2
+                        : adding && name_status == OK_LOGIN_INPUT_OK && name_size == sizeof(":canceladd") - 1
+                                && !memcmp(name, ":canceladd", name_size)
+                            ? 3
                             : 0;
         if (requested)
         {
@@ -523,8 +531,9 @@ static int login_authenticate(
             if (store->account.state == OK_ACCOUNT_ACTIVE && !store->recovering)
             {
                 command = requested;
-                const char* message = requested == 2 ? "Authenticate the administrator before creating an account.\n"
-                                                     : "Authenticate the current account password.\n";
+                const char* message = requested == 3   ? "Authenticate the administrator to cancel the addition.\n"
+                                      : requested == 2 ? "Authenticate the administrator before creating an account.\n"
+                                                       : "Authenticate the current account password.\n";
                 if (ok_login_write(STDOUT_FILENO, message) < 0)
                 {
                     goto done;
@@ -603,11 +612,21 @@ static int login_authenticate(
                 goto done;
             }
         }
-        if (users->recovering && users->recovery_kind == OK_USERS_ADD)
+        if (adding)
         {
-            if (users->change_index >= users->users.count || ok_users_store_sync_add(users) < 0
-                || ok_login_home_prepare(&users->users.entries[users->change_index]) < 0
-                || ok_users_store_recover(users) < 0)
+            if (users->change_index >= users->users.count || ok_users_store_sync_add(users) < 0)
+            {
+                goto done;
+            }
+            const struct ok_user* addition = &users->users.entries[users->change_index];
+            if (command == 3)
+            {
+                if (ok_login_home_confirm_absent(addition) < 0 || ok_users_store_cancel_add(users) < 0)
+                {
+                    goto done;
+                }
+            }
+            else if (ok_login_home_prepare(addition) < 0 || ok_users_store_recover(users) < 0)
             {
                 goto done;
             }
@@ -840,6 +859,10 @@ int main(int argc, char** argv, char** environment)
         goto fail;
     }
     if (rotated == 2 && ok_login_write(STDOUT_FILENO, "Account created.\n") < 0)
+    {
+        goto fail;
+    }
+    if (rotated == 3 && ok_login_write(STDOUT_FILENO, "Account addition cancelled.\n") < 0)
     {
         goto fail;
     }

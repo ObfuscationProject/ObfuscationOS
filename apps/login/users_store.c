@@ -321,6 +321,20 @@ int ok_users_store_sync_add(struct ok_users_store* store)
     return 0;
 }
 
+int ok_users_store_cancel_add(struct ok_users_store* store)
+{
+    if (ok_users_store_sync_add(store) < 0)
+    {
+        return -1;
+    }
+    store->ready = 0; /* Never reuse the selected successor after unlink. */
+    if (unlinkat(store->directory, OK_USERS_STAGING, 0) < 0 || ok_sync_persistent(store->directory) < 0)
+    {
+        return OK_USERS_STORE_UNCERTAIN;
+    }
+    return 0;
+}
+
 static int publish(struct ok_users_store* store)
 {
     int result;

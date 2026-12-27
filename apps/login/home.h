@@ -7,6 +7,8 @@
  * Fresh ADD checks absence before staging; prepare can resume only the exact
  * staged principal after administrator authentication. */
 int ok_login_home_available(const struct ok_user* user);
+/* Cancellation needs durable absence under the same lock. */
+int ok_login_home_confirm_absent(const struct ok_user* user);
 int ok_login_home_prepare(const struct ok_user* user);
 /* Retain the checked home, drop all GIDs then UIDs, verify, enter and close.
  * A failed drop is terminal for this login leader; callers must never retry. */

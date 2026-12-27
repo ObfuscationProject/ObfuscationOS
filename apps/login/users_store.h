@@ -39,6 +39,8 @@ struct ok_users_store
 int ok_users_store_open(struct ok_users_store* store, const char* administrator);
 /* After reopening an ADD, restore durable staging before touching the home. */
 int ok_users_store_sync_add(struct ok_users_store* store);
+/* With the administrator authenticated and home absence synced under lock. */
+int ok_users_store_cancel_add(struct ok_users_store* store);
 /* Caller authenticates the administrator for ADD, or the selected staged user
  * at users.entries[change_index] for ROTATE, before recovery publication. */
 int ok_users_store_recover(struct ok_users_store* store);

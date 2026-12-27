@@ -52,6 +52,14 @@ Publication follows home completion. A root-owned 0700 directory or an already e
 can resume this step; unrelated objects fail closed. The convenience `add` API
 requires the caller to have already prepared and persisted the home.
 
+If a full filesystem prevents home creation, enter `:canceladd` at the
+console login prompt and authenticate the administrator. Under the writer
+lock, login revalidates the exact pending addition and predecessor, verifies
+that the home is absent and syncs `/home`. It rechecks the transaction before
+removing `.users.next` and syncing `/etc`. The published registry stays in
+place. Any existing object, including a partially prepared home, prevents
+cancellation. Ordinary administrator login still tries to finish the addition.
+
 Both files must be root:root, mode 0600, regular, single-link files beneath
 checked root-owned directories. Symlinks, FIFOs and wrong metadata fail.
 Inspection reads both names without forcing a sync. After authentication,

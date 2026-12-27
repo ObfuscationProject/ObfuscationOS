@@ -130,6 +130,29 @@ class UsersStoreTests(unittest.TestCase):
         self.assertEqual(self.wire(store.users), BASE)
         self.close(store)
 
+    def test_cancel_rechecks_the_add_and_keeps_the_predecessor(self):
+        for issue in ('predecessor', 'staging', 'rotation', 'sync', None):
+            self.reset(BASE, CHANGED if issue == 'rotation' else ADDED)
+            store = self.open()
+            if issue == 'predecessor':
+                self.db.write_bytes(CHANGED)
+            if issue == 'staging':
+                self.next.write_bytes(CHANGED)
+            if issue == 'sync':
+                self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            self.lib.account_test_fault(0, errno.EIO)
+            result = self.lib.ok_users_store_cancel_add(ctypes.byref(store))
+            trace = self.lib.account_test_trace()
+            self.close(store)
+            self.assertEqual(result == 0, issue is None)
+            self.assertEqual(self.next.exists(), issue is not None)
+            self.assertEqual(self.db.read_bytes(), CHANGED if issue == 'predecessor' else BASE)
+            if not issue:
+                self.assertTrue(trace.endswith(b'sync:etc\n'))
+                reopened = self.open()
+                self.assertFalse(reopened.recovering)
+                self.close(reopened)
+
     def test_missing_both_is_empty_without_implicit_creation(self):
         store = self.open()
         self.assertEqual((store.ready, store.recovering, store.observed_present), (1, 0, 0))
