@@ -416,8 +416,9 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
     programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     if builder.host:
-        state = builder.objects("state-tests", [ROOT / "tests/compositor/state_tests.c"], app_flags)
-        state += [obj for obj in compositor if obj.name != "main.o"]
+        state = builder.objects("state-tests", [ROOT / "tests/compositor/state_tests.c",
+                                                ROOT / "tests/compositor/surface_tests.c"], app_flags)
+        state += [obj for obj in compositor if obj.name not in ("main.o", "surface.o")]
         programs["state_tests"] = builder.link("state_tests", state, [libraries["libwayland-server.a"],
                                                libraries["libpixman-1.a"], libraries["libxkbcommon.a"],
                                                libraries["libfreetype.a"]], system)

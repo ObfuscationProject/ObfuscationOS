@@ -235,6 +235,12 @@ static int copy_buffer(
         return -1;
     }
     int width = wl_shm_buffer_get_width(shm), height = wl_shm_buffer_get_height(shm);
+    /* Pixman may accept a bits image too large to composite. */
+    if (width <= 0 || height <= 0 || width > COMP_MAX_SIZE || height > COMP_MAX_SIZE)
+    {
+        wl_resource_post_error(buffer, WL_SHM_ERROR_INVALID_STRIDE, "unsupported shm dimensions");
+        return -1;
+    }
     int stride = wl_shm_buffer_get_stride(shm);
     int whole = 0;
     if (*image

@@ -142,7 +142,7 @@ pixman.
 | --- | --- | --- |
 | `wl_compositor` | 5 | surfaces with attach, damage and damage_buffer (both tracked), frame callbacks, commit; regions accepted (input regions not honoured); buffer scale 1 and the normal transform only |
 | `wl_subcompositor` | 1 | subsurfaces with position, place_above/below, synchronized (state cached until the parent commits) and desynchronized modes |
-| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
+| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888 up to 16,384 pixels on each axis; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
 | `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |

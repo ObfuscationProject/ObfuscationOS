@@ -5,6 +5,8 @@
 
 #include <assert.h>
 
+void test_buffers(void);
+
 static void init_session(struct comp_session* session, struct comp_server* server)
 {
     session->server = server;
@@ -41,6 +43,7 @@ int main(void)
         comp_seat_input(&server, i, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
         assert(server.seat.pointer_x == wl_fixed_from_int((int)i + 1));
     }
+    test_buffers();
     pixman_region32_fini(&server.damage);
     return 0;
 }
