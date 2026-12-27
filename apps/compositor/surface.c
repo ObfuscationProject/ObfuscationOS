@@ -960,6 +960,19 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
     }
     surface->pending_attached = 0;
     set_pending_buffer(surface, NULL);
+#ifdef OK_WAYLAND_BRIDGE
+    if (attached && buffer && bridge_refuse_resize(surface, wl_shm_buffer_get(buffer)))
+    {
+        release_region(resource, &surface->pending_damage);
+        release_region(resource, &surface->pending_input);
+        surface->input_pending = 0;
+        wl_buffer_send_release(buffer);
+        /* Pace the retry with a fresh present of the retained picture. */
+        wl_list_insert_list(surface->frames.prev, &surface->pending_frames);
+        wl_list_init(&surface->pending_frames);
+        return;
+    }
+#endif
     pixman_region32_t damage = surface->pending_damage;
 #ifdef OK_WAYLAND_BRIDGE
     bridge_storage(resource, region_bytes(&damage), 0);

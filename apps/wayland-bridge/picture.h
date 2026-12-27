@@ -16,6 +16,7 @@ struct picture
     } slots[OK_WINDOW_MAX_BUFFERS];
 };
 
+gui_rect picture_bounds_for(struct comp_surface* root, int width, int height);
 gui_rect picture_bounds(struct comp_surface* root);
 void picture_place(struct picture* picture, gui_rect box);
 void picture_damage(struct picture* picture, gui_rect area);

@@ -360,8 +360,12 @@ static void popup_done(void* data, struct xdg_popup* object)
     ++dismissed;
 }
 
+static int offered_width, offered_height;
+
 static void size_top(void* data, struct xdg_toplevel* object, int width, int height, struct wl_array* states)
 {
+    offered_width = width;
+    offered_height = height;
 }
 
 static void size_popup(void* data, struct xdg_popup* object, int x, int y, int width, int height)
@@ -1217,6 +1221,39 @@ static void drop_globals(struct wl_registry* registry)
     wl_proxy_destroy((struct wl_proxy*)registry);
 }
 
+static void refuse_resize(int width, int height, size_t pressure)
+{
+    struct comp_surface* s = wl_container_of(peer->session.stack.next, s, stack_link);
+    struct bridge_window* w = s->xdg->native.window;
+    pixman_image_t* image = s->image;
+    int old_width = w->picture.native.displayed_width, old_height = w->picture.native.displayed_height;
+    unsigned releases = released, prior = config;
+    size_t bytes = peer->bytes;
+    assert(bridge_reserve(peer, pressure));
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 29, width, height, 0, 0);
+    exchange();
+    assert(config != prior && offered_width == old_width && offered_height == old_height);
+    xdg_surface_ack_configure(xdg, config);
+    int file = memfd_create("resize", MFD_CLOEXEC);
+    int size = width * height * 4;
+    assert(file >= 0 && !ftruncate(file, size));
+    struct wl_shm_pool* pool = wl_shm_create_pool(shm, file, size);
+    close(file);
+    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_buffer_add_listener(buffer, &buffer_listener, NULL);
+    xdg_surface_set_window_geometry(xdg, 0, 0, width, height);
+    wl_surface_set_input_region(root, NULL);
+    commit(root, buffer, 0, 0);
+    exchange();
+    assert(released == releases + 1 && s->image == image && s->width == 8 && s->height == 8);
+    assert(!s->input_pending && !s->xdg->native.pending.width && s->xdg->native.geometry.x == 1);
+    assert(w->picture.native.displayed_width == old_width && w->picture.native.displayed_height == old_height);
+    assert(!peer->failed && peer->bytes == bytes + pressure);
+    bridge_refund(peer, pressure);
+    wl_buffer_destroy(buffer);
+    wl_shm_pool_destroy(pool);
+}
+
 static void merge_work(void)
 {
     struct comp_surface surface = {.server = &peer->server, .width = 8, .height = 8};
@@ -1538,6 +1575,8 @@ int main(int argc, char** argv)
     top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     surfaces(buffer, memory);
+    refuse_resize(32, 32, (8u << 20) - peer->bytes - 1024);
+    refuse_resize(1600, 900, 0);
     merge_work();
     region_storage();
     child_order(pool, memory);

@@ -8,9 +8,14 @@
 #define IMAGE_LIMIT (8u << 20)
 #define PROCESS_LIMIT (12u << 20)
 
+static int storage_room(struct bridge_peer* peer, size_t size)
+{
+    return size <= IMAGE_LIMIT - peer->bytes && size <= PROCESS_LIMIT - peer->bridge->bytes;
+}
+
 int bridge_reserve(struct bridge_peer* peer, size_t size)
 {
-    if (size > IMAGE_LIMIT - peer->bytes || size > PROCESS_LIMIT - peer->bridge->bytes)
+    if (!storage_room(peer, size))
     {
         return 0;
     }
@@ -265,7 +270,7 @@ void bridge_commit(struct comp_surface* surface)
     }
     if (role->pending.width && surface->mapped)
     {
-        gui_rect r;
+        gui_rect r = picture_bounds(surface);
         if (clamp_geometry(surface, &r))
         {
             bridge_fail(peer_of(surface->server));
@@ -445,7 +450,6 @@ void comp_surface_unmap(struct comp_surface* surface)
 
 static int clamp_geometry(struct comp_surface* root, gui_rect* r)
 {
-    *r = picture_bounds(root);
     struct bridge_box box = root->xdg->native.pending;
     if (box.width)
     {
@@ -693,6 +697,63 @@ int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, 
     return total + largest <= 2048;
 }
 
+static void reoffer(struct bridge_window* window)
+{
+    if (!window->refused_size)
+    {
+        window->refused_size = 1;
+        struct gui_native* native = &window->picture.native;
+        comp_xdg_request_size(window->root, native->displayed_width, native->displayed_height, 0);
+    }
+}
+
+/* The old snapshot stays live until copying the replacement succeeds. */
+static int resize_room(struct comp_surface* root, int width, int height, gui_rect box)
+{
+    struct bridge_peer* peer = peer_of(root->server);
+    struct picture* picture = &root->xdg->native.window->picture;
+    return ((width == root->width && height == root->height) || storage_room(peer, (size_t)width * height * 4))
+           && ((box.width == picture->native.width && box.height == picture->native.height)
+               || bridge_picture_room(peer->bridge, picture, box));
+}
+
+int bridge_refuse_resize(struct comp_surface* root, struct wl_shm_buffer* shm)
+{
+    if (!shm || !root->mapped || !root->xdg || !root->xdg->toplevel)
+    {
+        return 0;
+    }
+    struct bridge_role* role = &root->xdg->native;
+    struct bridge_window* window = role->window;
+    int width = wl_shm_buffer_get_width(shm), height = wl_shm_buffer_get_height(shm);
+    if (!window || !window->picture.native.displayed_width || (unsigned)width > OK_WINDOW_MAX_EDGE
+        || (unsigned)height > OK_WINDOW_MAX_EDGE)
+    {
+        return 0;
+    }
+    gui_rect box;
+    if (!role->pending.width && role->geometry.width)
+    {
+        geometry(root, &box);
+    }
+    else
+    {
+        box = picture_bounds_for(root, width, height);
+        if (clamp_geometry(root, &box))
+        {
+            return 0;
+        }
+    }
+    if (resize_room(root, width, height, box))
+    {
+        window->refused_size = 0;
+        return 0;
+    }
+    role->pending.width = 0;
+    reoffer(window);
+    return 1;
+}
+
 static int reclaim(struct bridge* bridge)
 {
     struct bridge_peer* peer;
@@ -774,14 +835,9 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
                 bridge_fail(peer);
                 break;
             }
-            if (!window->refused_size)
-            {
-                window->refused_size = 1;
-                comp_xdg_request_size(root, picture->native.displayed_width, picture->native.displayed_height, 0);
-            }
+            reoffer(window);
             continue;
         }
-        window->refused_size = 0;
         picture_place(picture, box);
         picture_reclaim(picture, peer->fd, root->xdg->minimized);
         if (!picture->native.pending.count && callbacks(root, NULL))
@@ -904,6 +960,15 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                     xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
 #endif
                     picture_reclaim(&window->picture, peer->fd, xdg->minimized);
+                    window->refused_size = 0;
+                    gui_rect offer = {0, 0, event->values[0], event->values[1]};
+                    if (window->picture.native.displayed_width && offer.width > 0 && offer.height > 0
+                        && ((unsigned)offer.width > OK_WINDOW_MAX_EDGE || (unsigned)offer.height > OK_WINDOW_MAX_EDGE
+                            || !resize_room(root, offer.width, offer.height, offer)))
+                    {
+                        reoffer(window);
+                        break;
+                    }
                 }
                 else if (xdg->popup)
                 {

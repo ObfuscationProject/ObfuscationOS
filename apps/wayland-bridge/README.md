@@ -121,7 +121,11 @@ retire obsolete slots immediately, including on minimized windows. Busy pictures
 Native picture admission includes page tables and space to replace
 the largest picture. A popup that cannot
 fit is dismissed. An oversized first toplevel is a resource failure.
-An existing toplevel keeps its picture and receives its old size again.
+For an existing toplevel the bridge checks both snapshot overlap and
+native picture space before offering a size and again on attachment.
+A refused resize releases the incoming buffer, keeps the committed image
+and input region, and offers the displayed size. Frame callbacks wait for
+another accepted picture.
 Aligned four-byte ARGB and XRGB pixels, scale one and normal transform
 are required. A callback moves to the in-flight list only on acceptance.
 A callback-only commit requests a one-pixel present. Hidden pictures

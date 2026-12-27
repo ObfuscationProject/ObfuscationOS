@@ -17,7 +17,12 @@ static int larger(int a, int b)
 
 gui_rect picture_bounds(struct comp_surface* root)
 {
-    int x = root->x, y = root->y, right = x + root->width, bottom = y + root->height;
+    return picture_bounds_for(root, root->width, root->height);
+}
+
+gui_rect picture_bounds_for(struct comp_surface* root, int width, int height)
+{
+    int x = root->x, y = root->y, right = x + width, bottom = y + height;
     struct comp_subsurface* child;
     wl_list_for_each(child, &root->children, link)
     {
