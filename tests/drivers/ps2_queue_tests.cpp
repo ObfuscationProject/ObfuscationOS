@@ -38,16 +38,29 @@ void outb(u16, u8)
 void fire(unsigned line)
 {
     assert(saved[line] && handlers[line]);
-    handlers[line](*saved[line]);
+    auto count = handlers[line](*saved[line]);
+    keys += count.added;
+    pointers += count.auxiliary;
 }
 } // namespace
 
-ok::usize ok::display::lend_rescue_input(bool lent)
+display::Ps2Framing rescue{};
+bool deny_bind = true, deny_remove{};
+
+void ok::display::lend_rescue_input(bool lent, Ps2Framing& framing)
 {
     assert(lent != loaned);
     loaned = lent;
     ++(lent ? loans : returns);
-    return packet_size;
+    if (lent)
+    {
+        rescue.packet_size = packet_size;
+        framing = rescue;
+    }
+    else
+    {
+        rescue = framing;
+    }
 }
 
 ok::Status ok::native_module_publish_device(
@@ -68,18 +81,20 @@ bool platform_irqs_started()
     return irqs;
 }
 
-Status bind_input_irq(InputIrq& handle, IrqLine line, IrqTrigger)
-{
-    saved[line] = &handle;
-    handlers[line] = handle.handler_;
-    return {};
-}
-
 Status bind_ps2_irqs(Ps2Irqs& pair)
 {
+    if (deny_bind)
+    {
+        return Status::denied();
+    }
     ++binds;
-    assert(bind_input_irq(pair.keyboard_, 0, IrqTrigger::edge));
-    assert(bind_input_irq(pair.mouse_, 1, IrqTrigger::edge));
+    saved[0] = &pair.keyboard_;
+    saved[1] = &pair.mouse_;
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        assert(&saved[i]->device() == &keyboard && saved[i]->auxiliary_ == &mouse);
+        handlers[i] = saved[i]->handler_;
+    }
     fire(0);
     return {};
 }
@@ -87,20 +102,16 @@ Status bind_ps2_irqs(Ps2Irqs& pair)
 Status unbind_ps2_irqs(Ps2Irqs& pair)
 {
     assert(saved[0] == &pair.keyboard_ && saved[1] == &pair.mouse_);
+    if (deny_remove)
+    {
+        return Status::busy();
+    }
     ++removals;
     fire(1);
     saved[0] = saved[1] = nullptr;
     return {};
 }
 
-void post_input_records(const InputIrq& handle, usize added, usize auxiliary)
-{
-    assert(
-        (&handle == saved[0] || &handle == saved[1]) && &handle.device() == &keyboard && handle.auxiliary_ == &mouse
-    );
-    keys += added;
-    pointers += auxiliary;
-}
 } // namespace ok::interrupt
 
 void leases()
@@ -111,20 +122,22 @@ void leases()
     refuse_registration = false;
     assert(init(context) && registered_shutdown);
     using enum ModuleShutdownPhase;
-    display::InputRecord out[70]{};
+    display::InputSample out[70]{};
     assert(keyboard.activate() && !binds);
     fifo = {{false, 0x1e}};
-    assert(keyboard.poll(out) == 2 && !keys);
+    assert(keyboard.poll(out) == 2 && !keys && out[0].origin == display::InputOrigin::poll);
     irqs = true;
-    assert(mouse.activate() && binds == 1 && loans == 1);
+    assert(mouse.activate() && !binds && loans == 1);
+    deny_bind = false;
+    assert(!keyboard.poll(out) && binds == 1);
     fifo = {{false, 0xfa}, {true, 0xfa}, {true, 8}, {true, 5}, {false, 0xe0}};
     fire(1);
     assert(!keys && !pointers);
     fifo = {{true, 3}, {false, 0x48}};
     fire(0);
     assert(keys == 2 && pointers == 3);
-    assert(keyboard.poll(out) == 2 && out[0].code == 103);
-    assert(mouse.poll(out) == 3 && out[0].value == 5 && out[1].value == -3);
+    assert(keyboard.poll(out) == 2 && out[0].record.code == 103 && out[1].origin == display::InputOrigin::interrupt);
+    assert(mouse.poll(out) == 3 && out[0].record.value == 5 && out[1].record.value == -3);
     fifo = {{false, 0xe0}, {true, 8}};
     fire(0);
     assert(keyboard.deactivate() && loaned && mouse.deactivate() && returns == 1);
@@ -132,15 +145,20 @@ void leases()
     fire(1);
     assert(fifo.size() == 1 && !loaned);
     fifo.clear();
+    assert(rescue.mouse_tail == 2 && rescue.key_tail == 1);
+    assert(rescue.discard_mouse() && rescue.discard_mouse() && !rescue.discard_mouse());
+    assert(rescue.discard_key(0x1d) && !rescue.discard_key(0x1e));
     packet_size = 4;
+    rescue.mouse_tail = 3;
+    rescue.key_tail = 1;
     assert(mouse.activate() && keyboard.activate() && loans == 2 && binds == 1);
-    fifo = {{true, 8}, {true, 7}, {true, 0}};
+    fifo = {{true, 9}, {false, 0x1d}, {true, 0}, {true, 0}, {true, 8}, {true, 7}, {true, 0}};
     fire(0);
     assert(pointers == 3 && !mouse.poll(out));
     fifo = {{true, 0x08}, {false, 0x1e}, {true, 8}, {true, 1}, {true, 0}, {true, 0}};
     fire(1);
-    assert(pointers == 7 && keys == 4 && keyboard.poll(out) == 2 && out[0].code == 30);
-    assert(mouse.poll(out) == 4 && out[0].value == 7 && out[2].value == 1);
+    assert(pointers == 7 && keys == 4 && keyboard.poll(out) == 2 && out[0].record.code == 30);
+    assert(mouse.poll(out) == 4 && out[0].record.value == 7 && out[2].record.value == 1);
     for (unsigned i = 0; i < 34; ++i)
     {
         fifo.push_back({false, 30});
@@ -148,11 +166,40 @@ void leases()
     fire(0);
     assert(keys == 8);
     assert(mouse.deactivate() && keyboard.deactivate() && returns == 2);
-    assert(keyboard.activate() && keyboard.deactivate() && returns == 3);
-    assert(mouse.activate() && registered_shutdown(capability) && registered_shutdown(preflight));
+    assert(keyboard.activate());
+    fifo = {{false, 0xe1}, {true, 8}, {false, 0x1d}};
+    fire(0);
+    assert(keyboard.deactivate() && rescue.key_tail == 4 && rescue.mouse_tail == 3);
+    assert(mouse.activate() && mouse.deactivate() && rescue.key_tail == 4 && rescue.mouse_tail == 3);
+    assert(
+        mouse.activate() && keyboard.activate() && registered_shutdown(capability) && registered_shutdown(preflight)
+    );
+    fifo = {
+        {true, 9},
+        {false, 0x45},
+        {false, 0xe1},
+        {true, 0},
+        {false, 0x9d},
+        {true, 0},
+        {false, 0xc5},
+        {false, 0x20},
+        {true, 8},
+        {true, 1},
+        {true, 0},
+        {true, 0},
+        {false, 0xe0},
+        {true, 8}
+    };
+    fire(1);
+    assert(keyboard.poll(out) == 2 && out[0].record.code == 0x20);
+    assert(mouse.poll(out) == 2 && out[0].record.value == 1);
     fifo = {{false, 0x21}};
-    assert(registered_shutdown(stop) && removals == 1 && returns == 4 && !loaned);
-    assert(mouse.deactivate() && returns == 4 && !keyboard.activate() && !mouse.poll(out) && fifo.size() == 1);
+    deny_remove = true;
+    assert(!registered_shutdown(stop) && controller.bound_ && saved[0] && saved[1]);
+    assert(!loaned && rescue.key_tail == 1 && rescue.mouse_tail == 3);
+    deny_remove = false;
+    assert(registered_shutdown(stop) && removals == 1 && returns == 5 && !loaned);
+    assert(mouse.deactivate() && returns == 5 && !keyboard.activate() && !mouse.poll(out) && fifo.size() == 1);
 }
 
 int main()
@@ -161,25 +208,28 @@ int main()
     Ring queue;
     for (u16 key = 0; key < 70; ++key)
     {
-        queue.push({OK_INPUT_TYPE_KEY, key, 1});
+        queue.push({OK_INPUT_TYPE_KEY, key, 1}, display::InputOrigin::interrupt);
     }
-    display::InputRecord records[65]{};
+    display::InputSample records[65]{};
     assert(queue.pop({records, 1}) == 1);
-    assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 64);
+    assert(records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 64);
     assert(queue.pop(records) == 10);
     unsigned modifiers = 3;
     for (unsigned i = 0; i < 4; i++)
     {
-        assert(records[i].type == OK_INPUT_TYPE_KEY && records[i].value == 0);
-        if (records[i].code == 29 || records[i].code == 97)
+        assert(
+            records[i].origin == display::InputOrigin::interrupt && records[i].record.type == OK_INPUT_TYPE_KEY
+            && records[i].record.value == 0
+        );
+        if (records[i].record.code == 29 || records[i].record.code == 97)
         {
             modifiers &= ~1u;
         }
-        if (records[i].code == 56 || records[i].code == 100)
+        if (records[i].record.code == 56 || records[i].record.code == 100)
         {
             modifiers &= ~2u;
         }
     }
-    assert(!modifiers && records[4].code == 64 && records[9].code == 69);
+    assert(!modifiers && records[4].record.code == 64 && records[9].record.code == 69);
     assert(!queue.pop(records));
 }

@@ -23,7 +23,7 @@ namespace
 {
 u16 selector;
 usize offset, submissions;
-bool stall;
+bool stall, refused;
 u64 visible;
 
 void select(u16 file)
@@ -67,7 +67,7 @@ void write_dma_address(uptr address)
     visible = bswap64(config.address);
     if (!stall)
     {
-        access.control = 0;
+        access.control = refused ? bswap32(dma_error) : 0;
     }
 }
 } // namespace
@@ -102,11 +102,17 @@ int main()
     assert(init(context) && registered_shutdown);
     auto* backing = ramfb.framebuffer();
     assert(ramfb.activate() && visible == reinterpret_cast<uptr>(backing));
+    assert(ramfb.deactivate());
     assert(registered_shutdown(capability) && registered_shutdown(preflight) && submissions == 1);
     assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 2);
     assert(ramfb.framebuffer() == backing && !ramfb.activate());
+    RamFb rejected;
+    assert(rejected.initialize(context) && rejected.activate() && rejected.deactivate());
+    refused = true;
+    assert(rejected.shutdown(stop).code() == StatusCode::io_error && !armed);
+    refused = false;
     RamFb failed;
-    assert(failed.initialize(context) && failed.activate());
+    assert(failed.initialize(context) && failed.activate() && failed.deactivate());
     stall = true;
     assert(!failed.shutdown(stop) && failed.pending() && !armed && !failed.activate());
     RamFb pending;

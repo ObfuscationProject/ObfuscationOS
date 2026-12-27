@@ -1,24 +1,16 @@
 #pragma once
 
-// PCI configuration access and BAR placement for driver modules on the
-// profiles whose distribution drivers use PCI (PC, LoongArch virt, Malta,
-// ppce500): the same platform windows as the Virtio PCI transport
-// (drivers/virtio/transport.hpp). Polled use only.
+// PCI class discovery and BAR placement for driver modules.
 
 #include <ok/interrupt/platform.hpp>
-#include "../virtio/transport.hpp"
+#include "config.hpp"
 #include "window.hpp"
+
+#include <array>
 
 namespace os::drivers::pci
 {
-using ok::u16;
-using ok::u32;
-using ok::u8;
-using ok::uptr;
 using ok::usize;
-using virtio::barrier;
-using virtio::read;
-using virtio::write;
 
 #if defined(__x86_64__) || defined(__i386__) || defined(__loongarch__) || defined(__mips__) || defined(__powerpc__)    \
     || defined(__PPC__)
@@ -27,7 +19,7 @@ inline constexpr bool available = true;
 inline constexpr bool available = false;
 #endif
 
-class Function
+class Function : private pci::Configuration
 {
 public:
     // The `instance`-th function with this class code (base, sub, interface).
@@ -146,8 +138,8 @@ public:
             }
             next += size;
         }
-        // Memory decoding, bus mastering, INTx masked (polled until a line is bound).
-        config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
+        // Decode registers first. The host enables DMA after charging the rings.
+        config16(4, static_cast<u16>(config32(4)) | 2 | 0x400);
         return ok::Status::success();
     }
 
@@ -182,73 +174,14 @@ public:
         config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
     }
 
-    [[nodiscard]] u32 config32(u16 offset) const
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        u32 result;
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("inl %1, %0" : "=a"(result) : "Nd"(u16{0xcfc}));
-        return result;
-#elif defined(__loongarch__)
-        return read<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc));
-#elif defined(__mips__)
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        const u32 value = *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc);
-        barrier();
-        return value;
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        return read<u32>(0xe0008004);
-#else
-        static_cast<void>(offset);
-        return 0xffffffff;
-#endif
-    }
-
-    void config32(u16 offset, u32 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outl %0, %1" ::"a"(value), "Nd"(u16{0xcfc}));
-#elif defined(__loongarch__)
-        write<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc), value);
-#elif defined(__mips__)
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc) = value;
-        barrier();
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u32>(0xe0008004, value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
+    using Configuration::config32;
 
     void config16(u16 offset, u16 value)
     {
-        // Read-modify-write of the dword; the status half of the command
-        // register is write-one-to-clear, so it is written as zero there.
-        const u32 prior = offset == 4 ? 0 : config32(offset);
-        const auto shift = (offset & 2) * 8;
-        config32(static_cast<u16>(offset & ~3), (prior & ~(0xffffu << shift)) | (u32{value} << shift));
+        config16_dword(offset, value);
     }
 
 private:
-    [[nodiscard]] u32 config_address(u16 offset) const
-    {
-        return 0x80000000 | (u32{slot_} << 11) | (u32{function_} << 8) | (offset & 0xfc);
-    }
-
-    static uptr malta_bridge()
-    {
-        return static_cast<uptr>(static_cast<ok::i32>(0xbbe00000u));
-    }
-
     static uptr map(uptr address)
     {
 #if defined(__mips__)
@@ -258,7 +191,6 @@ private:
 #endif
     }
 
-    u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> sizes_{};
 };

@@ -49,6 +49,12 @@ Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
     return Status::unsupported();
 }
 
+Status unbind_device_irq(DeviceBinding&)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+
 usize drain_platform_irqs()
 {
     ++irq_calls;
@@ -98,7 +104,7 @@ ok::Status ok::native_module_publish_device(
 )
 {
     check(
-        kind == ModuleDeviceClass::network && name == "virtio-net0" && interface == "os.driver.ethernet.v3"
+        kind == ModuleDeviceClass::network && name == "virtio-net0" && interface == "os.driver.ethernet.v4"
         && object == &ethernet
     );
     return {};
@@ -144,7 +150,8 @@ int main()
         check(device.poll_receive(9).status().code() == ok::StatusCode::invalid_argument);
         check(device.receive_pending() == 0 && device.receive_credit() == 0);
         check(device.shutdown_capability().ok());
-        check(device.shutdown_transmit_idle().ok());
+        ok::usize pending = 9;
+        check(device.shutdown_transmit_idle(pending).ok() && !pending);
         check(device.shutdown_preflight().ok());
         check(device.stop().code() == ok::StatusCode::not_initialized);
         check(!device.active() && device.transmit_credit() == 0 && !clock_calls && !ok::interrupt::irq_calls);

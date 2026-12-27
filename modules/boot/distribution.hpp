@@ -22,8 +22,11 @@ class DistributionRuntime : public ok::KernelExtension
 public:
     ok::Status self_test(ok::Kernel& kernel) override;
     ok::Status start(ok::Kernel& kernel) override;
+    ok::Status shutdown_storage_capability(ok::fs::VirtualFileSystem&, ok::SystemPowerAction) override;
+    ok::Status shutdown_storage_preflight(ok::fs::VirtualFileSystem&, ok::SystemPowerAction) override;
+    ok::Status shutdown_storage_seal(ok::fs::VirtualFileSystem&, const ok::ShutdownStorageBarrier&) override;
     ok::Status shutdown_capability(ok::Kernel& kernel) override;
-    ok::Status shutdown_transmit_idle(ok::Kernel& kernel) override;
+    ok::Status shutdown_transmit_idle(ok::Kernel& kernel, ok::usize& pending) override;
     ok::Status shutdown_preflight(ok::Kernel& kernel) override;
     ok::Status shutdown_stop_producers(ok::Kernel& kernel) override;
     ok::Result<ok::net::NativeUdpLink> network_link(ok::Kernel& kernel) override;

@@ -8,13 +8,16 @@
 // requests and start interrupt transfers through it.
 //
 // Limits: root-hub devices only (no hubs), one interrupt IN endpoint per
-// device, 32-bit DMA addresses (module memory), no isochronous or bulk
+// device, no isochronous or bulk
 // endpoints. Completions are polled from the event ring.
 
 #include <ok/arch/clock.hpp>
-#include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include "../pci/pci.hpp"
+#include "../virtio/poll.hpp"
 #include "usb.hpp"
+
+#include <new>
 
 namespace
 {
@@ -58,7 +61,7 @@ struct alignas(64) Ring
 {
     Trb trbs[ring_size]{};
     usize index{0};
-    u32 cycle{0}; // init_ring sets the producer cycle; zero keeps the memory in .bss.
+    u32 cycle{0}; // init_ring sets the producer cycle.
 };
 
 struct alignas(64) EventSegment
@@ -70,11 +73,6 @@ struct alignas(64) EventSegment
 void wmb()
 {
     vio::barrier();
-}
-
-u64 dma(const void* pointer)
-{
-    return vio::physical(pointer);
 }
 
 // A context is 32 or 64 bytes (HCCPARAMS1.CSZ); these are 64-byte slots and
@@ -110,13 +108,15 @@ struct alignas(4096) Memory
     Device devices[usb::max_devices]{};
 };
 
-Memory memory_{}; // .bss
-
 class Xhci final : public usb::Host
 {
 public:
-    Status initialize()
+    Status initialize(const NativeModuleContext& context)
     {
+        if (memory_)
+        {
+            return Status::busy("xHCI rings still charged");
+        }
         if (auto status = pci_.find_class(0x0c, 0x03, 0x30, 0); !status)
         {
             return status;
@@ -152,27 +152,36 @@ public:
         {
             return status;
         }
+        const unsigned bits = (read32(base_ + 0x10) & 1) ? 64 : 32;
+        auto allocation = native_module_dma_allocate_coherent(context, sizeof(Memory), native_module_dma_mask(bits));
+        if (!allocation)
+        {
+            return allocation.status();
+        }
+        buffer_ = allocation.value();
+        memory_ = new (buffer_.cpu) Memory{};
+        pci_.config16(4, static_cast<u16>(pci_.config32(4)) | 4);
         write32(operational_ + 0x38, slots_);
-        write64(operational_ + 0x30, dma(memory_.dcbaa));
-        init_ring(memory_.command);
-        write64(operational_ + 0x18, dma(memory_.command.trbs) | 1);
-        memory_.segment = {little(dma(memory_.events)), little(static_cast<u32>(event_ring_size)), 0};
+        write64(operational_ + 0x30, dma(memory_->dcbaa));
+        init_ring(memory_->command);
+        write64(operational_ + 0x18, dma(memory_->command.trbs) | 1);
+        memory_->segment = {little(dma(memory_->events)), little(static_cast<u32>(event_ring_size)), 0};
         event_index_ = 0;
         event_cycle_ = 1;
         const auto interrupter = runtime_ + 0x20;
         write32(interrupter + 8, 1);
-        write64(interrupter + 0x18, dma(memory_.events));
-        write64(interrupter + 0x10, dma(&memory_.segment));
+        write64(interrupter + 0x18, dma(memory_->events));
+        write64(interrupter + 0x10, dma(&memory_->segment));
         write32(operational_, read32(operational_) | 1); // Run.
         if (!wait([&] { return (read32(operational_ + 4) & 1) == 0; }))
         {
-            return Status::io_error("xHCI did not run");
+            return unwind(Status::io_error("xHCI did not run"));
         }
 
         running_ = true;
-        for (u8 port = 1; port <= ports_ && count_ < usb::max_devices; ++port)
+        for (unsigned port = 1; port <= ports_ && count_ < usb::max_devices; ++port)
         {
-            if (auto status = enumerate(port); !status && status.code() != StatusCode::not_found)
+            if (auto status = enumerate(static_cast<u8>(port)); !status && status.code() != StatusCode::not_found)
             {
                 report_failure_ = status;
             }
@@ -180,11 +189,29 @@ public:
         return Status::success();
     }
 
+    Status unwind(Status failure)
+    {
+        running_ = false;
+        // A failed reset keeps both the charge and the module image alive.
+        if (halt_reset() && native_module_dma_free_coherent(buffer_))
+        {
+            memory_ = nullptr;
+            buffer_ = {};
+            count_ = 0;
+        }
+        return failure.code() == StatusCode::not_found ? Status::io_error("xHCI publication failed") : failure;
+    }
+
     Status shutdown(ModuleShutdownPhase phase)
     {
-        if (!running_ || !base_ || pci_.bar(0) != base_ || pci_.config32(0x10) != bar0_
-            || ((bar0_ & 4) && pci_.config32(0x14)) || (pci_.config32(4) & 0x406) != 0x406
-            || (pci_.config32(8) >> 8) != 0x0c0330 || operational_ != base_ + read8(base_)
+        // Live requests may still select another function on the shared PCI ports.
+        if (phase != ModuleShutdownPhase::capability
+            && (pci_.config32(0x10) != bar0_ || ((bar0_ & 4) && pci_.config32(0x14))
+                || (pci_.config32(4) & 0x406) != 0x406 || (pci_.config32(8) >> 8) != 0x0c0330))
+        {
+            return Status::unsupported("xHCI PCI ownership changed");
+        }
+        if (!running_ || !base_ || pci_.bar(0) != base_ || operational_ != base_ + read8(base_)
             || (read32(operational_) & 3) != 1 || (read32(operational_ + 4) & (1 | 4 | (1u << 11) | (1u << 12))))
         {
             return Status::unsupported("xHCI controller is no longer running");
@@ -208,7 +235,7 @@ public:
 
     const usb::DeviceInfo* device(usize index) const override
     {
-        return index < count_ ? &memory_.devices[index].info : nullptr;
+        return index < count_ ? &memory_->devices[index].info : nullptr;
     }
 
     Status control(usize index, const usb::Setup& setup, std::span<u8> data) override
@@ -221,7 +248,7 @@ public:
         {
             return Status::invalid_argument("no such USB device");
         }
-        return control_transfer(memory_.devices[index], setup, data);
+        return control_transfer(memory_->devices[index], setup, data);
     }
 
     Status start_interrupt(usize index) override
@@ -234,7 +261,7 @@ public:
         {
             return Status::invalid_argument("no such USB device");
         }
-        auto& device = memory_.devices[index];
+        auto& device = memory_->devices[index];
         if (device.interrupt_running)
         {
             return Status::success();
@@ -290,7 +317,7 @@ public:
             return Status::invalid_argument("no such USB device");
         }
         process_events();
-        auto& device = memory_.devices[index];
+        auto& device = memory_->devices[index];
         if (!device.ready_count)
         {
             return usize{0};
@@ -313,6 +340,11 @@ public:
     }
 
 private:
+    u64 dma(const void* pointer) const
+    {
+        return buffer_.bus + (reinterpret_cast<uptr>(pointer) - reinterpret_cast<uptr>(buffer_.cpu));
+    }
+
     Status halt_reset()
     {
         write32(operational_, read32(operational_) & ~u32{1});
@@ -365,6 +397,7 @@ private:
         {
             return false;
         }
+        os::drivers::detail::PollLimit limit{start.value()};
         for (;;)
         {
             if (predicate())
@@ -372,7 +405,7 @@ private:
                 return true;
             }
             auto now = arch::monotonic_nanoseconds();
-            if (!now || now.value() - start.value() > timeout_ns)
+            if (!now || limit.expired(now.value()) || now.value() - start.value() > timeout_ns)
             {
                 return predicate();
             }
@@ -391,7 +424,7 @@ private:
     }
 
     // Writes one TRB with the producer cycle bit and returns its address.
-    static u64 enqueue(Ring& ring, u64 parameter, u32 status, u32 control)
+    u64 enqueue(Ring& ring, u64 parameter, u32 status, u32 control)
     {
         auto& trb = ring.trbs[ring.index];
         trb.parameter = little(parameter);
@@ -435,7 +468,7 @@ private:
         bool consumed = false;
         for (;;)
         {
-            auto& event = memory_.events[event_index_];
+            auto& event = memory_->events[event_index_];
             wmb();
             const auto control = little(*reinterpret_cast<volatile u32*>(&event.control));
             if ((control & 1) != event_cycle_)
@@ -468,7 +501,7 @@ private:
         }
         if (consumed)
         {
-            write64(runtime_ + 0x20 + 0x18, dma(&memory_.events[event_index_]) | 8); // EHB clears.
+            write64(runtime_ + 0x20 + 0x18, dma(&memory_->events[event_index_]) | 8); // EHB clears.
         }
     }
 
@@ -476,7 +509,7 @@ private:
     {
         for (usize index = 0; index < count_; ++index)
         {
-            auto& device = memory_.devices[index];
+            auto& device = memory_->devices[index];
             if (device.slot != slot || device.dci != dci || !device.interrupt_running)
             {
                 continue;
@@ -523,7 +556,7 @@ private:
 
     Status command(u64 parameter, u32 status, u32 control, u32* slot = nullptr)
     {
-        const auto address = enqueue(memory_.command, parameter, status, control);
+        const auto address = enqueue(memory_->command, parameter, status, control);
         ring_doorbell(0, 0);
         Completion completion{};
         if (!wait(
@@ -691,12 +724,12 @@ private:
         {
             return Status::io_error("xHCI returned no usable slot");
         }
-        auto& device = memory_.devices[count_];
+        auto& device = memory_->devices[count_];
         device = {};
         device.slot = static_cast<u8>(slot);
         device.info.port = port;
         device.info.speed = speed;
-        memory_.dcbaa[slot] = little(dma(&device.output));
+        memory_->dcbaa[slot] = little(dma(&device.output));
         init_ring(device.control);
         clear(device.input);
         word(device.input, 0, 1) = little(u32{3}); // Add slot and EP0.
@@ -776,6 +809,8 @@ private:
         return Status::success();
     }
 
+    DmaCoherentBuffer buffer_{};
+    Memory* memory_{};
     os::drivers::pci::Function pci_{};
     uptr base_{0}, operational_{0}, runtime_{0}, doorbells_{0};
     u8 ports_{0}, slots_{0};
@@ -801,17 +836,18 @@ Status init(NativeModuleContext& context)
     {
         return status;
     }
-    if (auto status = host.initialize(); !status)
+    if (auto status = host.initialize(context); !status)
     {
         return status;
     }
-    return native_module_publish_device(
+    const auto published = native_module_publish_device(
         context,
         ModuleDeviceClass::generic,
         os::drivers::usb::host_device,
         os::drivers::usb::host_interface,
         static_cast<usb::Host*>(&host)
     );
+    return published ? published : host.unwind(published);
 }
 } // namespace
 

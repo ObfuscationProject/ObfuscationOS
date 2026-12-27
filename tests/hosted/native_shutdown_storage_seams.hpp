@@ -219,6 +219,7 @@ class VirtualFileSystem
 {
 public:
     FileSystemMode selected_mode{FileSystemMode::ext4_journaled};
+    unsigned borrowed{};
     Status owned_status{}, reference_status{};
 
     FileSystemMode mode() const
@@ -234,7 +235,7 @@ public:
     Status preflight_owned_mounts(std::span<const OwnedMountExpectation> expected) const
     {
         ++storage_seam::preflights;
-        if (expected.size() != 2 || expected[0].handle.id != 1 || expected[1].handle.id != 2
+        if (borrowed || expected.size() != 2 || expected[0].handle.id != 1 || expected[1].handle.id != 2
             || std::string_view(expected[0].path) != "/" || std::string_view(expected[1].path) != "/run"
             || expected[0].kind != OwnedMountKind::provider || expected[1].kind != OwnedMountKind::ram
             || expected[0].parent.valid() || expected[1].parent != expected[0].handle)
@@ -286,6 +287,7 @@ public:
 
     Status mount(const char*, int&)
     {
+        ++borrowed;
         return {};
     }
 };
@@ -354,6 +356,7 @@ public:
         return {};
     }
 
+    mutable unsigned reports{};
     bool durable{}, frozen{};
 
     Status freeze_clean()
@@ -369,6 +372,7 @@ public:
 
     Ext4DurableReport durable_report() const
     {
+        ++reports;
         Ext4DurableReport report{};
         if (durable)
         {

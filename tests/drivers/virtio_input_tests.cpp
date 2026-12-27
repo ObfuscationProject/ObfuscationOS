@@ -45,8 +45,11 @@ struct TestInput
     {
     }
 
+    inline static usize acks{};
+
     void acknowledge()
     {
+        ++acks;
     }
 
     ok::Result<ok::interrupt::PlatformLine> interrupt_line()
@@ -119,20 +122,34 @@ bool platform_irqs_started()
     return true;
 }
 
-Status bind_input_irq(InputIrq& irq, IrqLine, IrqTrigger)
+bool refuse_arm = true;
+
+Status bind_input_irq(InputIrq& irq, IrqLine, IrqTrigger, InputArm arm)
 {
     assert(!binding);
+    if (refuse_arm)
+    {
+        return Status::denied();
+    }
     handler = irq.handler_;
     binding = &irq;
-    handler(irq);
+    assert(!handler(irq).added);
+    const InputArm::Lock::Guard guard(arm.lock);
+    arm.enable(irq);
+    auto& ring = *os::drivers::virtio::TestInput::ring;
+    assert(!ring.available.flags && ring.used.index == ring.available.index);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    arm.harvest(irq);
+    assert(os::drivers::virtio::little(ring.available.index) == 128);
     return {};
 }
 
-void post_input_records(const InputIrq& irq, usize added, usize auxiliary)
+void fire()
 {
-    assert(&irq == binding && !auxiliary);
-    records_added += added;
-    wakes += added != 0;
+    auto count = handler(*binding);
+    assert(!count.auxiliary);
+    records_added += count.added;
+    wakes += count.added != 0;
 }
 } // namespace ok::interrupt
 
@@ -154,36 +171,54 @@ int main()
     vio::TestInput::stuck = false;
     assert(input.reset() && devices[1].reset() && !charges);
     assert(input.initialize(context, 0) && input.activate());
-    display::InputRecord records[64]{};
+    display::InputSample records[64]{};
+    assert(!input.poll(records) && !interrupt::binding);
+    interrupt::refuse_arm = false;
     assert(input.poll(records) == 64 && vio::little(vio::TestInput::ring->available.index) == 128);
     for (u16 i = 0; i < 64; ++i)
     {
-        assert(records[i].code == i);
+        assert(records[i].record.code == i && records[i].origin == display::InputOrigin::poll);
     }
     assert(interrupt::binding && &interrupt::binding->device() == &input);
-    interrupt::handler(*interrupt::binding);
+    interrupt::fire();
     assert(!interrupt::records_added && !interrupt::wakes);
     vio::TestInput::send(70);
-    interrupt::handler(*interrupt::binding);
+    interrupt::fire();
     assert(input.deactivate());
     vio::TestInput::send(71);
     assert(input.activate());
     vio::TestInput::send(72);
-    interrupt::handler(*interrupt::binding);
-    assert(input.poll(records) == 1 && records[0].code == 72);
+    interrupt::fire();
+    const auto acks = vio::TestInput::acks;
+    vio::TestInput::send(73);
+    assert(
+        input.poll({records, 1}) == 1 && records[0].record.code == 72
+        && records[0].origin == display::InputOrigin::interrupt
+    );
+    assert(input.poll(records) == 1 && records[0].record.code == 73 && records[0].origin == display::InputOrigin::poll);
+    assert(acks == vio::TestInput::acks);
 
     for (unsigned n = 0; n < 260; ++n)
     {
         vio::TestInput::send(30);
-        interrupt::handler(*interrupt::binding);
+        interrupt::fire();
     }
     assert(interrupt::records_added == 258 && interrupt::wakes == 258);
-    assert(input.poll(records) == 5);
-    assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 260);
-    assert(records[1].code == 29 && records[2].code == 97 && records[3].code == 56 && records[4].code == 100);
+    assert(input.poll({records, 1}) == 1 && records[0].origin == display::InputOrigin::interrupt);
+    assert(input.poll({records + 1, 4}) == 4);
+    assert(
+        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 260
+    );
+    assert(
+        records[1].record.code == 29 && records[2].record.code == 97 && records[3].record.code == 56
+        && records[4].record.code == 100
+    );
     for (unsigned i = 1; i <= 4; ++i)
     {
-        assert(records[i].type == OK_INPUT_TYPE_KEY && !records[i].value);
+        assert(
+            records[i].origin == display::InputOrigin::interrupt && records[i].record.type == OK_INPUT_TYPE_KEY
+            && !records[i].record.value
+        );
     }
     assert(!input.poll(records));
     assert(input.reset() && !charges);

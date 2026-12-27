@@ -8,6 +8,7 @@
 #include <ok/fs/fat_fs.hpp>
 #include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
+#include "distribution.hpp"
 #include "driver_modules.hpp"
 
 #include <new>
@@ -59,6 +60,7 @@ ok::driver::BlockDevice* journal_device{};
 ok::driver::BlockGeometry journal_geometry{};
 std::optional<JournalRoot::Registry::Registration> journal_registration;
 bool journal_boot_complete{};
+bool journal_borrowed_children{};
 // The durable root and its device, for the clean seal. The root stays a
 // borrowed mount: the kernel's /dev beneath it is borrowed too, so the root
 // cannot be detached; the seal freezes it in place (later writes fail).
@@ -137,13 +139,14 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
     {
         return ok::Status::unsupported("clean shutdown requires the durable root and runtime mount");
     }
-    const auto state = root_filesystem.durable_report();
-    if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
-    {
-        return ok::Status::unsupported("durable root is not open for a clean seal");
-    }
+    // The boot snapshot identifies the writer. Its live report waits on the filesystem gate.
     if (final)
     {
+        const auto state = root_filesystem.durable_report();
+        if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
+        {
+            return ok::Status::unsupported("durable root is not open for a clean seal");
+        }
         const auto geometry = durable_device->geometry();
         if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
         {
@@ -160,6 +163,10 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
 
 ok::Status journal_owner(ok::fs::VirtualFileSystem& vfs)
 {
+    if (journal_borrowed_children)
+    {
+        return ok::Status::unsupported("borrowed children prevent journalled root detachment");
+    }
     if (!journal_constructed || !journal_registration || !qualified_geometry(journal_geometry) || !journal_boot_complete
         || journal_vfs != &vfs || !journal_device || !journal_attachment.valid() || !run_attachment.valid()
         || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
@@ -257,16 +264,17 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
     {
         return ok::Status::busy("original journalled block owner has active or unflushed work");
     }
-    const auto geometry = journal_device->geometry();
+    auto* const device = journal_device;
+    auto* driver = driver_for(device);
+    if (!device || !driver)
+    {
+        return ok::Status::unsupported("journalled block device is not the published module device");
+    }
+    const auto geometry = device->geometry();
     if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != journal_geometry.block_count
         || geometry.block_size != journal_geometry.block_size || geometry.writable != journal_geometry.writable)
     {
         return ok::Status::unsupported("original journalled block geometry changed");
-    }
-    auto* driver = driver_for(journal_device);
-    if (driver == nullptr)
-    {
-        return ok::Status::unsupported("journalled block device is not the published module device");
     }
     return driver->preflight_shutdown();
 }
@@ -371,6 +379,8 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         report("\n");
         return status;
     }
+    // Borrowed provider nodes cannot be released by owned-mount retirement.
+    journal_borrowed_children = journal_attachment.valid();
     report("OK_DEV source=kernel devices=null,zero,full,tty,console,ptmx,pts\n");
     // The kernel's CPU attributes (/sys/devices/system/cpu): cpuN/online
     // writes reach the CPU hotplug service; root only.
@@ -629,7 +639,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
     const bool journalled = (std::to_integer<ok::u8>(super[92]) & 0x04u) != 0;
 #ifdef OK_JOURNAL_ROOT_MOUNTED_METADATA
     // Retained qualification lane: the Linux-activated 1 KiB image on the
-    // bounded mounted-metadata provider, with its clean-seal shutdown.
+    // bounded mounted-metadata provider.
     if (journalled)
     {
         return mount_journalled_root(*disk.value(), vfs, last_write_seconds);
@@ -751,7 +761,7 @@ static ok::Status storage_available()
     return {};
 }
 
-extern "C" ok::Status ok_shutdown_storage_capability(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
+static ok::Status storage_capability(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
 {
     if (auto status = storage_available(); !status)
     {
@@ -780,7 +790,7 @@ extern "C" ok::Status ok_shutdown_storage_capability(ok::fs::VirtualFileSystem& 
     return driver ? driver->shutdown_capability() : ok::Status::unsupported("journalled disk owner changed");
 }
 
-extern "C" ok::Status ok_shutdown_storage_preflight(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
+static ok::Status storage_preflight(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
 {
     if (auto status = storage_available(); !status)
     {
@@ -789,10 +799,7 @@ extern "C" ok::Status ok_shutdown_storage_preflight(ok::fs::VirtualFileSystem& v
     return admit_shutdown_storage(vfs, action);
 }
 
-extern "C" ok::Status ok_shutdown_storage_seal(
-    ok::fs::VirtualFileSystem& vfs,
-    const ok::ShutdownStorageBarrier& barrier
-)
+static ok::Status storage_seal(ok::fs::VirtualFileSystem& vfs, const ok::ShutdownStorageBarrier& barrier)
 {
     const auto& ticket = barrier.ticket();
     if (!ticket.coordinator || !ticket.owner.runtime || !ticket.owner.incarnation || ticket.owner.process != 1
@@ -931,3 +938,27 @@ extern "C" ok::Status ok_shutdown_storage_seal(
     report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0\n");
     return {};
 }
+
+namespace os::boot
+{
+ok::Status DistributionRuntime::shutdown_storage_capability(
+    ok::fs::VirtualFileSystem& vfs,
+    ok::SystemPowerAction action
+)
+{
+    return storage_capability(vfs, action);
+}
+
+ok::Status DistributionRuntime::shutdown_storage_preflight(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
+{
+    return storage_preflight(vfs, action);
+}
+
+ok::Status DistributionRuntime::shutdown_storage_seal(
+    ok::fs::VirtualFileSystem& vfs,
+    const ok::ShutdownStorageBarrier& barrier
+)
+{
+    return storage_seal(vfs, barrier);
+}
+} // namespace os::boot

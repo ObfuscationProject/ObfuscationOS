@@ -102,7 +102,7 @@ public:
         return display::InputAxis{field.minimum, field.maximum, 0};
     }
 
-    usize poll(std::span<display::InputRecord> out) override
+    usize poll(std::span<display::InputSample> out) override
     {
         if (!host_)
         {
@@ -133,7 +133,7 @@ public:
         usize moved = 0;
         while (moved < out.size() && queue_.count)
         {
-            out[moved++] = queue_.records[queue_.head];
+            out[moved++] = {queue_.records[queue_.head], display::InputOrigin::poll};
             queue_.head = (queue_.head + 1) % Queue::capacity;
             --queue_.count;
         }

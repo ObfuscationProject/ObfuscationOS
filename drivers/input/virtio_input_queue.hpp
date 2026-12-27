@@ -8,11 +8,11 @@
 // moves every completed event into a staging ring and gives its buffer back
 // to the device at once. With an interrupt line the interrupt handler normally
 // harvests, so the device's buffers are refilled when the events
-// arrive, not when seat0 is next serviced; without a line poll() harvests.
+// arrive. Poll also recovers completions with a missing interrupt.
 // seat0 consumes the staging ring through poll(). Normal traffic has one
 // producer and one consumer. Inserting a loss marker excludes the harvester.
 
-#include <ok/core/types.hpp>
+#include <ok/display/device.hpp>
 
 #include <atomic>
 #include <cstddef>
@@ -46,12 +46,7 @@ struct Event
 
 static_assert(sizeof(Event) == 8);
 
-// A decoded event in host order.
-struct Staged
-{
-    u16 type, code;
-    i32 value;
-};
+using Staged = display::InputSample;
 
 template <usize Capacity>
 class Staging
@@ -142,6 +137,7 @@ Harvest harvest(
     u16& used,
     u16& available,
     Staging<Capacity>& staging,
+    display::InputOrigin origin,
     Barrier&& barrier
 )
 {
@@ -165,7 +161,7 @@ Harvest harvest(
         else
         {
             ++result.added;
-            staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
+            staging.push({{little(event.type), little(event.code), static_cast<i32>(little(event.value))}, origin});
         }
         ring.available.ring[available % Size] = little(id);
         barrier();

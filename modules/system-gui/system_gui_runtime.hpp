@@ -51,6 +51,8 @@ private:
     u32 session_accent_{gui::theme::accent};
 };
 
+static_assert(ShutdownExtension<SystemGuiRuntime>);
+
 KernelExtension* system_gui_extension();
 Status run_system_gui_integration_tests(Kernel& kernel);
 } // namespace obfuscationos::modules

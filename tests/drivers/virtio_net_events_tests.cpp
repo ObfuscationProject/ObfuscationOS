@@ -33,4 +33,7 @@ int main()
     assert(posts == 1);
     events.post();
     assert(posts == 2);
+    events.clear();
+    events.post();
+    assert(!events.bound() && posts == 2);
 }

@@ -63,9 +63,9 @@ public:
         return device().shutdown_capability();
     }
 
-    Status shutdown_transmit_idle() const override
+    Status shutdown_transmit_idle(usize& pending) override
     {
-        return device().shutdown_transmit_idle();
+        return device().shutdown_transmit_idle(pending);
     }
 
     Status shutdown_preflight() const override
@@ -84,12 +84,13 @@ Ethernet ethernet;
 
 Status shutdown(ModuleShutdownPhase phase)
 {
-    // Module preflight precedes the kernel's bounded TX drain.
+    // COMMIT has counted any frames still held by the NIC.
     switch (phase)
     {
         case ModuleShutdownPhase::capability:
-        case ModuleShutdownPhase::preflight:
             return ethernet.shutdown_capability();
+        case ModuleShutdownPhase::preflight:
+            return ethernet.shutdown_preflight();
         case ModuleShutdownPhase::stop:
             return ethernet.active() ? Status::busy("virtio-net still active") : ethernet.shutdown_capability();
     }

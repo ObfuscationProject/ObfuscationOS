@@ -3,6 +3,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
+#include "../pci/config.hpp"
 #include "../pci/window.hpp"
 #include "net_events.hpp"
 #include "net_queue.hpp"
@@ -185,7 +186,7 @@ private:
     usize slot_{};
 };
 
-class PciTransport
+class PciTransport : private pci::Configuration
 {
 public:
     Status discover()
@@ -299,7 +300,7 @@ public:
 
     Result<interrupt::PlatformLine> interrupt_line() const
     {
-        return interrupt::pci_intx_line(slot_, config8(0x3d), config8(0x3c));
+        return interrupt::pci_intx_line(slot_, config_byte(0x3d), config_byte(0x3c));
     }
 
     // Clears the command register's INTx disable bit set at discovery.
@@ -309,83 +310,6 @@ public:
     }
 
 private:
-    u32 config32(u16 offset) const
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        u32 result;
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("inl %1, %0" : "=a"(result) : "Nd"(u16{0xcfc}));
-        return result;
-#elif defined(__loongarch__)
-        return read<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc));
-#elif defined(__mips__)
-        // Malta firmware configures native-endian GT data, with an LE index.
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        const u32 value = *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc);
-        barrier();
-        return value;
-#elif defined(__powerpc__) || defined(__PPC__)
-        // ppce500 reverses that arrangement: BE index, LE configuration data.
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        return read<u32>(0xe0008004);
-#else
-        static_cast<void>(offset);
-        return 0xffffffff;
-#endif
-    }
-
-    void config32(u16 offset, u32 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outl %0, %1" ::"a"(value), "Nd"(u16{0xcfc}));
-#elif defined(__loongarch__)
-        write<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc), value);
-#elif defined(__mips__)
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc) = value;
-        barrier();
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u32>(0xe0008004, value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
-    u8 config8(u16 offset) const
-    {
-        return static_cast<u8>(config32(offset) >> ((offset & 3) * 8));
-    }
-
-    void config16(u16 offset, u16 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outw %0, %1" ::"a"(value), "Nd"(static_cast<u16>(0xcfc + (offset & 2))));
-#elif defined(__loongarch__)
-        write<u16>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + offset, value);
-#elif defined(__mips__)
-        // Do not echo write-one-to-clear status bits.
-        const u32 prior = offset == 4 ? 0 : config32(offset);
-        const auto shift = (offset & 2) * 8;
-        config32(offset, (prior & ~(0xffffu << shift)) | (u32{value} << shift));
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u16>(0xe0008004 + (offset & 2), value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
     Status configure_bars()
     {
         const auto window = os::drivers::pci::slot_window(
@@ -469,7 +393,7 @@ private:
         std::array<bool, 5> types{};
         std::array<u8, 5> cap_bars{};
         std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config8(0x34) & 0xfc;
+        u8 cap = config_byte(0x34) & 0xfc;
         for (usize guard = 0; cap && guard < 48; ++guard)
         {
             if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
@@ -477,15 +401,15 @@ private:
                 return Status::invalid_argument("invalid Virtio PCI net capability chain");
             }
             seen[cap / 4] = true;
-            const u8 next = config8(cap + 1) & 0xfc;
-            const u8 length = config8(cap + 2);
-            if (config8(cap) == 9)
+            const u8 next = config_byte(cap + 1) & 0xfc;
+            const u8 length = config_byte(cap + 2);
+            if (config_byte(cap) == 9)
             {
                 if (length < 16 || static_cast<u16>(cap) + length > 0x100)
                 {
                     return Status::invalid_argument("short Virtio PCI net capability");
                 }
-                const auto type = config8(cap + 3);
+                const auto type = config_byte(cap + 3);
                 if (type >= 1 && type <= 4)
                 {
                     if (types[type])
@@ -493,7 +417,7 @@ private:
                         return Status::invalid_argument("duplicate Virtio PCI net capability");
                     }
                     types[type] = true;
-                    const auto bar = config8(cap + 4);
+                    const auto bar = config_byte(cap + 4);
                     const auto offset = config32(cap + 8);
                     const auto size = config32(cap + 12);
                     if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
@@ -558,16 +482,6 @@ private:
         return Status::success();
     }
 
-    u32 config_address(u16 offset) const
-    {
-        return 0x80000000 | (u32{slot_} << 11) | (u32{function_} << 8) | (offset & 0xfc);
-    }
-
-    static uptr malta_bridge()
-    {
-        return static_cast<uptr>(static_cast<i32>(0xbbe00000u));
-    }
-
     static uptr map_bar(uptr address)
     {
 #if defined(__mips__)
@@ -577,7 +491,6 @@ private:
 #endif
     }
 
-    u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
     uptr common_{}, notify_{}, device_{}, isr_{};
@@ -608,7 +521,6 @@ VirtioNetDevice* owner{};
 // transmit and posts the kernel's network event source, whose loop then
 // serves the TX ledger and RX queue; it no longer polls them. An interrupt
 // another device raised on a shared line does neither.
-constinit std::atomic<u32> interrupt_attempted{0};
 constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
@@ -694,29 +606,28 @@ Status VirtioNetDevice::shutdown_capability() const
     return capability_locked();
 }
 
-Status VirtioNetDevice::check_transmit(bool final) const
+Status VirtioNetDevice::shutdown_transmit_idle(usize& pending)
+{
+    const DeviceGuard guard(device_lock);
+    if (!active_ || owner != this)
+    {
+        return transmit_sample(tx.ownership, capability_locked(), pending);
+    }
+    const auto reaped = poll_transmit_locked(queue_size);
+    return transmit_sample(tx.ownership, reaped.status(), pending);
+}
+
+Status VirtioNetDevice::shutdown_preflight() const
 {
     const DeviceGuard guard(device_lock);
     if (auto status = capability_locked(); !status || !active_)
     {
         return status;
     }
-    return net_shutdown_transmit(
-        tx.ownership,
-        used_index(tx),
-        final,
-        [](u16 index) { return used_element(tx, index); }
-    );
-}
-
-Status VirtioNetDevice::shutdown_transmit_idle() const
-{
-    return check_transmit(false);
-}
-
-Status VirtioNetDevice::shutdown_preflight() const
-{
-    return check_transmit(true);
+    // COMMIT counted the remaining owners. Validate late completions without releasing DMA before reset.
+    auto snapshot = tx.ownership;
+    return reap_transmit(snapshot, used_index(tx), queue_size, [](u16 index) { return used_element(tx, index); })
+        .status();
 }
 
 Status VirtioNetDevice::start()
@@ -807,23 +718,7 @@ Status VirtioNetDevice::start()
     }
     active_ = true;
     transport.notify(0);
-    // The link binds its line as it starts, so the kernel loop serves the
-    // device only after an interrupt from its first pass on. One post covers
-    // frames the device used while its rings still suppressed interrupts.
-    if (network_events.bound())
-    {
-        // On a start after stop(), discover() set the INTx disable bit again and
-        // the queue setup above set the rings' no-interrupt flags.
-        transport.enable_interrupts();
-        rx.ring.available.flags = 0;
-        tx.ring.available.flags = 0;
-        barrier();
-        network_events.post();
-    }
-    else
-    {
-        attach_interrupt();
-    }
+    attach_interrupt();
     return Status::success();
 }
 
@@ -833,6 +728,11 @@ Status VirtioNetDevice::stop()
     {
         return Status::not_initialized("Virtio net is not owned by this device");
     }
+    if (auto status = detail::detach_device(irq_); !status)
+    {
+        return status;
+    }
+    network_events.clear();
     active_ = false;
     const auto status = reset();
     if (!status)
@@ -912,7 +812,21 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     {
         return Status::invalid_argument("Virtio net TX reap budget must be between one and eight");
     }
+    if (active_ && owner == this)
+    {
+        attach_interrupt();
+    }
     const DeviceGuard guard(device_lock);
+    auto result = poll_transmit_locked(budget);
+    if (result && result.value() && !network_events.bound())
+    {
+        transport.acknowledge();
+    }
+    return result;
+}
+
+Result<usize> VirtioNetDevice::poll_transmit_locked(usize budget)
+{
     if (!active_ || owner != this)
     {
         return Status::not_initialized("Virtio net is not active");
@@ -923,49 +837,22 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         retired_ = true;
         return Status::fault("Virtio net device needs reset");
     }
-    usize reaped{};
-    // Sample once: completions arriving during this turn wait for the next one.
-    const auto index = used_index(tx);
-    while (reaped < budget && index != tx.ownership.consumed())
+    auto result =
+        reap_transmit(tx.ownership, used_index(tx), budget, [](u16 index) { return used_element(tx, index); });
+    if (!result)
     {
-        const auto used = used_element(tx, tx.ownership.consumed());
-        const auto completed = tx.ownership.complete_transmit(index, used.id, used.length);
-        if (!completed)
-        {
-            active_ = false;
-            retired_ = true;
-            return completed.status();
-        }
-        ++reaped;
+        active_ = false;
+        retired_ = true;
     }
-    if (reaped && !network_events.bound())
-    {
-        transport.acknowledge(); // Bound: the bottom half reads the ISR.
-    }
-    return reaped;
+    return result;
 }
 
 void VirtioNetDevice::attach_interrupt()
 {
-    if (interrupt_attempted.load(std::memory_order_relaxed) || !interrupt::platform_irqs_started()
-        || interrupt_attempted.exchange(1, std::memory_order_relaxed))
+    if (!detail::attach_device(irq_, transport))
     {
         return;
     }
-    if (detail::polling_selected)
-    {
-        return;
-    }
-    auto line = transport.interrupt_line();
-    if (!line)
-    {
-        return;
-    }
-    if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
-    {
-        return;
-    }
-    transport.enable_interrupts();
     rx.ring.available.flags = 0;
     tx.ring.available.flags = 0;
     barrier();

@@ -10,6 +10,13 @@ int main()
     DriverSlot<int> slot;
     constexpr auto name = "virtio-rng";
     const Result<NativeModuleInfo> missing = Status::not_found();
+    assert(!check_usb_host(missing));
+    remember_host_probe("xhci", Status::io_error());
+    remember_host_probe("xhci", Status::not_found());
+    assert(!check_usb_host(missing) && usb_host_slot.status.code() == StatusCode::io_error);
+    usb_host_slot = {};
+    remember_host_probe("xhci", Status::not_found());
+    assert(check_usb_host(missing));
     assert(!slot.check(name, missing, true));
     slot.attempted = true;
     slot.status = Status::not_found();

@@ -79,7 +79,8 @@ format a disk.
 
 One typed block IRQ binding owns the request gate. Requests on any CPU
 serialize the shared queue and bounce buffer with the shutdown health
-snapshot. PREPARE checks the original writable disk, FLUSH support, status,
+snapshot. PREPARE returns busy immediately if a block or entropy request
+owns its gate. Otherwise it checks the original writable disk, FLUSH support, status,
 capacity and errors. Only drained preflight requires idle queue indices.
 
 Block and RNG requests use a fresh completion per descriptor. The bottom
@@ -87,7 +88,12 @@ half owns the ISR while bound. A refused sleep falls back to polling with
 the original deadline, leaving the binding intact. An immediately ready
 bound request counts as interrupt driven. Retired IRQs, a missing binding
 and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
-late storage operations during seal.
+late storage operations during seal. A bound waiter checks the used ring
+after 16 unsignalled wakes to recover a missed interrupt. Polling stops
+after 1,048,576 consecutive unchanged clock readings, including during
+the final FLUSH and reset. A refused attachment is retried on
+the next ordinary request. A failed removal keeps the IRQ bound and
+prevents reset while the handler may still be running.
 
 It relies on the coherent DMA model and identity/direct mappings of
 these QEMU profiles. Physical board discovery, IOMMU mappings, noncoherent

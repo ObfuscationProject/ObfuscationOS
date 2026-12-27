@@ -12,13 +12,13 @@ into `distro_image` or the fixture images.
 | --- | --- | --- | --- |
 | `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v2` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
-| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v3` |
+| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
-| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
-| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
+| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
+| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v2` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -182,7 +182,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked. The driver orders the DMA request
+  back when the lease ends or is revoked. The platform exposes no completion
+  for its separate descriptor. After any successful activation the module
+  therefore writes the original rescue record again at stop and requires
+  firmware acknowledgement, even after lease release. A failed final write
+  prevents seal and schedules no timer. The driver orders the DMA request
   before the doorbell and waits up to one monotonic second. A timed-out
   descriptor stays unavailable until the firmware releases it. A module
   timer checks abandoned writes and restores the boot firmware record
@@ -242,7 +246,15 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
   `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper.
+  helper. All Virtio PCI transports and xHCI access configuration space
+  through `drivers/pci/config.hpp`. Serialization across modules requires
+  kernel support. Bus mastering starts only after the module charges coherent
+  memory for the controller rings and contexts. Startup and publication
+  failures require halt and reset before release. An unconfirmed reset
+  retains the allocation and pins the image. Boot remembers the first
+  failed probe and only a missing device qualifies as absence.
+  PREPARE checks the controller through MMIO. PCI ownership checks wait
+  for drained preflight so live requests can use the configuration ports.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
@@ -448,22 +460,37 @@ can run in any order. Virtio input retires every claimed queue, even without
 a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
 restart after stop. Ramfb requires a completed rescue scanout with no
 outstanding transfer. HID stops resubmission independently of xHCI, which
-must acknowledge halt and reset. DMA storage stays allocated. Any failed
+must acknowledge halt and reset. Device waits also time out on a frozen
+clock. DMA storage stays allocated. Any failed
 stop prevents seal. The block module keeps the original disk available
 through the final storage operations and leaves its reset to storage.
 
 The network service gate covers the link on the calling CPU.
-`os.driver.ethernet.v3` admits a healthy started link during PREPARE even
-with outstanding TX. After native work drains, the module checks health
-again. For a configured link the kernel takes up to 65536 samples of the
-used index. Only `would_block` allows another sample. A stalled backend
-still owns its descriptors. A timeout or corrupt index fails shutdown
-before storage seal. Final preflight requires idle TX. The distribution
-resets a started NIC once and the module verifies it stopped.
+`os.driver.ethernet.v4` admits a healthy started link during PREPARE even
+with outstanding TX. COMMIT on any CPU samples the used index up to
+65536 times. Each sample restores credits for validated completions and
+reports the remaining owners even on error. The kernel can submit queued
+frames between samples. At the bound the kernel counts unconfirmed TX
+as abandoned. CPU 0 validates late completions on a copy of the ledger
+during final module and distribution preflight. A healthy NIC may still
+hold descriptors. The distribution resets it once and the module verifies
+it stopped. A corrupt completion, unhealthy device or missing reset
+acknowledgement prevents a clean storage seal.
 
-Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`
-for a draining backend and `--nic stalled --workload send-close --expect
-drain-timeout` for a backend holding frames.
+Run `scripts/test_halt_after_udp.py --workload send-close --expect clean`
+with `--nic virtio` for a draining backend and `--nic stalled` for a
+backend holding frames. Both require socket success, a four-byte send
+and successful close. The virtio host sink checks the Ethernet, IPv4
+and UDP headers, checksums and exact `HALT` payload to 192.0.2.1:12345.
+The stalled run requires positive abandoned frames and zero abandoned
+stages. Both require a sealed root, clean halt, no journal recovery
+and a successful `e2fsck -fn`. With an injected corrupt TX completion
+or NIC reset timeout use `--expect nic-fault` to require the specific
+unclean failure with abandoned stages and no seal.
+
+For a baseline use `--workload none --expect clean` with any NIC. This
+skips the socket probe and requires no frame evidence. The storage and
+terminal checks still apply.
 
 ## Limits
 

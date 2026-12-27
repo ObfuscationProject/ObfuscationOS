@@ -9,7 +9,7 @@
 // type/code/value numbering of ok/uapi/input.h, so they pass through
 // unchanged. The device needs a posted buffer per event and QEMU drops an
 // event that finds none, so completed buffers are reposted as soon as the
-// events arrive: by the interrupt handler once the device has a line, else
+// events arrive: by the interrupt handler or during recovery
 // by poll() (virtio_input_queue.hpp). seat0 reads the events from the
 // driver's staging ring through poll().
 
@@ -73,7 +73,6 @@ public:
             return status;
         }
         capabilities_ = used_ = 0;
-        interrupt_attempted_ = false;
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -147,35 +146,32 @@ public:
             return Status::no_device("Virtio input is not ready");
         }
         staging_.discard();
-        static_cast<void>(harvest());
+        static_cast<void>(harvest(display::InputOrigin::poll));
         staging_.discard();
         loss_.clear(staging_.dropped());
         return Status::success();
     }
 
-    usize poll(std::span<display::InputRecord> out) override
+    usize poll(std::span<display::InputSample> out) override
     {
         if (!ready_)
         {
             return 0;
         }
-        // Without an interrupt line this pass harvests; the first harvest
-        // also runs before a line is bound, so a full used ring cannot
-        // leave the device without buffers (and so without interrupts).
-        if (!interrupt_bound_)
+        // Recover one ring of missed completions. Only the handler reads a bound ISR.
         {
             const QueueLock::Guard guard(lock_);
-            if (harvest().moved)
+            if (harvest(display::InputOrigin::poll).moved && !interrupt_bound_)
             {
                 static_cast<void>(transport_.acknowledge());
             }
         }
-        if (!interrupt_attempted_ && interrupt::platform_irqs_started())
+        if (!interrupt_bound_ && interrupt::platform_irqs_started())
         {
             attach_interrupt();
         }
         const QueueLock::Guard guard(lock_);
-        if (loss_.reported != staging_.dropped())
+        if (loss_.reported != staging_.dropped() && loss_.can_report(out.size()))
         {
             // A full staging ring contains only records from before the loss.
             staging_.count_drop(staging_.size());
@@ -185,7 +181,7 @@ public:
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
         {
-            out[count++] = {event.type, event.code, event.value};
+            out[count++] = event;
         }
         return count;
     }
@@ -266,51 +262,50 @@ private:
     // queue is drained on the tick.
     void attach_interrupt()
     {
-        interrupt_attempted_ = true;
         auto line = transport_.interrupt_line();
-        if (!line)
+        if (line)
         {
-            return;
+            const auto status = interrupt::bind_input_irq(
+                irq_,
+                line.value().line,
+                line.value().trigger,
+                {lock_, enable, harvest_after_enable}
+            );
+            interrupt_bound_ = status.ok();
         }
-        if (!interrupt::bind_input_irq(irq_, line.value().line, line.value().trigger))
-        {
-            return;
-        }
-        const QueueLock::Guard guard(lock_);
-        transport_.enable_interrupts();
-        queue_->ring.available.flags = 0;
-        vio::barrier();
-        // A completion before the flag cleared may never raise the line.
-        static_cast<void>(harvest());
-        interrupt_bound_ = true;
     }
 
-    // Serialize the bottom half with notification and lease changes.
-    static void serve_interrupt(interrupt::InputIrq& binding)
+    static void enable(interrupt::InputIrq& binding)
     {
         auto& device = static_cast<VirtioInput&>(binding.device());
-        usize added{};
-        {
-            const QueueLock::Guard guard(device.lock_);
-            static_cast<void>(device.transport_.acknowledge());
-            if (device.ready_)
-            {
-                added = device.harvest().added;
-            }
-        }
-        binding.post_records(added);
+        device.transport_.enable_interrupts();
+        device.queue_->ring.available.flags = 0;
+        vio::barrier();
     }
 
-    os::drivers::input_detail::Harvest harvest()
+    static void harvest_after_enable(interrupt::InputIrq& binding)
     {
-        const auto result = os::drivers::input_detail::harvest<queue_size>(
-            queue_->ring,
-            queue_->events,
-            used_,
-            available_,
-            staging_,
-            [] { vio::barrier(); }
-        );
+        auto& device = static_cast<VirtioInput&>(binding.device());
+        static_cast<void>(device.harvest(display::InputOrigin::poll));
+    }
+
+    static interrupt::InputCount serve_interrupt(interrupt::InputIrq& binding)
+    {
+        auto& device = static_cast<VirtioInput&>(binding.device());
+        const QueueLock::Guard guard(device.lock_);
+        static_cast<void>(device.transport_.acknowledge());
+        return {device.ready_ ? device.harvest(display::InputOrigin::interrupt).added : 0};
+    }
+
+    os::drivers::input_detail::Harvest harvest(display::InputOrigin origin)
+    {
+        const auto before = staging_.dropped();
+        const auto result = os::drivers::input_detail::harvest<
+            queue_size>(queue_->ring, queue_->events, used_, available_, staging_, origin, [] { vio::barrier(); });
+        if (before != staging_.dropped())
+        {
+            loss_.note(before, origin);
+        }
         if (result.moved)
         {
             vio::barrier();
@@ -335,7 +330,7 @@ private:
     os::drivers::input_detail::Loss loss_{};
     display::InputAxis axes_[max_axes]{};
     interrupt::InputIrq irq_{*this, &VirtioInput::serve_interrupt};
-    bool interrupt_attempted_{false}, interrupt_bound_{false};
+    bool interrupt_bound_{false};
     bool claimed_{false}, discovered_{false};
     bool ready_{false};
 };

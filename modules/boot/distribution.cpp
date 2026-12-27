@@ -3,6 +3,7 @@
 #include "modules/boot/driver_modules.hpp"
 #include "ok/net/native_tcp_sdk_profile.hpp"
 #include "ok/net/native_udp_sdk_profile.hpp"
+#include "ok/net/service_gate.hpp"
 #include "ok/user/native_futex_wake_operation_sdk_profile.hpp"
 
 extern "C" void ok_platform_console_write_char(char value) __attribute__((weak));
@@ -229,7 +230,12 @@ Status DistributionRuntime::network_try_transmit(Kernel&, std::span<const std::b
     {
         return Status::not_initialized("native UDP link is inactive");
     }
-    return ethernet()->try_transmit(frame);
+    auto* link = ethernet();
+    if (!link || link != network_owner_)
+    {
+        return Status::unsupported("TX submission lost its started link");
+    }
+    return link->try_transmit(frame);
 }
 
 Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(Kernel&, usize budget)
@@ -256,15 +262,15 @@ Status DistributionRuntime::shutdown_capability(Kernel& kernel)
     return check_inventory(kernel, false);
 }
 
-Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel)
+Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel, usize& pending)
 {
     auto* link = ethernet();
-    if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_
-        || !link->active())
+    if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_)
     {
         return Status::unsupported("TX drain lost its started link");
     }
-    return link->shutdown_transmit_idle();
+    auto status = link->shutdown_transmit_idle(pending);
+    return status && !link->active() ? Status::unsupported("TX drain lost its started link") : status;
 }
 
 Status DistributionRuntime::shutdown_preflight(Kernel& kernel)
@@ -340,6 +346,7 @@ Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
     // retires the NIC's DMA before storage is sealed.
     if (network_started_)
     {
+        const net::ServiceScope service;
         if (auto status = ethernet()->stop(); !status)
         {
             return fail(status);
