@@ -36,6 +36,19 @@ int main(int argc, char** argv)
         timer(&app);
     }
     assert(messages == 1 && !redraws);
+    /* An empty file goes: no line and no size changes, only the status. */
+    char path[] = "logs-client-XXXXXX";
+    const int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    logs_select(&app.logs, logs_add_file(&app.logs, path));
+    assert(strstr(app.logs.status->text, "0 bytes") && app.logs.line_count == 0);
+    app.logs.ui.dirty = 0;
+    timer(&app);
+    assert(!redraws);
+    unlink(path);
+    timer(&app);
+    assert(redraws == 1 && strstr(app.logs.status->text, "not present"));
     logs_free(&app.logs);
     gui_fontset_close(fonts);
     return 0;

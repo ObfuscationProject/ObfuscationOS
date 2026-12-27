@@ -221,10 +221,8 @@ static void timer(void* user)
         return;
     }
     gui_report("OK_LOGS ev=%u tick\n", ++app->events);
-    const int lines = app->logs.line_count;
-    const unsigned long long size = app->logs.size;
     logs_tick(&app->logs);
-    if (lines != app->logs.line_count || size != app->logs.size)
+    if (app->logs.ui.dirty)
     {
         gui_window_redraw(app->window);
     }
