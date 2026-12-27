@@ -7,6 +7,14 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
 (512 events, drops counted) during seat service and reads.
 
+A zero poll confirms an empty backlog and ends the discard of input from
+before the lease. Virtio checks the used ring even with an interrupt pending.
+The PS/2 controller looks past batches of bytes for the other port. A USB
+disconnect drops the device's undelivered records and reports the loss to the
+seat, which releases only that device's keys and buttons; the loss marker and
+the releases of its held codes follow
+([DRIVER_MODULES.md](../../docs/DRIVER_MODULES.md), USB input hotplug).
+
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
 | `virtio-input` | `virtio_input.cpp` | up to four unclaimed Virtio input devices, absolute axes included (`virtio-tablet`) | all ten |
