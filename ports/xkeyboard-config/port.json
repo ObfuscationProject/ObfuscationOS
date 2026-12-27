@@ -4,7 +4,7 @@
   "archive": "xkeyboard-config-xkeyboard-config-2.43.tar.gz",
   "url": "https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive/xkeyboard-config-2.43/xkeyboard-config-xkeyboard-config-2.43.tar.gz",
   "sha256": "460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9",
-  "license": "MIT",
+  "license": "Permissive notices in COPYING and symbols/inet for the staged subset. The full source also contains BSD-labelled layouts",
   "depends": [],
   "profiles": [],
   "state": "builds",
@@ -13,5 +13,5 @@
     "builder": "tools/build_compositor.py",
     "source_dir": "xkeyboard-config-xkeyboard-config-2.43"
   },
-  "notes": "Keyboard description data only. tools/build_compositor.py stages the subset the compositor's keymap includes (keycodes/evdev and aliases, every types and compat file, symbols pc, us, inet and what they include) under share/X11/xkb; the generated rules files are not used (the compositor names its components explicitly). The archive SHA-512 matches Alpine aports 3.21 main/xkeyboard-config, which uses the same GitLab archive (2f46c303...9b45a073)."
+  "notes": "Keyboard description data only. tools/build_compositor.py stages keycodes, types, compat and the symbol sections pc(pc105), us(basic), inet(evdev), keypad(x11), keypad(operators) and srvr_ctrl(fkey2vt) under share/X11/xkb. The compositor names its components explicitly. The archive SHA-512 matches Alpine aports 3.21 main/xkeyboard-config, which uses the same GitLab archive (2f46c303...9b45a073)."
 }

@@ -36,7 +36,7 @@ class ProductPolicyTests(unittest.TestCase):
     def test_driver_maps_assertion_strings_in_c_and_cxx(self):
         with tempfile.TemporaryDirectory() as directory:
             build = Path(directory)
-            profile = ports.driver_profile("x86_64", build / "musl", {"cflags": [], "ldflags": []},
+            profile = ports.driver_profile("x86_64", build / "musl", {"cflags": [], "ldflags": [], "mode": "debug"},
                                            {"compiler": "gcc", "bindir": str(build / "tc/bin")}, None, [], build)
             for suffix in ("c", "cc"):
                 source = build / ("file." + suffix)

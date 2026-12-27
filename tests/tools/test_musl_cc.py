@@ -1,12 +1,17 @@
+import json
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import musl_cc  # noqa: E402
+import ports  # noqa: E402
 
 PROFILE = {"schema_version": 1, "arch": "x86_64", "compiler": "/tc/bin/x86_64-elf-gcc", "frontend": None,
            "abi_flags": ["-m64"], "defines": ["-D__linux__=1"], "include": "/musl/include",
@@ -71,6 +76,36 @@ class DriverModeTests(unittest.TestCase):
         argv = ["-O2", "-I", "inc", "t.c", "x.o", "-Wl,--gc-sections", "-L", "lib", "-lm", "-o", "t", "-static"]
         self.assertEqual(musl_cc.compile_options(argv, [3]), ["-O2", "-I", "inc"])
 
+    def test_release_strips_only_the_executable_link(self):
+        for mode in ("release", "debug"):
+            with patch.object(subprocess, "check_output", return_value="/include"):
+                profile = ports.driver_profile("i386", ROOT, {"cflags": [], "ldflags": [], "mode": mode},
+                                               {"bindir": "/tc/bin", "compiler": "gcc"}, None, [], ROOT)
+            flag = "-Wl,--strip-debug"
+            self.assertEqual(flag in musl_cc.link_command(profile, ["input.o"]), mode == "release")
+            self.assertNotIn(flag, musl_cc.compile_command(profile, ["-c", "a.c"]))
+            with tempfile.TemporaryDirectory() as directory, patch.object(musl_cc, "run", return_value=0) as run:
+                path = Path(directory) / "profile.json"
+                path.write_text(json.dumps(profile))
+                musl_cc.main([str(path), "-r", "input.o"])
+                self.assertNotIn(flag, run.call_args.args[0])
+
+    @unittest.skipUnless(shutil.which("gcc") and shutil.which("readelf"), "needs gcc and readelf")
+    def test_precompiled_debug_object_is_stripped_before_marking(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            obj, exe = Path(scratch) / "runtime.o", Path(scratch) / "prog"
+            subprocess.run(["gcc", "-g", "-c", "-x", "c", "-", "-o", obj],
+                           input=br'__asm__(".file \"/compiler/build/runtime.c\""); void _start(void) {}', check=True)
+            for mode in ("debug", "release"):
+                command = musl_cc.link_command(dict(PROFILE, mode=mode), [])
+                flags = [option for option in command if option in ("-Wl,--strip-debug", "-Wl,--discard-all")]
+                subprocess.run(["gcc", "-nostdlib", "-static", *flags, obj, "-o", exe], check=True)
+                musl_cc.mark_linux(exe, PROFILE)
+                self.assertEqual(exe.read_bytes()[7:9], b"\x03\x00")
+                self.assertEqual(b"/compiler/build/runtime.c" in exe.read_bytes(), mode == "debug")
+                sections = subprocess.check_output(["readelf", "-WS", exe])
+                self.assertEqual(b".debug_info" in sections, mode == "debug")
+
 
 class PersonalityMarkingTests(unittest.TestCase):
     def mark(self, payload: bytes, profile=PROFILE) -> bytes:
@@ -90,6 +125,13 @@ class PersonalityMarkingTests(unittest.TestCase):
         for payload in (elf(elf_class=1), elf(order=2), elf(osabi=9), elf(abiversion=1), elf(kind=3), b"\x7fELF"):
             with self.assertRaises(SystemExit):
                 self.mark(payload)
+
+    def test_detects_lost_personality_before_returning(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "prog"
+            path.write_bytes(elf())
+            with patch.object(Path, "write_bytes"), self.assertRaisesRegex(SystemExit, "personality"):
+                musl_cc.mark_linux(path, PROFILE)
 
 
 if __name__ == "__main__":

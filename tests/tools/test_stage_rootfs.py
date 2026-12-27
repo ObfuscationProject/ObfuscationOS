@@ -18,6 +18,13 @@ spec.loader.exec_module(stage)
 
 
 class StageRootfsModeTests(unittest.TestCase):
+    def test_native_release_links_drop_libgcc_debug_and_file_symbols(self):
+        arch = (ROOT / "xmake/arch.lua").read_text()
+        link = arch.split("function add_ok_user_linkflags()", 1)[1].split("\nend", 1)[0]
+        release = link.split('if is_mode("release") then', 1)[1].split("end", 1)[0]
+        self.assertIn("-Wl,--strip-debug", release)
+        self.assertIn("-Wl,--discard-all", release)
+
     def test_resolver_daemon_and_client_are_ordinary_apps_with_selected_root_notify_service(self):
         targets = (ROOT / 'xmake/targets.lua').read_text()
         for name in ('resolved', 'resolvectl'):

@@ -143,6 +143,11 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
+The staged symbol files retain only `pc(pc105)`, `us(basic)`, `inet(evdev)`,
+`srvr_ctrl(fkey2vt)`, `keypad(x11)` and `keypad(operators)`. The full upstream
+archive also contains layouts with their own terms. See
+[`ports/xkeyboard-config/NOTICES`](../ports/xkeyboard-config/NOTICES).
+
 The seat records which devices hold each key or button. The first press
 and last release reach the merged seat. Suspension clears ownership, so a
 release from a device whose press was discarded during lease acquisition

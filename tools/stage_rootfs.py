@@ -198,9 +198,8 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
 
 
 def stage_desktop(out: Path, args, builds: dict) -> None:
-    """/bin/compositor and the desktop programs without symbols or debug
-    sections (the admitted builds keep them; HarfBuzz's symbol table alone is
-    37 MB on mips64), and their data under /usr/share (docs/DESKTOP_APPS.md)."""
+    """Strip the remaining symbols from the verified desktop programs and
+    stage their data under /usr/share (docs/DESKTOP_APPS.md)."""
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):
@@ -211,9 +210,12 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
             for name in (["compositor"] if component == "compositor" else manifest["programs"]):
                 source, target = Path(directory) / name, out / "bin" / name
                 copy_admitted(build, manifest, f"stage/bin/{name}", source, 0o600)
+                with source.open("rb") as program:
+                    identity = program.read(9)
                 subprocess.run([str(args.objcopy), "--strip-all", str(source), str(target)], check=True)
-                if target.read_bytes()[7] != 3:
-                    raise SystemExit(f"{name}: stripping lost the Linux personality mark")
+                with target.open("rb") as program:
+                    if len(identity) != 9 or identity[7] != 3 or program.read(9) != identity:
+                        raise SystemExit(f"{name}: stripping lost the Linux personality mark or ELF identity")
                 target.chmod(0o755)
     # The compositor's keymap sources (/usr/share/X11/xkb, its default
     # --xkb-root), and the desktop's fonts, licences and samples.

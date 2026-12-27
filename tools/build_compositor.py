@@ -40,6 +40,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -80,10 +81,12 @@ XKBCOMMON_CFLAGS = ["-std=c11", "-O2", "-fvisibility=hidden", "-Wno-unused-param
 # The files the compositor's keymap (seat.c) includes, transitively: what
 # libxkbcommon opened compiling it against the whole tree. The boot archive
 # holds 128 nodes, so the staged subset is exact.
+SYMBOLS = {"pc": ("pc105",), "us": ("basic",), "inet": ("evdev",),
+           "keypad": ("x11", "operators"), "srvr_ctrl": ("fkey2vt",)}
 STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete", "compat/iso9995", "compat/ledcaps",
               "compat/lednum", "compat/ledscroll", "compat/level5", "compat/misc", "compat/mousekeys",
-              "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
-              "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
+              "compat/xfree86", "keycodes/aliases", "keycodes/evdev", *("symbols/" + name for name in SYMBOLS),
+              "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
     "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
@@ -214,6 +217,21 @@ def bison_version() -> str:
     return subprocess.run(["bison", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
 
 
+def symbol_subset(source: Path) -> bytes:
+    # In the pinned files only top-level sections close at column zero.
+    data = source.read_bytes()
+    sections = [b"// ObfuscationOS retains only the sections used by the US keymap.\n"]
+    if source.name == "inet":
+        sections.append(data.split(b"\n\n", 1)[0] + b"\n")
+    for name in SYMBOLS[source.name]:
+        pattern = rb'^[a-z0-9_ ]+\nxkb_symbols "' + name.encode() + rb'" \{.*?^\};\n'
+        matches = re.findall(pattern, data, re.M | re.S)
+        if len(matches) != 1:
+            raise ValueError(f"expected one xkb section {source.name}({name})")
+        sections.append(matches[0])
+    return b"\n".join(sections)
+
+
 def stage_xkb(tree: Path, target: Path) -> dict[str, str]:
     """Copy STAGED_XKB from the xkeyboard-config tree; returns their hashes."""
     hashes = {}
@@ -223,7 +241,10 @@ def stage_xkb(tree: Path, target: Path) -> dict[str, str]:
             raise ValueError(f"xkeyboard-config lacks {relative}")
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if relative.startswith("symbols/"):
+            destination.write_bytes(symbol_subset(source))
+        else:
+            shutil.copyfile(source, destination)
         hashes[f"stage/share/X11/xkb/{relative}"] = digest(destination)
     return hashes
 

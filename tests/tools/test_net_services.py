@@ -226,8 +226,10 @@ class NetprotoHosted(unittest.TestCase):
         seconds, nanoseconds = int(client), int((client % 1) * 1e9)
         request = bytes.fromhex(self.run_cli("ntp-request", seconds, nanoseconds))
         reply = peer.ntp_answer(request, now)
-        status, stratum, offset, delay = self.run_cli("ntp-parse", request.hex(), reply.hex(), seconds,
-                                                      nanoseconds + 2_000_000).split()
+        # Two milliseconds later, which can be in the next second.
+        arrival = divmod(nanoseconds + 2_000_000, 1_000_000_000)
+        status, stratum, offset, delay = self.run_cli("ntp-parse", request.hex(), reply.hex(), seconds + arrival[0],
+                                                      arrival[1]).split()
         self.assertEqual((status, stratum), ("0", "2"))
         self.assertAlmostEqual(int(offset) / 1e9, 1000.25 - 0.001, delta=0.002)
         self.assertAlmostEqual(int(delay) / 1e9, 0.002, delta=0.001)
