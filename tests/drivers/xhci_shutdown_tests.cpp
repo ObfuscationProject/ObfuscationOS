@@ -11,6 +11,7 @@ struct TestFunction
     inline static u32 regs[512]{};
     inline static u32 bar0{0x1000};
     inline static bool owned{};
+    inline static unsigned reads{};
 
     ok::Status find_class(u8, u8, u8, usize)
     {
@@ -42,6 +43,7 @@ struct TestFunction
 
     u32 config32(u16 offset) const
     {
+        ++reads;
         if (offset == 0x10)
         {
             return bar0;
@@ -150,13 +152,16 @@ int main()
     refuse_publish = false;
     assert(init(context) && registered_shutdown && charges == 1);
     assert(model_memory->segment.base == bus + offsetof(Memory, events));
+    const auto reads = Pci::reads;
+    assert(registered_shutdown(capability) && Pci::reads == reads);
     Pci::owned = false;
-    assert(!registered_shutdown(capability));
+    assert(!registered_shutdown(preflight));
     Pci::owned = true;
     Pci::bar0 = 0x2000;
-    assert(!registered_shutdown(capability));
+    assert(!registered_shutdown(preflight));
     Pci::bar0 = 0x1000;
     Pci::regs[17] = 4;
+    assert(!registered_shutdown(capability));
     assert(!registered_shutdown(preflight));
     Pci::regs[17] = 0;
     const auto before = ticks;

@@ -203,9 +203,14 @@ public:
 
     Status shutdown(ModuleShutdownPhase phase)
     {
-        if (!running_ || !base_ || pci_.bar(0) != base_ || pci_.config32(0x10) != bar0_
-            || ((bar0_ & 4) && pci_.config32(0x14)) || (pci_.config32(4) & 0x406) != 0x406
-            || (pci_.config32(8) >> 8) != 0x0c0330 || operational_ != base_ + read8(base_)
+        // Live requests may still select another function on the shared PCI ports.
+        if (phase != ModuleShutdownPhase::capability
+            && (pci_.config32(0x10) != bar0_ || ((bar0_ & 4) && pci_.config32(0x14))
+                || (pci_.config32(4) & 0x406) != 0x406 || (pci_.config32(8) >> 8) != 0x0c0330))
+        {
+            return Status::unsupported("xHCI PCI ownership changed");
+        }
+        if (!running_ || !base_ || pci_.bar(0) != base_ || operational_ != base_ + read8(base_)
             || (read32(operational_) & 3) != 1 || (read32(operational_ + 4) & (1 | 4 | (1u << 11) | (1u << 12))))
         {
             return Status::unsupported("xHCI controller is no longer running");

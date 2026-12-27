@@ -251,6 +251,8 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   failures require halt and reset before release. An unconfirmed reset
   retains the allocation and pins the image. Boot remembers the first
   failed probe and only a missing device qualifies as absence.
+  PREPARE checks the controller through MMIO. PCI ownership checks wait
+  for drained preflight so live requests can use the configuration ports.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
