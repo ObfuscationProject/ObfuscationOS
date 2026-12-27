@@ -878,6 +878,30 @@ void terminal_events()
     }
 }
 
+void missing_interrupts()
+{
+    model.clear();
+    Device device;
+    assert(device.load({}) && device.configure(audio::playback_format));
+    prefill(device);
+    assert(device.start());
+    for (u16 i = 0; i < 5; ++i)
+    {
+        model.finish(i);
+        if (model.bound)
+        {
+            assert(model.timer && model.deadline > now && model.deadline - now <= 40'000'000);
+            const auto posts = model.posts;
+            now = model.deadline;
+            auto* timer = std::exchange(model.timer, nullptr);
+            timer->callback(timer);
+            assert(model.posts == posts + 1);
+        }
+        assert(device.reap(batch).value() == 1 && batch[0].token.serial == i + 1u);
+    }
+    assert(!model.timer && device.stop(false) && device.reset());
+}
+
 void invalid_completions()
 {
     for (unsigned i = 0; i < 13; ++i)
@@ -1048,6 +1072,7 @@ int main()
     delayed_progress();
     refill_fence();
     terminal_events();
+    missing_interrupts();
     invalid_completions();
     delayed_duplicates();
     teardown();

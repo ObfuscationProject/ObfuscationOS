@@ -184,7 +184,7 @@ public:
         {
             slot.since = now.value();
         }
-        arm(now.value());
+        arm(now.value(), now.value());
         return {};
     }
 
@@ -239,7 +239,7 @@ public:
             return retire();
         }
         // RELEASE returns every head, but cannot tell which ones played.
-        if (!harvest(false))
+        if (!harvest(false, true))
         {
             return retire();
         }
@@ -470,7 +470,7 @@ private:
         return !count || bus_.notify(events);
     }
 
-    bool harvest(bool discard)
+    bool harvest(bool discard, bool stopping = false)
     {
         auto& q = queue_[tx];
         if (!q.pending())
@@ -524,7 +524,14 @@ private:
                     }
                 }
             }
-            arm(oldest);
+            if (!stopping)
+            {
+                arm(oldest, now.value());
+            }
+        }
+        else if (!q.pending())
+        {
+            cancel();
         }
         return true;
     }
@@ -574,11 +581,15 @@ private:
     }
 
     // A silent device raises no line. The callback holds no device pointers.
-    void arm(u64 since)
+    void arm(u64 since, u64 now)
     {
         if (bound_)
         {
-            ok::native_module_timer_arm(owner_, watchdog_, since > ~u64{} - timeout ? ~u64{} : since + timeout);
+            // Check within the refill budget without extending the oldest head's deadline.
+            constexpr u64 interval = 30'000'000;
+            const u64 remaining = timeout - (now - since);
+            const u64 delay = remaining < interval ? remaining : interval;
+            ok::native_module_timer_arm(owner_, watchdog_, now > ~u64{} - delay ? ~u64{} : now + delay);
         }
     }
 
