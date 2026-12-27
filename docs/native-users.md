@@ -51,8 +51,10 @@ can resume this step; unrelated objects fail closed. The convenience `add` API
 requires the caller to have already prepared and persisted the home.
 
 Both files must be root:root, mode 0600, regular, single-link files beneath
-checked root-owned directories. Symlinks, FIFOs, wrong metadata and unsupported
-persistent synchronization fail. Mutation checks the retained predecessor,
+checked root-owned directories. Symlinks, FIFOs and wrong metadata fail.
+Inspection reads both names without forcing a sync. Mutation and recovery
+require persistent sync before changing either name and retain the file
+and directory barriers. Mutation checks the retained predecessor,
 creates staging exclusively, writes the full canonical successor, synchronizes
 the file, closes it and synchronizes the containing directory. Publication
 rechecks staging and predecessor, renames staging, synchronizes the directory

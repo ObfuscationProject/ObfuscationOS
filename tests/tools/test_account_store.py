@@ -180,6 +180,7 @@ class AccountStoreTests(unittest.TestCase):
         self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(pending)), 0)
         trace = self.lib.account_test_trace().decode().splitlines()
         rename = trace.index('rename:accounts.db')
+        self.assertEqual(sum(op.startswith('sync:') for op in trace), 7)
         self.assertIn('sync:.accounts.next', trace[:rename])
         self.assertIn('close:.accounts.next', trace[:rename])
         self.assertEqual(trace[rename + 1], 'sync:etc')
@@ -196,8 +197,24 @@ class AccountStoreTests(unittest.TestCase):
         self.assertFalse(store.recovering)
         self.close(store)
 
-    def test_unsupported_sync_and_protected_path_attacks_fail_closed(self):
-        def unsupported(): self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+    def test_inspection_does_not_sync_but_commit_and_recovery_require_it(self):
+        for stage in (None, configured(b'pending')):
+            self.reset(SEED, stage)
+            self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            store = self.open()
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            if stage:
+                result = self.lib.ok_account_store_recover(ctypes.byref(store))
+            else:
+                result = self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(self.account()))
+            self.assertEqual(result, -1)
+            self.assertFalse(store.ready)
+            self.assertIn(b'sync:etc', self.lib.account_test_trace())
+            self.assertEqual(self.db.read_bytes(), SEED)
+            self.assertEqual(self.next.exists(), bool(stage))
+            self.close(store)
+
+    def test_protected_path_attacks_fail_closed(self):
         def wrong_owner(): self.lib.account_test_options(0, 0, 0, 1, 0, 0)
         def missing(): self.db.unlink()
         def corrupt(): self.db.write_bytes(b'not an account database\n')
@@ -211,7 +228,7 @@ class AccountStoreTests(unittest.TestCase):
         def directory(): self.db.unlink(); self.db.mkdir(mode=0o600)
         def parent_symlink(): (self.root / 'etc').rename(self.root / 'real'); (self.root / 'etc').symlink_to('real')
         def home_symlink(): (self.root / 'root').rename(self.root / 'home'); (self.root / 'root').symlink_to('home')
-        for attack in (unsupported, wrong_owner, missing, corrupt, permissions, special, home,
+        for attack in (wrong_owner, missing, corrupt, permissions, special, home,
                        writable_etc, symlink, hardlink, fifo, directory, parent_symlink, home_symlink):
             with self.subTest(attack=attack.__name__):
                 self.reset(); attack(); store = Store()

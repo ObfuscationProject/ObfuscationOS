@@ -390,7 +390,7 @@ class UsersStoreTests(unittest.TestCase):
         self.reset(None, registry(ALICE, BOB))
         self.open(-1)
 
-    def test_malformed_metadata_symlink_fifo_and_unsupported_sync_fail_closed(self):
+    def test_malformed_metadata_symlink_and_fifo_fail_closed(self):
         for role in ('database', 'staging'):
             for issue in ('truncated', 'oversized', 'empty', 'mode', 'owner', 'hardlink', 'symlink', 'fifo'):
                 with self.subTest(role=role, issue=issue):
@@ -407,9 +407,24 @@ class UsersStoreTests(unittest.TestCase):
                     else:
                         path.unlink(); os.mkfifo(path, 0o600)
                     self.open(-1)
-        self.reset(BASE)
-        self.lib.account_test_options(0, 0, 1, 0, 0, 0)
-        self.open(-1)
+
+    def test_inspection_does_not_sync_but_add_and_recovery_require_it(self):
+        for stage in (None, CHANGED):
+            self.reset(BASE, stage)
+            self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            store = self.open()
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            if stage:
+                result = self.lib.ok_users_store_recover(ctypes.byref(store))
+            else:
+                user = self.user(record(b'carol', 1001))
+                result = self.lib.ok_users_store_add(ctypes.byref(store), ctypes.byref(user))
+            self.assertEqual(result, -1)
+            self.assertFalse(store.ready)
+            self.assertIn(b'sync:etc', self.lib.account_test_trace())
+            self.assertEqual(self.db.read_bytes(), BASE)
+            self.assertEqual(self.next.exists(), bool(stage))
+            self.close(store)
 
     def test_complete_staging_sync_and_directory_sync_precede_rename(self):
         self.reset(BASE)

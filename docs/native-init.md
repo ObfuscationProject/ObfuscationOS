@@ -524,7 +524,10 @@ an independent original-object/dependency/archive reader. These remain separate
 from native account authentication.
 
 The internal store validates root-owned directory descriptors, a single-link
-0600 database and a 0700 `/root`, refusing symlinks and unqualified providers.
+0600 database and a 0700 `/root`, refusing symlinks. Inspection, including
+console enrollment checks and staged reads, does no persistent sync.
+Commit, rotation and recovery require persistent sync before mutation and
+retain the file and directory barriers through publication.
 It writes an exclusive same-directory staging file, completes file persistent
 sync and close, renames it, then syncs the parent. Any attempted mutation that
 fails poisons the current store; reopening inspects actual state. A complete

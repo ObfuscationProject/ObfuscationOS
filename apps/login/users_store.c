@@ -84,7 +84,7 @@ static int protected_directory(int descriptor)
         errno = EACCES;
         return -1;
     }
-    return ok_sync_persistent(descriptor);
+    return 0;
 }
 
 static int protected_file(const struct stat* info)
@@ -104,9 +104,15 @@ static int same_node(const struct stat* left, const struct stat* right)
            && left->st_gid == right->st_gid && left->st_nlink == right->st_nlink && left->st_size == right->st_size;
 }
 
+enum
+{
+    LOAD_OPTIONAL = 1,
+    LOAD_DURABLE = 2 /* Preserve the publication barriers, including recovery. */
+};
+
 /* Every parent is an admitted root-owned dirfd. NONBLOCK rejects an unexpected
  * FIFO without waiting. Explicit store scratch avoids a second 4K stack frame. */
-static int load_named(struct ok_users_store* store, const char* name, struct ok_users* users, int optional)
+static int load_named(struct ok_users_store* store, const char* name, struct ok_users* users, unsigned flags)
 {
     struct stat opened, after, named;
     size_t used = 0;
@@ -114,7 +120,7 @@ static int load_named(struct ok_users_store* store, const char* name, struct ok_
     int descriptor = openat(store->directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (descriptor < 0)
     {
-        return optional && errno == ENOENT ? 1 : -1;
+        return (flags & LOAD_OPTIONAL) && errno == ENOENT ? 1 : -1;
     }
     if (fstat(descriptor, &opened) < 0 || protected_file(&opened) < 0)
     {
@@ -125,7 +131,7 @@ static int load_named(struct ok_users_store* store, const char* name, struct ok_
         errno = EIO;
         goto done;
     }
-    if (ok_sync_persistent(descriptor) < 0)
+    if ((flags & LOAD_DURABLE) && ok_sync_persistent(descriptor) < 0)
     {
         goto done;
     }
@@ -239,13 +245,13 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
         goto fail;
     }
     root = -1;
-    observed = load_named(store, OK_USERS_DATABASE, &store->observed, 1);
+    observed = load_named(store, OK_USERS_DATABASE, &store->observed, LOAD_OPTIONAL);
     if (observed < 0)
     {
         goto fail;
     }
     store->observed_present = observed == 0;
-    staged = load_named(store, OK_USERS_STAGING, &store->users, 1);
+    staged = load_named(store, OK_USERS_STAGING, &store->users, LOAD_OPTIONAL);
     if (staged < 0)
     {
         goto fail;
@@ -279,7 +285,7 @@ fail:
 
 static int current_matches(struct ok_users_store* store)
 {
-    int result = load_named(store, OK_USERS_DATABASE, &store->work, 1);
+    int result = load_named(store, OK_USERS_DATABASE, &store->work, LOAD_OPTIONAL | LOAD_DURABLE);
     if (result < 0)
     {
         return -1;
@@ -299,7 +305,7 @@ static int current_matches(struct ok_users_store* store)
 
 static int publish(struct ok_users_store* store)
 {
-    int result = load_named(store, OK_USERS_STAGING, &store->work, 0);
+    int result = load_named(store, OK_USERS_STAGING, &store->work, LOAD_DURABLE);
     if (!result && !same_users(&store->work, &store->users))
     {
         errno = EIO;
@@ -315,7 +321,7 @@ static int publish(struct ok_users_store* store)
     {
         goto uncertain;
     }
-    result = load_named(store, OK_USERS_DATABASE, &store->work, 0);
+    result = load_named(store, OK_USERS_DATABASE, &store->work, LOAD_DURABLE);
     if (!result && !same_users(&store->work, &store->users))
     {
         errno = EIO;
@@ -344,7 +350,8 @@ int ok_users_store_recover(struct ok_users_store* store)
         errno = EINVAL;
         return -1;
     }
-    if (protected_directory(store->directory) < 0 || current_matches(store) < 0)
+    if (protected_directory(store->directory) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         store->ready = 0;
         return -1;
@@ -357,7 +364,8 @@ static int write_transaction(struct ok_users_store* store, int publish_now)
     struct stat info;
     int descriptor = -1, size, result = -1, saved;
     size_t used = 0;
-    if (protected_directory(store->directory) < 0 || current_matches(store) < 0)
+    if (protected_directory(store->directory) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         goto done;
     }
