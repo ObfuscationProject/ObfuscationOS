@@ -195,7 +195,10 @@ the lock, requires that no administrator exists. `ENROLL_LOGIN` does the same
 work once. Only the worker that committed both pending and active under that
 lock can return the administrator for this connection. It checks the ordinary
 registry too. A staged addition requires a separate login for recovery. Losing
-the connection before launch leaves no reusable grant. A console enrollment that
+the connection before launch leaves no reusable grant. Sessiond rechecks
+the enrolling socket before forking and before publishing. A disconnect
+or incomplete `CREATED` send cancels the launch without a `created` event.
+The account remains available for ordinary login. A console enrollment that
 was waiting at the same time checks after each answer, including empty
 passwords and mismatched confirmations. If the account exists, it clears
 the form and returns to the login prompt without deriving another password. Secrets are cleared in the parent once the child has them and

@@ -62,9 +62,12 @@ class SessionLoopTests(unittest.TestCase):
                             'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True, timeout=10)
             for case in ('orphan', 'reap-first', 'reconnect-first', 'timeout-launch', 'timeout-map', 'timeout-late-map',
-                         'timeout-session', 'timeout-lock'):
+                         'timeout-session', 'timeout-lock', 'enroll-before-fork', 'enroll-at-ack',
+                         'enroll-short', 'enroll-zero', 'enroll-error'):
                 with self.subTest(case=case):
-                    subprocess.run([binary, case], check=True, timeout=10)
+                    result = subprocess.run([binary, case], stdout=subprocess.PIPE, check=True, timeout=10)
+                    if case.startswith('enroll-'):
+                        self.assertNotIn(b'event=created', result.stdout)
 
 
 if __name__ == '__main__':

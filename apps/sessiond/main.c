@@ -261,7 +261,7 @@ static int send_line(struct client* c, const char* line, size_t size)
     return -1;
 }
 
-static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)
+static int answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)
 {
     struct ss_message m = {.kind = kind, .id = id};
     char line[SS_LINE + 1];
@@ -270,11 +270,9 @@ static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char*
         memcpy(m.text, code, strlen(code) + 1);
     }
     size_t size = ss_encode(&m, line, sizeof(line));
-    if (size)
-    {
-        (void)send_line(c, line, size);
-    }
+    int result = size ? send_line(c, line, size) : -1;
     drop(c);
+    return result;
 }
 
 static void refuse(struct client* c, const char* code)
@@ -661,6 +659,32 @@ static void refused(pid_t pid, const char* code, const char* step, int error)
     emit(&t);
 }
 
+/* Only a live, silent peer can still be waiting for the one reply. */
+static int enrollment_live(void)
+{
+    struct client* c = login.enrolling;
+    if (!c)
+    {
+        return 1;
+    }
+    if (c->state != WAIT_START)
+    {
+        return 0;
+    }
+    char byte;
+    ssize_t count;
+    do
+    {
+        count = st_receive(c->fd, &byte, 1);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0 && errno == EAGAIN)
+    {
+        return 1;
+    }
+    drop(c);
+    return 0;
+}
+
 static void finish_start(const char* code)
 {
     struct ss_session* s = 0;
@@ -671,6 +695,13 @@ static void finish_start(const char* code)
         {
             code = "failed";
         }
+    }
+    /* Enrollment commits the session only with the complete reply. */
+    if (s && login.enrolling && (!enrollment_live() || answer(login.enrolling, SS_CREATED, s->id, 0) < 0))
+    {
+        ss_remove(&table, s);
+        s = 0;
+        code = "cancelled";
     }
     if (!s)
     {
@@ -808,6 +839,11 @@ static void start_session(const char* display)
             .session = login.id
         };
         login.phase = LAUNCH_STARTING;
+        if (!enrollment_live())
+        {
+            finish_start("cancelled");
+            return;
+        }
         login.pid = pr_spawn(&launch, guard.fd, &login.exec_fd);
         if (login.pid > 0)
         {

@@ -32,7 +32,7 @@ static void check_launch(const char* scenario)
     extern int host_pipe_transport;
     host_pipe_transport = 1;
     assert(!st_clock(&now));
-    assert(!pipe(client));
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, client));
     assert(!pipe(compositor));
     assert(!pipe(records));
     guard.fd = records[1];

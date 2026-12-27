@@ -100,6 +100,8 @@ desktop executable. Only the leader inherits `OK_DESKTOP_START_FD`. It
 writes `R`, closes the pipe and removes the variable. EOF alone or a late
 reply fails the launch. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
+For `ENROLL_LOGIN` the server must also send the complete `CREATED` line
+before publishing the session. A failed send leaves the account in place.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error

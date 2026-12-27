@@ -28,7 +28,7 @@ enum
 };
 
 static int launches, exchanges, cancelled, removed, ends, killed, reap;
-static int incoming, ack, hung, offline;
+static int incoming, ack, hung, offline, gone, replies;
 static const char* input;
 static uint64_t clock_ms;
 static const char* scenario;
@@ -121,6 +121,10 @@ int st_read_line(int fd, char* buffer, size_t* used, char* line, uint64_t deadli
 
 ssize_t st_receive(int fd, void* data, size_t size)
 {
+    if (fd == CLIENT && gone)
+    {
+        return 0;
+    }
     if (fd != incoming || !input)
     {
         errno = EAGAIN;
@@ -156,6 +160,7 @@ ssize_t script_read(int fd, void* data, size_t size)
     assert(fd == STARTUP);
     if (ack)
     {
+        gone = !strcmp(scenario, "enroll-at-ack");
         *(char*)data = 'R';
         return 1;
     }
@@ -226,6 +231,23 @@ void ok_password_clear(void* memory, size_t size)
 
 ssize_t st_send(int fd, const void* data, size_t size)
 {
+    if (fd == CLIENT && memmem(data, size, "CREATED", 7))
+    {
+        ++replies;
+        if (!strcmp(scenario, "enroll-short"))
+        {
+            return (ssize_t)size - 1;
+        }
+        if (!strcmp(scenario, "enroll-zero"))
+        {
+            return 0;
+        }
+        if (!strcmp(scenario, "enroll-error"))
+        {
+            errno = EPIPE;
+            return -1;
+        }
+    }
     if (fd == DISPLAY && memmem(data, size, "END id=1", 8))
     {
         ++ends;
@@ -478,12 +500,28 @@ static void deadline(unsigned turn)
     }
 }
 
+static void enrollment(unsigned turn)
+{
+    assert(!ss_count(&table) && accounts_ready && ends == 1);
+    assert(launches == !!strcmp(scenario, "enroll-before-fork"));
+    assert(killed == launches && replies == !gone);
+    if (!turn)
+    {
+        reap = launches ? DESKTOP : 0;
+        deliver(DISPLAY, "OKCOMP1 OK\n");
+        return;
+    }
+    assert(removed == 1 && !login.id && !control.ending);
+    exit(0);
+}
+
 int script_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     static unsigned turn;
     assert(timeout == TICK_MS && turn < 40);
     ++clock_ms;
     incoming = -1;
+    int enrolling = !strncmp(scenario, "enroll-", 7);
     int timing = !strncmp(scenario, "timeout-", 8);
     if (turn && !strcmp(scenario, "orphan"))
     {
@@ -513,12 +551,17 @@ int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 deliver(RESULT, NULL);
                 break;
             case 5:
-                ack = timing && strcmp(scenario, "timeout-launch");
+                gone = !strcmp(scenario, "enroll-before-fork");
+                ack = enrolling || (timing && strcmp(scenario, "timeout-launch"));
                 assert(login.phase == LAUNCH_REQUESTED);
                 deliver(DISPLAY, "OKCOMP1 OK display=/run/wayland/session-1\n");
                 break;
             default:
-                if (timing)
+                if (enrolling)
+                {
+                    enrollment(turn - 6);
+                }
+                else if (timing)
                 {
                     deadline(turn - 6);
                 }
