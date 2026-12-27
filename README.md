@@ -44,6 +44,14 @@ remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
 before building this consumer.
 
+The SDK validator reads the process and descriptor limits from the hashed
+scheduler headers. The sessions, group signal and job control profiles and
+the futex requeue waiter count must agree with the task table.
+The `okcrt` target passes `OK_SDK_MAX_PROCESSES`
+and `OK_SDK_MAX_PROCESS_FDS` to its consumers. These bounds cover shutdown
+sweeps, session membership and descriptor cleanup. The notify protocol
+still reserves descriptors 3 through 31 for the readiness writer.
+
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate
 `system-gui-fixture-image` target links the former `modules/system-gui`

@@ -109,8 +109,7 @@ static int stop_signal(int signal_number, void* data)
 
 int comp_launch_init(struct comp_server* server, int with_client)
 {
-    /* libwayland's signal source is a signalfd, its timer a timerfd. The
-     * kernel allows 64 descriptors a process: only the signal each mode needs. */
+    /* Each libwayland signal source costs a descriptor. Watch only the signal this mode needs. */
     server->signal_source = with_client ? wl_event_loop_add_signal(server->loop, SIGCHLD, child_signal, server)
                                         : wl_event_loop_add_signal(server->loop, SIGTERM, stop_signal, server);
     server->reap_timeout = wl_event_loop_add_timer(server->loop, reap_timeout, server);

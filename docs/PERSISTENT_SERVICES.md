@@ -106,7 +106,8 @@ reap within that overall budget.
 PID1 reserves a `/proc` descriptor before service launch when control is
 enabled. During a power action, once the graph has stopped, it attempts
 SIGTERM for listed PIDs above 1 without opening status files. A sweep
-ends at EOF or after 64 positive PIDs across all pages. Even a partial
+ends at EOF or when the count of positive PIDs across all pages reaches
+the SDK process capacity. Even a partial
 pass that attempted a signal advances to the next stage. If children
 remain, PID1 scans again with SIGKILL after 1.5 s and every 500 ms
 thereafter. Only a fresh ECHILD permits commit within the original

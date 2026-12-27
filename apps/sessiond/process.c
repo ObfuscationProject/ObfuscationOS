@@ -24,10 +24,8 @@
 #define AT_REMOVEDIR 0x200
 #endif
 
-/* DESCRIPTORS is the kernel's per-process limit: nothing may be left out. */
 enum
 {
-    DESCRIPTORS = 64,
     TREE_DEPTH = 8,
     SESSIONS = 4
 };
@@ -39,7 +37,7 @@ struct guard_record
 
 void pr_close_from(int keep)
 {
-    for (int fd = 3; fd < DESCRIPTORS; ++fd)
+    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
         if (fd != keep)
         {

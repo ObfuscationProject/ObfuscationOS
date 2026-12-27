@@ -341,7 +341,7 @@ static struct peer* spawn(struct peers* peers, pid_t group, uid_t uid, const cha
     }
     if (!peer->pid)
     {
-        for (int fd = 3; fd < 32; ++fd)
+        for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
         {
             if (fd != request[0] && fd != reply[1])
             {

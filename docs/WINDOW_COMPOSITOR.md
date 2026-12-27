@@ -149,6 +149,6 @@ package and replaces it only after the archive and manifest are complete.
   desktop holds 256 windows, all of which this program can map at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel
   `docs/modules/window-service.md`, "Limits and memory"). A program with one
-  descriptor per window ends at the 64 files of a process.
+  descriptor per window also needs room within the SDK's per-process file limit.
 - Composition is done by the CPU.
 - No wallpaper, panel or lock layer: these come with step 4.

@@ -18,7 +18,8 @@
 
 enum
 {
-    TEST_FDS = 64
+    TEST_FDS = 80,
+    OK_SDK_MAX_PROCESSES = 71
 };
 
 struct test_pipe
@@ -67,7 +68,7 @@ static unsigned reap_begin, reap_end;
 static struct
 {
     int pid, number;
-} signal_calls[160];
+} signal_calls[2 * OK_SDK_MAX_PROCESSES + 2];
 static struct timespec clock_value;
 
 static int fake_poll(struct pollfd* fds, nfds_t count, int timeout)
@@ -485,7 +486,7 @@ static ssize_t fake_getdents(int fd, void* bytes, size_t size)
     const char* stream[] = {"self", changing[0], changing[1], changing[2], 0};
     if (proc_churn)
     {
-        assert(proc_batch < 22);
+        assert(proc_batch < (OK_SDK_MAX_PROCESSES + 2) / 3);
         for (unsigned i = 0; i < 3; ++i)
         {
             snprintf(changing[i], sizeof(changing[i]), "%u", 1 + proc_batch * 3 + i);

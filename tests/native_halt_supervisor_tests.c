@@ -167,8 +167,8 @@ static void changing_directory(void)
         proc_error = partial ? EIO : 0;
         proc_advance_ms = 1;
         stop_services(&runtime);
-        unsigned pages = partial ? 1 : 22;
-        unsigned targets = partial ? 2 : 63;
+        unsigned pages = partial ? 1 : (OK_SDK_MAX_PROCESSES + 2) / 3;
+        unsigned targets = partial ? 2 : OK_SDK_MAX_PROCESSES - 1;
         assert(proc_batch == pages && signals == 2 + targets && runtime.strays_signal == SIGTERM);
         assert(runtime.strays_ms == 1000 + pages + PID1_STOP_TERM_MS);
         time_ms((unsigned)runtime.strays_ms);

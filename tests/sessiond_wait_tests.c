@@ -6,6 +6,12 @@
 
 int main(void)
 {
+    assert(PR_MEMBERS == OK_SDK_MAX_PROCESSES);
+    int last = OK_SDK_MAX_PROCESS_FDS - 1;
+    assert(dup2(1, last) == last);
+    pr_close_from(-1);
+    assert(fcntl(last, F_GETFD) == -1 && errno == EBADF);
+
     ss_init(&table);
     for (unsigned i = 0; i < CLIENTS; ++i)
     {

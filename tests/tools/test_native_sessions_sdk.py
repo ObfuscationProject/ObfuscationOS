@@ -78,7 +78,7 @@ class NativeSessionsSdkTests(unittest.TestCase):
                    good.replace('module_abi = 103', 'module_abi = 72'),
                    good.replace('module_abi = 103', 'module_abi = 104'),
                    good.replace('pid_bits = 32', 'pid_bits = 64'),
-                   good.replace('process_capacity = 64', 'process_capacity = 128'),
+                   good.replace(f'process_capacity = {fixtures.PROCESS_CAPACITY}', 'process_capacity = 0'),
                    good.replace('lifecycle-v4', 'lifecycle-v3'), good.replace('lifecycle-v4', 'lifecycle-v5'),
                    good + 'inline constexpr u32 native_sessions_group_signals = 0;\n',
                    good.replace('native_sessions_version = 4', 'native_sessions_version = 3'),

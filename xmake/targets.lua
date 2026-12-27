@@ -38,7 +38,14 @@ target("okcrt")
     set_targetdir(path.join(build, "lib"))
     add_ok_user_toolchain()
     add_ok_user_include_dirs()
-    on_load(add_sdk_identity)
+    on_load(function (target)
+        add_sdk_identity(target)
+        local limits = os.iorunv("python3", {"-B", path.join(project, "tools/kernel_sdk.py"), "limits",
+            "--sdk", sdk, "--arch", arch, "--mode", mode})
+        for define in limits:gmatch("%S+") do
+            target:add("defines", define, {public = true})
+        end
+    end)
     add_deps("kernel-sdk-check")
     add_files(path.join(project, "lib", "okcrt", "src", "*.c"))
     add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "syscall.S"))

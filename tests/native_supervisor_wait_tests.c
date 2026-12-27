@@ -31,6 +31,7 @@ static ssize_t record_event(int fd, const void* record, size_t size)
 
 #define write record_event
 #define NS_HOSTED 1
+#define OK_SDK_MAX_PROCESSES 17
 #define fork unexpected_fork
 #include "../apps/init/native_supervisor.c"
 #undef fork

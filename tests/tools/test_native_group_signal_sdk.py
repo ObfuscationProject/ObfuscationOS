@@ -78,7 +78,7 @@ class NativeGroupSignalSdkTests(unittest.TestCase):
                    self.good.replace('native_group_signal_version = 3', 'native_group_signal_version = 2'),
                    self.good.replace('native_group_signal_version = 3', 'native_group_signal_version = 4'),
                    self.good.replace('pid_bits = 32', 'pid_bits = 64'),
-                   self.good.replace('process_capacity = 64', 'process_capacity = 128'),
+                   self.good.replace(f'process_capacity = {fixtures.PROCESS_CAPACITY}', 'process_capacity = 0'),
                    self.good.replace('term = 15', 'term = 1'),
                    self.good.replace('kill = 9', 'kill = 19'),
                    self.good.replace('\n', '\u2028')]

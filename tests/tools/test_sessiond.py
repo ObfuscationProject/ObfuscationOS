@@ -87,7 +87,7 @@ import json, os, signal, subprocess, sys, time
 base = sys.argv[0].rsplit('/root/', 1)[0]
 name = os.path.basename(sys.argv[0])
 uid = open('%s/uid/%d' % (base, os.getpid())).read()
-fds = [fd for fd in range(3, 64) if os.path.exists('/proc/self/fd/%d' % fd)]
+fds = [int(fd) for fd in os.listdir('/proc/self/fd') if int(fd) >= 3 and os.path.exists('/proc/self/fd/' + fd)]
 stubborn = 0
 if name == 'wldesktop':
     # A program of the session in a process group of its own that ignores SIGTERM.
@@ -116,7 +116,8 @@ class SessiondTests(unittest.TestCase):
         cls.program = out / 'sessiond'
         cls.wait_model = out / 'wait-model'
         flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                 '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500', '-I', str(ROOT / 'tests/tools'),
+                 '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500',
+                 '-DOK_SDK_MAX_PROCESSES=96', '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)

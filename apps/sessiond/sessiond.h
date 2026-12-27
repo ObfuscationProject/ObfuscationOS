@@ -69,7 +69,7 @@ enum
     PR_TERM_MS = 3500,
     PR_KILL_MS = 5000,
     PR_PROBE_MS = 500,
-    PR_MEMBERS = 64
+    PR_MEMBERS = OK_SDK_MAX_PROCESSES
 };
 
 struct pr_kill

@@ -122,6 +122,46 @@ NATIVE_SESSIONS_DEFINES = {
 }
 
 
+TASK_TABLE_HEADER = "ok/sched/task_table.hpp"
+RESOURCES_HEADER = "ok/sched/resources.hpp"
+FILE_LIMITS_HEADER = "ok/sched/file_limits.hpp"
+
+
+def scheduler_limit(header: Path, name: str) -> int:
+    """Read one freestanding SDK limit before the architecture-specific code."""
+    if not header.is_file():
+        raise ValueError("kernel SDK scheduler header missing: " + str(header))
+    source = header.read_text()
+    if name == "max_process_fds":
+        # The split file limits header also offers a hosted test override.
+        source = re.sub(r"^#if defined\(OK_HOSTED_MAX_PROCESS_FDS\) && __STDC_HOSTED__ && "
+                        r"!defined\(OK_KERNEL_FREESTANDING\)\n"
+                        r"inline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n#else\n",
+                        "", source, flags=re.MULTILINE)
+    matches = list(re.finditer(rf"^inline constexpr usize {name} = ([1-9][0-9]*);$", source, re.MULTILINE))
+    if len(matches) != 1 or int(matches[0][1]) >= 2**31:
+        raise ValueError("kernel SDK invalid scheduler limit: " + name)
+    # Comments, raw strings and conditional branches cannot supply a limit.
+    prefix = shared_file_contract_code(source[:matches[0].end()], preserve_strings=False)
+    if not prefix.endswith(matches[0][0]):
+        raise ValueError("kernel SDK masked scheduler limit: " + name)
+    return int(matches[0][1])
+
+
+def process_capacity(headers: Path) -> int:
+    return scheduler_limit(headers / TASK_TABLE_HEADER, "max_processes")
+
+
+def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
+    resources = headers / RESOURCES_HEADER
+    split = f'#include "{FILE_LIMITS_HEADER}"' in resources.read_text().splitlines()
+    if split and "include/" + FILE_LIMITS_HEADER not in files:
+        raise ValueError("kernel SDK missing hashed file limits header")
+    return {"OK_SDK_MAX_PROCESSES": process_capacity(headers),
+            "OK_SDK_MAX_PROCESS_FDS": scheduler_limit(headers / FILE_LIMITS_HEADER if split else resources,
+                                                       "max_process_fds")}
+
+
 def validate_native_sessions_profile(headers: Path) -> None:
     """Admit bounded process membership with a derived console or PTY controlling terminal."""
     for name in NATIVE_SESSIONS_HEADERS:
@@ -142,7 +182,7 @@ def validate_native_sessions_profile(headers: Path) -> None:
         'inline constexpr u32 native_sessions_version = 4;',
         'inline constexpr u32 native_sessions_module_abi = 103;',
         'inline constexpr u32 native_sessions_pid_bits = 32;',
-        'inline constexpr u32 native_sessions_process_capacity = 64;',
+        f'inline constexpr u32 native_sessions_process_capacity = {process_capacity(headers)};',
         'inline constexpr u32 native_sessions_fork_inherits = 1;',
         'inline constexpr u32 native_sessions_exec_preserves = 1;',
         'inline constexpr u32 native_sessions_reparent_preserves = 1;',
@@ -198,7 +238,7 @@ def validate_native_group_signal_profile(headers: Path) -> None:
         'inline constexpr u32 native_group_signal_version = 3;',
         'inline constexpr u32 native_group_signal_module_abi = 103;',
         'inline constexpr u32 native_group_signal_pid_bits = 32;',
-        'inline constexpr u32 native_group_signal_process_capacity = 64;',
+        f'inline constexpr u32 native_group_signal_process_capacity = {process_capacity(headers)};',
         'inline constexpr u32 native_group_signal_current_group = 1;',
         'inline constexpr u32 native_group_signal_negative_group = 1;',
         'inline constexpr u32 native_group_signal_probe = 1;',
@@ -605,7 +645,7 @@ def validate_native_job_control_profile(headers: Path) -> None:
         'inline constexpr u32 native_job_control_version = 1;',
         'inline constexpr u32 native_job_control_module_abi = 103;',
         'inline constexpr u32 native_job_control_serialized_boot_cpu = 1;',
-        'inline constexpr u32 native_job_control_process_capacity = 64;',
+        f'inline constexpr u32 native_job_control_process_capacity = {process_capacity(headers)};',
         'inline constexpr u32 native_job_control_signal_max = 64;',
         'inline constexpr u32 native_job_control_owed_kernel_records = 64;',
         'inline constexpr u32 native_job_control_sigaction_bytes = 24;',
@@ -1011,8 +1051,8 @@ FUTEX_REQUEUE_PROFILE_HEADERS = (
 )
 
 
-def validate_futex_requeue_profile(headers: Path) -> None:
-    """Require the exact implemented source slice; metadata is not execution."""
+def validate_futex_requeue_profile(headers: Path, *, waiter_capacity: int = 64) -> None:
+    """The standalone ABI103 profile lacks a task table. Full SDKs supply its limit."""
     for name in FUTEX_REQUEUE_PROFILE_HEADERS:
         if not (headers / name).is_file():
             raise ValueError("SDK103 futex requeue contract header is missing: " + name)
@@ -1029,7 +1069,7 @@ def validate_futex_requeue_profile(headers: Path) -> None:
             ("native_futex_cmp_requeue_linux_operation", "usize", "4"),
             ("native_futex_requeue_private_flag", "usize", "128"),
             ("native_futex_requeue_key_domains", "usize", "2"),
-            ("native_futex_requeue_waiter_capacity", "usize", "64"),
+            ("native_futex_requeue_waiter_capacity", "usize", str(waiter_capacity)),
             ("native_futex_requeue_sequence_bits", "usize", "64"),
             ("native_futex_requeue_original_continuation_preserved", "u32", "1"),
             ("native_futex_requeue_same_key_sequence_preserved", "u32", "1"),
@@ -1530,6 +1570,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         raise ValueError("arm32 requires the ARM-only arm32-linux-image format")
     files = manifest.get("files", {})
     required = {"lib/libokernel.a", "lib/libokernel_boot.a", "boot/linker.ld", "image/kernel.bin", "image/kernel.elf", "include/ok/uapi/syscall.h", "include/ok/core/module.hpp"}
+    required.add("include/" + TASK_TABLE_HEADER)
     required.update(COMMON_HEADERS)
     required.add("include/ok/uapi/signal.h")
     required.update("include/" + name for name in NATIVE_CREDENTIALS_HEADERS)
@@ -1570,6 +1611,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         bios_payload_capacity(manifest, (sdk / "boot/boot16.bin").read_bytes())
     validate_uapi_version(sdk / "include/ok/uapi/syscall.h")
     validate_module_abi(sdk / "include/ok/core/module.hpp")
+    limits = scheduler_limits(sdk / "include", files)
     validate_module_profile(manifest)
     module_exports(sdk)
     validate_common_profile(sdk)
@@ -1579,7 +1621,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_unix_pathname_profile(sdk / "include")
     validate_directory_create_profile(sdk / "include")
     validate_futex_wake_operation_profile(sdk / "include")
-    validate_futex_requeue_profile(sdk / "include")
+    validate_futex_requeue_profile(sdk / "include", waiter_capacity=limits["OK_SDK_MAX_PROCESSES"])
     validate_native_credentials_profile(sdk / "include")
     validate_boot_archive_directory_profile(sdk / "include")
     validate_native_console_input_profile(sdk / "include")
@@ -1768,7 +1810,7 @@ def require_fat_filesystem(manifest: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "assemble", "module"))
+    parser.add_argument("command", choices=("validate", "assemble", "module", "limits"))
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--mode", required=True)
@@ -1784,6 +1826,10 @@ def main() -> None:
         manifest = validate_sdk(args.sdk, args.arch, args.mode, args.compiler)
         if args.require_fat_filesystem:
             require_fat_filesystem(manifest)
+        if args.command == "limits":
+            limits = scheduler_limits(args.sdk / "include", manifest["files"])
+            print(" ".join(f"{name}={value}" for name, value in limits.items()))
+            return
         if args.command == "assemble":
             if args.elf is None or args.out is None:
                 parser.error("assemble requires --elf and --out")

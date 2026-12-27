@@ -814,11 +814,6 @@ static pid_t ns_proc_pid(const char* name, size_t capacity)
 static int ns_sweep(struct ns_runtime* runtime, int directory, int signal_number)
 {
     /* New PIDs can keep the directory readable indefinitely. */
-    enum
-    {
-        PROCESS_SLOTS = 64
-    };
-
     unsigned seen = 0;
     int retry = 1;
     char entries[4096];
@@ -870,7 +865,7 @@ static int ns_sweep(struct ns_runtime* runtime, int directory, int signal_number
                 /* A later scan error must not restart the TERM stage. */
                 retry = 0;
             }
-            if (pid > 0 && ++seen == PROCESS_SLOTS)
+            if (pid > 0 && ++seen == OK_SDK_MAX_PROCESSES)
             {
                 return 0;
             }

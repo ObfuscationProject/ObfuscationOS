@@ -448,8 +448,8 @@ open-file table cannot block shutdown. Fork children close the descriptor.
 If children remain after the graph stops, PID1 rewinds the directory for
 each sweep, reopening it when necessary. Each `getdents64` page resumes
 after the last PID named even if earlier processes have disappeared.
-Each sweep ends at EOF or after 64 positive PIDs across all pages, the
-capacity of the process table. This lets escalation proceed even when new
+Each sweep ends at EOF or after as many positive PIDs across all pages as
+the SDK process table holds. This lets escalation proceed even when new
 PIDs keep appearing. PID1 signals only PIDs above 1. Opening `/proc/PID/status`
 can fail for live processes when other descriptors pin all the nodes.
 The kernel rejects signals to kernel processes and tolerates departed targets.
