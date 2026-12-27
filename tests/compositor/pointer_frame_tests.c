@@ -77,6 +77,10 @@ int main(void)
     const struct comp_abs_axis coarse = {0, 9};
     CHECK(comp_abs_scale(&coarse, 9, 1000) == 900 * 256);
     /* The widest range neither overflows nor leaves the output. */
+    CHECK(comp_relative(0, 8388608) == INT32_MAX);
+    CHECK(comp_relative(256, INT32_MIN) == INT32_MIN);
+    CHECK(comp_wheel(INT32_MAX) == INT32_MIN && comp_wheel(INT32_MIN) == INT32_MAX);
+    CHECK(comp_wheel(1) == -2560 && comp_relative(13, -1) == -243);
     const struct comp_abs_axis widest = {INT32_MIN, INT32_MAX};
     CHECK(comp_abs_scale(&widest, INT32_MIN, 8192) == 0);
     CHECK(comp_abs_scale(&widest, 0, 8192) == 4096 * 256);

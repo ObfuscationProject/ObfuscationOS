@@ -63,6 +63,22 @@ struct comp_pointer_frame
     } button[COMP_FRAME_BUTTONS];
 };
 
+/* Clamp before narrowing the device's full signed range to 24.8. */
+static inline int32_t comp_saturate(int64_t value)
+{
+    return value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : (int32_t)value;
+}
+
+static inline int32_t comp_relative(int32_t start, int32_t delta)
+{
+    return comp_saturate(start + (int64_t)delta * 256);
+}
+
+static inline int32_t comp_wheel(int32_t detents)
+{
+    return comp_saturate((int64_t)detents * -10 * 256);
+}
+
 /* A missing release cannot be reconstructed from the surviving frames. */
 static inline void comp_input_lost(
     struct comp_pressed* pressed,

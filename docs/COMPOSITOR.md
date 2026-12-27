@@ -281,7 +281,9 @@ events are ignored. The USB driver waits for a valid X and Y together from
 each new tablet before sending input. It then reports both coordinates with
 every change, even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
-finally its wheel, whatever order the device sent them in. Clients see
+finally its wheel, whatever order the device sent them in. Relative deltas
+saturate as they accumulate. Position and wheel scaling use 64 bits before
+clamping to the signed 24.8 range. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):

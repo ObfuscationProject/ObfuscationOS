@@ -147,6 +147,17 @@ int main(void)
         comp_seat_input(&server, i, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
         assert(server.seat.pointer_x == wl_fixed_from_int((int)i + 1));
     }
+    for (int i = 0; i < 2; ++i)
+    {
+        comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, INT32_MAX, 0);
+        comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, INT32_MIN, 0);
+        comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_WHEEL, INT32_MAX, 0);
+    }
+    assert(server.seat.pending[0].wheel == INT32_MAX);
+    comp_seat_input(&server, 0, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(server.seat.pointer_x == 99 * 256 && !server.seat.pointer_y);
+    comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, -96, 0);
+    comp_seat_input(&server, 0, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
     test_held(&server, &user);
     test_buffers();
     test_cache(&server);
