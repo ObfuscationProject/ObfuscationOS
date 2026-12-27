@@ -1,5 +1,6 @@
 #include <ok/dirent.h>
 #include <ok/syscall.h>
+#include "../lib/pipe_probe.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -153,7 +154,8 @@ static int check_native_poll(void)
     CHECK(poll(0, 0, 20) == 0 && monotonic_ns() - before >= 20000000);
     before = monotonic_ns();
     CHECK(poll(fds, 1, 20) == 0 && fds[0].revents == 0 && monotonic_ns() - before >= 20000000);
-    CHECK(write(descriptors[1], bytes, 4096) == 4096);
+    size_t capacity = probe_fill_pipe(descriptors[1], bytes);
+    CHECK(capacity >= 4096);
     CHECK(write(descriptors[1], bytes, 1) == -1 && errno == EAGAIN);
     CHECK(poll(fds, 2, 0) == 1 && fds[0].revents == POLLIN && fds[1].revents == 0);
     CHECK(read(descriptors[0], bytes, 100) == 100);
@@ -162,7 +164,7 @@ static int check_native_poll(void)
     CHECK(read(descriptors[0], bytes, 100) == 100);
     struct iovec large_vectors[2] = {{bytes, 2048}, {bytes + 2048, 2049}};
     CHECK(writev(descriptors[1], large_vectors, 2) == 100);
-    CHECK(read(descriptors[0], bytes, 4096) == 4096);
+    CHECK(probe_drain_pipe(descriptors[0], bytes, capacity) == 0);
     pid_t child = fork();
     CHECK(child >= 0);
     if (child == 0)

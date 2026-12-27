@@ -163,7 +163,9 @@ control. Only `waitpid` collects status. An idle login screen needs no timer.
 The wait includes launch, first surface and outstanding control deadlines
 even across reconnects. Console sessions and termination sweeps probe
 nonchildren at most 100 ms apart. Poll allocation pressure backs off for
-up to 50 ms within the next deadline.
+up to 50 ms within the next deadline, then tries one nonblocking pass.
+Five seconds after SIGKILL, survivors still keep the session registered.
+A replacement greeter waits for the old greeter's session to disappear.
 
 | Source | Holds |
 | --- | --- |
@@ -176,6 +178,12 @@ up to 50 ms within the next deadline.
 The socket is `/run/sessiond.sock`. Authority comes from `SO_PEERCRED`, never
 from a request. A connection carries one request; an incomplete one is dropped
 after 5 s, and one user may hold five of the twelve connections.
+The deadline wins over input observed at or after expiry, including a
+final request byte or a queued compositor reply. Greeter restart delays
+start when sessiond collects the exit, even after a seat lookup.
+Terminal socket errors close even a watcher or a half-closed connection.
+Sessiond reads any signalled input once before disconnecting a valid
+descriptor and reconnects on loss of the compositor channel.
 
 A session is bound to a kernel session ID. It creates the user's runtime
 directory `/run/user/UID` (0700, owned by the user) and removes it, with its
@@ -244,7 +252,7 @@ shutdown cancels the client and kills a worker still reading, waiting or
 deriving. Before enrollment or authenticated recovery writes anything, the
 child requests permission over its result pipe. After granting it, sessiond
 drains the transaction even on expiry or shutdown, ignores a cancelled
-verdict and waits for completion before contacting PID1. The normal child
+verdict and includes the transaction in the shutdown drain. The normal child
 reap collects it. A check that ends without a result is
 `failed`, never granted. A denial is reported a second after the check, and an
 unknown name costs the same derivation as a known one. A console login that
@@ -301,17 +309,39 @@ in the child after use; no record or error contains one.
    Every `END`, including cancellation before publication, has a 30 s
    deadline. If it expires sessiond kills the compositor and continues
    collection. Neither disconnects nor retries extend that deadline.
-   The kernel lists no processes; sessiond asks `getsid()` for each process ID
-   issued since the leader's (IDs only grow within a boot), again after each
-   step, so programs in other process groups are found too.
-6. `SHUTDOWN` and `REBOOT` cancel a pending login. A late successful `START`
-   gets `END` without launching the desktop. While connected, sessiond waits
-   for the outstanding `START` or its timeout. It kills and collects any
-   pending desktop child and ends any existing graphical
-   session before asking PID1
-   (`/run/init.sock`), which stops the services and seals the root. If PID1
-   refuses five times the login screen comes back. Where the kernel cannot switch
-   the machine off, `SHUTDOWN` halts it instead.
+   Both sessiond and its guard enumerate `/proc` and check `getsid()` across
+   process groups. Before admission each reserves an independently positioned
+   directory description. Neither waits for a process slot or a fresh open
+   description to signal the programs holding those resources. A failed or incomplete
+   scan keeps the session registered for another pass. Only a complete
+   empty scan allows cleanup. A zombie is no longer alive, even when its
+   parent never waits. Discovery and cached checks exclude a confirmed
+   `Z` in `/proc/PID/stat`. Unknown state keeps a matching PID eligible for
+   signals and retry. Sessiond still collects its own children with `waitpid`.
+   Each sweep saves its own directory cookie after four batches. The member
+   array bounds simultaneous members only. The last PID in the kernel's
+   `/proc/loadavg` bounds a walk under churn. Before declaring emptiness at
+   that boundary the scanner samples again and covers the new range too.
+   A missing bound requires actual directory EOF.
+6. `SHUTDOWN` and `REBOOT` answer pending authentication and unlock checks
+   with `ERROR code=shutdown`, discard buffered results and cancel workers
+   without a commit permit. A permitted transaction continues to drain. A reserved login
+   gets `END` and the same client error. A late `START` reply cannot
+   launch the desktop. Sessiond ends the graphical session and greeter
+   before asking PID1 on `/run/init.sock`, subject to the deadline below.
+
+**Shutdown bound.** From first acceptance, sessiond allows at most 40 s for
+local teardown, including pending launches, display closure, seat switching,
+account workers, failed launches and survivors.
+It then asks PID1 even with work outstanding and keeps its sweep records.
+PID1 stops services, quiesces remaining processes and seals the root.
+Sessiond budgets another 12 s for the handoff, including five attempts,
+one-second exchanges and the fallback from unsupported power-off to halt.
+Repeated power requests never reset the clock. Within 52 s sessiond has
+either handed off or stopped trying. On failure login can resume once
+cleanup and guard recovery permit. These are monotonic event-loop deadlines,
+assuming sessiond runs and kernel calls return. PID1's own shutdown
+and the hardware power switch have separate timing.
 
 ### Failures
 
@@ -320,10 +350,30 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
+| the control connection only | sessiond retries lock, unlock and end. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
+
+The hosted process and dispatch models exercise death, delay and refusal
+at guard registration, discovery, escalation, account checks, display
+transitions and PID1 handoff. They also advance time with no more input.
+
+The 30 s deadline for `START`, `LOCK`, `UNLOCK` or `END` belongs to the
+transition. Disconnecting, failing to reconnect or replaying a request
+does not extend it. Expiry triggers the compositor failure path even with
+no open socket, so an unanswered `END` still leads to a session sweep.
+
+The guard starts orphan cleanup only on pipe EOF. If the pipe wait cannot
+allocate, it keeps the healthy desktop and retries after 50 ms. A broken
+channel or partial record makes the guard exit for replacement.
+
+If the guard dies, sessiond remains the owner of every session and continues
+teardown. It suspends admission and greeter launches until a replacement
+has accepted all current SIDs, including pending launches and sweeps in progress. It retries
+creation or replay every 250 ms. A failed replay retires the child before
+closing its pipe so it cannot mistake partial replay for an orphaned desktop.
+Guard writes are nonblocking.
 
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
@@ -355,9 +405,11 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 - The first administrator is uid 0 (`docs/native-users.md`), so the
   administrator's desktop and every program in it run as root.
-- A program that calls `setsid` itself leaves the kernel session and outlives
-  its end. A terminal's shell does so on purpose: it is hung up when the
-  terminal closes its pty.
+- A program that calls `setsid` leaves the session. Before signalling even
+  a cached PID, the scanner rechecks its SID. It drops departures and retries
+  uncertain lookups without signalling. A concurrent `setsid` can still race
+  the separate signal syscall. A terminal's shell leaves on purpose and is
+  hung up when the terminal closes its pty.
 - The kernel's UNIX socket and stream buffer tables are system-wide. Their last
   32 slots are kept for callers below uid 1000, so an ordinary user's programs
   cannot keep the lock screen from reaching sessiond; an administrator's

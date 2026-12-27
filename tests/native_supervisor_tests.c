@@ -64,6 +64,8 @@ static struct
 } reap_queue[16];
 
 static unsigned reap_begin, reap_end;
+static int exit_on_read;
+static void reap(int pid, int status);
 
 static struct
 {
@@ -172,6 +174,11 @@ static ssize_t fake_read(int fd, void* out, size_t capacity)
 {
     assert(fd >= 3 && fd < TEST_FDS);
     ++reads;
+    if (fd == exit_on_read)
+    {
+        exit_on_read = 0;
+        reap(9, 0);
+    }
     uint64_t advanced = (uint64_t)clock_value.tv_nsec + (uint64_t)read_advance_ms * 1000000;
     clock_value.tv_sec += (time_t)(advanced / 1000000000);
     clock_value.tv_nsec = (long)(advanced % 1000000000);
@@ -841,6 +848,9 @@ static void dependencies_and_restarts(void)
     assert(!ns_step(&runtime));
     assert(runtime.graph.services[1].phase == SG_WAIT && runtime.graph.services[2].phase == SG_RETIRING);
     assert(signals == 1 && signal_calls[0].pid == 11 && signal_calls[0].number == SIGTERM);
+    struct ns_wait wait;
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.timed && wait.deadline == 1000 + PID1_STOP_TERM_MS);
     reap(11, SIGTERM);
     assert(!ns_step(&runtime) && runtime.graph.services[2].pid == 0);
     time_ms(1050);
@@ -967,6 +977,23 @@ static void independent_failure_and_notify(void)
     descriptors[3].again = 0;
     reap(9, SIGTERM);
     assert(!ns_collect(&runtime) && !runtime.graph.services[0].pid && !strstr(events, "notify-ready"));
+}
+
+static void exit_during_notify(unsigned adopted)
+{
+    struct ns_runtime runtime = actor_config(
+        "OK_SERVICE_MANIFEST 1\nservice provider notify /bin/provider -\nservice client simple /bin/client provider\n"
+    );
+    assert(!launch_next(&runtime, 0) && !ns_collect(&runtime));
+    for (unsigned i = 0; i < adopted; ++i)
+    {
+        reap(20 + i, 0);
+    }
+    exit_on_read = runtime.channels[0].ready_fd;
+    descriptors[exit_on_read] = (struct test_pipe){.bytes = {'R'}, .size = 1};
+    assert(!ns_step(&runtime));
+    assert(forks == 1 && !strstr(events, "notify-ready"));
+    assert(!runtime.graph.services[0].pid && runtime.graph.other_exits == adopted);
 }
 
 static void readiness_at_deadline(int interrupted)
@@ -1146,6 +1173,8 @@ int main(void)
     late_ready(0);
     late_ready(1);
     independent_failure_and_notify();
+    exit_during_notify(0);
+    exit_during_notify(8);
     high_ready_writer(32);
     high_ready_writer(40);
     permanent_child_identities();

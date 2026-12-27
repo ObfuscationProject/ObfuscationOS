@@ -92,6 +92,7 @@ CREDENTIALS_DEFINITIONS = (
 UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <stdint.h>\n'
                '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 23\n'
                '#define OK_UAPI_VERSION_PATCH 0\n'
+               '#define OK_SYS_FORK 57ULL\n#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
                '#define OK_SYS_CHILD_EVENTS 1036ULL\n#define OK_NATIVE_CHILD_EVENTS_VERSION 1U\n' +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
@@ -786,6 +787,8 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in NATIVE_TTY_HEADERS),
                      *("include/" + name for name in NATIVE_JOB_CONTROL_HEADERS),
                      "include/ok/core/module.hpp", "boot/boot16.bin",
+                     "include/ok/display/device.hpp", "include/ok/display/seat.hpp",
+                     "include/ok/uapi/display.h", "include/ok/uapi/input.h",
                      "include/ok/fs/ext4_mounted_common_profile.hpp",
                      "include/ok/fs/ext4/mount.hpp",
                      "include/ok/block/session_counters.hpp",
@@ -805,7 +808,8 @@ class KernelSdkTests(unittest.TestCase):
             content = (bytes(510) + b"\x55\xaa" if name.endswith("boot16.bin") else
                        f"inline constexpr usize max_processes = {PROCESS_CAPACITY};\n".encode()
                        if name == "include/" + TASK_TABLE_HEADER else
-                       f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n".encode()
+                       (f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n"
+                        f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n").encode()
                        if name == "include/" + RESOURCES_HEADER else
                        INPUT_HEADER.encode() if name.endswith("display/device.hpp") else
                        EXTENSION_HEADER.encode() if name.endswith("core/extension.hpp") else
@@ -1406,6 +1410,8 @@ class KernelSdkTests(unittest.TestCase):
 
         headers = self.sdk / "include"
         put(TASK_TABLE_HEADER, "inline constexpr usize max_processes = 128;\n")
+        children = "inline constexpr usize max_process_children = 127;\n"
+        put(RESOURCES_HEADER, children + "inline constexpr usize max_process_fds = 64;\n")
         with self.assertRaisesRegex(ValueError, "futex requeue contract mismatch"):
             validate_sdk(self.sdk, "x86_64", "debug")
         put(FUTEX_REQUEUE_PROFILE_HEADER, FUTEX_REQUEUE_HEADER.replace(f"waiter_capacity = {PROCESS_CAPACITY};",
@@ -1415,7 +1421,7 @@ class KernelSdkTests(unittest.TestCase):
         for profile in (NATIVE_SESSIONS_PROFILE_HEADER, NATIVE_GROUP_SIGNAL_PROFILE_HEADER, NATIVE_JOB_CONTROL_PROFILE_HEADER):
             put(profile, (headers / profile).read_text().replace(f"process_capacity = {PROCESS_CAPACITY};",
                                                                 "process_capacity = 128;"))
-        put(RESOURCES_HEADER, f'#include "{FILE_LIMITS_HEADER}"\n')
+        put(RESOURCES_HEADER, children + f'#include "{FILE_LIMITS_HEADER}"\n')
         with self.assertRaisesRegex(ValueError, "hashed file limits"):
             validate_sdk(self.sdk, "x86_64", "debug")
         put(FILE_LIMITS_HEADER, "#if defined(OK_HOSTED_MAX_PROCESS_FDS) && __STDC_HOSTED__ && "
@@ -1433,13 +1439,83 @@ class KernelSdkTests(unittest.TestCase):
                     validate_sdk(self.sdk, "x86_64", "debug")
             put(header, good)
 
+    def test_device_headers_require_manifest_hashes(self):
+        for header in ("display/device.hpp", "display/seat.hpp", "uapi/input.h", "uapi/display.h"):
+            key = "include/ok/" + header
+            digest = self.manifest["files"].pop(key)
+            self.save()
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][key] = digest
+
+    def test_adoption_bound(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        resources = headers / RESOURCES_HEADER
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        children = "inline constexpr usize max_process_children = 63;\n"
+        brace = "inline constexpr usize max_process_children{16};\n"
+        for source in ("", brace, children + brace, children * 2, children.replace("63", "62"),
+                       "#if 0\n" + children + "#endif\n", "/*\n" + children + "*/\n",
+                       'auto old = R"(\n' + children + ')";\n'):
+            resources.write_text(direct + source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        resources.write_text(direct + children)
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], 64)
+        files.pop("include/" + RESOURCES_HEADER)
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
+    def test_scheduler_limit_selection_and_layout(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        children = "inline constexpr usize max_process_children = 64;\n"
+        split = f'#include "{FILE_LIMITS_HEADER}"\n'
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        files["include/" + FILE_LIMITS_HEADER] = "retained"
+        (headers / FILE_LIMITS_HEADER).write_text(direct.replace("64", "32"))
+        resources = headers / RESOURCES_HEADER
+        for decoy in ("/*\n" + split + "*/\n", 'auto old = R"(\n' + split + ')";\n'):
+            resources.write_text(children + decoy + direct)
+            self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 64)
+        resources.write_text(children + split + 'auto old = "max_process_fds = 64;";\n')
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 32)
+        for source in ("#if 0\n" + split + "#endif\n", direct + split, split + direct,
+                       direct + split.replace("include ", "include"),
+                       split + "static_assert(max_process_fds == 64);\n",
+                       direct + "inline constexpr usize max_process_children = 16;\n"):
+            resources.write_text(children + source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        resources.write_text(children + direct)
+        (headers / "ok/sched/scheduler.hpp").write_text("static_assert(max_processes == 128);\n")
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
+    def test_syscall_width(self):
+        from kernel_sdk import validate_uapi_version
+        header = self.sdk / "include/ok/uapi/syscall.h"
+        for number in (2**31, 2**32 + 61):
+            for source in (UAPI_HEADER.replace("57ULL", f"{number}ULL"),
+                           UAPI_HEADER.replace("#endif", f"#define OK_SYS_OTHER {number}ULL\n#endif")):
+                header.write_text(source)
+                with self.subTest(number=number), self.assertRaises(ValueError):
+                    validate_uapi_version(header)
+        header.write_text(UAPI_HEADER.replace("#endif", "#define OK_SYS_OTHER 2147483647ULL\n#endif"))
+        validate_uapi_version(header)
+
     def test_child_event_contract(self):
         name = "include/ok/uapi/syscall.h"
         header = self.sdk / name
-        for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U")):
+        for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U"),
+                              ("OK_SYS_FORK", "57ULL"), ("OK_SYS_WAIT4", "61ULL"), ("OK_SYS_POLL", "7ULL")):
             line = f"#define {symbol} {value}\n"
             self.assertIn(line, UAPI_HEADER)
             for replacement in ("", line * 2, "// " + line, line.replace(value, "0"),
+                                line.replace(value, "(1035ULL + 1ULL)"),
+                                line + "#define OK_SYS_OTHER 61ULL\n",
+                                line + "#define OK_SYS_OTHER (6ULL + 1ULL)\n",
                                 line + "#define OK_SYS_OTHER 1036ULL\n"):
                 header.write_text(UAPI_HEADER.replace(line, replacement))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()

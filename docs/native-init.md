@@ -206,7 +206,10 @@ counts as a startup timeout. Only the registered compositor waiting for
 ENABLE can renew that deadline. It sends `W` every five seconds, including
 during a rescue hold, and on grant retirement. Its first completed
 presentation allows it to send `R`. PID1 ignores late readiness during
-retirement. A oneshot becomes ready only after a successful exit. Dependents launch after their dependencies are ready.
+retirement. After reading `R`, including a combined `WR`, PID1 rechecks
+that generation with a nonblocking `waitpid` even after a full reap batch.
+A waitable exit consumes the status and discards the byte. The deadline
+applies through this check. A oneshot becomes ready only after a successful exit. Dependents launch after their dependencies are ready.
 
 Startup failure, timeout and dependency loss retire the affected generation.
 PID1 attempts TERM, allows 1,500 ms, then retries KILL at 500 ms intervals
@@ -253,6 +256,11 @@ acceptance option before rebuilding; `distro-test` and `qualify_workstation.py`
 select it for their Debug native gates. An external image must contain the
 acceptance itself. `test_persistent_ext4.py --require-native` requires it from
 an explicitly selected image, independently of its compiler mode.
+
+The native poll and cumulative musl descriptor probes fill a nonblocking
+pipe in 4 KiB atomic writes until `EAGAIN`, up to 64 KiB, then drain the
+measured capacity. The native check frees 100 bytes at a time to compare
+atomic refusal with partial scalar and vector writes.
 
 Run hosted controls with `xmake native-init-model-test --out=NEW_DIRECTORY
 --host-cc=/usr/bin/cc`. Hosted controls do not execute native processes.

@@ -192,6 +192,12 @@ ssize_t script_read(int fd, void* data, size_t size)
     return -1;
 }
 
+int pr_zombie(pid_t pid)
+{
+    (void)pid;
+    return 0;
+}
+
 int pr_display_directory(void)
 {
     return 0;

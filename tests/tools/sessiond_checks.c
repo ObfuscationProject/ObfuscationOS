@@ -34,6 +34,10 @@ static void check_launch(const char* scenario)
     assert(!st_clock(&now));
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, client));
     assert(!pipe(compositor));
+    /* Reserve the scanner as at service startup. Capture registrations here. */
+    pid_t child;
+    int writer = pr_guard_start(&child);
+    assert(writer >= 0 && !close(writer) && waitpid(child, NULL, 0) == child);
     assert(!pipe(records));
     guard.fd = records[1];
     control.fd = compositor[1];
@@ -140,8 +144,9 @@ static void check_launch(const char* scenario)
             : lost   ? "OKSESS1 ERROR code=display\n"
                      : "OKSESS1 ERROR code=failed\n"
         ));
+        uint64_t accepted = power.next;
         power_step();
-        assert(power.next == (shutdown ? now : 0));
+        assert(power.next == accepted);
         assert(!ss_count(&table) && login.phase == LAUNCH_FAILED);
         while (login.phase == LAUNCH_FAILED)
         {
@@ -150,7 +155,7 @@ static void check_launch(const char* scenario)
         }
         assert(stat("/run/user/0", &runtime) < 0 && errno == ENOENT);
         power_step();
-        assert(power.next == (shutdown ? now : 0));
+        assert(power.next == accepted);
         int32_t changes[4];
         assert(read(records[0], changes, sizeof(changes)) == sizeof(changes));
         assert(changes[0] == changes[2] && changes[1] == 1 && changes[3] == 0);

@@ -71,9 +71,9 @@ int pr_runtime_remove(uint32_t uid);
 int pr_display_directory(void);
 
 /* Ending every process of a kernel session: SIGTERM, then SIGKILL after
- * PR_TERM_MS. Processes are found by their session ID, since the kernel lists
- * none; process IDs only grow within a boot, so a look every PR_PROBE_MS covers
- * the ones issued since the last. The leader (wldesktop) gives its programs 2 s of
+ * PR_TERM_MS. While members remain, check /proc for new ones every
+ * PR_PROBE_MS. Only a complete scan can establish emptiness.
+ * The leader (wldesktop) gives its programs 2 s of
  * their own before it exits: this is longer, or both would end at once and the
  * leader be killed on its way out. */
 enum
@@ -89,14 +89,18 @@ struct pr_kill
     int32_t sid; /* 0: idle */
     int32_t member[PR_MEMBERS];
     unsigned count;
-    int32_t scanned;
     uint64_t started, probed;
-    int termed;
+    int retry, reported;
+    off_t cursor;
+    uint32_t through;
+    int validating;
 };
 
+/* A failed state lookup cannot prove death. */
+int pr_zombie(pid_t pid);
 void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);
-/* 1 when no process of the session is left (or PR_KILL_MS passed since
- * SIGKILL: *left then says how many), and the state is idle again. */
+/* Only an empty session returns 1. Report survivors once via *left after
+ * PR_KILL_MS and keep sending KILL until they disappear. */
 int pr_kill_step(struct pr_kill* kill, uint64_t now, unsigned* left);
 
 /* The guard outlives sessiond by as long as it takes to end the sessions it

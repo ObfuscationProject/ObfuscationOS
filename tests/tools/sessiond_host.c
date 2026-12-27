@@ -65,7 +65,7 @@ int host_open(const char* path, int flags, ...)
     va_start(list, flags);
     int mode = flags & O_CREAT ? va_arg(list, int) : 0;
     va_end(list);
-    return open(in(path), flags, mode);
+    return open(!strcmp(path, "/proc") || !strncmp(path, "/proc/", 6) ? path : in(path), flags, mode);
 }
 
 int host_mkdir(const char* path, mode_t mode)

@@ -1,4 +1,6 @@
 import sys
+import subprocess
+import tempfile
 from functools import partial
 from pathlib import Path
 import unittest
@@ -16,6 +18,81 @@ PRIVATE = (b"OK_MUSL_FILE_PRIVATE scope=hardware offset=pass short_length=pass "
            b"tail_zero=pass errno=pass close=pass unlink=pass private_write=pass fork=pass syscall=")
 
 class MuslEvidenceTests(unittest.TestCase):
+    def test_inputs_survive_build_path_replacement(self):
+        import json
+        from unittest.mock import patch
+        import test_musl_userland as runner
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            root = base / "tree"
+            (root / "bin").mkdir(parents=True)
+            (root / "home").mkdir()
+            probe = base / "bootstrap.elf"
+            native = base / "runner"
+            kernel = base / "kernel"
+            kernel.write_bytes(b"kernel")
+            output = base / "out"
+            probe.write_bytes(b"ELFdata\x03A")
+            native.write_bytes(b"ELFdata\x00A")
+            original = {"musl-bootstrap": runner.digest(probe), "musl-test-runner": runner.digest(native)}
+            manifest = {"architecture": "x86_64", "musl": runner.VERSION, "status": "built-not-executed",
+                        "elf_sha256": original["musl-bootstrap"]}
+            (base / "manifest.json").write_text(json.dumps(manifest))
+
+            def package(command, **kwargs):
+                if "--out" in command:
+                    Path(command[-1]).write_bytes(b"disk")
+                    for path in (probe, native):
+                        path.write_bytes(path.read_bytes()[:-1] + b"B")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            args = ["runner", "--arch", "x86_64", "--kernel", str(kernel), "--qemu", str(kernel),
+                    "--rootfs-tree", str(root), "--probe", str(base), "--runner", str(native), "--out", str(output)]
+            with (patch.object(sys, "argv", args), patch.object(runner, "inspect_elf"),
+                  patch.object(runner, "check_metadata"), patch.object(runner, "command_for", return_value=[]),
+                  patch.object(subprocess, "run", side_effect=package),
+                  patch.object(subprocess, "Popen", side_effect=RuntimeError("before launch")),
+                  self.assertRaisesRegex(RuntimeError, "before launch")):
+                runner.main()
+            inputs = json.loads((output / "result.json").read_text())["inputs"]
+            for name, sha in original.items():
+                staged = output / "root/bin" / name
+                self.assertEqual(inputs[str(staged.resolve())], sha)
+                self.assertEqual(runner.digest(staged), sha)
+            self.assertNotIn(str(probe.resolve()), inputs)
+            self.assertNotIn(str(native.resolve()), inputs)
+
+    def test_capacity_contract_in_linked_archive_section(self):
+        from kernel_sdk import image_sdk_identity, verify_image_sdk
+        limits = {"OK_SDK_MAX_PROCESSES": 64, "OK_SDK_MAX_PROCESS_FDS": 64}
+        contract = {"kernel_sdk_manifest_sha256": "a" * 64, "scheduler_limits": limits}
+        identity = image_sdk_identity("x86_64", "debug", contract)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            include = root / "archive.inc"
+            include.write_text(".byte 1, 2, 3\n")
+            image = root / "kernel.bin"
+            archive = Path(__file__).resolve().parents[2] / "modules/boot/archive.S"
+            subprocess.run(["cc", "-nostdlib", "-no-pie", "-Wl,--build-id=none", "-Wl,-e,ok_archive_begin",
+                            "-Wl,--oformat=binary", str(archive), f'-DOK_BOOT_ARCHIVE_INCLUDE="{include}"',
+                            f'-DOK_DISTRO_SDK_ID="{identity}"', "-o", str(image)], check=True)
+            self.assertEqual(image.read_bytes(), b"\1\2\3\0" + identity.encode() + b"\0")
+            verify_image_sdk(image, "x86_64", "debug", contract)
+            for bad in ({}, dict(contract, kernel_sdk_manifest_sha256="b" * 64),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESSES=128)),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESS_FDS=32)),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESS_FDS=True))):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    verify_image_sdk(image, "x86_64", "debug", bad)
+            for arch, mode in (("i386", "debug"), ("x86_64", "release")):
+                with self.assertRaises(ValueError):
+                    verify_image_sdk(image, arch, mode, contract)
+            for data in (image.read_bytes() * 2, b"untagged"):
+                image.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    verify_image_sdk(image, "x86_64", "debug", contract)
+
     def test_file_private_requires_one_exact_record_per_native_execution(self):
         mmap2 = {"i386", "arm32", "rv32", "mips", "ppc"}
         for arch in ("x86_64", "i386", "aarch64", "arm32", "rv64", "rv32",
@@ -182,13 +259,13 @@ class MuslPollEvidenceTests(unittest.TestCase):
         pipes = b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n"
         seek = b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n"
         sleep = b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n"
-        poll = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n"
+        poll = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n"
         run = BOOT + FILES + HEAP + HEAP_VM + PROCESS + CAPACITY + LIMIT + paths + fds + pipes + seek + sleep + poll
         validate_execution(run * 2 + PARENT, require_poll=True)
         validate_execution((run * 2 + PARENT).replace(b"\n", b"\r\n"), require_poll=True)
         damaged = [run + run.replace(poll, b"") + PARENT, run * 2 + PARENT + poll,
                    run + run.replace(poll, poll[:-1]) + PARENT,
-                   run.replace(b"mask=unsupported", b"signals=pass") * 2 + PARENT]
+                   run.replace(b"mask=pass", b"mask=unsupported") * 2 + PARENT]
         damaged += [run.replace(marker, b"") * 2 + PARENT for marker in
                     (BOOT, FILES, HEAP, HEAP_VM, PROCESS, CAPACITY, LIMIT, paths, fds, pipes, seek, sleep)]
         for serial in damaged:
@@ -203,7 +280,7 @@ class MuslOpenEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n"]
         run=b"".join(markers);marker=markers[-1]
         validate_execution(run*2+PARENT,require_open=True)
@@ -223,7 +300,7 @@ class MuslPositionalEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n"]
         run=b"".join(markers);marker=markers[-1]
@@ -243,15 +320,15 @@ class MuslSelectEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n"]
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n"]
         run=b"".join(markers);marker=markers[-1]
         validate_execution(run*2+PARENT,require_select=True)
         validate_execution((run*2+PARENT).replace(b"\n",b"\r\n"),require_select=True)
         damaged=[run*2+PARENT+marker,run+run.replace(marker,marker[:-1])+PARENT,
-                 run.replace(b"mask=unsupported",b"mask=pass")*2+PARENT]
+                 run.replace(b"mask=pass",b"mask=unsupported")*2+PARENT]
         damaged += [run+run.replace(item,b"")+PARENT for item in markers]
         for serial in damaged:
             with self.subTest(serial=serial), self.assertRaises(RuntimeError):
@@ -266,10 +343,10 @@ class MuslDirectoryEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n",
             b"OK_MUSL_DIRECTORY_INODE name=musl-positional inode=1234\n",
             b"OK_MUSL_DIRECTORY opendir=pass readdir=pass cookies=pass shared=pass inode=pass copies=pass bounded=pass\n"]
         run = b"".join(markers)
@@ -304,10 +381,10 @@ class MuslUmaskEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n",
             b"OK_MUSL_DIRECTORY_INODE name=musl-positional inode=1234\n",
             b"OK_MUSL_DIRECTORY opendir=pass readdir=pass cookies=pass shared=pass inode=pass copies=pass bounded=pass\n"]
         umask = b"OK_MUSL_UMASK scalar=pass creation=pass existing=pass fork=pass exec=pass isolation=pass\n"

@@ -126,6 +126,12 @@ class UapiFieldsTests(unittest.TestCase):
                         self.assertNotEqual(rejected.returncode, 0, rejected.stdout + rejected.stderr)
                         self.assertNotIn(b'[uapi] checked', rejected.stdout)
 
+    def test_syscall_width(self):
+        self.assertEqual(parse_defines('#define OK_SYS_OTHER 2147483647ULL'), {'OK_SYS_OTHER': 2147483647})
+        for number in (2**31, 2**32 + 61):
+            with self.subTest(number=number), self.assertRaisesRegex(SystemExit, 'invalid UAPI syscall number'):
+                parse_defines(f'#define OK_SYS_OTHER {number}ULL')
+
     def test_only_main_requires_the_complete_canonical_guard(self):
         with self.assertRaisesRegex(SystemExit, 'include guard'):
             validate_directives('#define OK_UAPI_VERSION_MINOR 11\n')
@@ -144,6 +150,13 @@ class UapiFieldsTests(unittest.TestCase):
                         for name, fields in EXPECTED_FIELDS.items())
         good += '#endif\n'
         cases = {
+            'fork-missing': good.replace('#define OK_SYS_FORK 57\n', ''),
+            'fork-wrong': good.replace('OK_SYS_FORK 57', 'OK_SYS_FORK 58'),
+            'fork-narrows': good.replace('OK_SYS_FORK 57', 'OK_SYS_FORK 4294967357ULL'),
+            'wait4-missing': good.replace('#define OK_SYS_WAIT4 61\n', ''),
+            'wait4-wrong': good.replace('OK_SYS_WAIT4 61', 'OK_SYS_WAIT4 60'),
+            'wait4-expression': good.replace('OK_SYS_WAIT4 61', 'OK_SYS_WAIT4 (1035ULL + 1ULL)'),
+            'unknown-expression': good.replace('#endif', '#define OK_SYS_OTHER (60ULL + 1ULL)\n#endif'),
             'child-event-collision': good.replace('#endif', '#define OK_SYS_OTHER 1036ULL\n#endif'),
             'numeric-prefix-expression': good.replace('#define OK_UAPI_VERSION_MINOR 23',
                                                       '#define OK_UAPI_VERSION_MINOR 23 + 1'),

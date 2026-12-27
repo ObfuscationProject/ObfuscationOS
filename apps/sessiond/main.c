@@ -87,6 +87,8 @@ enum
     STABLE_MS = 10000,
     IDLE_LOCK_S = 600,
     QUEUE = 8,
+    POWER_DRAIN_MS = 40000,
+    POWER_REPLY_MS = 12000,
     POWER_TRIES = 5
 };
 
@@ -203,14 +205,24 @@ static struct
 {
     pid_t pid;
     int fd;
+    uint64_t retry;
 } guard = {.fd = -1};
 
 static struct
 {
     enum nc_operation operation;
     unsigned tries;
-    uint64_t next;
+    uint64_t next, drain_by;
 } power;
+
+static void refresh_time(void)
+{
+    if (st_clock(&now) < 0)
+    {
+        perror("sessiond: clock");
+        _Exit(1);
+    }
+}
 
 /* Records */
 
@@ -326,26 +338,39 @@ static void announce(const char* name, const struct ss_session* s)
 
 /* The guard */
 
+static void retire_guard(void)
+{
+    /* Keep the writer until reap. EOF would start a partial orphan sweep. */
+    kill(guard.pid, SIGKILL);
+    guard.retry = now + BACKOFF_MS;
+}
+
+static void guard_forget(int32_t sid)
+{
+    if (!guard.retry && pr_guard_record(guard.fd, sid, 0) < 0)
+    {
+        retire_guard();
+    }
+}
+
 static int guard_start(void)
 {
     guard.fd = pr_guard_start(&guard.pid);
     if (guard.fd < 0)
     {
+        guard.pid = 0;
+        guard.retry = now + BACKOFF_MS;
         return -1;
     }
     struct ss_session* s = ss_find_graphical(&table);
-    if (s)
+    int32_t sid = greeter.pid ? greeter.pid : greeter.kill.sid;
+    int32_t desktop = s ? s->sid : login.pid ? login.pid : graphical.kill.sid;
+    if ((desktop && pr_guard_record(guard.fd, desktop, 1) < 0) || (sid && pr_guard_record(guard.fd, sid, 1) < 0))
     {
-        pr_guard_record(guard.fd, s->sid, 1);
+        retire_guard();
+        return -1;
     }
-    if (login.pid)
-    {
-        pr_guard_record(guard.fd, login.pid, 1);
-    }
-    if (greeter.pid)
-    {
-        pr_guard_record(guard.fd, greeter.pid, 1);
-    }
+    guard.retry = 0;
     return 0;
 }
 
@@ -557,7 +582,7 @@ static void resume(void)
 
 static void connect_compositor(void)
 {
-    if (control.pid && kill(control.pid, 0) < 0 && errno == ESRCH)
+    if (control.pid && ((kill(control.pid, 0) < 0 && errno == ESRCH) || pr_zombie(control.pid)))
     {
         compositor_dead();
     }
@@ -572,7 +597,7 @@ static void connect_compositor(void)
     {
         return;
     }
-    /* A zombie still answers kill(): a new process at the socket is as certain. */
+    /* A new peer also settles an uncertain state lookup. */
     if (control.pid && control.pid != pid)
     {
         compositor_dead();
@@ -763,12 +788,7 @@ static void launch_step(void)
         int32_t sid = graphical.kill.sid;
         if (pr_kill_step(&graphical.kill, now, &left))
         {
-            if (left)
-            {
-                pr_kill_begin(&graphical.kill, sid, now);
-                return;
-            }
-            pr_guard_record(guard.fd, sid, 0);
+            guard_forget(sid);
             release_launch();
         }
         return;
@@ -832,7 +852,7 @@ static void start_session(const char* display)
     {
         code = "cancelled";
     }
-    else if (ss_count(&table) == SS_SESSIONS)
+    else if (guard.retry || ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -928,7 +948,7 @@ static void greeter_step(void)
         {
             return;
         }
-        pr_guard_record(guard.fd, sid, 0);
+        guard_forget(sid);
     }
     if (greeter.pid)
     {
@@ -942,7 +962,7 @@ static void greeter_step(void)
         pr_kill_begin(&greeter.kill, greeter.pid, now);
         return;
     }
-    if ((want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
+    if (!guard.retry && (want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
         && control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0)
     {
         greeter.asked = 1;
@@ -956,7 +976,7 @@ static void start_greeter(const char* display)
     enum wanted want = greeter_wanted(&id);
     const char* step = 0;
     greeter.asked = 0;
-    if (greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
+    if (guard.retry || greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
     {
         return;
     }
@@ -1191,10 +1211,21 @@ static void compositor_line(const struct cp_message* m)
     }
 }
 
+static int compositor_expired(void)
+{
+    return (control.deadline && now >= control.deadline)
+           || (control.fd >= 0 && control.count && now >= control.queue[0].deadline);
+}
+
 static void compositor_readable(void)
 {
     ssize_t count = st_receive(control.fd, control.buffer + control.used, sizeof(control.buffer) - control.used);
     if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    refresh_time();
+    if (compositor_expired())
     {
         return;
     }
@@ -1219,6 +1250,11 @@ static void compositor_readable(void)
             }
             return;
         }
+        refresh_time();
+        if (compositor_expired())
+        {
+            return;
+        }
         struct cp_message m;
         int bad = cp_parse(control.buffer, ++length, &m);
         control.used -= length;
@@ -1236,16 +1272,23 @@ static void compositor_readable(void)
 
 static void expire_control(void)
 {
-    int expired = control.deadline && now >= control.deadline;
-    if (expired || (control.count && now >= control.queue[0].deadline))
+    refresh_time();
+    if (compositor_expired())
     {
         /* It holds the screen and answers nothing: PID1 starts another. */
         struct text_line t;
         event_begin(&t, "compositor-hung");
         text_kv(&t, "pid", (uint64_t)control.pid);
-        text_ks(&t, "request", request_name(expired ? control.pending : control.queue[0].request));
+        text_ks(
+            &t,
+            "request",
+            request_name(control.deadline && now >= control.deadline ? control.pending : control.queue[0].request)
+        );
         emit(&t);
-        kill(control.pid, SIGKILL);
+        if (control.pid > 0)
+        {
+            kill(control.pid, SIGKILL);
+        }
         compositor_dead();
     }
 }
@@ -1426,7 +1469,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         login.phase = LAUNCH_REQUESTED;
         login.deadline = now + COMPOSITOR_MS;
         login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
-        login.id = s || control.ending || power.operation ? 0 : ss_reserve(&table);
+        login.id = s || control.ending || power.operation || guard.retry ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
@@ -1778,10 +1821,15 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        power.drain_by = now + POWER_DRAIN_MS;
         cancel_worker(&worker, "shutdown");
         cancel_worker(&query, "shutdown");
         announce("shutdown", 0);
-        /* Keep the reservation until START answers so we can undo it. */
+        if (login.phase == LAUNCH_REQUESTED || starting())
+        {
+            end_display(login.id);
+            cancel_launch();
+        }
         answer_waiting(WAIT_START, SS_ERROR, 0, "shutdown");
         if (s)
         {
@@ -1837,6 +1885,11 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         && m->kind != SS_REBOOT)
     {
         refuse(c, "shutdown");
+        return;
+    }
+    if (guard.retry && (m->kind == SS_CREATE || m->kind == SS_AUTHENTICATE || m->kind == SS_ENROLL_LOGIN))
+    {
+        refuse(c, "busy");
         return;
     }
     switch (m->kind)
@@ -2001,6 +2054,12 @@ static void client_readable(struct client* c)
         drop(c);
         return;
     } /* one request per connection */
+    refresh_time();
+    if (now >= c->deadline)
+    {
+        refuse(c, "timeout");
+        return;
+    }
     c->used += (size_t)count;
     int length = ss_line(c->buffer, c->used);
     if (!length)
@@ -2022,7 +2081,16 @@ static void client_readable(struct client* c)
     }
     else
     {
-        request(c, &m, &peer);
+        refresh_time();
+        if (now >= c->deadline)
+        {
+            refuse(c, "timeout");
+        }
+        else
+        {
+            request(c, &m, &peer);
+            refresh_time();
+        }
     }
     ok_password_clear(&m, sizeof(m));
 }
@@ -2066,6 +2134,7 @@ static void accept_client(int listener)
     slot->fd = fd;
     slot->uid = peer.uid;
     slot->state = READING;
+    refresh_time();
     slot->deadline = now + REQUEST_MS;
 }
 
@@ -2077,6 +2146,7 @@ static void reap_children(void)
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
+        refresh_time();
         if (pid == worker.pid)
         {
             worker.pid = 0; /* The verdict may still be in the pipe. */
@@ -2105,11 +2175,8 @@ static void reap_children(void)
         {
             close(guard.fd);
             guard.fd = -1;
-            if (guard_start() < 0)
-            {
-                perror("sessiond: guard");
-                _Exit(1);
-            }
+            guard.pid = 0;
+            guard.retry = now + BACKOFF_MS;
         }
         else
         {
@@ -2122,6 +2189,17 @@ static void reap_children(void)
             end_session(s, "leader-exit");
         }
     }
+    if (guard.retry && now >= guard.retry)
+    {
+        if (guard.pid)
+        {
+            retire_guard();
+        }
+        else
+        {
+            guard_start();
+        }
+    }
 }
 
 static void console_sessions(void)
@@ -2129,7 +2207,7 @@ static void console_sessions(void)
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         struct ss_session* s = &table.sessions[i];
-        if (s->id && s->phase == SS_CONSOLE && kill(s->leader, 0) < 0 && errno == ESRCH)
+        if (s->id && s->phase == SS_CONSOLE && ((kill(s->leader, 0) < 0 && errno == ESRCH) || pr_zombie(s->leader)))
         {
             ended(s);
         }
@@ -2160,22 +2238,31 @@ static void graphical_step(void)
         return;
     }
     begin_kill(s);
-    if (!pr_kill_step(&graphical.kill, now, &left))
+    if (!pr_kill_step(&graphical.kill, now, &left) || graphical.leader_alive)
     {
-        return;
-    }
-    if (left || graphical.leader_alive)
-    {
-        event_id("unkillable", s->id);
+        if (left)
+        {
+            event_id("unkillable", s->id);
+        }
         return; /* keeps the session, and so the screen, closed */
     }
-    pr_guard_record(guard.fd, s->sid, 0);
+    guard_forget(s->sid);
     ended(s);
     clear_launch();
 }
 
-/* The sessions are over: PID1 stops the services, seals the root and powers
- * off. A refusal puts the login screen back. */
+/* PID1 can finish quiescing stragglers. Keep owning them until then. */
+static uint64_t power_due(void)
+{
+    if (power.next < power.drain_by
+        && (ss_find_graphical(&table) || login.id || graphical.kill.sid || control.ending || greeter.pid
+            || greeter.kill.sid || worker.fd >= 0 || query.fd >= 0 || activation.fd >= 0))
+    {
+        return power.drain_by;
+    }
+    return power.next;
+}
+
 /* PID1 answers `ERROR code=unsupported` where the kernel cannot switch the
  * machine off (its reply is text without a terminator). */
 static int power_unsupported(const struct nc_buffer* reply)
@@ -2193,8 +2280,18 @@ static int power_unsupported(const struct nc_buffer* reply)
 
 static void power_step(void)
 {
-    if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0 || login.id || control.ending)
+    if (!power.operation || power.next == UINT64_MAX)
+    {
+        return;
+    }
+    refresh_time();
+    if (now >= power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS)
+    {
+        power.operation = NC_INVALID;
+        event_id("power-timeout", 0);
+        return;
+    }
+    if (now < power_due())
     {
         return;
     }
@@ -2219,6 +2316,7 @@ static void power_step(void)
         text_kv(&t, "errno", (uint64_t)errno);
     }
     emit(&t);
+    refresh_time();
     power.next = now + 1000;
     if (result > 0 && power.operation == NC_POWEROFF && power_unsupported(&reply))
     {
@@ -2256,6 +2354,10 @@ static int wait_timeout(void)
             timeout = poll_until(timeout, now, clients[i].deadline);
         }
     }
+    if (control.deadline)
+    {
+        timeout = poll_until(timeout, now, control.deadline);
+    }
     if (control.fd < 0)
     {
         timeout = poll_until(timeout, now, control.retry);
@@ -2264,11 +2366,6 @@ static int wait_timeout(void)
     {
         timeout = poll_until(timeout, now, control.queue[0].deadline);
     }
-    struct ss_session* s = ss_find_graphical(&table);
-    if (control.deadline)
-    {
-        timeout = poll_until(timeout, now, control.deadline);
-    }
     if (starting() || (login.phase == LAUNCH_REQUESTED && control.fd < 0) || login.phase == LAUNCH_RUNNING
         || login.phase == LAUNCH_CHECKING)
     {
@@ -2276,7 +2373,11 @@ static int wait_timeout(void)
     }
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    if (guard.retry)
+    {
+        timeout = poll_until(timeout, now, guard.retry);
+    }
+    else if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
     {
         timeout = poll_until(timeout, now, greeter.next);
     }
@@ -2292,10 +2393,10 @@ static int wait_timeout(void)
     {
         timeout = poll_until(timeout, now, activation.deadline);
     }
-    if (power.operation && power.next != UINT64_MAX && !s && !greeter.pid && !greeter.kill.sid && worker.fd < 0
-        && !login.id && !control.ending)
+    if (power.operation && power.next != UINT64_MAX)
     {
-        timeout = poll_until(timeout, now, power.next);
+        timeout = poll_until(timeout, now, power_due());
+        timeout = poll_until(timeout, now, power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS);
     }
     return timeout;
 }
@@ -2429,11 +2530,7 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = clients[i].fd, .events = POLLIN};
             }
         }
-        if (st_clock(&now) < 0)
-        {
-            perror("sessiond: clock");
-            return 1;
-        }
+        refresh_time();
         int events = poll(wait, used, wait_timeout());
         if (events < 0 && (errno == ENOMEM || errno == EAGAIN))
         {
@@ -2442,16 +2539,16 @@ int main(int argc, char** argv, char** environment)
                 perror("sessiond: backoff");
                 return 1;
             }
-            events = 0;
+            /* Try each nonblocking input once. Only waitpid handles exits. */
+            for (unsigned i = 0; i < used; ++i)
+            {
+                wait[i].revents = i == 1 ? 0 : POLLIN;
+            }
+            events = 1;
         }
         if (events < 0 && errno != EINTR)
         {
             perror("sessiond: poll");
-            return 1;
-        }
-        if (st_clock(&now) < 0)
-        {
-            perror("sessiond: clock");
             return 1;
         }
         expire_control();
@@ -2470,30 +2567,49 @@ int main(int argc, char** argv, char** environment)
                 fputs("sessiond: lost child events\n", stderr);
                 return 1;
             }
+            const short terminal = POLLERR | POLLNVAL | POLLHUP;
             for (unsigned i = 0; i < count; ++i)
             {
-                if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd)
+                const struct pollfd* fd = &wait[first + i];
+                if (owner[i]->fd != fd->fd)
+                {
+                    continue;
+                }
+                if ((fd->revents & POLLIN) && !(fd->revents & POLLNVAL))
                 {
                     client_readable(owner[i]);
                 }
+                if ((fd->revents & terminal) && owner[i]->fd == fd->fd)
+                {
+                    drop(owner[i]);
+                }
             }
-            if (worker_at && wait[worker_at].revents && worker.fd >= 0)
+            if (worker_at && wait[worker_at].revents && worker.fd == wait[worker_at].fd)
             {
                 worker_readable(&worker);
             }
-            if (query_at && wait[query_at].revents && query.fd >= 0)
+            if (query_at && wait[query_at].revents && query.fd == wait[query_at].fd)
             {
                 worker_readable(&query);
             }
             if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
             {
-                compositor_readable();
+                short flags = wait[control_at].revents;
+                if ((flags & POLLIN) && !(flags & POLLNVAL))
+                {
+                    compositor_readable();
+                }
+                if ((flags & terminal) && control.fd == wait[control_at].fd && !compositor_expired())
+                {
+                    control_close();
+                }
             }
             if (wait[0].revents & POLLIN)
             {
                 accept_client(listener);
             }
         }
+        expire_control();
         reap_children();
         launch_step();
         console_sessions();

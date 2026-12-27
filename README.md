@@ -42,10 +42,22 @@ The current consumer requires native module ABI103, UAPI0.23.0, manifest schema1
 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
-before building this consumer.
+before building this consumer. The export must also hash the device and
+seat layouts (`ok/display/device.hpp`, `ok/display/seat.hpp`) and their
+input and display UAPI headers.
+
+Both UAPI checks pin `poll` 7, `fork` 57, `wait4` 61 and `child_events`
+1036 (version 1). Every syscall number must be a unique integer literal
+from 0 through 2147483647 so it fits the signed `long` of every profile.
+SDK exports use decimal literals with the `ULL` suffix.
 
 The SDK validator reads the process and descriptor limits from the hashed
-scheduler headers. The sessions, group signal and job control profiles and
+scheduler headers. Only an unconditional include selects a split, hashed
+`file_limits.hpp`. The selected limits must agree with the scheduler's
+bitmap assertions. The hashed `resources.hpp` must declare one unconditional
+`max_process_children` using the canonical decimal assignment. PID 1 needs
+at least `max_processes - 1` child slots for adoption.
+The sessions, group signal and job control profiles and
 the futex requeue waiter count must agree with the task table.
 The `okcrt` target passes `OK_SDK_MAX_PROCESSES`
 and `OK_SDK_MAX_PROCESS_FDS` to its consumers. These bounds cover shutdown
@@ -54,8 +66,30 @@ still reserves descriptors 3 through 31 for the readiness writer.
 
 Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
 `tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
-Their build records the matching scheduler limits in the probe manifest.
-The process gate checks child counts against that build's capacity.
+Their manifests record the validated SDK manifest SHA-256 and scheduler
+limits. The distribution build embeds these values, architecture and mode
+after the boot archive, outside its extent. Assembly verifies that record.
+`scripts/test_musl_userland.py` checks the retained kernel bytes against the
+probe before boot. It records the verified staged probe and native runner
+digests and rechecks them after packaging. Rebuild both for the same export.
+For multi-mode qualification, place probes under `ARCH/MODE` in the
+`--musl-probes` tree.
+Each probe runs heap pressure in a child with a soft `RLIMIT_AS` of the
+current mapping size plus 128 KiB. It checks `ENOMEM`, data integrity and
+reuse under that quota before continuing with the parent's unchanged limits.
+The process gate accepts a positive count below that capacity on either
+`EAGAIN` or early `ENOMEM`.
+The descriptor probe checks local `EMFILE` with duplicates. It then uses
+holders with separate descriptor tables until the guest reports `ENFILE`,
+checks allocation before copyout, releases and reaps every holder, and
+retries allocation. Both pressure loops collect every child before reporting
+a failure. A failed wait allocation switches to nonblocking collection with
+a 1 ms pause while retaining the same PID.
+The cumulative descriptor probe ignores SIGPIPE for the broken-pipe
+errno check and restores the original disposition immediately afterwards.
+The poll and select gates require `mask=pass` for admission of an empty
+temporary signal mask. A valid mask with excessive `ppoll` descriptor
+count still yields `EINVAL`. Signal delivery has separate tests.
 
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate

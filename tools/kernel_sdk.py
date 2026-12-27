@@ -131,15 +131,17 @@ def scheduler_limit(header: Path, name: str) -> int:
     """Read one freestanding SDK limit before the architecture-specific code."""
     if not header.is_file():
         raise ValueError("kernel SDK scheduler header missing: " + str(header))
-    source = header.read_text()
+    source = shared_file_contract_code(header.read_text(), preserve_strings=False, allow_directives=True)
     if name == "max_process_fds":
         # The split file limits header also offers a hosted test override.
         source = re.sub(r"^#if defined\(OK_HOSTED_MAX_PROCESS_FDS\) && __STDC_HOSTED__ && "
                         r"!defined\(OK_KERNEL_FREESTANDING\)\n"
-                        r"inline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n#else\n",
-                        "", source, flags=re.MULTILINE)
+                        r"inline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n#else\n"
+                        r"(inline constexpr usize max_process_fds = [1-9][0-9]*;\n)#endif$",
+                        r"\1", source, flags=re.MULTILINE)
     matches = list(re.finditer(rf"^inline constexpr usize {name} = ([1-9][0-9]*);$", source, re.MULTILINE))
-    if len(matches) != 1 or int(matches[0][1]) >= 2**31:
+    assignments = re.findall(rf"\b{name}\s*=(?!=)", source)
+    if len(assignments) != 1 or len(matches) != 1 or int(matches[0][1]) >= 2**31:
         raise ValueError("kernel SDK invalid scheduler limit: " + name)
     # Comments, raw strings and conditional branches cannot supply a limit.
     prefix = shared_file_contract_code(source[:matches[0].end()], preserve_strings=False)
@@ -154,12 +156,38 @@ def process_capacity(headers: Path) -> int:
 
 def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
     resources = headers / RESOURCES_HEADER
-    split = f'#include "{FILE_LIMITS_HEADER}"' in resources.read_text().splitlines()
-    if split and "include/" + FILE_LIMITS_HEADER not in files:
-        raise ValueError("kernel SDK missing hashed file limits header")
-    return {"OK_SDK_MAX_PROCESSES": process_capacity(headers),
-            "OK_SDK_MAX_PROCESS_FDS": scheduler_limit(headers / FILE_LIMITS_HEADER if split else resources,
-                                                       "max_process_fds")}
+    source = shared_file_contract_code(resources.read_text(), allow_directives=True)
+    includes = list(re.finditer(r'^[ \t\v\f]*(?:#|%:)[ \t\v\f]*include[ \t\v\f]*["<]ok/sched/file_limits\.hpp[">].*$',
+                                source, re.MULTILINE))
+    code = shared_file_contract_code(source, preserve_strings=False, allow_directives=True)
+    selected = resources
+    if includes:
+        # Only the canonical unconditional include may switch the source of the limit.
+        if len(includes) != 1 or includes[0][0].strip() != f'#include "{FILE_LIMITS_HEADER}"':
+            raise ValueError("kernel SDK ambiguous file limits include")
+        shared_file_contract_code(source[:includes[0].start()])
+        if "include/" + FILE_LIMITS_HEADER not in files:
+            raise ValueError("kernel SDK missing hashed file limits header")
+        if re.search(r"\bmax_process_fds\s*=(?!=)", code):
+            raise ValueError("kernel SDK conflicting descriptor limits")
+        selected = headers / FILE_LIMITS_HEADER
+    processes = process_capacity(headers)
+    descriptors = scheduler_limit(selected, "max_process_fds")
+    if descriptors < 32:
+        raise ValueError("kernel SDK lacks the native readiness descriptor range")
+    # Only resources.hpp declares the child limit in this SDK layout.
+    if "include/" + RESOURCES_HEADER not in files or len(re.findall(r"\bmax_process_children\b", code)) != 1:
+        raise ValueError("kernel SDK requires one hashed child limit in resources.hpp")
+    if scheduler_limit(resources, "max_process_children") < processes - 1:
+        raise ValueError("kernel SDK child table cannot hold adopted processes")
+    # A fixed bitmap can constrain the table independently of its declaration.
+    scheduler = shared_file_contract_code((headers / "ok/sched/scheduler.hpp").read_text(),
+                                          preserve_strings=False, allow_directives=True)
+    for layout, name, value in ((code, "max_process_fds", descriptors), (scheduler, "max_processes", processes)):
+        for limit in re.findall(rf"\bstatic_assert\s*\(\s*{name}\s*==\s*([0-9]+)\b", layout):
+            if int(limit) != value:
+                raise ValueError("kernel SDK scheduler layout mismatch: " + name)
+    return {"OK_SDK_MAX_PROCESSES": processes, "OK_SDK_MAX_PROCESS_FDS": descriptors}
 
 
 def validate_native_sessions_profile(headers: Path) -> None:
@@ -1087,7 +1115,7 @@ def validate_futex_requeue_profile(headers: Path, *, waiter_capacity: int = 64) 
             raise ValueError("SDK103 futex requeue contract mismatch: " + name)
 
 
-def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str:
+def shared_file_contract_code(source: str, preserve_strings: bool = True, *, allow_directives: bool = False) -> str:
     """Read unconditional marker code, masking comments and C++ raw literals.
 
     The native marker headers are canonical, unconditional contracts. Do
@@ -1120,6 +1148,12 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
             index = end
             continue
         boundary = index == 0 or not (source[index - 1].isalnum() or source[index - 1] == "_")
+        if allow_directives and boundary and source[index].isdigit():
+            # Scheduler addresses use C++ digit separators.
+            number = re.match(r"[0-9][0-9a-fA-FxX]*(?:'[0-9a-fA-F]+)*", source[index:])
+            output.append(number[0])
+            index += len(number[0])
+            continue
         raw = raw_start.match(source, index) if boundary else None
         if raw:
             end_token = ")" + raw[1] + '"'
@@ -1147,7 +1181,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
         output.append(source[index])
         index += 1
     code = "".join(output)
-    if re.search(r"^[ \t\v\f]*(?:#|%:)[ \t\v\f]*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", code, re.MULTILINE):
+    if not allow_directives and re.search(r"^[ \t\v\f]*(?:#|%:)[ \t\v\f]*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", code, re.MULTILINE):
         raise ValueError("SDK103 contract markers must be unconditional and free of local macros")
     return code
 
@@ -1315,12 +1349,20 @@ def validate_uapi_version(header: Path) -> None:
         definitions = [line for line in directives if re.match(r"#define " + name + r"(?:\s|\(|$)", line)]
         if definitions != ["#define " + name + " " + expected]:
             raise ValueError(f"kernel SDK UAPI version requires UAPI 0.23.0: invalid {component.lower()} version")
-    require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U"},
-                         "native child events")
+    require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U",
+                                      "OK_SYS_FORK": "57ULL", "OK_SYS_WAIT4": "61ULL", "OK_SYS_POLL": "7ULL"}, "native child events")
+    names, numbers = set(), set()
     for line in directives:
-        match = re.fullmatch(r"#define (OK_SYS_\w+) ([0-9]+)ULL", line)
-        if match and match[1] != "OK_SYS_CHILD_EVENTS" and match[2] == "1036":
-            raise ValueError("kernel SDK child events syscall number collision: " + match[1])
+        if not re.match(r"#\s*define OK_SYS_", line):
+            continue
+        match = re.fullmatch(r"#define (OK_SYS_[A-Z0-9_]+) (0|[1-9][0-9]*)ULL", line)
+        # okcrt takes a signed long on every profile, including ILP32.
+        if not match or int(match[2]) >= 2**31:
+            raise ValueError("kernel SDK UAPI version: unsupported child events syscall definition: " + line)
+        if match[1] in names or match[2] in numbers:
+            raise ValueError("kernel SDK UAPI version: child events syscall number collision: " + match[1])
+        names.add(match[1])
+        numbers.add(match[2])
 
 
 def validate_module_abi(header: Path) -> None:
@@ -1570,6 +1612,8 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         raise ValueError("arm32 requires the ARM-only arm32-linux-image format")
     files = manifest.get("files", {})
     required = {"lib/libokernel.a", "lib/libokernel_boot.a", "boot/linker.ld", "image/kernel.bin", "image/kernel.elf", "include/ok/uapi/syscall.h", "include/ok/core/module.hpp"}
+    required.update({"include/ok/display/device.hpp", "include/ok/display/seat.hpp",
+                     "include/ok/uapi/input.h", "include/ok/uapi/display.h"})
     required.add("include/" + TASK_TABLE_HEADER)
     required.update(COMMON_HEADERS)
     required.add("include/ok/uapi/signal.h")
@@ -1645,6 +1689,37 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         if triple != manifest["triple"] or version != manifest["compiler"]["version"]:
             raise ValueError(f"C++ module ABI requires SDK compiler {manifest['triple']} GCC {manifest['compiler']['version']}; got {triple} GCC {version}")
     return manifest
+
+
+def capacity_contract(sdk: Path, manifest: dict) -> dict:
+    """Record the exact validated export and the limits compiled into consumers."""
+    data = (sdk / "manifest.json").read_bytes()
+    if json.loads(data) != manifest:
+        raise ValueError("kernel SDK manifest changed after validation")
+    return {"kernel_sdk_manifest_sha256": hashlib.sha256(data).hexdigest(),
+            "scheduler_limits": scheduler_limits(sdk / "include", manifest["files"])}
+
+
+IMAGE_SDK_PREFIX = "OK_DISTRO_SDK_V1:"
+
+
+def image_sdk_identity(arch: str, mode: str, contract: dict) -> str:
+    digest = contract.get("kernel_sdk_manifest_sha256")
+    limits = contract.get("scheduler_limits")
+    keys = ("OK_SDK_MAX_PROCESSES", "OK_SDK_MAX_PROCESS_FDS")
+    if (arch not in ARCH_TRIPLES or mode not in ("debug", "release") or
+            not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) or
+            not isinstance(limits, dict) or set(limits) != set(keys) or
+            any(type(limits[key]) is not int or not 0 < limits[key] < 2**31 for key in keys)):
+        raise ValueError("missing or invalid scheduler capacity provenance")
+    return IMAGE_SDK_PREFIX + ":".join([arch, mode, digest, *(str(limits[key]) for key in keys)])
+
+
+def verify_image_sdk(image: Path, arch: str, mode: str, contract: dict) -> None:
+    expected = image_sdk_identity(arch, mode, contract).encode("ascii")
+    data = image.read_bytes()
+    if data.count(b"\0" + IMAGE_SDK_PREFIX.encode("ascii")) != 1 or b"\0" + expected + b"\0" not in data:
+        raise ValueError("distribution image SDK identity or scheduler limits mismatch")
 
 
 def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcopy: Path | None) -> None:
@@ -1848,12 +1923,13 @@ def require_fat_filesystem(manifest: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "assemble", "module", "limits"))
+    parser.add_argument("command", choices=("validate", "assemble", "module", "limits", "identity"))
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--mode", required=True)
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--require-fat-filesystem", action="store_true")
+    parser.add_argument("--verify-image-sdk", action="store_true")
     parser.add_argument("--elf", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--objcopy", type=Path)
@@ -1864,6 +1940,9 @@ def main() -> None:
         manifest = validate_sdk(args.sdk, args.arch, args.mode, args.compiler)
         if args.require_fat_filesystem:
             require_fat_filesystem(manifest)
+        if args.command == "identity":
+            print(image_sdk_identity(args.arch, args.mode, capacity_contract(args.sdk, manifest)))
+            return
         if args.command == "limits":
             limits = scheduler_limits(args.sdk / "include", manifest["files"])
             print(" ".join(f"{name}={value}" for name, value in limits.items()))
@@ -1872,6 +1951,8 @@ def main() -> None:
             if args.elf is None or args.out is None:
                 parser.error("assemble requires --elf and --out")
             assemble_image(args.elf, args.out, args.sdk, manifest["image_format"], args.objcopy)
+            if args.verify_image_sdk:
+                verify_image_sdk(args.out, args.arch, args.mode, capacity_contract(args.sdk, manifest))
         if args.command == "module":
             if args.compiler is None or args.name is None or args.out is None or not args.object:
                 parser.error("module requires --compiler, --name, --out and at least one --object")
