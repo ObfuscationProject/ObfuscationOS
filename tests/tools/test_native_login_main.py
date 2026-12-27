@@ -511,10 +511,10 @@ int test_execve(const char *path, char *const arguments[], char *const environme
  check(terminal_sid_calls == (session_uid ? 3 : 2) && terminal_group_calls == terminal_sid_calls);
  check(!strcmp(dispositions, "HdIiQiWiRiZi"));
  check(!strcmp(path, "/bin/oksh") && !strcmp(arguments[0], path) && !arguments[1]);
- const char *wanted[] = {"HOME=/root", "PATH=/bin", "USER=chosen_admin", "LOGNAME=chosen_admin", "OK_CONSOLE_EPOCH=17", 0};
- const char *ordinary[] = {"HOME=/home/alice", "PATH=/bin", "USER=alice", "LOGNAME=alice", "OK_CONSOLE_EPOCH=17", 0};
- const char *bob[] = {"HOME=/home/bob", "PATH=/bin", "USER=bob", "LOGNAME=bob", "OK_CONSOLE_EPOCH=17", 0};
- if (session_uid) for (size_t i=0; i<5; ++i) wanted[i]=session_uid==1001 ? bob[i] : ordinary[i];
+ const char *wanted[] = {"HOME=/root", "PATH=/bin:/usr/pkg/bin", "USER=chosen_admin", "LOGNAME=chosen_admin", "TERM=vt100", "LANG=C.UTF-8", "OK_CONSOLE_EPOCH=17", 0};
+ const char *ordinary[] = {"HOME=/home/alice", "PATH=/bin:/usr/pkg/bin", "USER=alice", "LOGNAME=alice", "TERM=vt100", "LANG=C.UTF-8", "OK_CONSOLE_EPOCH=17", 0};
+ const char *bob[] = {"HOME=/home/bob", "PATH=/bin:/usr/pkg/bin", "USER=bob", "LOGNAME=bob", "TERM=vt100", "LANG=C.UTF-8", "OK_CONSOLE_EPOCH=17", 0};
+ if (session_uid) for (size_t i=0; i<7; ++i) wanted[i]=session_uid==1001 ? bob[i] : ordinary[i];
  size_t offset = 0;
  for (size_t i = 0; wanted[i]; ++i) {
   check(environment[i] && !strcmp(environment[i], wanted[i]));
@@ -522,7 +522,7 @@ int test_execve(const char *path, char *const arguments[], char *const environme
     strcpy(shell_env + offset, environment[i]); offset += strlen(environment[i]); shell_env[offset++] = '\n';
   }
  }
- check(!environment[5]);
+ check(!environment[7]);
  if (options & EXEC_ERROR) { errno = ENOENT; return -1; }
  longjmp(execution, 1);
 }
@@ -856,8 +856,8 @@ class NativeLoginMainTests(unittest.TestCase):
         result, events = self.run_login()
         self.assertEqual(result, 0)
         self.assertEqual(self.lib.login_main_execs(), 1)
-        self.assertEqual(self.lib.login_main_environment(), b'HOME=/root\nPATH=/bin\nUSER=chosen_admin\n'
-                         b'LOGNAME=chosen_admin\nOK_CONSOLE_EPOCH=17\n')
+        self.assertEqual(self.lib.login_main_environment(), b'HOME=/root\nPATH=/bin:/usr/pkg/bin\nUSER=chosen_admin\n'
+                         b'LOGNAME=chosen_admin\nTERM=vt100\nLANG=C.UTF-8\nOK_CONSOLE_EPOCH=17\n')
         self.assertNotIn(b'secret', self.lib.login_main_output())
         self.assertLess(events.index(b'C'), events.index(b'X'))
 
@@ -1103,8 +1103,8 @@ class NativeLoginMainTests(unittest.TestCase):
             self.assertNotIn(password[start:start + 8], output)
             self.assertNotIn(password[start:start + 8], environment)
         self.assertEqual(output.count(b'Password changed.'), 1)
-        self.assertEqual(environment, b'HOME=/root\nPATH=/bin\nUSER=chosen_admin\n'
-                         b'LOGNAME=chosen_admin\nOK_CONSOLE_EPOCH=17\n')
+        self.assertEqual(environment, b'HOME=/root\nPATH=/bin:/usr/pkg/bin\nUSER=chosen_admin\n'
+                         b'LOGNAME=chosen_admin\nTERM=vt100\nLANG=C.UTF-8\nOK_CONSOLE_EPOCH=17\n')
         self.assertTrue(events.endswith(b'FSX'))
 
 
@@ -1116,7 +1116,7 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertLess(events.index(b'C'), events.index(b'E'))
         self.assertTrue(events.endswith(b'EjgFX'))
         self.assertEqual(self.lib.login_main_environment(),
-                         b'HOME=/home/alice\nPATH=/bin\nUSER=alice\nLOGNAME=alice\nOK_CONSOLE_EPOCH=17\n')
+                         b'HOME=/home/alice\nPATH=/bin:/usr/pkg/bin\nUSER=alice\nLOGNAME=alice\nTERM=vt100\nLANG=C.UTF-8\nOK_CONSOLE_EPOCH=17\n')
         self.assertEqual(self.lib.login_main_commits(), 0)
         self.assertEqual(self.lib.login_main_rotates(), 0)
 
@@ -1228,7 +1228,7 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertNotIn(b'U', events)
         self.assertIn(b'E', events)
         self.assertEqual(self.lib.login_main_environment(),
-                         b'HOME=/home/bob\nPATH=/bin\nUSER=bob\nLOGNAME=bob\nOK_CONSOLE_EPOCH=17\n')
+                         b'HOME=/home/bob\nPATH=/bin:/usr/pkg/bin\nUSER=bob\nLOGNAME=bob\nTERM=vt100\nLANG=C.UTF-8\nOK_CONSOLE_EPOCH=17\n')
         result, events = self.run_login(user_mode=3,
             lines=[b':passwd', b'bob', b'secret', b'new-secret', b'new-secret'])
         self.assertEqual(result, 1)
