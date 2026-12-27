@@ -832,7 +832,15 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
-            if (ok && m->display[0])
+            if (power.operation)
+            {
+                if (ok)
+                {
+                    control_send(CP_END, id, 0);
+                }
+                ok_password_clear(&login, sizeof(login));
+            }
+            else if (ok && m->display[0])
             {
                 start_session(m->display);
             }
@@ -1245,6 +1253,8 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.tries = 0;
         power.next = now;
         announce("shutdown", 0);
+        /* Keep the reservation until START answers so we can undo it. */
+        answer_waiting(WAIT_START, SS_ERROR, 0, "shutdown");
         if (s)
         {
             end_session(s, "shutdown");
@@ -1619,7 +1629,7 @@ static int power_unsupported(const struct nc_buffer* reply)
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0)
+        || worker.fd >= 0 || (login.id && control.fd >= 0))
     {
         return;
     }
