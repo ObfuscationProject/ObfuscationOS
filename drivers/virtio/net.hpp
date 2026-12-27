@@ -51,9 +51,8 @@ public:
         return active_;
     }
 
-    // Read-only shutdown admission (net_shutdown.hpp): an unused or started,
-    // healthy link with no transmit descriptor owned by the device. stop()
-    // then retires a started link with a device reset.
+    [[nodiscard]] ok::Status shutdown_capability() const;
+    [[nodiscard]] ok::Status shutdown_transmit_idle() const;
     [[nodiscard]] ok::Status shutdown_preflight() const;
 
 private:
@@ -67,6 +66,8 @@ private:
     // device lock.
     ok::Result<ok::usize> poll_receive_locked(ok::usize budget);
     ok::Result<ok::u16> submit_transmit_locked(std::span<const std::byte> frame);
+    ok::Status capability_locked() const;
+    ok::Status check_transmit(bool final) const;
     void attach_interrupt();
     static void serve_interrupt(void*, ok::interrupt::IrqLine);
     ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};

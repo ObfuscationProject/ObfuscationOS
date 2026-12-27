@@ -603,17 +603,6 @@ struct Queue
 alignas(4096) Queue rx{}, tx{};
 ReceivedPackets received{};
 VirtioNetDevice* owner{};
-// When the device last made transmit progress: the first descriptor of an
-// idle ring was published, or a completion was reaped. Zero: not sampled
-// (the clock failed), which never counts as a stall.
-u64 transmit_progress_ns{};
-
-void note_transmit_progress()
-{
-    const auto now = arch::monotonic_nanoseconds();
-    transmit_progress_ns = now ? (now.value() ? now.value() : 1) : 0;
-}
-
 // Once the kernel's interrupt service runs, RX and TX completions raise the
 // device's line: its bottom half acknowledges the device, signals a waiting
 // transmit and posts the kernel's network event source, whose loop then
@@ -635,9 +624,9 @@ u16 used_index(Queue& queue)
     return little(value);
 }
 
-UsedElement used_element(Queue& queue)
+UsedElement used_element(Queue& queue, u16 index)
 {
-    auto& entry = queue.ring.used.ring[queue.ownership.consumed() % queue_size];
+    auto& entry = queue.ring.used.ring[index % queue_size];
     const auto id = *reinterpret_cast<volatile u32*>(&entry.id);
     const auto length = *reinterpret_cast<volatile u32*>(&entry.length);
     barrier();
@@ -691,25 +680,43 @@ void VirtioNetDevice::serve_interrupt(void*, interrupt::IrqLine)
     network_events.post();
 }
 
+Status VirtioNetDevice::capability_locked() const
+{
+    const bool owned = owner == this;
+    return net_shutdown_capability(
+        {owned, active_, retired_ || (owner && !owned), owned && active_ && transport.status() == 15}
+    );
+}
+
+Status VirtioNetDevice::shutdown_capability() const
+{
+    const DeviceGuard guard(device_lock);
+    return capability_locked();
+}
+
+Status VirtioNetDevice::check_transmit(bool final) const
+{
+    const DeviceGuard guard(device_lock);
+    if (auto status = capability_locked(); !status || !active_)
+    {
+        return status;
+    }
+    return net_shutdown_transmit(
+        tx.ownership,
+        used_index(tx),
+        final,
+        [](u16 index) { return used_element(tx, index); }
+    );
+}
+
+Status VirtioNetDevice::shutdown_transmit_idle() const
+{
+    return check_transmit(false);
+}
+
 Status VirtioNetDevice::shutdown_preflight() const
 {
-    // Read-only: the ledger under the ring lock, the status register and the
-    // TX used index. Descriptors the device used but nobody reaped yet are
-    // not in flight; published ones it has not used are.
-    const DeviceGuard guard(device_lock);
-    const bool owned = owner == this, live = owned && active_;
-    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
-    bool stalled = false;
-    if (in_flight && transmit_progress_ns)
-    {
-        if (const auto now = arch::monotonic_nanoseconds(); now && now.value() >= transmit_progress_ns)
-        {
-            stalled = now.value() - transmit_progress_ns >= net_shutdown_stall_ns;
-        }
-    }
-    return net_shutdown_admission(
-        {owned, active_, retired_ || (owner && !owned), live && transport.status() == 15, in_flight, stalled}
-    );
+    return check_transmit(true);
 }
 
 Status VirtioNetDevice::start()
@@ -836,7 +843,6 @@ Status VirtioNetDevice::stop()
     rx = {};
     tx = {};
     received.reset();
-    transmit_progress_ns = 0;
     owner = nullptr;
     retired_ = false;
     return Status::success();
@@ -885,11 +891,6 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return status;
     }
-    // The first outstanding descriptor starts the transmit stall clock.
-    if (static_cast<u16>(tx.ownership.published() - used_index(tx)) == 1)
-    {
-        note_transmit_progress();
-    }
     transport.notify(1);
     return id;
 }
@@ -927,7 +928,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     const auto index = used_index(tx);
     while (reaped < budget && index != tx.ownership.consumed())
     {
-        const auto used = used_element(tx);
+        const auto used = used_element(tx, tx.ownership.consumed());
         const auto completed = tx.ownership.complete_transmit(index, used.id, used.length);
         if (!completed)
         {
@@ -936,10 +937,6 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
             return completed.status();
         }
         ++reaped;
-    }
-    if (reaped)
-    {
-        note_transmit_progress();
     }
     if (reaped && !network_events.bound())
     {
@@ -1092,7 +1089,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
     usize adopted{};
     while (adopted < budget && received.credit() && index != rx.ownership.consumed())
     {
-        const auto used = used_element(rx);
+        const auto used = used_element(rx, rx.ownership.consumed());
         if (used.id >= queue_size || used.length > header_size + frame_capacity || used.length < header_size + 14)
         {
             active_ = false;

@@ -12,7 +12,7 @@ into `distro_image` or the fixture images.
 | --- | --- | --- | --- |
 | `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v1` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v1` |
-| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v2` |
+| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v3` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
@@ -440,24 +440,18 @@ preflight and reset; the entropy preflight and stop go through the published
 `EntropyDriver` and require it to own the source POSIX holds; the network
 preflight runs only when `virtio-net` was acquired.
 
-A link a socket started (`SystemGuiRuntime::network_link`) no longer refuses
-a halt. `EthernetDriver::shutdown_preflight` (`os.driver.ethernet.v2`;
-`drivers/virtio/net_shutdown.hpp`) admits an unused link and a started link
-that is active, not quarantined, whose device reports DRIVER_OK without
-NEEDS_RESET, and that has no transmit descriptor the device has not used yet;
-a failed link refuses (EOPNOTSUPP) and transmit work in flight is busy. A
-device that completed no transmit for 5 s while holding descriptors is
-stalled (a backend that never takes frames, such as a board's default NIC in
-a QEMU without user networking): the halt is admitted and the reset drops
-those frames, as an interface going down drops its queue.
-`shutdown_stop_producers` then stops the started link once through the
-published driver's `stop()`: the device reset acknowledges DMA quiescence
-before storage is sealed. The kernel's own preflight must admit a configured
-link too (ObfuscationKernel `fix/halt-after-udp`); against an older kernel the
-halt is still refused there. `scripts/test_halt_after_udp.py` runs
-`udp-probe open-close` or `send-close` and then `service-ctl halt` in a guest:
-clean with a virtio-net whose host end takes frames; with a stalled backend
-EBUSY first and clean after the stall interval.
+The network service gate covers the link on the calling CPU.
+`os.driver.ethernet.v3` admits a healthy started link during PREPARE even
+with outstanding TX. After native work drains, the module checks health
+again. For a configured link the kernel takes up to 65536 samples of the
+used index. Only `would_block` allows another sample. A stalled backend
+still owns its descriptors. A timeout or corrupt index fails shutdown
+before storage seal. Final preflight requires idle TX. The distribution
+resets a started NIC once and the module verifies it stopped.
+
+Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`
+for a draining backend and `--nic stalled --workload send-close --expect
+drain-timeout` for a backend holding frames.
 
 ## Limits
 
