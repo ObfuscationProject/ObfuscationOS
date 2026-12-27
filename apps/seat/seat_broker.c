@@ -80,6 +80,21 @@ static void disable(struct sb_client* client, uint64_t now, struct sb_actions* a
     push(actions, SB_SEND_DISABLE, client, "disable");
 }
 
+/* When a client whose grant failed is asked again is decided here, as soon as the failure is known. */
+static void fail(struct sb_client* client, int error, uint64_t now, struct sb_actions* actions)
+{
+    client->acquire_error = error;
+    if (client->retry_ms < SB_RETRY_CAP_MS)
+    {
+        client->retry_ms = client->retry_ms ? 2 * client->retry_ms : SB_RETRY_MS;
+    }
+    client->retry_at = client->handoff ? SB_NEVER : now + client->retry_ms;
+    if (client->state == SB_ACTIVE)
+    {
+        disable(client, now, actions);
+    }
+}
+
 static void kill_holder(
     struct sb_broker* broker,
     struct sb_client* client,
@@ -177,22 +192,32 @@ uint32_t sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t g
     return 0;
 }
 
-int sb_acquired(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t generation, int error)
+int sb_acquired(
+    struct sb_broker* broker,
+    uint32_t id,
+    uint64_t grant,
+    uint64_t generation,
+    int error,
+    uint64_t now,
+    struct sb_actions* actions
+)
 {
     struct sb_client* client = sb_find(broker, id);
-    if (!client || client->state != SB_ACTIVE || client->grant != grant || client->generation || client->acquire_error
-        || (!error && !generation) || error < 0)
+    /* A failure counts even if the grant has been taken back meanwhile. */
+    if (!client || !(client->state == SB_ACTIVE || (client->state == SB_DISABLING && error)) || client->grant != grant
+        || client->generation || client->acquire_error || (!error && !generation) || error < 0)
     {
         errno = ESTALE;
         return -1;
     }
-    client->acquire_error = error;
-    if (!error)
+    if (error)
     {
-        client->generation = generation;
-        client->retry_ms = 0;
-        broker->previous = id;
+        fail(client, error, now, actions);
+        return 0;
     }
+    client->generation = generation;
+    client->retry_ms = 0;
+    broker->previous = id;
     return 0;
 }
 
@@ -334,27 +359,14 @@ int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions
 /* What the holder's deadline means. */
 static void check_holder(struct sb_broker* broker, struct sb_client* holder, uint64_t now, struct sb_actions* actions)
 {
-    if (holder->state == SB_ACTIVE)
-    {
-        /* A confirmed grant has no end, and neither has one suspended by the chord. */
-        if (holder->generation || broker->hold || (!holder->acquire_error && now < holder->deadline))
-        {
-            return;
-        }
-        if (!holder->acquire_error)
-        {
-            holder->acquire_error = ETIMEDOUT;
-        }
-        if (holder->retry_ms < SB_RETRY_CAP_MS)
-        {
-            holder->retry_ms = holder->retry_ms ? 2 * holder->retry_ms : SB_RETRY_MS;
-        }
-        holder->retry_at = holder->handoff ? SB_NEVER : now + holder->retry_ms;
-        disable(holder, now, actions);
-    }
-    else if (now < holder->deadline)
+    /* A confirmed grant has no end, and neither has one suspended by the chord. */
+    if (now < holder->deadline || (holder->state == SB_ACTIVE && (holder->generation || holder->acquire_error)))
     {
         return;
+    }
+    if (holder->state == SB_ACTIVE)
+    {
+        fail(holder, ETIMEDOUT, now, actions);
     }
     else if (holder->state == SB_DISABLING)
     {

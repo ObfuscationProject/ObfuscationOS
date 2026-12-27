@@ -106,8 +106,16 @@ void sb_init(struct sb_broker* broker);
 
 /* Registration of a connected client. Returns its id, or 0 (EBUSY: table full, ENOSPC: no id left). */
 uint32_t sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid);
-/* The client reports the kernel lease it acquired (or the errno of a failed ACQUIRE). */
-int sb_acquired(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t generation, int error);
+/* The client has shown a picture under the lease of that generation, or it failed with `error`. */
+int sb_acquired(
+    struct sb_broker* broker,
+    uint32_t id,
+    uint64_t grant,
+    uint64_t generation,
+    int error,
+    uint64_t now,
+    struct sb_actions* actions
+);
 /* The kernel took the lease, possibly before the first presentation. */
 int sb_revoked(struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* The client released the lease after DISABLE (grant must match). */

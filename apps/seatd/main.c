@@ -335,7 +335,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
     {
         case SP_ACQUIRED:
         case SP_ACQUIRE_FAILED:
-            if (sb_acquired(&broker, c->client, m->grant, m->generation, (int)m->error) == 0)
+            if (!sb_acquired(&broker, c->client, m->grant, m->generation, (int)m->error, now, &actions))
             {
                 if (m->kind == SP_ACQUIRED)
                 {
@@ -346,6 +346,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                     log_client("acquire_failed", c->client, "grant", m->grant, "errno", m->error, 0, 0);
                 }
             }
+            apply(&actions);
             return;
         case SP_REVOKED:
             if (!sb_revoked(&broker, c->client, m->grant))

@@ -20,7 +20,7 @@ static void rescue_before_presentation(void)
         sb_init(&broker);
         uint32_t first = sb_open(&broker, 101, 71, 71);
         sb_tick(&broker, 0, &actions);
-        assert(!sb_acquired(&broker, first, 1, 8, 0));
+        assert(!sb_acquired(&broker, first, 1, 8, 0, 0, &actions));
         uint32_t second = sb_open(&broker, 102, 71, 71);
         uint64_t handoff = sb_switch(&broker, second, 2, &actions);
         assert(handoff);
