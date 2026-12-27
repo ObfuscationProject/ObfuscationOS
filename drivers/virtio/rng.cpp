@@ -62,7 +62,7 @@ struct alignas(4096) Queue
     Descriptor descriptors[queue_size]{};
     Available available{};
     alignas(4096) Used used{};
-    alignas(16) std::array<std::byte, request_bytes> dma{};
+    alignas(16) std::array<std::byte, request_bytes> dma[queue_size]{};
 };
 
 static_assert(offsetof(Queue, used) == 4096);
@@ -186,9 +186,18 @@ public:
                 return fail(started.status().message());
             }
             const usize remaining = out.size() - complete;
-            queue_.descriptors[0] =
-                {little(physical(queue_.dma.data())), little(static_cast<u32>(remaining)), little(u16{2}), 0};
-            queue_.available.ring[available_ % queue_size] = 0;
+            const u16 head = available_ % queue_size;
+            auto& buffer = queue_.dma[head];
+            buffer.fill(std::byte{});
+            queue_.descriptors[head] =
+                {little(physical(buffer.data())), little(static_cast<u32>(remaining)), little(u16{2}), 0};
+            barrier();
+            if (available_ != used_ || little(*reinterpret_cast<volatile u16*>(&queue_.used.index)) != used_)
+            {
+                busy_ = false;
+                return fail("unexpected Virtio RNG completion before submission");
+            }
+            queue_.available.ring[head] = little(head);
             barrier();
             *reinterpret_cast<volatile u16*>(&queue_.available.index) = little(++available_);
             barrier();
@@ -219,31 +228,29 @@ public:
                                                                  detail::request_deadline_ns
                                                              );
             barrier();
-            // A lost request retires the source for good: its one descriptor
-            // still names the static DMA buffer, and a late completion could
-            // land in the next request's bytes and ring slot.
+            // An unacknowledged request may still own its buffer.
             if (!waited)
             {
                 busy_ = false;
                 return fail(waited.message());
             }
-            interrupt::count_device_wait(completion_wait);
             const u16 observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
             const UsedElement raw = queue_.used.ring[used_ % queue_size];
             const UsedElement element{little(raw.id), little(raw.length)};
-            ++used_;
             if (!irq_.bound())
             {
                 transport_.acknowledge(); // Bound: the bottom half reads the ISR.
             }
-            if (observed != used_ || element.id != 0 || element.length == 0 || element.length > remaining)
+            if (observed != available_ || element.id != head || element.length == 0 || element.length > remaining)
             {
                 busy_ = false;
                 return fail("invalid Virtio RNG completion");
             }
+            ++used_;
+            interrupt::count_device_wait(completion_wait);
             for (usize i = 0; i < element.length; ++i)
             {
-                staging[complete + i] = queue_.dma[i];
+                staging[complete + i] = buffer[i];
             }
             complete += element.length;
         }

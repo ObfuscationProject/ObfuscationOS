@@ -28,6 +28,9 @@ class DesktopDrivers(unittest.TestCase):
             with self.subTest(driver=driver):
                 self.run_driver("pci_attach", "-fno-access-control", "-DTEST_" + driver)
 
+    def test_rng_queue(self):
+        self.run_driver("virtio_rng_queue", "-fno-access-control")
+
     def test_block_queue(self):
         self.run_driver("virtio_block_queue", "-fno-access-control")
 
