@@ -241,7 +241,7 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
 
 int native_read_events(gui_window* window)
 {
-    struct ok_window_event events[16];
+    gui_native_wire events[16];
     ssize_t bytes;
     do
     {
@@ -258,7 +258,10 @@ int native_read_events(gui_window* window)
     }
     for (size_t i = 0; i < (size_t)bytes / sizeof(*events) && !window->quit && !window->lost; ++i)
     {
-        if (dispatch(window, &events[i]) < 0)
+        struct ok_window_event event = gui_native_decode(&events[i]);
+        int status = dispatch(window, &event);
+        gui_wipe(&event, sizeof(event));
+        if (status < 0)
         {
             gui_wipe(events, sizeof(events));
             return -1;
@@ -319,7 +322,7 @@ gui_window* native_connect(uint32_t role)
     }
     window->fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     struct ok_window_connect connect =
-        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = role, .desktop = (uint32_t)desktop};
+        {.size = sizeof(connect), .version = GUI_NATIVE_VERSION, .role = role, .desktop = (uint32_t)desktop};
     if (window->fd < 0 || native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0)
     {
         int saved = errno;

@@ -1572,6 +1572,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         _, directives = uapi_contract_directives(sdk / window, "OK_UAPI_WINDOW_H",
                                                   ["#ifndef OK_UAPI_WINDOW_H", "#endif"], "window")
         require_uapi_defines(directives, {
+            "OK_WINDOW_UAPI_VERSION_2": "2", "OK_WINDOW_RELEASE_CANCELLED": "1U",
             "OK_WINDOW_ROLE_SHELL": "4U", "OK_WINDOW_KIND_LAYER": "3U",
             "OK_WINDOW_CREATE_GRABBED": "2U", "OK_WINDOW_CREATE_PASSIVE": "4U",
             "OK_WINDOW_CREATE_UNDECORATED": "1U", "OK_WINDOW_SCENE_UNDECORATED": "2U",

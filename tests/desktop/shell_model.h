@@ -63,3 +63,15 @@ struct ok_window_toplevel
     char application[256], title[256];
 };
 #endif
+
+#ifndef OK_WINDOW_UAPI_VERSION_2
+#define OK_WINDOW_UAPI_VERSION_2 2
+
+struct ok_window_event_v2
+{
+    uint32_t size, type, window, serial;
+    int32_t values[4];
+    uint32_t modifiers, milliseconds, flags, reserved;
+    uint64_t field;
+};
+#endif

@@ -75,7 +75,7 @@ static void resource_created(struct wl_listener* listener, void* data)
 int bridge_read(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
-    struct ok_window_event events[64];
+    gui_native_wire events[64];
     ssize_t bytes = read(fd, events, sizeof(events));
     if (bytes < 0 && (errno == EINTR || errno == EAGAIN) && !(mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)))
     {
@@ -97,7 +97,8 @@ int bridge_read(int fd, uint32_t mask, void* data)
             bridge_fail(peer);
             break;
         }
-        bridge_event(peer, &events[i]);
+        struct ok_window_event event = gui_native_decode(&events[i]);
+        bridge_event(peer, &event);
         if (peer->failed || peer->bridge->globals.quit)
         {
             break;

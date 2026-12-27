@@ -9,6 +9,25 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 
+#include <string.h>
+
+/* Grabbed popups and resolved coordinates require the extended stream. */
+#ifdef OK_WINDOW_UAPI_VERSION_2
+#define GUI_NATIVE_VERSION OK_WINDOW_UAPI_VERSION_2
+typedef struct ok_window_event_v2 gui_native_wire;
+#else
+#define GUI_NATIVE_VERSION OK_WINDOW_UAPI_VERSION
+typedef struct ok_window_event gui_native_wire;
+#endif
+
+static inline struct ok_window_event gui_native_decode(const gui_native_wire* wire)
+{
+    struct ok_window_event event;
+    memcpy(&event, wire, sizeof(event));
+    event.size = wire->size == sizeof(*wire) ? sizeof(event) : 0;
+    return event;
+}
+
 struct gui_native
 {
     uint32_t window, serial;

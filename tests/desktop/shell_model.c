@@ -16,7 +16,7 @@ static unsigned tasks;
 
 static void send_event(unsigned type, unsigned window, unsigned serial, int a, int b)
 {
-    struct ok_window_event event =
+    gui_native_wire event =
         {.size = sizeof(event), .type = type, .window = window, .serial = serial, .values = {a, b, 0, 0}};
     assert(write(channel[0], &event, sizeof(event)) == sizeof(event));
 }
@@ -34,8 +34,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     switch (op)
     {
         case OK_WINDOW_IOC_CONNECT:
-            assert(va_arg(ap, struct ok_window_connect*)->role == OK_WINDOW_ROLE_SHELL);
-            break;
+        {
+            struct ok_window_connect* connect = va_arg(ap, struct ok_window_connect*);
+            assert(connect->role == OK_WINDOW_ROLE_SHELL && connect->version == 2);
+        }
+        break;
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(ap, struct ok_window_output*);

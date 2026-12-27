@@ -43,12 +43,8 @@ uint32_t bridge_number(const char* value)
 
 static int program(uint32_t desktop)
 {
-    struct ok_window_connect request = {
-        .size = sizeof(request),
-        .version = OK_WINDOW_UAPI_VERSION,
-        .role = OK_WINDOW_ROLE_PROGRAM,
-        .desktop = desktop
-    };
+    struct ok_window_connect request =
+        {.size = sizeof(request), .version = GUI_NATIVE_VERSION, .role = OK_WINDOW_ROLE_PROGRAM, .desktop = desktop};
     int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd >= 0 && ioctl(fd, OK_WINDOW_IOC_CONNECT, &request))
     {
@@ -125,7 +121,7 @@ int bridge_monitor(int fd, uint32_t mask, void* data)
         bridge->globals.quit = 1;
         return 0;
     }
-    struct ok_window_event event;
+    gui_native_wire event;
     ssize_t n = read(fd, &event, sizeof(event));
     if (n < 0 && (errno == EINTR || errno == EAGAIN))
     {

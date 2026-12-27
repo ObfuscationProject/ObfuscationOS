@@ -1277,7 +1277,7 @@ static void end_desktop(void)
     display = fill(2, 0);
     int fds[2];
     assert(!pipe2(fds, O_CLOEXEC | O_NONBLOCK));
-    struct ok_window_event end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
+    gui_native_wire end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
     assert(write(fds[1], &end, sizeof(end)) == sizeof(end));
     bridge_read(fds[0], WL_EVENT_READABLE, peer);
     assert(bridge.globals.quit);
@@ -1305,7 +1305,7 @@ int main(int argc, char** argv)
     assert(output && !modes);
     int channel[2];
     assert(!pipe(channel));
-    struct ok_window_event changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
+    gui_native_wire changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
     assert(write(channel[1], &changed, sizeof(changed)) == sizeof(changed));
     bridge_monitor(channel[0], WL_EVENT_READABLE, &bridge);
     exchange();

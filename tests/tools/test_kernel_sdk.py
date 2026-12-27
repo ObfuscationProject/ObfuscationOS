@@ -1247,6 +1247,8 @@ class KernelSdkTests(unittest.TestCase):
         header = self.sdk / window
         header.write_text("""#ifndef OK_UAPI_WINDOW_H
 #define OK_UAPI_WINDOW_H
+#define OK_WINDOW_UAPI_VERSION_2 2
+#define OK_WINDOW_RELEASE_CANCELLED 1U
 #define OK_WINDOW_ROLE_SHELL 4U
 #define OK_WINDOW_KIND_LAYER 3U
 #define OK_WINDOW_CREATE_GRABBED 2U
