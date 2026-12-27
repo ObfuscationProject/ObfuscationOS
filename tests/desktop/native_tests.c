@@ -749,7 +749,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, 71, 0, 0, 0);
             break;
         case 8:
-            CHECK(model.draws == 3 && !model.destroyed && !model.unmapped);
+            CHECK(model.draws == 3 && model.destroyed == 1 && model.unmapped == 1);
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             button_event(1, 39);
             button_event(0, 38); /* A stale release cannot end the press. */
