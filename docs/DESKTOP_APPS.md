@@ -311,7 +311,8 @@ the first shows none, and memory is the resident size (what is shared with
 another process counts in both).
 
 - Search (Ctrl+F) matches name and user in any case, and the beginning of a
-  PID. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
+  PID. A paste into Search stops at the last complete cluster within 4 KiB,
+  including in the replay report. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
   the order round. Up, Down, Page and Home/End select.
 - Ending asks first: Delete or End task, then "End task" in the question.
   The question's focus is on Cancel, so Enter alone, or a held key, ends

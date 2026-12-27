@@ -98,6 +98,13 @@ int main(int argc, char** argv)
     reject = 1;
     sample(&app);
     assert(failed == 1 && queued == 2 && app.tasks.count == 0);
+    char input[GUI_ENTRY_LIMIT + 1];
+    memset(input, 'a', sizeof(input));
+    memcpy(input + GUI_ENTRY_LIMIT - 3, "\xf0\x9f\x98\x80", 4);
+    gui_focus(&app.tasks.ui, app.tasks.search);
+    app.tasks.ui.paste_target = (int)(app.tasks.search - app.tasks.ui.widgets);
+    paste(&app, input, sizeof(input), 0);
+    assert(app.tasks.search->length == GUI_ENTRY_LIMIT - 3 && strstr(last, " bytes=4093 "));
     tasks_free(&app.tasks);
     gui_fontset_close(fonts);
     return 0;

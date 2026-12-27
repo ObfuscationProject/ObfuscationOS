@@ -406,7 +406,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     }
     if (length > GUI_ENTRY_LIMIT)
     {
-        length = GUI_ENTRY_LIMIT;
+        length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
     }
     if (gui_reporting())
     {
