@@ -205,21 +205,25 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
         target.chmod(0o755)
     # The compositor's keymap sources (/usr/share/X11/xkb, its default
     # --xkb-root), and the desktop's fonts, licences and samples.
-    shares = [args.compositor_build.resolve() / "stage/share"]
-    if builds["desktop"]:
-        shares.append(args.desktop_build.resolve() / "stage/share")
-    for directory in ("usr", "usr/share"):
-        (out / directory).mkdir(exist_ok=True)
-        (out / directory).chmod(0o755)
-    for share in shares:
-        for source in sorted(share.rglob("*")):
-            target = out / "usr/share" / source.relative_to(share)
-            if source.is_dir():
-                target.mkdir(exist_ok=True)
-                target.chmod(0o755)
-            else:
-                shutil.copyfile(source, target)
-                target.chmod(0o644)
+    for name in ("compositor", "desktop"):
+        if not builds[name]:
+            continue
+        build = getattr(args, name + "_build").resolve()
+        for relative, digest in sorted(builds[name]["files"].items()):
+            if not relative.startswith("stage/share/"):
+                continue
+            target = out / "usr" / Path(relative).relative_to("stage")
+            for directory in reversed(target.relative_to(out).parents):
+                if directory != Path("."):
+                    (out / directory).mkdir(exist_ok=True)
+                    (out / directory).chmod(0o755)
+            source = build / relative
+            if source.is_symlink() or target.exists():
+                raise SystemExit(f"invalid or duplicate desktop file: {relative}")
+            shutil.copyfile(source, target)
+            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+                raise SystemExit(f"desktop file changed during staging: {relative}")
+            target.chmod(0o644)
 
 
 def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
@@ -291,7 +295,7 @@ def main() -> int:
     parser.add_argument("--service-graph-manifest-sha256")
     parser.add_argument("--arch")
     parser.add_argument("--console-login", action="store_true")
-    parser.add_argument("--profile", choices=("full", "rescue", "release"), default="full",
+    parser.add_argument("--profile", choices=("full", "rescue", "product-boot", "release"), default="full",
                         help="full: every program and test; rescue: okcrt only (SimpleFS); release: no acceptance programs")
     parser.add_argument("--userland-build", type=Path, help="Explicit static musl userland port build (ports/busybox)")
     parser.add_argument("--userland-manifest-sha256")
@@ -320,16 +324,30 @@ def main() -> int:
     parser.add_argument("--packages-manifest-sha256")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
-                        help="rescue: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
+                        help="boot archive: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
     args = parser.parse_args()
 
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
         raise SystemExit("userland build and exact manifest hash must be supplied together")
-    if args.driver_module and args.profile != "rescue":
-        raise SystemExit("driver modules are staged in the rescue tree the boot archive packs")
+    if args.driver_module and args.profile not in ("rescue", "product-boot"):
+        raise SystemExit("driver modules require the rescue or product-boot tree")
     for module in args.driver_module:
         if module.suffix != ".okmod" or not module.is_file():
             raise SystemExit(f"driver module is not an existing .okmod file: {module}")
+    if args.profile == "product-boot":
+        if not args.driver_module or args.acceptance:
+            raise SystemExit("the product boot archive requires drivers and no startup acceptance")
+        out = Path(args.out)
+        if out.exists():
+            shutil.rmtree(out)
+        (out / "lib/modules").mkdir(parents=True)
+        for directory in (out, out / "lib", out / "lib/modules"):
+            directory.chmod(0o755)
+        for module in args.driver_module:
+            target = out / "lib/modules" / module.name
+            shutil.copyfile(module, target)
+            target.chmod(0o644)
+        return 0
     if args.profile == "rescue" and args.userland_build:
         raise SystemExit("the rescue profile carries okcrt programs only")
     if bool(args.net_services_build) != bool(args.net_services_manifest_sha256):
@@ -346,10 +364,10 @@ def main() -> int:
     if args.compositor_build and (args.profile == "rescue" or args.console_login or not args.arch or not args.objcopy):
         raise SystemExit("the desktop is staged in the full and release trees only, with --arch and --objcopy")
     if args.session_stand_ins and (not args.desktop_session or args.compositor_build or args.profile != "full"):
-        raise SystemExit("the session stand-ins replace the desktop builds of a full --desktop-session tree")
+        raise SystemExit("the session stand-ins replace the desktop builds of a full tree with --desktop-session")
     if args.desktop_session and (args.profile == "rescue" or args.console_login or args.acceptance or
                                  args.managed_init_build or args.service_graph_build):
-        raise SystemExit("the desktop session is staged in the full and release trees with the ordinary native PID1 and no "
+        raise SystemExit("the desktop session needs the full tree or release profile with the ordinary native PID1 and no "
                          "startup acceptance")
     if args.no_desktop and (args.desktop_session or args.desktop_build or args.compositor_build or args.profile != "full" or
                             args.console_login or args.acceptance or args.managed_init_build or args.service_graph_build):
@@ -394,13 +412,14 @@ def main() -> int:
     apps = APPS + ("getty", "login") if login_console else APPS
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
+    mode = "release" if args.profile == "release" else None
     userland = None
     if args.userland_build:
         from ports import admit as admit_port
         if not args.arch:
             raise SystemExit("userland requires an explicit architecture")
         try:
-            userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch)
+            userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         reserved = sorted(set(userland["applets"]) & set(OKCRT_RESERVED))
@@ -412,7 +431,7 @@ def main() -> int:
         if not args.arch:
             raise SystemExit("net-services requires an explicit architecture")
         try:
-            net_services = admit_net_services(args.net_services_build, args.net_services_manifest_sha256, args.arch)
+            net_services = admit_net_services(args.net_services_build, args.net_services_manifest_sha256, args.arch, mode)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         taken = sorted(set(net_services["programs"]) & (set(userland["applets"] if userland else ()) | set(APPS)))
@@ -423,8 +442,8 @@ def main() -> int:
         from build_compositor import admit as admit_compositor
         from build_desktop import admit as admit_desktop
         try:
-            compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch)
-            desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch) \
+            compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch, mode)
+            desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch, mode) \
                 if args.desktop_build else None
         except ValueError as error:
             raise SystemExit(str(error)) from error
@@ -452,7 +471,7 @@ def main() -> int:
         if not args.arch:
             raise SystemExit("packages require an explicit architecture")
         try:
-            packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch)
+            packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch, mode)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         taken = sorted({"pkg"} & (set(userland["applets"] if userland else ()) | set(APPS) |
@@ -554,7 +573,8 @@ def main() -> int:
         for program in net_services["programs"]:
             shutil.copyfile(build / "stage/bin" / program, bin_dir / program)
             (bin_dir / program).chmod(0o755)
-        shutil.copyfile(project / "config/netd.conf", etc_dir / "netd.conf")
+        config = "netd-product.conf" if args.profile == "release" else "netd.conf"
+        shutil.copyfile(project / "config" / config, etc_dir / "netd.conf")
         (etc_dir / "netd.conf").chmod(0o644)
 
     if desktop:

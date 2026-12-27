@@ -257,6 +257,11 @@ class MuslSourceTests(unittest.TestCase):
         compile_call = next(command for command in calls if command[0] == str(compiler))
         self.assertIn('--target=powerpc-linux-musl', compile_call)
         link_call = next(command for command in calls if '-static' in command)
+        for command in (calls[0], compile_call, link_call):
+            flags = ' '.join(command)
+            self.assertIn(f'-ffile-prefix-map={Path(__file__).resolve().parents[2]}=/usr/src/os', flags)
+            self.assertIn(f'-ffile-prefix-map={bindir.parent}=/usr/src/toolchain', flags)
+            self.assertRegex(flags, r'-ffile-prefix-map=\S+/.musl-stage-\S+=/usr/src/musl')
         self.assertEqual(link_call[0], str(bindir / 'powerpc-eabi-gcc'))
         self.assertTrue(any(value.endswith('/probe.o') for value in link_call))
         self.assertFalse(any(value.endswith('/probe.c') for value in link_call))

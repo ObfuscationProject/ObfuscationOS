@@ -1,7 +1,8 @@
-"""The files of a release (tools/build_release.py). No QEMU runs here."""
+"""Exercise the product record, publication and launchers without running QEMU."""
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -26,48 +27,197 @@ class ReleaseTests(unittest.TestCase):
         self.base = Path(directory.name)
         self.archives = self.base / "archives"
         self.archives.mkdir()
-        self.records = {}
-        for name in release.PORTS:
-            record = json.loads((ROOT / "ports" / name / "port.json").read_text())
+        self.records = release.pins()
+        for name, record in self.records.items():
             data = io.BytesIO()
             with tarfile.open(fileobj=data, mode="w") as archive:
-                entry = tarfile.TarInfo(f"{name}-1/COPYING")
-                text = f"licence of {name}".encode()
-                entry.size = len(text)
-                archive.addfile(entry, io.BytesIO(text))
+                files = {"COPYING": f"licence of {name}".encode()}
+                if name == "freetype":
+                    files["docs/FTL.TXT"] = b"FTL"
+                if name == release.SOFTFP:
+                    files.update({"COPYING3": b"GPL3", "COPYING.RUNTIME": b"exception"})
+                for path in release.PROTOCOLS.get(name, ()):
+                    files[path] = f"<protocol><copyright>Notice {path}</copyright></protocol>".encode()
+                for path, text in files.items():
+                    entry = tarfile.TarInfo(f"{name}-1/{path}")
+                    entry.size = len(text)
+                    archive.addfile(entry, io.BytesIO(text))
             (self.archives / record["archive"]).write_bytes(data.getvalue())
-            self.records[name] = record | {"sha256": hashlib.sha256(data.getvalue()).hexdigest()}
-        patcher = patch.object(release, "port", self.records.__getitem__)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        (self.base / "kernel").write_bytes(b"kernel" * 100)
-        (self.base / "disk").write_bytes(b"disk" * 1000)
+            record["sha256"] = hashlib.sha256(data.getvalue()).hexdigest()
+        for mock in (patch.object(release, "port", self.records.__getitem__),
+                     patch.object(release, "revision", return_value=SYSTEM),
+                     patch.object(release, "validate_sdk", side_effect=lambda sdk, arch, mode:
+                                  {"arch": arch, "mode": mode, "abi_version": 100, "kernel_commit": KERNEL})):
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.sdk = self.base / "sdk"
+        self.sdk.mkdir()
+        (self.sdk / "manifest.json").write_text("sdk")
+        self.record = self.base / "product.json"
+        (self.base / "distro").mkdir()
+        boot = self.base / "product-boot"
+        (boot / "lib/modules").mkdir(parents=True)
+        (boot / "lib/modules/disk.okmod").write_bytes(b"driver")
+        self.embed(boot)
+        root = self.base / "rootfs-product"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/wldesktop").touch()
+        (root / "etc").mkdir()
+        shutil.copyfile(ROOT / "config/netd-product.conf", root / "etc/netd.conf")
+        shutil.copyfile(ROOT / "config/services-desktop.conf", root / "etc/services.conf")
+        self.build_record()
+
+    def embed(self, boot):
+        archive = release.pack(boot)
+        (self.base / "distro/kernel.bin").write_bytes(b"kernel " + archive)
+        (self.base / "boot.product.okar").write_bytes(archive)
 
     def run_tool(self, *arguments):
         with patch.object(sys, "argv", ["build_release", *map(str, arguments)]):
             return release.main()
 
-    def package(self, arch, out):
-        self.run_tool("package", "--arch", arch, "--kernel", self.base / "kernel", "--rootfs", self.base / "disk",
-                      "--qemu-version", "10.2.0", "--archives", self.archives, "--kernel-commit", KERNEL,
-                      "--os-commit", SYSTEM, "--out", self.base / out)
-        return self.base / out / f"ObfuscationOS-{release.VERSION}-{arch}.zip"
+    def build_record(self, arch="x86_64", *, packages=False, changed=False):
+        inputs = []
+        programs = ["busybox", "desktop-apps", "compositor", "net-services"]
+        if packages:
+            programs.append("packages")
+        for name in programs:
+            folder = self.base / name
+            folder.mkdir(exist_ok=True)
+            data = {"name": name, "architecture": arch, "mode": "release", "musl_build": str(self.base / "musl"),
+                    "kernel_sdk_manifest_sha256": release.digest(self.sdk / "manifest.json"),
+                    "driver_sha256": release.digest(ROOT / "tools/musl_cc.py")}
+            (folder / "manifest.json").write_text(json.dumps(data))
+            profile = folder / ("driver/profile.json" if name == "busybox" else "driver.json")
+            profile.parent.mkdir(exist_ok=True)
+            profile.write_text(json.dumps({"prefix_maps": ["-ffile-prefix-map=/builder/project=/usr/src/os"]}))
+            inputs.extend(("--input", folder, release.digest(folder / "manifest.json")))
+        if changed:
+            (folder / "manifest.json").write_text("{}")
+
+        def mkfs(command, check):
+            self.assertIn("--source-date-epoch", command)
+            self.assertIn("--e2fsprogs", command)
+            self.assertIn("f" * 64, command)
+            Path(command[command.index("--out") + 1]).write_bytes(b"disk")
+
+        with patch.object(release.subprocess, "run", side_effect=mkfs):
+            self.run_tool("product", "--arch", arch, "--sdk", self.sdk, "--build", self.base, "--mode", "release",
+                          "--e2fsprogs", self.base / "tools", "--e2fsprogs-manifest-sha256", "f" * 64, *inputs)
+
+    def package(self, arch="x86_64", out="out", *extra):
+        self.run_tool("package", "--arch", arch, "--record", self.record, "--qemu-version", "10.2.0",
+                      "--archives", self.archives, "--out", self.base / out, *extra)
+        return self.base / out / f"{release.PREFIX}-{arch}.zip"
+
+    def sources(self, *extra):
+        self.run_tool("sources", "--record", self.record, "--archives", self.archives,
+                      "--kernel-repo", ROOT, "--out", self.base / "out", *extra)
 
     def test_a_package_holds_what_starting_and_the_licences_need(self):
-        made = self.package("x86_64", "one")
-        self.assertEqual(made.read_bytes(), self.package("x86_64", "two").read_bytes())
-        top = f"ObfuscationOS-{release.VERSION}-x86_64/"
+        made = self.package()
+        self.assertEqual(made.read_bytes(), self.package(out="two").read_bytes())
+        top = f"{release.PREFIX}-x86_64/"
         with zipfile.ZipFile(made) as archive:
             files = {name.removeprefix(top): archive.read(name) for name in archive.namelist()}
             modes = {name.removeprefix(top): archive.getinfo(name).external_attr >> 16 & 0o777 for name in archive.namelist()}
         self.assertEqual({name for name in files if "/" not in name},
-                         {"README.txt", "SOURCES.txt", "start.sh", "start.cmd", "kernel.bin", "disk.img"})
+                         {"README.txt", "SOURCES.txt", "BUILD.json", "start.sh", "start.cmd", "kernel.bin", "disk.img"})
         self.assertEqual({name for name, mode in modes.items() if mode != 0o644}, {"start.sh"})
-        self.assertEqual({name.split("/")[1] for name in files if "/" in name}, {"ObfuscationOS", *release.PORTS})
+        self.assertEqual({name.split("/")[1] for name in files if "/" in name},
+                         {"ObfuscationOS", "wlroots", *self.records})
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
+        self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
+        self.assertEqual(files["LICENSES/freetype/FTL.TXT"], b"FTL")
+        self.assertIn(b"Purism", files["LICENSES/wlroots/input-method-unstable-v2.xml.txt"])
+        for name in release.protocols():
+            self.assertIn(name.encode(), files["SOURCES.txt"])
+            self.assertIn(b"Permission", files[f"LICENSES/wlroots/{name}.txt"])
+        for name, paths in release.PROTOCOLS.items():
+            for path in paths:
+                self.assertIn(path.encode(), files[f"LICENSES/{name}/{Path(path).name}.txt"])
         self.assertIn(KERNEL.encode(), files["README.txt"])
-        for name in release.PORTS:
-            self.assertIn(self.records[name]["sha256"].encode(), files["SOURCES.txt"])
+        self.assertNotIn(str(self.base).encode(), files["BUILD.json"])
+        self.assertIn(b"14.3.0", files["SOURCES.txt"])
+        for pin in self.records.values():
+            self.assertIn(pin["sha256"].encode(), files["SOURCES.txt"])
+
+    def test_wrong_record_images_revisions_and_sdk_fail_both_commands(self):
+        original = self.record.read_bytes()
+        for field, wrong in (("mode", "debug"), ("arch", "arm32"), ("profile", "maintenance"),
+                             ("pins", {}), ("protocols", {}), ("sdk", {}), ("version", "0"),
+                             ("inputs", {}), ("source_date_epoch", 0)):
+            self.record.write_text(json.dumps(json.loads(original) | {field: wrong}))
+            for action in (self.package, self.sources):
+                with self.subTest(field=field), self.assertRaises(SystemExit):
+                    action()
+        self.record.write_bytes(original)
+        for option, value in (("--kernel", self.base / "rootfs.product.img"), ("--rootfs", self.base / "distro/kernel.bin"),
+                              ("--os-commit", KERNEL), ("--kernel-commit", SYSTEM)):
+            for action in (lambda: self.package("x86_64", "out", option, value), lambda: self.sources(option, value)):
+                with self.assertRaises(SystemExit):
+                    action()
+        (self.sdk / "manifest.json").write_text("new sdk")
+        for action in (self.package, self.sources):
+            with self.assertRaisesRegex(SystemExit, "SDK"):
+                action()
+        self.assertFalse((self.base / "out").exists())
+
+    def test_a_renamed_image_still_cannot_contain_a_build_path(self):
+        for key, name, prefix in (("kernel.bin", "distro/kernel.bin", str(self.base / "desktop-apps/work/src")),
+                                  ("disk.img", "rootfs.product.img", "/builder/project/lib/gui/report.c")):
+            path = self.base / name
+            original = path.read_bytes()
+            path.write_bytes(original + prefix.encode())
+            record = json.loads(self.record.read_bytes())
+            record["images"][key] = release.digest(path)
+            self.record.write_text(json.dumps(record))
+            with self.assertRaisesRegex(SystemExit, "build directory"):
+                self.package()
+            path.write_bytes(original)
+            self.build_record()
+
+    def test_record_uses_the_staging_pins_and_tracks_optional_packages(self):
+        with self.assertRaisesRegex(SystemExit, "after staging"):
+            self.build_record(changed=True)
+        (self.base / "rootfs-product/bin/pkg").touch()
+        with self.assertRaisesRegex(SystemExit, "incomplete product inputs"):
+            self.build_record()
+        self.build_record(packages=True)
+        self.assertIn("packages", json.loads(self.record.read_bytes())["inputs"])
+        self.package()
+
+    def test_wrong_architecture_and_stale_archive_are_refused(self):
+        with self.assertRaisesRegex(SystemExit, "architecture"):
+            self.package("rv64")
+        (self.base / "boot.product.okar").write_bytes(b"OKAR new")
+        with self.assertRaisesRegex(SystemExit, "boot archive"):
+            self.build_record()
+        boot = self.base / "product-boot"
+        (boot / "init").touch()
+        self.embed(boot)
+        with self.assertRaisesRegex(SystemExit, "boot archive"):
+            self.build_record()
+
+    def test_sdk_record_binds_the_export_and_refuses_conflicting_revisions(self):
+        export = ("sdk-record", "--arch", "x86_64", "--sdk", self.sdk, "--kernel-repo", ROOT)
+        with self.assertRaisesRegex(SystemExit, "revision"):
+            self.run_tool(*export)
+        release.validate_sdk.side_effect = None
+        manifest = {"arch": "x86_64", "mode": "release", "abi_version": 100}
+        release.validate_sdk.return_value = manifest
+        with self.assertRaisesRegex(SystemExit, "missing SDK"):
+            self.build_record()
+        self.run_tool(*export)
+        self.build_record()
+        self.assertEqual(json.loads(self.record.read_bytes())["commits"]["kernel"], SYSTEM)
+        manifest["kernel_commit"] = KERNEL
+        with self.assertRaisesRegex(SystemExit, "conflicting"):
+            self.package()
+        del manifest["kernel_commit"]
+        (self.sdk / "manifest.json").write_bytes(b"replacement")
+        with self.assertRaisesRegex(SystemExit, "export"):
+            self.package()
 
     def test_the_scripts_start_the_tested_machine_on_every_architecture(self):
         from qemu_desktop import desktop_command
@@ -75,55 +225,130 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(arch=arch):
                 tested = desktop_command(Path("q"), arch, Path("kernel.bin"), Path("disk.img"), network="user", restart=True)
                 differing = [item for item in release.machine(arch, True)[1:] if item not in tested]
-                self.assertEqual(differing, ["rng-builtin,id=entropy0"])
+                expected = ["rng-builtin,id=entropy0"]
+                if arch in ("x86_64", "i386"):
+                    expected.insert(0, "file=kernel.bin,format=raw,if=ide,snapshot=on")
+                self.assertEqual(differing, expected)
                 script, batch = release.start_sh(arch), release.start_cmd(arch)
                 self.assertEqual(subprocess.run(["sh", "-n"], input=script, text=True).returncode, 0)
                 self.assertIn(f"QEMU=${{QEMU:-qemu-system-{qemu}}}", script)
-                self.assertIn(" ".join(release.machine(arch, True)[1:]), batch)
+                for network in (True, False):
+                    self.assertIn(" ".join(release.machine(arch, network)[1:]), batch)
                 self.assertNotIn("/dev/", (script + batch).replace("/dev/null", ""))
+                self.assertNotIn("\r", script)
+                self.assertNotIn("\n", batch.replace("\r\n", ""))
+                for token in ("setlocal EnableExtensions DisableDelayedExpansion", 'pushd "%~dp0" || exit /b 1',
+                              "popd", 'set "rc=%errorlevel%"', "exit /b %rc%", "-netdev help", "-display help",
+                              "gtk sdl cocoa", "-display %display%", "goto old", "goto missing", "goto writable",
+                              "goto graphical", "-snapshot", "Starting offline"):
+                    self.assertIn(token, batch)
+                self.assertNotIn("pause", batch)
+                text = release.readme(arch, {"kernel": KERNEL, "os": SYSTEM}, "10.2.0")
+                ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
+                for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
+                    self.assertIn(word, text)
 
-    def test_start_sh_leaves_the_network_out_when_qemu_has_none(self):
-        work = self.base / "with space"
+    def test_start_sh_probes_and_preserves_arguments_and_status(self):
+        work = self.base / "with space,中文"
         work.mkdir()
-        (work / "start.sh").write_text(release.start_sh("aarch64"))
-        for has in (True, False):
-            qemu = work / "qemu"
-            qemu.write_text(f'#!/bin/sh\n[ "$2" = help ] && {{ echo Available; {"echo user" if has else ":"}; exit; }}\n'
-                            'pwd; echo "$@"\n')
-            qemu.chmod(0o755)
-            done = subprocess.run(["sh", str(work / "start.sh"), "-extra"], env={"PATH": "/usr/bin:/bin", "QEMU": str(qemu)},
-                                  stdout=subprocess.PIPE, text=True, check=True)
-            self.assertIn(str(work), done.stdout)
-            self.assertEqual("user,id=net0" in done.stdout, has)
-            self.assertTrue(done.stdout.endswith("-extra\n"))
+        script = work / "start.sh"
+        script.write_text(release.start_sh("ppc"))
+        qemu = work / "test qemu"
+        qemu.write_text("""#!/bin/sh
+case "$1" in
+--version) echo "QEMU emulator version $VERSION (build)"; exit ;;
+-display) if [ "$2" = help ]; then echo Available; echo "$BACKEND" >&2; exit; fi ;;
+-netdev) echo Available; echo "$NETWORK" >&2; exit ;;
+esac
+pwd
+printf '<%s>\\n' "$@"
+exit 37
+""")
+        qemu.chmod(0o755)
 
-    def test_a_changed_archive_or_a_missing_licence_is_refused(self):
+        def run(*args, shell="sh", **env):
+            settings = {"PATH": "/usr/bin:/bin", "QEMU": str(qemu), "VERSION": "10.2.0", "BACKEND": "gtk",
+                        "NETWORK": "user", **env}
+            return subprocess.run([shell, str(script), *args], env=settings, capture_output=True, text=True)
+
+        self.assertIn("Cannot read", run().stderr)
+        for file in ("disk.img", "kernel.bin"):
+            (work / file).touch()
+        self.assertIn("Cannot run", run(QEMU=str(work / "absent")).stderr)
+        self.assertIn("too old", run(VERSION="10.1.9").stderr)
+        self.assertIn("identify", run(VERSION="unknown").stderr)
+        self.assertIn("graphical", run(BACKEND="vnc").stderr)
+        for shell in ("sh", "bash"):
+            for backend, network in (("gtk", "user"), ("sdl", "socket"), ("cocoa", "user")):
+                done = run("-extra", "a b", shell=shell, BACKEND=backend, NETWORK=network)
+                self.assertEqual(done.returncode, 37, done.stderr)
+                self.assertIn(str(work), done.stdout)
+                self.assertIn(f"<-display>\n<{backend}>", done.stdout)
+                self.assertEqual("user,id=net0" in done.stdout, network == "user")
+                self.assertEqual("offline" in done.stderr, network != "user")
+                self.assertTrue(done.stdout.endswith("<-extra>\n<a b>\n"))
+        (work / "disk.img").chmod(0o444)
+        if not os.access(work / "disk.img", os.W_OK):
+            self.assertIn("writable", run().stderr)
+        self.assertIn("<-snapshot>", run("-snapshot").stdout)
+
+    def test_every_archive_is_checked_even_with_a_local_notice(self):
+        for name in ("pixman", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba", release.SOFTFP):
+            broken = self.archives / self.records[name]["archive"]
+            kept = broken.read_bytes()
+            broken.write_bytes(kept + b"x")
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "source pin"):
+                self.package()
+            broken.write_bytes(kept)
+
+    def test_missing_licence_is_refused(self):
         broken = self.archives / self.records["pixman"]["archive"]
-        kept = broken.read_bytes()
-        broken.write_bytes(kept + b"x")
-        with self.assertRaisesRegex(SystemExit, "pixman"):
-            self.package("rv64", "out")
-        data = io.BytesIO()
-        tarfile.open(fileobj=data, mode="w").close()
-        broken.write_bytes(data.getvalue())
-        self.records["pixman"]["sha256"] = hashlib.sha256(data.getvalue()).hexdigest()
+        with tarfile.open(broken, "w"):
+            pass
+        self.records["pixman"]["sha256"] = release.digest(broken)
+        self.build_record()
         with self.assertRaisesRegex(SystemExit, "no licence.*pixman"):
-            self.package("rv64", "out")
+            self.package()
+
+    def test_interrupted_publication_leaves_no_final_zip_and_retry_works(self):
+        with patch.object(zipfile.ZipFile, "writestr", side_effect=OSError("full")), self.assertRaises(SystemExit):
+            self.package()
+        self.assertEqual(list((self.base / "out").iterdir()), [])
+        self.package()
+        with self.assertRaises(SystemExit):
+            self.package()
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_sources_and_sums_cover_the_release(self):
-        self.package("ppc", "out")
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         if not head:
             self.skipTest("not a git checkout")
-        self.run_tool("sources", "--archives", self.archives, "--kernel-repo", ROOT, "--kernel-commit", head,
-                      "--os-commit", head, "--out", self.base / "out")
-        self.run_tool("sums", "--out", self.base / "out")
-        with tarfile.open(self.base / "out" / f"ObfuscationOS-{release.VERSION}-sources.tar") as archive:
+        release.revision.return_value = head
+        release.validate_sdk.side_effect = lambda sdk, arch, mode: {"arch": arch, "mode": mode, "abi_version": 100,
+                                                                    "kernel_commit": head}
+        self.build_record("ppc")
+        made = self.package("ppc")
+        out = made.parent
+        with self.assertRaisesRegex(SystemExit, "incomplete"):
+            release.sums(out, ["ppc"])
+        with patch.object(tarfile.TarFile, "addfile", side_effect=OSError("full")), self.assertRaises(SystemExit):
+            self.sources()
+        self.assertEqual(list(out.iterdir()), [made])
+        self.sources()
+        (out / f"{made.name}.bak").write_bytes(b"ignore")
+        with self.assertRaisesRegex(SystemExit, "incomplete"):
+            release.sums(out)
+        self.run_tool("sums", "--arch", "ppc", "--out", out)
+        with tarfile.open(out / f"{release.PREFIX}-sources.tar") as archive:
             names = {Path(name).name for name in archive.getnames()}
         self.assertEqual(names, {f"ObfuscationKernel-{head[:12]}.tar", f"ObfuscationOS-{head[:12]}.tar",
                                  *(record["archive"] for record in self.records.values())})
-        subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=self.base / "out", check=True)
+        self.assertEqual(len((out / "SHA256SUMS").read_text().splitlines()), 2)
+        subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=out, check=True)
+        old = (out / "SHA256SUMS").read_bytes()
+        with patch.object(release, "digest", side_effect=OSError("read error")), self.assertRaises(OSError):
+            release.sums(out, ["ppc"])
+        self.assertEqual((out / "SHA256SUMS").read_bytes(), old)
 
 
 if __name__ == "__main__":

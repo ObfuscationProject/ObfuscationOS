@@ -89,7 +89,7 @@ def compile_command(profile: dict, argv: list[str]) -> list[str]:
     front = profile["frontend"]
     command = [front["path"], *front["flags"]] if front else [profile["compiler"], *profile["abi_flags"]]
     builtin = front["include"] if front else profile["compiler_include"]
-    return [*command, *profile["defines"], "-fno-pie", "-ftls-model=local-exec",
+    return [*command, *profile.get("prefix_maps", []), *profile["defines"], "-fno-pie", "-ftls-model=local-exec",
             "-nostdinc", "-isystem", profile["include"], "-isystem", builtin, *argv]
 
 
@@ -143,7 +143,7 @@ def main(argv: list[str]) -> int:
                     return 1
                 args[index] = obj
         elif sources:
-            args = [*profile["defines"], "-fno-pie", "-ftls-model=local-exec", "-nostdinc",
+            args = [*profile.get("prefix_maps", []), *profile["defines"], "-fno-pie", "-ftls-model=local-exec", "-nostdinc",
                     "-isystem", profile["include"], "-isystem", profile["compiler_include"], *args]
         code = run(link_command(profile, args))
     if code:

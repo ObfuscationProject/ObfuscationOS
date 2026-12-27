@@ -130,8 +130,10 @@ accounts yet.
 ## Known limits
 
 - Without a network time client running, the clock is the machine's own. The ppc
-  and loongarch64 machines have a clock the kernel cannot read; `sntp` in the
-  administrator's terminal sets the time from the network.
+  and loongarch64 machines have a clock the kernel cannot read. With working
+  networking, run `sntp SERVER` as administrator with a reachable NTP host
+  name or address. In the release, bare `sntp` needs an NTP server from DHCP.
+  Only the test network supplies a static fallback.
 - The screen has one size for the whole run.
 - An x86 machine with a card that asks for a very large PCI window, such as a VGA
   or ivshmem device with 256 MiB, is not supported.

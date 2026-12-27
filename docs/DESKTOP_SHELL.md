@@ -127,7 +127,9 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
 
 - `scripts/test_desktop_workflow.py` (scope=hardware): the whole day of a new
   user in the same image, with a network, Chinese input, the clipboard, a
-  runaway program, a second account and a second boot
+  runaway program, a second account and a second boot. Both guest tests
+  enable [private reports](DESKTOP_APPS.md#markers-and-the-reference-renderer)
+  on a disposable disk copy
   ([results](qualification/DESKTOP_SESSION.md)).
 
 ```sh
@@ -145,7 +147,8 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   the menu is shown, does not reach the menu.
 - Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
   show the time the kernel starts from, the root file system's last write,
-  until the clock is set (`sntp`).
+  until the clock is set. With networking, an administrator can run
+  `sntp SERVER` with a reachable NTP host or use bare `sntp` if DHCP supplied one.
 - The greeter's language button is not saved, and does not carry over into the
   session it opens. There is no good place for it: the system's settings are
   root's, and a file the greeter may write (uid 72) would have to outrank what

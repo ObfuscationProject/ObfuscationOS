@@ -214,8 +214,8 @@ keys it does not use go back.
   (Unicode-3.0) and the word frequencies of jieba 0.42.1 (MIT), both pinned
   under `ports/`, with two lists written here: readings of common words with
   polyphonic characters, and everyday phrases.
-- Markers name keys only with `--trace`, which the tests use; without it
-  nothing that was typed is written anywhere but the learned file.
+- The input method names keys only with both `--trace` and the report
+  marker. The learned file has its own policy.
 - An engine that hangs keeps the keys of the focused field until it is
   killed; one that dies gives them back, and the desktop shows a notice.
 
@@ -319,11 +319,25 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
   for the file manager's session to exercise sockets on ext4.
 - Window titles carry display names with spaces and UTF-8 (for example
   "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
-  marker prints them as they are, so its readers match up to ` app_id=`.
+  marker prints them in trace mode with reports enabled, so its readers
+  match up to ` app_id=`.
 
 ## Markers and the reference renderer
 
-The clients report what determines their pixels: wlterm every chunk read
+Guest application reports are off by default, including file paths, keys,
+composition, clipboard bytes, terminal output and frame digests. To enable
+them on a disposable disk, as guest root create an empty regular file
+`/etc/gui-reports` before starting the session. Use owner root and mode
+0644 in the root-controlled `/etc`. Each program caches its decision at
+first use. Links, non-root ownership, group or world write permission and
+nonempty files fail the check. An environment variable cannot enable it.
+
+The guest harnesses install this marker with debugfs on their private copy
+before boot. The RAM compositor fixture carries its own marker and the
+hosted test binaries enable reports for reference replay. Treat transcripts
+as private user data. Hex encoding preserves the original content.
+
+With reports enabled the clients describe what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
 file result (`OK_EDIT ev=...`, `OK_EDIT io=...`; a paste with its bytes up to
 8 KiB, pointer motion only while it selects), and both every presented

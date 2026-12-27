@@ -567,6 +567,11 @@ class RecoveryTree(unittest.TestCase):
             build_packages.admit(self.build, "0" * 64, ARCH)
         with self.assertRaisesRegex(ValueError, "profile"):
             build_packages.admit(self.build, self.pin, "arm32")
+        link = self.build / "stage/link"
+        link.symlink_to("etc")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            build_packages.admit(self.build, self.pin, ARCH)
+        link.unlink()
         (self.build / "stage/extra").write_text("x")
         with self.assertRaisesRegex(ValueError, "inventory"):
             build_packages.admit(self.build, self.pin, ARCH)

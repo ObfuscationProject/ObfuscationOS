@@ -492,7 +492,7 @@ static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::B
 
 // Ext4 supplies the system root; FAT media is mounted beneath the archive root
 // at /media with fixed mount permissions. Validation failures never format media.
-extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
+static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
 {
     // Driver modules load from the boot archive before a disk root covers it.
     if (auto status = os::boot::preload_driver_modules(); !status)
@@ -509,6 +509,9 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
         {
             return disk.status();
         }
+#ifdef OS_PRODUCT_ROOT
+        return disk.status();
+#endif
         report("OK_STORAGE source=archive reason=no-supported-device\n");
         return mount_runtime_directory(vfs);
     }
@@ -519,6 +522,9 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
     }
     if (super[56] != std::byte{0x53} || super[57] != std::byte{0xef})
     {
+#ifdef OS_PRODUCT_ROOT
+        return ok::Status::unsupported("product requires an ext4 root disk");
+#endif
         std::array<std::byte, 512> boot{};
         if (auto status = disk.value()->read_blocks(0, boot); !status)
         {
@@ -699,6 +705,26 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
         durable_boot_complete = true;
     }
     return runtime;
+}
+
+extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
+{
+    auto status = mount_boot_root(vfs);
+#ifdef OS_PRODUCT_ROOT
+    if (status)
+    {
+        auto init = vfs.try_stat_absolute("/init", {.uid = 0, .gid = 0}, ok::fs::FinalComponent::no_follow);
+        if (!init.result || init.result.value().type != ok::fs::NodeType::regular || !(init.result.value().mode & 0111))
+        {
+            status = ok::Status::fault("missing executable /init");
+        }
+    }
+    if (!status)
+    {
+        report("Boot stopped: no usable ext4 root. Attach a writable ObfuscationOS disk.img and restart.\n");
+    }
+#endif
+    return status;
 }
 
 // These callbacks are serialized by the trusted boot-CPU coordinator. Storage

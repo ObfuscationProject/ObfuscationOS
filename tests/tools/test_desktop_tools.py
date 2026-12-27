@@ -29,7 +29,7 @@ class PinTests(unittest.TestCase):
         loaded = ports.load()
         expected = {
             "freetype": ("2.14.3", "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
-                         "FTL OR GPL-2.0-or-later"),
+                         "FTL"),
             "harfbuzz": ("15.1.0", "0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d",
                          "MIT-Modern-Variant"),
             "noto-sans": ("2026.12.01", "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823", "OFL-1.1"),
@@ -183,6 +183,20 @@ class AdmissionTests(unittest.TestCase):
                 build_desktop.admit(build, digest, "arm32")
             (build / "stage/bin/wlterm").write_bytes(b"changed")
             with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "x86_64")
+
+    def test_release_mode_and_exact_stage_are_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory))
+            with self.assertRaisesRegex(ValueError, "profile"):
+                build_desktop.admit(build, digest, "x86_64", "release")
+            (build / "stage/share").mkdir()
+            (build / "stage/share/backup").write_text("private")
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                build_desktop.admit(build, digest, "x86_64")
+            (build / "stage/share").rename(build / "aside")
+            (build / "stage/share").symlink_to(build / "aside")
+            with self.assertRaisesRegex(ValueError, "symlink"):
                 build_desktop.admit(build, digest, "x86_64")
 
     def test_admit_refuses_a_failed_build(self):

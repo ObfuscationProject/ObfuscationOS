@@ -282,10 +282,14 @@ def fallback_toolchain(toolchain: Path, arch: str) -> dict:
 
 
 def driver_profile(arch: str, musl: Path, manifest: dict, toolchain: dict, frontend: dict | None,
-                   supplements: list[str]) -> dict:
+                   supplements: list[str], work: Path, *extra: Path) -> dict:
     abi = [flag for flag in manifest["cflags"] if flag not in ("-O2", "-g")]
     include = subprocess.check_output([toolchain["compiler"], *abi, "-print-file-name=include"], text=True).strip()
-    return {"schema_version": 1, "arch": arch, "compiler": toolchain["compiler"],
+    # Keep assertion paths out of strings as well as debug information.
+    roots = {"os": ROOT, "musl": musl, "toolchain": Path(toolchain["bindir"]).parent, "build": work}
+    roots.update({f"include{i}": path for i, path in enumerate(extra)})
+    maps = [f"-ffile-prefix-map={path.resolve()}=/usr/src/{name}" for name, path in roots.items()]
+    return {"schema_version": 1, "arch": arch, "compiler": toolchain["compiler"], "prefix_maps": maps,
             "frontend": None if frontend is None else {
                 "path": frontend["path"], "flags": frontend["flags"],
                 "include": subprocess.check_output([frontend["path"], "-print-resource-dir"], text=True).strip() + "/include"},
@@ -376,7 +380,7 @@ def build_kconfig(port: dict, args) -> dict:
                  "-i", str(patch)], "patch.log")
         driver = work / "driver"
         driver.mkdir()
-        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, work)
         (driver / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
         shim = driver / "cc"
         shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
@@ -501,7 +505,7 @@ def build_configure(port: dict, args) -> dict:
                  "-i", str(patch)], "patch.log", work)
         driver = work / "driver"
         driver.mkdir()
-        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, work)
         (driver / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
         shim = driver / "cc"
         shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
@@ -584,6 +588,26 @@ def admit_programs(build: Path, manifest_sha256: str, arch: str, name: str, mode
     return manifest
 
 
+def check_inventory(build: Path, files: dict, tree: str = "stage") -> None:
+    """Only regular manifest files and their parent directories may be staged."""
+    root = build / tree
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"invalid stage directory: {root}")
+    parents = {parent for name in files for parent in Path(name).parents}
+    remaining = set(files)
+    for path in root.rglob("*"):
+        name = path.relative_to(build)
+        if path.is_symlink():
+            raise ValueError(f"symlink in stage: {name}")
+        if path.is_dir() and name in parents:
+            continue
+        if not path.is_file() or name.as_posix() not in remaining:
+            raise ValueError(f"unexpected entry in stage inventory: {name}")
+        remaining.remove(name.as_posix())
+    if remaining:
+        raise ValueError(f"stage missing manifest entries: {sorted(remaining)}")
+
+
 def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None) -> dict:
     """Admit one finished kconfig port build for image staging."""
     from musl_source import inspect_elf
@@ -602,6 +626,7 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
     program = f"stage/bin/{port['build']['program']}"
     if not isinstance(files, dict) or program not in files or files[program] != manifest.get("elf_sha256"):
         raise ValueError("port build lacks its audited program")
+    check_inventory(build, files)
     for name, expected in files.items():
         target = build / name
         pure = PurePosixPath(name)

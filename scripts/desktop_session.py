@@ -12,9 +12,28 @@ for QEMU QMP and for evdev codes.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
+
+
+def enable_reports(disk: Path) -> None:
+    """Only on a disposable, offline copy. debugfs can exit zero after a failed command."""
+    with tempfile.TemporaryDirectory() as directory:
+        (Path(directory) / "empty").touch()
+        commands = ("write empty /etc/gui-reports\n"
+                    "set_inode_field /etc/gui-reports uid 0\n"
+                    "set_inode_field /etc/gui-reports gid 0\n"
+                    "set_inode_field /etc/gui-reports mode 0100644\n")
+        subprocess.run(["debugfs", "-w", "-f", "-", str(disk.resolve())], cwd=directory, input=commands,
+                       check=True, text=True, capture_output=True)
+    status = subprocess.check_output(["debugfs", "-R", "stat /etc/gui-reports", str(disk)], text=True,
+                                     env=dict(os.environ, LC_ALL="C"), stderr=subprocess.PIPE)
+    if not re.search(r"Type: regular\s+Mode:\s+0644", status) or not re.search(r"User:\s+0\s+.*Size: 0\b", status):
+        raise RuntimeError("could not enable GUI reports on the test disk")
+
 
 TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")

@@ -46,7 +46,11 @@ def main() -> int:
         shutil.rmtree(args.out)
     root = args.out / "root"
     shutil.copytree(args.rescue_root, root, symlinks=True)
-    staged = {}
+    # The SimpleFS gate runs from this root-owned archive, outside the desktop session.
+    marker = root / "etc/gui-reports"
+    marker.touch(exist_ok=False)
+    marker.chmod(0o600)
+    staged = {"/etc/gui-reports": digest(marker)}
     for program in PROGRAMS:
         target = root / "bin" / program
         if target.exists():

@@ -107,7 +107,7 @@ WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
                                                               "pointer_frame.h", "text_input.h")] + \
-    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
+    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
@@ -325,7 +325,7 @@ class Builder:
     def __init__(self, cc: list[str], ar: str, out: Path, log, debug: bool, host: bool, readelf: str | None = None):
         self.cc, self.ar, self.out, self.log, self.debug, self.host = cc, ar, out, log, debug, host
         self.readelf = readelf
-        self.common: list[str] = []  # flags every object of this build takes
+        self.common = ["-DOK_HOSTED_GUI_TEST"] if host else []
         self.link_common: list[str] = []  # and every link
         self.commands: list[list[str]] = []
 
@@ -510,12 +510,12 @@ def command_build(args) -> int:
     scanner = admit_scanner(args.scanner)
     sdk = args.kernel_sdk.resolve()
     sdk_manifest = json.loads((sdk / "manifest.json").read_text())
-    if sdk_manifest.get("arch") != args.arch or not (sdk / "include/ok/uapi/display.h").is_file() or \
+    if sdk_manifest.get("arch") != args.arch or sdk_manifest.get("mode") != args.mode or not (sdk / "include/ok/uapi/display.h").is_file() or \
             not (sdk / "include/ok/uapi/input.h").is_file():
         raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
     out = new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
@@ -582,7 +582,12 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("compositor build is not a completed Linux-personality build")
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("compositor build lacks a program")
+    from ports import check_inventory
     files = manifest.get("files", {})
+    check_inventory(build_dir, files)
+    expected = {f"stage/bin/{program}" for program in PROGRAMS} | {f"stage/share/X11/xkb/{p}" for p in STAGED_XKB}
+    if set(files) != expected:
+        raise ValueError("compositor manifest differs from the selected programs and keymap")
     for program in PROGRAMS:
         name = f"stage/bin/{program}"
         target = build_dir / name

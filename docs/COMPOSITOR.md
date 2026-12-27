@@ -71,9 +71,10 @@ its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
 RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
 writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
-(seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
-without it no input, frame, title or content record is written, and a key
-typed into the greeter never is).
+(seconds, 60) and `--trace`. Input, frame and content tracing requires
+both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
+Without the marker the compositor hides client titles and application IDs.
+It never traces keys typed into the greeter.
 
 - `session.c`: a session is one socket and everything its clients own:
   windows, layers, the focus, the task list, the clipboard. The peer's
@@ -256,7 +257,7 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
 - Guest (scope=hardware, QEMU devices): `scripts/test_compositor.py` boots the
   compositor fixture (`xmake compositor-fixture-image`, the distribution image
   whose boot archive also carries `/bin/compositor`, `/bin/wlprobe`,
-  `/bin/wlgrow` and `/usr/share/X11/xkb`) with a virtio-gpu and a seat
+  `/bin/wlgrow`, `/usr/share/X11/xkb` and its own `/etc/gui-reports`) with a virtio-gpu and a seat
   keyboard and mouse bound to its console and runs two sessions on the
   serial shell: wlprobe (patterns A, B, C with KEY_A, pointer motion and
   BTN_LEFT, then the features) and wlgrow (patterns D, E, F in a pool grown

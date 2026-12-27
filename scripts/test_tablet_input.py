@@ -30,6 +30,7 @@ import sys
 import tempfile
 import traceback
 
+import desktop_session as ds
 from qemu_distro import command_for
 import test_desktop_apps as desk
 from test_display_input import MMIO, USB, read_ppm, seat_devices
@@ -164,6 +165,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-tablet-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         try:
             guest = desk.Guest(args, disk, Path(directory) / "qmp.sock", out, "tablet")
             result["command"] = guest.command

@@ -8,20 +8,29 @@ the only copy of anything. Do not put it on a real computer.
 Start
 -----
 
-1. Install QEMU. The program needed is @QEMU@. This package was tested with
-   QEMU @QEMU_VERSION@.
+1. Install a graphical build of @QEMU@ with GTK, SDL or Cocoa.
+   The launcher requires QEMU @MIN@ or newer. Tested with QEMU @QEMU_VERSION@.
      Debian, Ubuntu:  sudo apt install qemu-system
      Fedora:          sudo dnf install qemu
      Arch:            sudo pacman -S qemu-full
      macOS:           brew install qemu
      Windows:         https://www.qemu.org/download/#windows
-2. Unpack this package and run start.sh (Linux, macOS) or start.cmd (Windows).
+2. Unpack the whole package. Open a terminal in the extracted folder and run
+     Linux or macOS       sh ./start.sh
+     Windows PowerShell   .\start.cmd
+     Command Prompt       start.cmd
+   To choose another executable, set the QEMU environment variable to its
+   full path without flags. For example, on Linux or macOS run
+     QEMU="/path/to/@QEMU@" sh ./start.sh
 3. A window opens. The first start asks for a name and a password, twice. The
-   button at the lower left of that screen switches to Chinese.
+   button at the lower left of that screen switches to Chinese. Account
+   creation can take several minutes under emulation.
 
-The machine needs 512 MB of memory. The terminal that ran the script is its
+The machine needs @RAM@ of memory. The terminal that ran the script is its
 serial console, with a login of its own. disk.img is the machine's disk: what
-you do is kept there. Unpack the package again to start over.
+you do is kept there. Keep it writable and run only one instance per disk.
+For a temporary session put -snapshot first after the script name. Changes
+are discarded on exit. Unpack a fresh copy to start over.
 
 Use
 ---
@@ -43,17 +52,22 @@ Known limits
 - There is no web browser, no sound, no printing and no graphics acceleration.
 - The screen has one size, 1024x768.
 - The network is IPv4 and IPv6 over QEMU's own network. Programs cannot reach
-  servers on the machine itself (localhost) yet.
+  servers on the machine itself (localhost) yet. Without QEMU user
+  networking the machine starts offline.
 - Writing much data at once can stop the picture for a moment.
-- On the ppc and loongarch64 machines the clock starts wrong. `sntp` in the
-  terminal sets it from the network.
+- On the ppc and loongarch64 machines the clock starts wrong. With working
+  networking, run `sntp SERVER` as administrator in Terminal, replacing
+  SERVER with a reachable NTP host name or address. Bare `sntp` uses a
+  server supplied by DHCP, if available.
 
 Report a fault
 --------------
 
 https://github.com/ObfuscationProject/ObfuscationOS/issues
 Say which package you ran, your QEMU version, what you did and what happened,
-and add what the terminal printed.
+and include only a short excerpt of the serial console that you have
+reviewed and redacted. Remove names, passwords and other private data.
+Never post a qualification log or a disk image.
 
 Licences and source
 -------------------

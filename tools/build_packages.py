@@ -124,7 +124,7 @@ def build(args) -> dict:
     if out.exists() or out.is_symlink():
         raise ValueError(f"output already exists; choose a new --out directory: {out}")
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
     for directory in ("objects", "programs", "trees", "stage/bin", "stage/etc/pkg/keys"):
         (out / directory).mkdir(parents=True)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
@@ -223,8 +223,9 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
         raise ValueError("packages build is not a completed Linux-personality build")
     files = manifest.get("files", {})
-    staged = {p.relative_to(build_dir).as_posix() for p in (build_dir / "stage").rglob("*") if p.is_file()}
-    if staged != set(files) or "stage/bin/pkg" not in files:
+    from ports import check_inventory
+    check_inventory(build_dir, files)
+    if "stage/bin/pkg" not in files:
         raise ValueError("packages stage differs from its manifest inventory")
     for name, expected in files.items():
         target = build_dir / name

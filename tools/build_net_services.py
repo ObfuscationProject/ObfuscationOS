@@ -72,7 +72,7 @@ def build(args) -> dict:
     if out.exists() or out.is_symlink():
         raise ValueError(f"output already exists; choose a new --out directory: {out}")
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
     (out / "objects").mkdir(parents=True)
     (out / "stage/bin").mkdir(parents=True)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
@@ -132,7 +132,9 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("net-services build is not a completed Linux-personality build")
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("net-services build lacks a program")
+    from ports import check_inventory
     files = manifest.get("files", {})
+    check_inventory(build_dir, files)
     for program in PROGRAMS:
         name = f"stage/bin/{program}"
         target = build_dir / name

@@ -2,7 +2,7 @@
 """The novice's day with the desktop image, from a cold boot (scope=hardware:
 QEMU emulated devices; docs/RUNNING_THE_DESKTOP.md).
 
-The image is `rootfs-desktop` with the network services, the machine is
+The disk is a copy of `rootfs-product` or `rootfs-desktop` with reports enabled. The machine is
 `xmake qemu-desktop`'s (scripts/qemu_desktop.py) with a second, relative
 mouse; only the programs of the image run. The network is the scripted peer
 of tools/net_services_peer.py: DHCP, DNS, SNTP and an HTTP file server.
@@ -588,7 +588,7 @@ def main() -> int:
                                                           "loongarch64", "mips", "mips64", "ppc"))
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
-    parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img (xmake -b rootfs-desktop)")
+    parser.add_argument("--rootfs", required=True, type=Path, help="pristine disk.img or rootfs.desktop.img")
     parser.add_argument("--reference", required=True, type=Path, help="tools/build_desktop.py host build")
     parser.add_argument("--out", required=True, type=Path, help="New directory for logs, pictures and the result")
     parser.add_argument("--size", default="640x480", choices=SIZES)
@@ -620,6 +620,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-day-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

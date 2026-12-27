@@ -38,6 +38,8 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
 - **Images**: `xmake f --net_services_build=DIR
   --net_services_manifest_sha256=HEX` adds the programs to `/bin` and
   `/etc/netd.conf` of the full and release trees (`tools/stage_rootfs.py`).
+  The full tree keeps the test addresses in `config/netd.conf`. The release
+  stages `config/netd-product.conf` and gets its NTP server from DHCP.
   The rescue tree stays okcrt-only, and the console login product, whose
   admission is an exact inventory, refuses them. Default images are unchanged.
 - **Fixture**: `xmake net-services-fixture-image` is the `net_probe`

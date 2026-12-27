@@ -26,7 +26,7 @@ Date: 2026-12-17. Status: accepted.
 
 | Component | Licence | Result |
 | --- | --- | --- |
-| FreeType 2.14.3 | FTL or GPL-2.0-or-later (dual) | The distribution elects GPL-2.0-or-later: the programs that link it are GPL-3.0 distribution code. `LICENSE.TXT`, `docs/FTL.TXT` and `docs/GPLv2.TXT` are staged under `/usr/share/licenses/freetype`. Only the TrueType, CFF, SFNT, PSAux, PSHinter, PSNames and smooth modules are compiled; the BDF/PCF drivers (X11-style licences) are not. |
+| FreeType 2.14.3 | FTL or GPL-2.0-or-later (dual) | The distribution elects the FreeType License (FTL). `LICENSE.TXT` and `docs/FTL.TXT` are staged under `/usr/share/licenses/freetype`. Only the TrueType, CFF, SFNT, PSAux, PSHinter, PSNames and smooth modules are compiled; the BDF/PCF drivers (X11-style licences) are not. |
 | HarfBuzz 15.1.0 | MIT-Modern-Variant ("Old MIT") | Compatible with GPL-3.0; `COPYING` is staged under `/usr/share/licenses/harfbuzz`. Linked statically into wlterm and wledit; the host-only subsetter is never shipped. |
 | Noto Sans (monthly release 2026.12.01) | OFL-1.1, no Reserved Font Name | Fonts are data shipped next to the programs (OFL section 2 allows bundling). The subset is a Modified Version; its name table (copyright, family) is kept. `LICENSE` is staged under `/usr/share/licenses/noto-sans`. |
 | Noto Sans Mono CJK SC 2.004 | OFL-1.1, Reserved Font Name "Source" | The subset keeps the family name "Noto Sans Mono CJK SC", which does not use the Reserved Font Name; the name table's copyright is kept. `LICENSE` is staged under `/usr/share/licenses/noto-sans-mono-cjk`. |

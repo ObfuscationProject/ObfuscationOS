@@ -332,6 +332,40 @@ class AdmissionTests(unittest.TestCase):
         pin = hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
         self.assertEqual(build_compositor.admit(root, pin, "x86_64", "debug")["name"], "compositor")
 
+    def test_only_the_explicit_ram_fixture_enables_reports(self):
+        build = self.build_tree()
+        root, fixture = build / "rescue", build / "fixture"
+        (root / "bin").mkdir(parents=True)
+        (root / "etc").mkdir()
+        (root / "init").touch()
+        objcopy = build / "objcopy"
+        objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
+        objcopy.chmod(0o755)
+        subprocess.run([sys.executable, ROOT / "tools/package_compositor_fixture.py", "--arch", "x86_64",
+                        "--mode", "debug", "--compositor-build", build, "--compositor-manifest-sha256",
+                        build_compositor.digest(build / "manifest.json"), "--objcopy", objcopy,
+                        "--rescue-root", root, "--out", fixture], check=True)
+        self.assertFalse((root / "etc/gui-reports").exists())
+        marker = fixture / "root/etc/gui-reports"
+        self.assertEqual(marker.read_bytes(), b"")
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertIn(b"/etc/gui-reports", (fixture / "boot.okar").read_bytes())
+
+    def test_unrecorded_file_or_redirected_directory_is_refused(self):
+        root = self.build_tree()
+        with self.assertRaisesRegex(ValueError, "profile"):
+            build_compositor.admit(root, None, "x86_64", "release")
+        extra = root / "stage/share/backup"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            build_compositor.admit(root, None, "x86_64")
+        extra.unlink()
+        share = root / "stage/share"
+        share.rename(root / "aside")
+        share.symlink_to(root / "aside")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            build_compositor.admit(root, None, "x86_64")
+
     def test_the_full_root_carries_the_keymap_sources(self):
         # The compositor refuses to start without /usr/share/X11/xkb.
         build = self.build_tree()
@@ -342,7 +376,7 @@ class AdmissionTests(unittest.TestCase):
             objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
             objcopy.chmod(0o755)
             args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
-            stage_rootfs.stage_desktop(out, args, {"compositor": {}, "desktop": None})
+            stage_rootfs.stage_desktop(out, args, {"compositor": build_compositor.admit(build, None, "x86_64"), "desktop": None})
             for relative in build_compositor.STAGED_XKB:
                 staged = out / "usr/share/X11/xkb" / relative
                 self.assertEqual(staged.read_text(), f"// {relative}\n")

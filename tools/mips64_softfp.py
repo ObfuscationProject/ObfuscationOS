@@ -216,6 +216,7 @@ def build(args):
         obj.mkdir()
         flags = [*FLAGS['mips64'], '-std=gnu11', '-O2', '-fPIC', '-ffreestanding',
                  '-fno-stack-protector', '-nostdinc', '-fno-common',
+                 f'-ffile-prefix-map={ROOT}=/usr/src/os', f'-ffile-prefix-map={bindir.parent}=/usr/src/toolchain',
                  f'-ffile-prefix-map={output}=/usr/src/mips64-softfp',
                  f'-fdebug-prefix-map={output}=/usr/src/mips64-softfp']
         if args.mode == 'debug':

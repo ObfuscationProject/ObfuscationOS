@@ -36,11 +36,13 @@ provides.
 
 Console login is on by default for the product image (see the pts pair limit
 under "getty, login and the pts" below for the availability risk this
-carries). `native_console_login` chooses where it runs:
+carries). The graphical release always runs getty on the console and its
+drivers-only boot archive has no console service. For the separate native
+images, `native_console_login` chooses where login runs.
 
 | Value | Login runs on | Everything else |
 |---|---|---|
-| unset (default, shown as `auto`) | the journalled product image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the full, rescue and release trees and so the simplefs, plain ext4, boot archive and release images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
+| unset (default, shown as `auto`) | the journalled product image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the native full and rescue trees and their simplefs, plain ext4 and rescue archive images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
 | `y` | every tree and image | startup acceptance and alternative PID1s are refused, and `qemu-distro` accepts only `--fs=ext4-journalled --interactive` |
 | `n` | nothing | the journalled image is the maintenance `rootfs.ext4-journalled.img` |
 

@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 FORMATS = {
@@ -69,6 +70,8 @@ def main() -> int:
                         help="Explicit disposable stat fixture policy; normal images use bootstrap")
     parser.add_argument("--e2fsprogs", help="pinned e2fsprogs host build directory")
     parser.add_argument("--e2fsprogs-manifest-sha256")
+    parser.add_argument("--source-date-epoch", type=int)
+    parser.add_argument("--identity", help="Stable product identity for the UUID and directory hash seed")
     args = parser.parse_args()
     root = Path(args.root).resolve()
     out = Path(args.out).resolve()
@@ -81,6 +84,10 @@ def main() -> int:
     environment = dict(os.environ, LC_ALL="C", TZ="UTC")
     for name in ("MKE2FS_CONFIG", "E2FSCK_CONFIG", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"):
         environment.pop(name, None)
+    if args.source_date_epoch is not None:
+        if not journalled or not args.identity or not 0 < args.source_date_epoch <= 0x7fffffff:
+            raise SystemExit("a product epoch requires a journalled image, identity and positive 32-bit time")
+        environment["E2FSPROGS_FAKE_TIME"] = str(args.source_date_epoch)
     if "mke2fs.conf" in programs:
         environment["MKE2FS_CONFIG"] = programs["mke2fs.conf"]
     with tempfile.TemporaryDirectory(prefix=".ext4-", dir=out.parent) as directory:
@@ -90,6 +97,10 @@ def main() -> int:
             argv += ["-J", "size=4", "-E", "lazy_itable_init=0,lazy_journal_init=0"]
         else:
             argv += ["-E", "lazy_itable_init=0"]
+        if args.source_date_epoch is not None:
+            identity = uuid.uuid5(uuid.NAMESPACE_URL, f"{args.identity}/{args.source_date_epoch}")
+            argv[-1] += ",hash_seed=" + str(uuid.uuid5(identity, "hash"))
+            argv += ["-U", str(identity)]
         argv += ["-L", "ObfuscationOS", "-m", "0", "-d", str(root), str(image), size]
         subprocess.check_call(argv, env=environment)
         # The native /init bootstrap runs as guest root. Host ownership and
@@ -100,7 +111,14 @@ def main() -> int:
             policy = load("rootfs_policy.py", "obfuscation_native_rootfs_policy")
             bootstrap = policy.JournalledBootstrap(root, args.profile)
             commands = Path(directory) / "bootstrap.debugfs"
-            commands.write_text("\n".join(bootstrap.plan(image.read_bytes())) + "\n")
+            plan = bootstrap.plan(image.read_bytes())
+            if args.source_date_epoch is not None:
+                # -d imports the staging host's inode times even with a fixed filesystem clock.
+                for number in sorted(set(bootstrap.paths.values())):
+                    for field in ("atime", "ctime", "mtime", "crtime"):
+                        plan.append(f"set_inode_field <{number}> {field} @{args.source_date_epoch}")
+                        plan.append(f"set_inode_field <{number}> {field}_extra 0")
+            commands.write_text("\n".join(plan) + "\n")
             subprocess.run([programs["debugfs"], "-w", "-f", str(commands), str(image)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
             bootstrap.verify(image.read_bytes())
