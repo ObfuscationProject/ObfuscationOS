@@ -224,6 +224,20 @@ void bridge_commit(struct comp_surface* surface)
         return;
     }
     struct bridge_role* role = &surface->xdg->native;
+    struct comp_xdg_surface* xdg = surface->xdg;
+    if (xdg->toplevel)
+    {
+        if ((role->max_width && role->min_width > role->max_width)
+            || (role->max_height && role->min_height > role->max_height))
+        {
+            wl_resource_post_error(xdg->toplevel, XDG_TOPLEVEL_ERROR_INVALID_SIZE, "inconsistent size limits");
+            return;
+        }
+        xdg->min_width = role->min_width > (int)OK_WINDOW_MAX_EDGE ? 0 : role->min_width;
+        xdg->min_height = role->min_height > (int)OK_WINDOW_MAX_EDGE ? 0 : role->min_height;
+        xdg->max_width = role->max_width > (int)OK_WINDOW_MAX_EDGE ? 0 : role->max_width;
+        xdg->max_height = role->max_height > (int)OK_WINDOW_MAX_EDGE ? 0 : role->max_height;
+    }
     if (role->pending.width)
     {
         role->geometry = role->pending;

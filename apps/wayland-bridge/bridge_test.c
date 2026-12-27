@@ -354,6 +354,13 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     exchange();
     assert(frames == 3);
     unsigned before = presents;
+    xdg_toplevel_set_min_size(top, 5, 4);
+    xdg_toplevel_set_max_size(top, 10000, 30);
+    exchange();
+    assert(attributes.minimum_width == 4);
+    wl_surface_commit(root);
+    exchange();
+    assert(attributes.minimum_width == 5 && attributes.maximum_height == 30 && !attributes.maximum_width);
     xdg_toplevel_set_title(top, "two");
     exchange();
     assert(!strcmp(attributes.title, "two") && presents == before);

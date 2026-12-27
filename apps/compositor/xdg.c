@@ -256,8 +256,13 @@ static void toplevel_set_max_size(struct wl_client* client, struct wl_resource* 
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    xdg->native.max_width = width;
+    xdg->native.max_height = height;
+#else
     xdg->max_width = width;
     xdg->max_height = height;
+#endif
 }
 
 static void toplevel_set_min_size(struct wl_client* client, struct wl_resource* resource, int32_t width, int32_t height)
@@ -268,8 +273,13 @@ static void toplevel_set_min_size(struct wl_client* client, struct wl_resource* 
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    xdg->native.min_width = width;
+    xdg->native.min_height = height;
+#else
     xdg->min_width = width;
     xdg->min_height = height;
+#endif
 }
 
 void comp_xdg_clamp(const struct comp_xdg_surface* xdg, int32_t* width, int32_t* height)
@@ -946,6 +956,10 @@ int comp_xdg_commit(struct comp_surface* surface, int buffer_attached)
         /* xdg-shell starts over: an initial commit, a configure, then a buffer. */
         xdg->acked = xdg->configured_once = 0;
         comp_surface_unmap(surface);
+#ifdef OK_WAYLAND_BRIDGE
+        xdg->title[0] = xdg->app_id[0] = 0;
+        xdg->min_width = xdg->min_height = xdg->max_width = xdg->max_height = 0;
+#endif
         xdg->minimized = xdg->maximized = 0;
         xdg->configure_width = xdg->configure_height = 0;
         xdg->restore[2] = 0;
