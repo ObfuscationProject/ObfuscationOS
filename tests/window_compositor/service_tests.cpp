@@ -220,7 +220,7 @@ int device_request(int, unsigned long number, void* record)
             {
                 if (++offered <= std::size(waits))
                 {
-                    errno = EAGAIN;
+                    errno = offered & 1 ? EAGAIN : EBUSY;
                     return -1;
                 }
                 assert(offered == retries + 1);

@@ -10,6 +10,7 @@
  * its present (comp_frame_presented).
  */
 #define _GNU_SOURCE
+#include "../seat/present.h"
 #include "compositor.h"
 
 #include <errno.h>
@@ -556,8 +557,7 @@ static int pending_trace;
 
 static void retry_repaint(struct comp_server* server)
 {
-    int delay = server->retry_ms ? 2 * server->retry_ms : 25;
-    server->retry_ms = delay > 1000 ? 1000 : delay;
+    server->retry_ms = present_delay(server->retry_ms);
     server->retry_waiting = 1;
     wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
 }
@@ -594,7 +594,7 @@ void comp_repaint(struct comp_server* server)
     /* Keep damage and callbacks until the display accepts the frame. */
     if (backend_present(server) != 0)
     {
-        if (errno == EAGAIN)
+        if (present_retryable(errno))
         {
             retry_repaint(server);
         }

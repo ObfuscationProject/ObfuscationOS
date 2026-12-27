@@ -453,7 +453,7 @@ private:
         {
             if (!reclaim())
             {
-                return Status::io_error("virtio-gpu resource still pending");
+                return Status::would_block("virtio-gpu resource still pending");
             }
             const bool success = response_type() == response_ok_nodata;
             if ((pending_resource_ == resource_create_2d && !success)
@@ -570,6 +570,14 @@ private:
         {
             return Status::no_device("virtio-gpu is not ready");
         }
+        // A lease change can precede the next flush.
+        if (pending_resource_)
+        {
+            if (auto status = retire(); !status && pending_resource_)
+            {
+                return status;
+            }
+        }
         const auto width = modes[index].width, height = modes[index].height;
         SetScanout command{
             header(set_scanout),
@@ -608,7 +616,7 @@ private:
         // A timeout or clock failure leaves the old command in flight.
         if (pending_resource_ || (used_ != available_ && !reclaim()))
         {
-            return Status::io_error("virtio-gpu command still pending");
+            return Status::would_block("virtio-gpu command still pending");
         }
         const auto* source = static_cast<const std::byte*>(request);
         for (usize index = 0; index < request_bytes; ++index)
@@ -651,7 +659,7 @@ private:
             }
             if (now.value() - started.value() > command_timeout_ns)
             {
-                return Status::io_error("virtio-gpu command timed out");
+                return Status::would_block("virtio-gpu command timed out");
             }
         }
         if (response_type() != expected)

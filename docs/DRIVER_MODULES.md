@@ -194,8 +194,8 @@ The probe retries both with the bounded delays used by
   its reference. A refused unref is retried on flush or before another switch.
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. If a command times out or the
-  clock fails after submission, new commands fail until the device returns
-  the descriptor chain. The driver consumes the late completion before
+  clock fails after submission, new commands wait for the descriptor chain.
+  A two-second timeout or a still pending command returns `EAGAIN`. The driver consumes the late completion before
   reusing the command buffers. After a timeout on create or unref, the
   late answer decides whether the spare resource still needs an unref.
   A refused initial size query uses the default. Each retry needs its own completion.

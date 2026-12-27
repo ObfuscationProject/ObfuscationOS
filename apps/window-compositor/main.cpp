@@ -7,6 +7,7 @@
 
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/present.h"
 #include "../seat/scanout.h"
 #include "pictures.hpp"
 #include "scene.hpp"
@@ -67,11 +68,7 @@ struct Retry
 
     void schedule(std::uint64_t now)
     {
-        delay = delay ? 2 * delay : 25;
-        if (delay > 1000)
-        {
-            delay = 1000;
-        }
+        delay = present_delay(delay);
         due = now + delay;
     }
 
@@ -410,7 +407,7 @@ private:
         present.flags = OK_DISPLAY_PRESENT_EVENT;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
-            if (errno == EAGAIN)
+            if (present_retryable(errno))
             {
                 scene_retry_.schedule(milliseconds());
                 return true;

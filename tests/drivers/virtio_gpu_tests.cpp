@@ -261,12 +261,27 @@ int main()
         assert(gpu.set_mode(7).ok() == committed);
         assert(live == (1024 * 768 + 1920 * 1080) * 4);
         assert(!gpu.set_mode(0));
+        assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
         complete(response_ok_nodata);
         delayed = 0;
         assert(gpu.flush(0, 0, 10, 10));
         assert(unrefs == before + 1 && live == gpu.mode().pitch * gpu.mode().height);
         assert(gpu.set_mode(2));
     }
+    delayed = get_display_info;
+    vio::events = 1;
+    assert(gpu.mode_count() == 8);
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+    complete(response_ok_display_info);
+    delayed = 0;
+    assert(gpu.flush(0, 0, 1, 1));
+
+    delayed = resource_unref;
+    assert(gpu.set_mode(1));
+    assert(gpu.deactivate().code() == StatusCode::would_block);
+    complete(response_ok_nodata);
+    delayed = 0;
+    assert(gpu.deactivate() && gpu.activate() && gpu.set_mode(2));
     old = gpu.framebuffer();
     deny_map = true;
     assert(!gpu.set_mode(7) && live == 1024 * 768 * 4);
@@ -288,7 +303,8 @@ int main()
     {
         clock_failed = broken_clock;
         stall = true;
-        assert(!gpu.flush(1, 2, 3, 4));
+        const auto status = gpu.flush(1, 2, 3, 4);
+        assert(!status && (broken_clock || status.code() == StatusCode::would_block));
         clock_failed = false;
         memory_.response[0] = std::byte{42};
         Memory saved;

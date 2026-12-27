@@ -170,8 +170,8 @@ a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
 repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
-If the display is still retiring from another lease, `PRESENT` returns
-`EAGAIN`. The compositor keeps damage and callbacks and retries after 25 ms,
+A retiring display or outstanding GPU command can return `EAGAIN` on
+`PRESENT`. Busy activation (`EBUSY`) gets the same treatment. The compositor keeps damage and callbacks and retries after 25 ms,
 doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.

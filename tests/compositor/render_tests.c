@@ -2,11 +2,13 @@
 #define _GNU_SOURCE
 #include "compositor.h"
 
+#include <errno.h>
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static int pixels, failures;
+static int pixels, failures, present_error;
 static pixman_image_t* reject;
 
 static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t* clip)
@@ -69,6 +71,11 @@ void comp_log(const char* format, ...)
 
 int backend_present(struct comp_server* server)
 {
+    if (present_error)
+    {
+        errno = present_error;
+        return -1;
+    }
     ++presents;
     return 0;
 }
@@ -354,6 +361,15 @@ int main(void)
     assert(server.retry_waiting && presents == 3 && pixman_region32_not_empty(&server.damage));
     assert(!wl_list_empty(&base.frames) && acknowledgements == 3);
     server.retry_waiting = 0;
+    for (int i = 0; i < 9; ++i)
+    {
+        present_error = i & 1 ? EAGAIN : EBUSY;
+        repaint(&server);
+        assert(!server.quit && server.retry_waiting && !server.present_pending);
+        assert(!wl_list_empty(&base.frames) && pixman_region32_not_empty(&server.damage));
+        assert(server.frame_serial == 3 && server.retry_ms <= 1000);
+    }
+    present_error = server.retry_waiting = 0;
     wl_list_remove(&callback);
     comp_repaint(&server);
     assert(presents == 4 && !pixman_region32_not_empty(&server.damage));

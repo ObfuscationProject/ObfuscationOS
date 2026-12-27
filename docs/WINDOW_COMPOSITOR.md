@@ -65,7 +65,7 @@ present gets no frame acknowledgement from a stale vblank.
    to draw its next picture. It does not prove that the previous picture was
    visible. It can arrive while that picture still awaits a mapping.
 
-If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
+If `PRESENT` returns `EAGAIN` or `EBUSY`, the compositor waits 25 ms, doubling up to
 1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
 The compositor keeps every rectangle it overwrote and repaints their union
 with the new damage. The first frame and desktop switches cover the entire
