@@ -1,6 +1,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
-#include "drivers/virtio/net.hpp"
+#include "drivers/virtio/net.cpp"
+#include "drivers/virtio/net_module.cpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -88,6 +89,28 @@ Result<PlatformLine> pci_intx_line(u8, u8, u8)
 }
 } // namespace ok::interrupt
 
+namespace ok
+{
+unsigned withdrawals{};
+
+Status native_module_publish_device(
+    const NativeModuleContext&,
+    ModuleDeviceClass,
+    std::string_view,
+    std::string_view,
+    void*
+)
+{
+    return {};
+}
+
+Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    ++withdrawals;
+    return {};
+}
+} // namespace ok
+
 int main()
 {
     static_assert(!std::is_default_constructible_v<os::drivers::VirtioNetDevice>);
@@ -115,5 +138,11 @@ int main()
         check(device.stop().code() == ok::StatusCode::not_initialized);
         check(!device.active() && device.transmit_credit() == 0 && !clock_calls && !ok::interrupt::irq_calls);
     }
+    // A reset failure leaves the inactive link owning both rings.
+    ok::NativeModuleContext context{};
+    os::drivers::owner = &device;
+    check(!exit(context) && !ok::withdrawals);
+    os::drivers::owner = nullptr;
+    check(exit(context) && ok::withdrawals == 1);
     std::printf("NET_INACTIVE_PASS scope=hosted-inactive-production checks=%zu clock_calls=%zu\n", checks, clock_calls);
 }

@@ -97,6 +97,7 @@ int main()
 #endif
     // Completed, but the IRQ is still pending.
     queue.events[0] = {vio::little(u16{1}), vio::little(u16{30}), vio::little(u32{1})};
+    queue.ring.used.ring[0] = {0, vio::little(u32{sizeof(Event)})};
     queue.ring.used.index = vio::little(u16{1});
     assert(device.poll(records) == 1 && records[0].code == 30);
     VirtioInput::serve_interrupt(&device, 0);

@@ -17,6 +17,7 @@
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
 #include "../virtio/transport.hpp"
+#include "loss.h"
 #include "virtio_input_queue.hpp"
 
 namespace
@@ -60,6 +61,10 @@ public:
             return status;
         }
         claimed_ = true;
+        if (auto status = arch::initialize_clock(); !status)
+        {
+            return status;
+        }
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -68,9 +73,12 @@ public:
         // write after it raises a configuration-change notification).
         for (u16 type = 0; type < 4; ++type)
         {
-            transport_.config8(config_subsel, static_cast<u8>(type));
-            transport_.config8(config_select, select_event_bits);
-            if (transport_.config8(config_size))
+            u8 bytes{};
+            if (!select(select_event_bits, static_cast<u8>(type)) || !read_size(bytes))
+            {
+                return fail(Status::fault("invalid Virtio input configuration"));
+            }
+            if (bytes)
             {
                 capabilities_ |= 1u << type;
             }
@@ -79,10 +87,16 @@ public:
         {
             for (u16 code = 0; code < max_axes; ++code)
             {
-                read_axis(code);
+                if (!read_axis(code))
+                {
+                    return fail(Status::fault("invalid Virtio input axis configuration"));
+                }
             }
         }
-        transport_.config8(config_select, 0);
+        if (!transport_.configuration().write8(config_select, 0))
+        {
+            return fail(Status::fault("Virtio input configuration unavailable"));
+        }
         ring_.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
         {
@@ -101,7 +115,10 @@ public:
         available_ = queue_size;
         vio::barrier();
         ring_.available.index = vio::little(available_);
-        transport_.status(transport_.status() | vio::status_driver_ok);
+        if (!vio::start_device(transport_))
+        {
+            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+        }
         transport_.notify(0);
         ready_ = true;
         return Status::success();
@@ -121,6 +138,24 @@ public:
         return axes_[code];
     }
 
+    Status activate() override
+    {
+        // Retire both staged and device-side input before the next holder.
+        lock_queue();
+        if (!ready_)
+        {
+            unlock_queue();
+            return Status::no_device("Virtio input is not ready");
+        }
+        staging_.discard();
+        static_cast<void>(harvest_locked());
+        staging_.discard();
+        marker_ = false;
+        const bool retired = staging_.retired();
+        unlock_queue();
+        return retired ? Status::no_device("Virtio input queue retired") : Status::success();
+    }
+
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_)
@@ -131,20 +166,34 @@ public:
         {
             attach_interrupt();
         }
+        lock_queue();
         // An empty staging ring may precede a pending interrupt.
         if (!interrupt_bound_ || !staging_.size())
         {
-            if (harvest() && !interrupt_bound_)
+            if (harvest_locked() && !interrupt_bound_)
             {
                 static_cast<void>(transport_.acknowledge());
             }
         }
+        if (staging_.take_loss())
+        {
+            marker_ = true;
+            unlock_queue();
+            report_loss();
+            return 0;
+        }
         usize count = 0;
+        if (marker_ && !out.empty())
+        {
+            out[count++] = {OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(staging_.dropped())};
+            marker_ = false;
+        }
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
         {
             out[count++] = {event.type, event.code, event.value};
         }
+        unlock_queue();
         return count;
     }
 
@@ -153,39 +202,73 @@ public:
     {
         if (interrupt_bound_)
         {
-            static_cast<void>(interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this));
+            if (auto status = interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this); !status)
+            {
+                return status;
+            }
             interrupt_bound_ = false;
         }
         ready_ = false;
         if (claimed_)
         {
-            transport_.status(0);
+            if (auto status = vio::reset_device(transport_); !status)
+            {
+                return status;
+            }
         }
         claimed_ = false;
         return Status::success();
     }
 
 private:
-    // struct virtio_input_absinfo: min, max, fuzz, flat, res (le32 each). An
-    // axis the device does not have answers size 0 and stays empty.
-    void read_axis(u16 code)
+    bool select(u8 selector, u8 subsel)
     {
-        transport_.config8(config_subsel, static_cast<u8>(code));
-        transport_.config8(config_select, select_abs_info);
-        if (transport_.config8(config_size) < 20)
+        const auto config = transport_.configuration();
+        return config.write8(config_subsel, subsel) && config.write8(config_select, selector);
+    }
+
+    bool read_size(u8& bytes)
+    {
+        const auto config = transport_.configuration();
+        std::array<u8, 1> size{};
+        if (!config.load(config_size, size))
         {
-            return;
+            return false;
         }
-        auto word = [this](u32 index)
+        bytes = size[0];
+        return !bytes || (bytes <= 128 && config.contains(config_data, bytes));
+    }
+
+    // An absent axis answers size zero. A present one has five le32 fields.
+    bool read_axis(u16 code)
+    {
+        if (!select(select_abs_info, static_cast<u8>(code)))
         {
-            u32 value = 0;
-            for (u32 byte = 0; byte < 4; ++byte)
-            {
-                value |= u32{transport_.config8(config_data + index * 4 + byte)} << (8 * byte);
-            }
-            return value;
+            return false;
+        }
+
+        struct Axis
+        {
+            bool valid{};
+            std::array<u32, 5> words{};
+            bool operator==(const Axis&) const = default;
+        } axis;
+
+        const auto config = transport_.configuration();
+        auto sample = [&]
+        {
+            Axis result;
+            u8 bytes{};
+            result.valid = read_size(bytes) && (!bytes || (bytes >= 20 && config.load(config_data, result.words)));
+            return result;
         };
-        axes_[code] = {static_cast<i32>(word(0)), static_cast<i32>(word(1)), word(4)};
+        if (!config.snapshot(axis, sample) || !axis.valid)
+        {
+            return false;
+        }
+        const auto& words = axis.words;
+        axes_[code] = {static_cast<i32>(words[0]), static_cast<i32>(words[1]), words[4]};
+        return true;
     }
 
     // Once the kernel's interrupt service runs, a used-buffer notification
@@ -220,16 +303,27 @@ private:
         static_cast<void>(device.transport_.acknowledge());
         if (device.ready_)
         {
-            static_cast<void>(device.harvest());
+            device.lock_queue();
+            static_cast<void>(device.harvest_locked());
+            device.unlock_queue();
         }
     }
 
-    usize harvest()
+    void lock_queue()
     {
         // The top half can run on another CPU. Both callers have local IRQs masked.
         while (harvesting_.exchange(1, std::memory_order_acquire))
         {
         }
+    }
+
+    void unlock_queue()
+    {
+        harvesting_.store(0, std::memory_order_release);
+    }
+
+    usize harvest_locked()
+    {
         const auto moved = os::drivers::input_detail::harvest<queue_size>(
             ring_,
             events_,
@@ -243,7 +337,6 @@ private:
             vio::barrier();
             transport_.notify(0);
         }
-        harvesting_.store(0, std::memory_order_release);
         return moved;
     }
 
@@ -263,6 +356,7 @@ private:
     display::InputAxis axes_[max_axes]{};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};
+    bool marker_{};
     bool claimed_{false};
     bool ready_{false};
 };
@@ -276,7 +370,7 @@ VirtioInput devices[max_devices]{
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
-Status init(NativeModuleContext& context)
+Status start(NativeModuleContext& context)
 {
     for (usize index = 0; index < max_devices; ++index)
     {
@@ -299,12 +393,6 @@ Status init(NativeModuleContext& context)
         }
         if (!status)
         {
-            // The loader withdraws what was published; stop every device
-            // before its queue memory is released.
-            for (usize started = 0; started <= index; ++started)
-            {
-                static_cast<void>(devices[started].reset());
-            }
             return status;
         }
         ++published;
@@ -312,17 +400,39 @@ Status init(NativeModuleContext& context)
     return Status::success();
 }
 
+Status stop()
+{
+    Status result{};
+    // One stalled reset must not leave the other queues running.
+    for (auto& device : devices)
+    {
+        if (auto status = device.reset(); !status)
+        {
+            result = status;
+        }
+    }
+    return result;
+}
+
+Status init(NativeModuleContext& context)
+{
+    return vio::start_module(context, [&] { return start(context); }, stop);
+}
+
 Status exit(NativeModuleContext& context)
 {
-    for (usize index = published; index > 0; --index)
+    if (auto status = stop(); !status)
     {
-        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status)
+        return status;
+    }
+    while (published)
+    {
+        if (auto status = native_module_withdraw_device(context, names[published - 1]); !status)
         {
             return status;
         }
-        static_cast<void>(devices[index - 1].reset());
+        --published;
     }
-    published = 0;
     return Status::success();
 }
 } // namespace

@@ -439,7 +439,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"op {m.group(3)}")
             io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
-            m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(\d+)$", body)
+            m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
             lines.append(f"op {m.group(4)}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),

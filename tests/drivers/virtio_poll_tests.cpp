@@ -34,9 +34,17 @@ int main()
         return count / 1000;
     };
     assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
-    // wait_until: readiness wins before any wait; afterwards the device is
-    // checked only when its own line signalled; a waiter that cannot sleep
-    // falls back to polling the same deadline.
+    count = 0;
+    auto frozen = [&]() -> Result<u64>
+    {
+        assert(++count <= (1u << 20));
+        return 0;
+    };
+    auto pending = [] { return false; };
+    assert(poll_until(block_reset, pending, frozen, 0, 10).message() == block_reset.timed_out);
+    count = 0;
+    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5 : 4; };
+    assert(poll_until(block_request, pending, backwards, 0, 10).message() == block_request.regressed);
     count = 0;
     u64 waits = 0, checks = 0;
     auto sleeper = [&]
@@ -46,6 +54,11 @@ int main()
     };
     auto always = [] { return true; };
     auto never = [] { return false; };
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
+    count = waits = 0;
+    assert(wait_until(block_request, [&] { return waits >= 1; }, never, healthy, 0, 100, sleeper));
+    assert(waits == 16);
+    count = waits = 0;
     assert(wait_until(block_request, [] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
     assert(wait_until(block_request, [&] { return waits == 3; }, always, healthy, 0, 10, sleeper) && waits == 3);
     // The device completed after two wakes but signalled on the fourth: the

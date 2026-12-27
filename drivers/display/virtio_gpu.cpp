@@ -42,6 +42,8 @@ enum : u32
     resource_attach_backing = 0x0106,
     response_ok_nodata = 0x1100,
     response_ok_display_info = 0x1101,
+    response_error = 0x1200,
+    response_error_invalid_parameter = 0x1205,
 };
 
 // The resource format whose memory order matches a native-endian 0x00RRGGBB word.
@@ -219,12 +221,15 @@ public:
         {
             return fail(status);
         }
-        transport_.status(transport_.status() | vio::status_driver_ok);
+        if (!vio::start_device(transport_))
+        {
+            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+        }
         ready_ = true;
 
         auto request = header(get_display_info);
         auto query = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
-        if (!query && used_ != available_)
+        if (!query && (used_ != available_ || !reply_))
         {
             return query;
         }
@@ -264,16 +269,21 @@ public:
         if (ready_ && pending_ == get_display_info && reclaim())
         {
             pending_ = 0;
-            refresh_ = response_type() != response_ok_display_info;
+            refresh_ = reply_ != response_ok_display_info;
             if (!refresh_)
             {
                 host_size.suggestion.store(static_cast<u32>(preferred_mode()));
             }
             return mode_total;
         }
-        if (ready_ && !pending_resource_ && !pending_ && (refresh_ || (transport_.device_read32(0) & 1u)))
+        if (!ready_ || pending_resource_ || pending_)
         {
-            transport_.device_write32(4, 1);
+            return mode_total;
+        }
+        const auto config = transport_.configuration();
+        std::array<u32, 1> events{};
+        if (refresh_ || (config.load(0, events) && (events[0] & 1u) && config.write32(4, 1)))
+        {
             auto request = header(get_display_info);
             const auto before = available_;
             refresh_ = !submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
@@ -386,7 +396,7 @@ public:
             }
             const auto stage = pending_;
             pending_ = 0;
-            if (response_type() == response_ok_nodata && area == area_)
+            if (reply_ == response_ok_nodata && area == area_)
             {
                 const auto pixels = stamp(area);
                 // Finish the transfer even during motion, unless a blank superseded it.
@@ -550,8 +560,8 @@ private:
             {
                 return Status::would_block("virtio-gpu resource still pending");
             }
-            const bool success = response_type() == response_ok_nodata;
-            if ((pending_resource_ == resource_create_2d && !success)
+            const bool success = reply_ == response_ok_nodata;
+            if ((pending_resource_ == resource_create_2d && reply_ && !success)
                 || (pending_resource_ == resource_unref && success))
             {
                 spare_.id = 0;
@@ -593,7 +603,7 @@ private:
         if (status && showing_)
         {
             status = scanout(spare_.id, index);
-            restore_ = used_ != available_;
+            restore_ = used_ != available_ || !reply_;
         }
         if (status)
         {
@@ -640,10 +650,14 @@ private:
         };
         if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status)
         {
-            if (before != available_ && used_ != available_)
+            if (before != available_ && (used_ != available_ || !reply_))
             {
-                pending_resource_ = resource_create_2d;
+                // An invalid reply cannot rule out a successful create.
                 spare_.id = id;
+                if (used_ != available_)
+                {
+                    pending_resource_ = resource_create_2d;
+                }
             }
             return status;
         }
@@ -687,7 +701,7 @@ private:
                 return Status::would_block("virtio-gpu scanout pending");
             }
             pending_ = 0;
-            if (response_type() == response_ok_nodata)
+            if (reply_ == response_ok_nodata)
             {
                 return Status::success();
             }
@@ -711,10 +725,12 @@ private:
             return false;
         }
         vio::barrier();
-        if (vio::little(used.ring[used_ % queue_size].id) != 0)
+        const auto element = used.ring[used_ % queue_size];
+        if (vio::little(element.id) != 0)
         {
             return false;
         }
+        reply_ = response_type(vio::little(element.length));
         ++used_;
         transport_.acknowledge();
         return true;
@@ -760,57 +776,62 @@ private:
         *reinterpret_cast<volatile u16*>(&ring.available.index) = vio::little(++available_);
         vio::barrier();
         transport_.notify(0);
-        if (slow_)
+        const bool completed = slow_ ? reclaim() : wait();
+        slow_ = !completed;
+        if (!completed)
         {
-            if (!reclaim())
-            {
-                return Status::would_block("virtio-gpu command pending");
-            }
-            slow_ = false;
+            return Status::would_block("virtio-gpu command pending");
         }
-        else if (auto status = wait(); !status)
+        if (!reply_)
         {
-            slow_ = true;
-            return status;
+            return Status::io_error("invalid virtio-gpu response");
         }
-        if (response_type() != expected)
+        if (reply_ != expected)
         {
             return Status::io_error("virtio-gpu refused a command");
         }
         return Status::success();
     }
 
-    Status wait() const
+    bool wait() const
     {
-        auto started = arch::monotonic_nanoseconds();
+        auto clock = [] { return arch::monotonic_nanoseconds(); };
+        auto started = clock();
         if (!started)
         {
-            return started.status();
+            return reclaim();
         }
-        while (!reclaim())
-        {
-            auto now = arch::monotonic_nanoseconds();
-            if (!now)
-            {
-                return now.status();
-            }
-            if (now.value() - started.value() > command_timeout_ns)
-            {
-                return Status::would_block("virtio-gpu command timed out");
-            }
-        }
-        return Status::success();
+        auto status = os::drivers::detail::poll_until(
+            {"virtio-gpu clock regressed", "virtio-gpu command timed out"},
+            [&] { return reclaim(); },
+            clock,
+            started.value(),
+            command_timeout_ns
+        );
+        return status.ok();
     }
 
-    u32 response_type() const
+    u32 response_type(u32 written) const
     {
+        const auto expected = vio::little(memory_.control.descriptors[1].length);
+        if (written != expected && written != sizeof(Header))
+        {
+            return 0;
+        }
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
         for (usize index = 0; index < sizeof(answer); ++index)
         {
             target[index] = memory_.response[index];
         }
-        return vio::little(answer.type);
+        // A refused display query returns just the error header.
+        const auto type = vio::little(answer.type);
+        if (type >= response_error && type <= response_error_invalid_parameter)
+        {
+            return written == sizeof(Header) ? type : 0;
+        }
+        const auto success = expected == sizeof(Header) ? response_ok_nodata : response_ok_display_info;
+        return written == expected && type == success ? type : 0;
     }
 
     Status fail(Status status)
@@ -821,7 +842,7 @@ private:
     }
 
     mutable bool refresh_{}, slow_{};
-    mutable u32 pending_{};
+    mutable u32 pending_{}, reply_{};
     u32 target_{};
     Rect area_{};
     u64 stamp_{};

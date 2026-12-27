@@ -5,6 +5,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "reset.hpp"
 #include "rng.hpp"
 
 namespace
@@ -36,18 +37,25 @@ Entropy entropy;
 
 Status init(NativeModuleContext& context)
 {
-    auto source = os::drivers::probe_virtio_rng();
-    if (!source)
-    {
-        return source.status();
-    }
-    entropy.source_ = source.value();
-    return native_module_publish_device(
+    return os::drivers::virtio::start_module(
         context,
-        ModuleDeviceClass::entropy,
-        os::drivers::entropy_device,
-        os::drivers::entropy_interface,
-        static_cast<os::drivers::EntropyDriver*>(&entropy)
+        [&]() -> Status
+        {
+            auto source = os::drivers::probe_virtio_rng();
+            if (!source)
+            {
+                return source.status();
+            }
+            entropy.source_ = source.value();
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::entropy,
+                os::drivers::entropy_device,
+                os::drivers::entropy_interface,
+                static_cast<os::drivers::EntropyDriver*>(&entropy)
+            );
+        },
+        os::drivers::abort_virtio_rng_probe
     );
 }
 

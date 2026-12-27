@@ -7,8 +7,15 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
 (512 events, drops counted) during seat service and reads.
 
-A zero poll confirms an empty backlog and ends the discard of input from
-before the lease. Virtio checks the used ring even with an interrupt pending.
+At activation Virtio discards staged and device-side input, pending loss
+and any undelivered marker under the queue lock. An ordinary zero poll
+ends the seat's discard pass. Virtio checks the used ring even with an
+interrupt pending. During a lease, staging overflow invalidates the
+backlog. The driver reports loss to seat0 with a zero poll. A full
+device queue can hide dropped releases, so the driver also discards that
+batch and the backlog before reposting. This can cancel a burst even if
+no event was lost. The next records start with SYN_DROPPED.
+
 The PS/2 controller looks past batches of bytes for the other port. On USB
 disconnect, HID drops undelivered records. With ABI 102 it reports the loss
 to the seat first, so native windows can cancel the device's grabs. The next
@@ -38,3 +45,14 @@ in `src/driver` never drove hardware and remain model coverage there.
 Ctrl+Alt+Backspace on any seat device is the kernel's rescue chord: it
 revokes the lease and gives the displays and the lent i8042 back to the
 rescue console.
+
+Virtio input resets every claimed device on failed startup, including a
+failure to publish a later input. Each reset waits for status zero. If any
+device fails to stop, the loader retains the module and all its queues.
+Exit refuses unload on an IRQ unbind or reset failure.
+
+After observing used-index progress the harvester orders DMA reads before
+loading the element or its eight-byte event. Each harvest covers one snapshot
+within the posted credits. Short or long events signal loss. Excess
+progress, duplicate IDs in a batch and unknown IDs signal loss and
+retire the queue without publishing any reposts from that batch.

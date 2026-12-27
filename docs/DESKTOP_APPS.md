@@ -198,11 +198,14 @@ erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to th
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
-- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
-  interrupted save is removed first), written, `fsync`ed and closed, renamed
-  over PATH, then the directory is opened and `fsync`ed. Success is reported
-  only after all of that; a failure keeps the document modified and shows
-  the errno.
+- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
+  The writer opens the destination directory once and uses `openat` to
+  create an exclusive temporary file with a short independent name. It
+  writes, syncs and closes the file, then uses `renameat` and syncs the
+  same directory. Long names need no room for an appended suffix. A
+  failure keeps the document modified and shows the errno. An interrupted
+  save may leave a temporary file. Later writers skip occupied names
+  and fail after 128 attempts.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
@@ -339,7 +342,7 @@ window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by defau
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
 the command line. Both replace the user's settings file durably
-(`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
+(`gui_settings_set`, one key per action, for root the system's `/etc/okgui/settings.conf`, for
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which
@@ -353,9 +356,13 @@ the desktop is plain only: 桌面 / Desktop (decision 0010).
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
 display names, the language and the wallpaper as segmented toggles (Left/Right
 or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
-bar. The window's title follows the names toggle at once: "Settings" with
-plain names, "Upsettings" with fun names (en); the chrome redraws it and the
-xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
+bar. A failure before replacement restores the previous selection and
+title. If directory sync fails after replacement, the window keeps the
+visible choice and warns that sync failed. The save marker uses a positive
+errno before replacement and its negative after replacement for replay.
+The title changes to "Settings" for plain names or "Upsettings" for fun
+names in English. The window updates its chrome and xdg toplevel title.
+The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.

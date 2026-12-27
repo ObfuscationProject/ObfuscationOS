@@ -5,6 +5,7 @@
 #include <ok/smp/gate.hpp>
 #include "../pci/window.hpp"
 #include "poll.hpp"
+#include "transport.hpp"
 
 #include <array>
 #include <cstddef>
@@ -306,7 +307,7 @@ public:
         }
         write<u16>(common_ + 24, queue_size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
+        if (((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return Status::invalid_argument("Virtio PCI RNG notification exceeds capability");
         }
@@ -390,11 +391,6 @@ private:
         static_cast<void>(offset);
         static_cast<void>(value);
 #endif
-    }
-
-    u8 config8(u16 offset) const
-    {
-        return static_cast<u8>(config32(offset) >> ((offset & 3) * 8));
     }
 
     void config16(u16 offset, u16 value)
@@ -495,92 +491,20 @@ private:
 
     Status load_caps()
     {
-        if (!(config32(4) & (1u << 20)))
+        virtio::PciCapabilities caps;
+        if (auto status = caps.load([this](u16 offset) { return config32(offset); }, bars_, bar_sizes_); !status)
         {
-            return Status::unsupported("Virtio PCI RNG lacks modern capabilities");
+            return status;
         }
-        std::array<bool, 64> seen{};
-        std::array<bool, 5> types{};
-        std::array<u8, 5> cap_bars{};
-        std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config8(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.isr)
         {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return Status::invalid_argument("invalid Virtio PCI RNG capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = config8(cap + 1) & 0xfc;
-            const u8 length = config8(cap + 2);
-            if (config8(cap) == 9)
-            {
-                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
-                {
-                    return Status::invalid_argument("short Virtio PCI RNG capability");
-                }
-                const auto type = config8(cap + 3);
-                if (type >= 1 && type <= 3)
-                {
-                    if (types[type])
-                    {
-                        return Status::invalid_argument("duplicate Virtio PCI RNG capability");
-                    }
-                    types[type] = true;
-                    const auto bar = config8(cap + 4);
-                    const auto offset = config32(cap + 8);
-                    const auto size = config32(cap + 12);
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return Status::invalid_argument("Virtio PCI RNG capability exceeds BAR");
-                    }
-                    for (u8 earlier = 1; earlier <= 4; ++earlier)
-                    {
-                        if (types[earlier] && earlier != type && cap_bars[earlier] == bar
-                            && offset < cap_offsets[earlier] + cap_sizes[earlier]
-                            && cap_offsets[earlier] < offset + size)
-                        {
-                            return Status::invalid_argument("overlapping Virtio PCI RNG capabilities");
-                        }
-                    }
-                    cap_bars[type] = bar;
-                    cap_offsets[type] = offset;
-                    cap_sizes[type] = size;
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1)
-                    {
-                        if (size < 56)
-                        {
-                            return Status::invalid_argument("short Virtio PCI common config");
-                        }
-                        common_ = address;
-                    }
-                    if (type == 2)
-                    {
-                        if (size < 2 || length < 20)
-                        {
-                            return Status::invalid_argument("short Virtio PCI notify config");
-                        }
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3)
-                    {
-                        if (size < 1)
-                        {
-                            return Status::invalid_argument("short Virtio PCI ISR config");
-                        }
-                        isr_ = address;
-                    }
-                }
-            }
-            cap = next;
+            return Status::unsupported("incomplete virtio-pci rng capabilities");
         }
-        if (cap || !common_ || !notify_ || !isr_)
-        {
-            return Status::unsupported("incomplete Virtio PCI RNG capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
         return Status::success();
     }
 
@@ -624,17 +548,27 @@ public:
     {
     }
 
+    Status abort_probe()
+    {
+        ready_ = false;
+        return claimed_ ? virtio::reset_device(transport_) : Status::success();
+    }
+
     Status initialize()
     {
         if (auto status = transport_.discover(); !status)
         {
             return status;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
         }
-        transport_.status(0);
+        if (auto status = virtio::reset_device(transport_); !status)
+        {
+            return status;
+        }
         transport_.status(3);
         transport_.features(0, 0);
         if (!(transport_.features(1) & 1))
@@ -652,7 +586,10 @@ public:
         {
             return fail(status.message());
         }
-        transport_.status(transport_.status() | 4);
+        if (!virtio::start_device(transport_))
+        {
+            return fail("Virtio RNG rejected DRIVER_OK");
+        }
         ready_ = true;
         return Status::success();
     }
@@ -875,6 +812,7 @@ private:
 
     Queue& queue_;
     u16 available_{}, used_{};
+    bool claimed_{};
     bool interrupt_attempted_{}, interrupt_bound_{};
     interrupt::IrqLine line_{};
     detail::DeviceSignal signalled_{};
@@ -887,6 +825,7 @@ private:
 Queue native_queue{};
 alignas(VirtioRng) std::byte rng_storage[sizeof(VirtioRng)];
 VirtioRng* rng{};
+VirtioRng* candidate{};
 bool rng_probe_attempted{};
 Status rng_probe_result{};
 } // namespace
@@ -903,7 +842,7 @@ Result<driver::EntropySource*> probe_virtio_rng()
     }
     rng_probe_attempted = true;
     rng_probe_result = Status::busy("original Virtio RNG probe is active");
-    auto* candidate = new (rng_storage) VirtioRng(native_queue);
+    candidate = new (rng_storage) VirtioRng(native_queue);
     rng_probe_result = candidate->initialize();
     if (!rng_probe_result)
     {
@@ -911,6 +850,11 @@ Result<driver::EntropySource*> probe_virtio_rng()
     }
     rng = candidate;
     return static_cast<driver::EntropySource*>(rng);
+}
+
+Status abort_virtio_rng_probe()
+{
+    return candidate ? candidate->abort_probe() : Status::success();
 }
 
 Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)

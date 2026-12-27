@@ -3,7 +3,7 @@
 // Modern (version 1) Virtio transports for the display and input driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
-// Every queue is polled; these drivers bind no interrupt line.
+// Input can bind an interrupt after startup.
 //
 // Claiming: the kernel rescue console drives the first Virtio keyboard and
 // mouse of a virt board itself (docs/modules/display-input.md in the kernel).
@@ -133,6 +133,132 @@ struct alignas(4096) Ring
 inline constexpr u8 status_acknowledge = 1, status_driver = 2, status_driver_ok = 4, status_features_ok = 8,
                     status_failed = 128;
 
+template <typename Device>
+bool start_device(Device& device, bool legacy = false)
+{
+    const u8 expected = status_acknowledge | status_driver | (legacy ? 0 : status_features_ok);
+    if (device.status() != expected)
+    {
+        return false;
+    }
+    device.status(expected | status_driver_ok);
+    return device.status() == (expected | status_driver_ok);
+}
+
+// Publish a multi-field snapshot only when it belongs to one generation.
+template <typename Values, typename Generation, typename Sample>
+bool read_stable(Values& out, Generation generation, Sample sample)
+{
+    for (usize attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto before = generation();
+        const auto values = sample();
+        if (before == generation())
+        {
+            out = values;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Version 1 MMIO has no configuration generation register.
+template <typename Values, typename Sample>
+bool read_legacy(Values& out, Sample sample)
+{
+    for (usize attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto values = sample();
+        if (values == sample())
+        {
+            out = values;
+            return true;
+        }
+    }
+    return false;
+}
+
+struct DeviceConfig
+{
+    uptr address{};
+    u32 length{};
+    uptr generation{};
+    bool mmio{};
+
+    [[nodiscard]] bool contains(u32 offset, usize bytes) const
+    {
+        return address && offset <= length && bytes <= length - offset;
+    }
+
+    [[nodiscard]] bool write8(u32 offset, u8 value) const
+    {
+        if (!contains(offset, 1))
+        {
+            return false;
+        }
+        write<u8>(address + offset, value);
+        return true;
+    }
+
+    [[nodiscard]] bool write32(u32 offset, u32 value) const
+    {
+        if (!contains(offset, sizeof(value)) || (address + offset) % sizeof(value))
+        {
+            return false;
+        }
+        write<u32>(address + offset, value);
+        return true;
+    }
+
+    template <typename Values, typename Sample>
+    [[nodiscard]] bool snapshot(Values& out, Sample sample) const
+    {
+        if (!generation)
+        {
+            return mmio && read_legacy(out, sample);
+        }
+        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
+    }
+
+    template <typename T, usize Count>
+    [[nodiscard]] bool load(u32 offset, std::array<T, Count>& out) const
+    {
+        static_assert(Count && (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4));
+        if (!contains(offset, Count * sizeof(T)) || (address + offset) % sizeof(T))
+        {
+            return false;
+        }
+        auto sample = [&]
+        {
+            std::array<T, Count> values{};
+            for (usize i = 0; i < Count; ++i)
+            {
+                values[i] = read<T>(address + offset + i * sizeof(T));
+            }
+            return values;
+        };
+        return snapshot(out, sample);
+    }
+};
+
+// Both legacy MMIO platforms use little-endian guest-native fields.
+inline DeviceConfig mmio_configuration(uptr base)
+{
+    if (!base)
+    {
+        return {};
+    }
+    const auto version = read<u32>(base + 4);
+    if (version != 1 && version != 2)
+    {
+        return {};
+    }
+    // The smallest platform slot is 512 bytes including the registers.
+    return {base + 0x100, 0x100, version == 1 ? 0 : base + 0xfc, true};
+}
+
+inline constexpr usize queue_capacity = 4;
+
 class MmioTransport
 {
 public:
@@ -140,6 +266,7 @@ public:
     ok::Status discover(u32 device_id, usize instance)
     {
         base_ = 0;
+        configured_ = {};
 #if defined(__aarch64__) || defined(__arm__)
         constexpr uptr first = 0x0a000000, stride = 0x200;
         constexpr usize count = 32;
@@ -183,6 +310,10 @@ public:
 
     void status(u8 value)
     {
+        if (!value)
+        {
+            configured_ = {};
+        }
         write<u32>(base_ + 0x70, value);
     }
 
@@ -200,6 +331,10 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
+        if (!base_ || number >= configured_.size() || configured_[number] || !size || (size & (size - 1)))
+        {
+            return ok::Status::invalid_argument("invalid virtio-mmio queue");
+        }
         write<u32>(base_ + 0x30, number);
         if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < size)
         {
@@ -210,13 +345,22 @@ public:
         write_address(base_ + 0x90, available);
         write_address(base_ + 0xa0, used);
         write<u32>(base_ + 0x44, 1);
-        return read<u32>(base_ + 0x44) == 1 ? ok::Status::success()
-                                            : ok::Status::fault("virtio-mmio queue activation failed");
+        if (read<u32>(base_ + 0x44) != 1)
+        {
+            return ok::Status::fault("virtio-mmio queue activation failed");
+        }
+        configured_[number] = true;
+        return {};
     }
 
-    void notify(u16 number)
+    bool notify(u16 number)
     {
+        if (number >= configured_.size() || !configured_[number])
+        {
+            return false;
+        }
         write<u32>(base_ + 0x50, number);
+        return true;
     }
 
     bool acknowledge()
@@ -238,26 +382,9 @@ public:
     {
     }
 
-    [[nodiscard]] u32 device_read32(u32 offset) const
+    [[nodiscard]] DeviceConfig configuration() const
     {
-        return read<u32>(base_ + 0x100 + offset);
-    }
-
-    void device_write32(u32 offset, u32 value)
-    {
-        write<u32>(base_ + 0x100 + offset, value);
-    }
-
-    [[nodiscard]] u8 config8(u32 offset) const
-    {
-        return *reinterpret_cast<volatile u8*>(base_ + 0x100 + offset);
-    }
-
-    void config8(u32 offset, u8 value)
-    {
-        barrier();
-        *reinterpret_cast<volatile u8*>(base_ + 0x100 + offset) = value;
-        barrier();
+        return mmio_configuration(base_);
     }
 
 private:
@@ -268,8 +395,108 @@ private:
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
 
+    std::array<bool, queue_capacity> configured_{};
     uptr base_{};
     usize slot_{};
+};
+
+// The transports share the register layout but require different device fields.
+struct PciCapabilities
+{
+    uptr common{}, notify{}, isr{}, device{};
+    u32 multiplier{}, notify_length{}, device_length{};
+
+    template <typename Read>
+    ok::Status load(Read word, const std::array<uptr, 6>& bars, const std::array<u32, 6>& sizes)
+    {
+        auto byte = [&](u16 offset) { return static_cast<u8>(word(offset & 0xfc) >> ((offset & 3) * 8)); };
+
+        struct Region
+        {
+            uptr start{};
+            u32 length{};
+        };
+
+        Region regions[5]{};
+        if (!(word(4) & (1u << 20)))
+        {
+            return ok::Status::unsupported("virtio-pci function lacks capabilities");
+        }
+        std::array<bool, 64> seen{};
+        u8 cap = byte(0x34) & 0xfc;
+        for (usize guard = 0; cap && guard < 48; ++guard)
+        {
+            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
+            {
+                return ok::Status::invalid_argument("invalid virtio-pci capability chain");
+            }
+            seen[cap / 4] = true;
+            const u8 next = byte(cap + 1) & 0xfc;
+            const u8 length = byte(cap + 2);
+            if (byte(cap) == 9)
+            {
+                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
+                {
+                    return ok::Status::invalid_argument("truncated virtio-pci capability");
+                }
+                const auto type = byte(cap + 3);
+                const auto bar = byte(cap + 4);
+                const auto offset = word(cap + 8);
+                const auto size = word(cap + 12);
+                if (type >= 1 && type <= 4)
+                {
+                    if (bar >= 6 || !bars[bar] || offset > sizes[bar] || size > sizes[bar] - offset)
+                    {
+                        return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
+                    }
+                    const auto address = bars[bar] + offset;
+                    if (regions[type].start)
+                    {
+                        return ok::Status::invalid_argument("duplicate virtio-pci capability");
+                    }
+                    for (const auto& other : regions)
+                    {
+                        if (size && other.length
+                            && (address < other.start ? other.start - address < size
+                                                      : address - other.start < other.length))
+                        {
+                            return ok::Status::invalid_argument("overlapping virtio-pci capabilities");
+                        }
+                    }
+                    regions[type] = {address, size};
+                    if (type == 2)
+                    {
+                        if (length < 20)
+                        {
+                            return ok::Status::invalid_argument("short virtio-pci notify capability");
+                        }
+                        multiplier = word(cap + 16);
+                    }
+                }
+            }
+            cap = next;
+        }
+        if (cap || regions[1].length < 56 || regions[2].length < 2 || (regions[3].start && !regions[3].length))
+        {
+            return ok::Status::unsupported("incomplete virtio-pci capabilities");
+        }
+        if ((regions[1].start & 3) || (regions[2].start & 1) || (multiplier & 1))
+        {
+            return ok::Status::invalid_argument("unaligned virtio-pci registers");
+        }
+        common = regions[1].start;
+        notify = regions[2].start;
+        notify_length = regions[2].length;
+        isr = regions[3].start;
+        device = regions[4].start;
+        device_length = regions[4].length;
+        return ok::Status::success();
+    }
+
+    bool has_capacity() const
+    {
+        return device_length >= 8 && !(device & 3);
+    }
 };
 
 class PciTransport
@@ -279,6 +506,8 @@ public:
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
+        queue_notify_ = {};
+        common_ = device_ = 0;
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -340,6 +569,10 @@ public:
 
     void status(u8 value)
     {
+        if (!value)
+        {
+            queue_notify_ = {};
+        }
         write<u8>(common_ + 20, value);
     }
 
@@ -357,9 +590,10 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
-        if (number >= queue_notify_.size())
+        if (!common_ || number >= queue_notify_.size() || queue_notify_[number] || !size || (size & (size - 1))
+            || number >= read<u16>(common_ + 18))
         {
-            return ok::Status::invalid_argument("virtio-pci queue index");
+            return ok::Status::invalid_argument("invalid virtio-pci queue");
         }
         write<u16>(common_ + 22, number);
         if (read<u16>(common_ + 24) < size || read<u16>(common_ + 28))
@@ -368,22 +602,30 @@ public:
         }
         write<u16>(common_ + 24, size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
+        if (!notify_ || ((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return ok::Status::invalid_argument("virtio-pci notification exceeds its capability");
         }
-        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
         write_address(common_ + 32, descriptors);
         write_address(common_ + 40, available);
         write_address(common_ + 48, used);
         write<u16>(common_ + 28, 1);
-        return read<u16>(common_ + 28) == 1 ? ok::Status::success()
-                                            : ok::Status::fault("virtio-pci queue activation failed");
+        if (read<u16>(common_ + 28) != 1)
+        {
+            return ok::Status::fault("virtio-pci queue activation failed");
+        }
+        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
+        return {};
     }
 
-    void notify(u16 number)
+    bool notify(u16 number)
     {
+        if (number >= queue_notify_.size() || !queue_notify_[number])
+        {
+            return false;
+        }
         write<u16>(queue_notify_[number], number);
+        return true;
     }
 
     // Reading the ISR deasserts INTx; true when this function had raised it.
@@ -403,29 +645,9 @@ public:
         config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
     }
 
-    [[nodiscard]] u32 device_read32(u32 offset) const
+    [[nodiscard]] DeviceConfig configuration() const
     {
-        return device_ && device_size_ >= offset + 4 ? read<u32>(device_ + offset) : 0;
-    }
-
-    void device_write32(u32 offset, u32 value)
-    {
-        if (device_ && device_size_ >= offset + 4)
-        {
-            write<u32>(device_ + offset, value);
-        }
-    }
-
-    [[nodiscard]] u8 config8(u32 offset) const
-    {
-        return *reinterpret_cast<volatile u8*>(device_ + offset);
-    }
-
-    void config8(u32 offset, u8 value)
-    {
-        barrier();
-        *reinterpret_cast<volatile u8*>(device_ + offset) = value;
-        barrier();
+        return {device_, device_length_, common_ + 21, false};
     }
 
 private:
@@ -619,63 +841,31 @@ private:
 
     ok::Status load_caps()
     {
+        return load_caps([this](u16 offset) { return config32(offset); });
+    }
+
+    template <typename Read>
+    ok::Status load_caps(Read word)
+    {
         common_ = notify_ = isr_ = device_ = 0;
+        device_length_ = 0;
         notify_multiplier_ = notify_length_ = 0;
-        if (!(config32(4) & (1u << 20)))
+        PciCapabilities caps;
+        if (auto status = caps.load(word, bars_, bar_sizes_); !status)
         {
-            return ok::Status::unsupported("virtio-pci function lacks capabilities");
+            return status;
         }
-        std::array<bool, 64> seen{};
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.isr)
         {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return ok::Status::invalid_argument("invalid virtio-pci capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = config_byte(cap + 1) & 0xfc;
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9 && length >= 16 && static_cast<u16>(cap) + length <= 0x100)
-            {
-                const auto type = config_byte(cap + 3);
-                const auto bar = config_byte(cap + 4);
-                const auto offset = config32(cap + 8);
-                const auto size = config32(cap + 12);
-                if (type >= 1 && type <= 4)
-                {
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
-                    }
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56)
-                    {
-                        common_ = address;
-                    }
-                    if (type == 2 && size >= 2 && length >= 20)
-                    {
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3 && size >= 1)
-                    {
-                        isr_ = address;
-                    }
-                    if (type == 4)
-                    {
-                        device_ = address;
-                        device_size_ = size;
-                    }
-                }
-            }
-            cap = next;
+            return ok::Status::unsupported("incomplete virtio-pci shared capabilities");
         }
-        if (cap || !common_ || !notify_ || !isr_)
-        {
-            return ok::Status::unsupported("incomplete virtio-pci capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
+        device_ = caps.device;
+        device_length_ = caps.device_length;
         return ok::Status::success();
     }
 
@@ -708,10 +898,9 @@ private:
     u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
-    u32 device_size_{};
     uptr common_{}, notify_{}, isr_{}, device_{};
-    std::array<uptr, 2> queue_notify_{};
-    u32 notify_multiplier_{}, notify_length_{};
+    std::array<uptr, queue_capacity> queue_notify_{};
+    u32 notify_multiplier_{}, notify_length_{}, device_length_{};
 };
 
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)

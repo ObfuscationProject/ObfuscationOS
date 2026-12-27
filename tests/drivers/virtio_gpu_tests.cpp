@@ -1,5 +1,6 @@
 // Exercise the driver's real control queue with a delayed device.
 #include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../../drivers/virtio/transport.hpp"
 
@@ -13,22 +14,22 @@
 namespace os::drivers::virtio
 {
 u32 events;
-unsigned reset_reads, delay;
-bool resetting, publish_failed;
+unsigned reset_reads, delay, withdrawn;
+bool resetting, publish_failed, pinned, no_memory, reject_start;
 
 struct TestTransport
 {
+    u8 state{};
+
     u8 status() const
     {
-        return resetting && ++reset_reads <= delay ? status_driver_ok : state;
+        return resetting ? (++reset_reads > delay ? 0 : status_driver_ok) : state;
     }
-
-    u8 state{};
 
     void status(u8 value)
     {
         resetting = value == 0;
-        state = value;
+        state = reject_start ? value & ~status_driver_ok : value;
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)
@@ -36,16 +37,26 @@ struct TestTransport
         return ok::Status::success();
     }
 
-    u32 device_read32(u32 offset)
+    struct Config
     {
-        assert(!offset);
-        return events;
-    }
+        bool load(u32 offset, std::array<u32, 1>& value) const
+        {
+            assert(!offset);
+            value[0] = events;
+            return true;
+        }
 
-    void device_write32(u32 offset, u32 bits)
+        bool write32(u32 offset, u32 bits) const
+        {
+            assert(offset == 4 && bits == 1);
+            events &= ~bits;
+            return true;
+        }
+    };
+
+    Config configuration() const
     {
-        assert(offset == 4 && bits == 1);
-        events &= ~bits;
+        return {};
     }
 
     void notify(u16);
@@ -57,8 +68,9 @@ ok::Status discover(TestTransport&, u32, usize)
     return ok::Status::success();
 }
 
-ok::Status negotiate(TestTransport&)
+ok::Status negotiate(TestTransport& device)
 {
+    device.status(status_acknowledge | status_driver | status_features_ok);
     return ok::Status::success();
 }
 } // namespace os::drivers::virtio
@@ -70,7 +82,9 @@ ok::Status negotiate(TestTransport&)
 namespace
 {
 u16 posted, acknowledged;
-unsigned clock_reads;
+unsigned clock_reads, stationary;
+bool frozen;
+u32 reported_length;
 
 u32 command()
 {
@@ -79,17 +93,72 @@ u32 command()
     return vio::little(cmd.type);
 }
 
-bool stall, refuse, clock_failed, deny_map;
+bool stall, refuse, clock_failed, deny_map, bad_scanout;
 u32 delayed, rejected, host_width = 640, host_height = 480;
-usize live, limit = 9000000, unrefs;
+usize live, limit = 9000000, unrefs, scanouts;
 
 void complete(u32 type)
 {
     auto& used = memory_.control.used;
     const auto answer = header(type);
     std::memcpy(memory_.response.data(), &answer, sizeof(answer));
-    used.ring[acknowledged % queue_size] = {0, vio::little(u32{sizeof(answer)})};
+    const u32 length = type == response_ok_display_info ? sizeof(DisplayInfo) : sizeof(answer);
+    used.ring[acknowledged % queue_size] = {0, vio::little(reported_length ? reported_length : length)};
     used.index = vio::little(posted);
+    reported_length = 0;
+}
+
+void malformed_replies()
+{
+    const auto original = live;
+    const auto previous = unrefs;
+    reported_length = sizeof(Header) + 1;
+    assert(!gpu.set_mode(7) && live == original && unrefs == previous + 1);
+
+    delayed = resource_create_2d;
+    assert(gpu.set_mode(7).code() == StatusCode::would_block);
+    reported_length = sizeof(Header);
+    complete(response_ok_display_info);
+    delayed = 0;
+    assert(gpu.flush(0, 0, 1, 1) && unrefs == previous + 2 && live == original);
+
+    const auto before = scanouts;
+    bad_scanout = true;
+    assert(!gpu.set_mode(7) && live == original && scanouts == before + 2);
+    assert(gpu.active_mode() == 2);
+
+    // A bad used entry cannot give the chain back or finish a frame.
+    delayed = transfer_to_host_2d;
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+    const auto start = posted;
+    complete(response_ok_nodata);
+    auto& used = memory_.control.used;
+    used.index = vio::little(static_cast<u16>(posted + 1));
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && posted == start);
+    used.index = vio::little(posted);
+    used.ring[acknowledged % queue_size].id = vio::little(u32{1});
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && posted == start);
+    reported_length = sizeof(Header) - 1;
+    complete(response_ok_nodata);
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && command() == transfer_to_host_2d);
+    assert(posted == start + 1);
+    delayed = 0;
+    complete(response_ok_nodata);
+    assert(gpu.flush(0, 0, 1, 1));
+
+    // A malformed late create or unref leaves the host's ownership uncertain.
+    const auto attempts = unrefs;
+    delayed = resource_create_2d;
+    assert(gpu.set_mode(7).code() == StatusCode::would_block);
+    reported_length = sizeof(Header) + 1;
+    complete(response_error);
+    delayed = resource_unref;
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+    assert(unrefs == attempts + 1 && live > original);
+    reported_length = sizeof(Header) - 1;
+    complete(response_ok_nodata);
+    delayed = 0;
+    assert(gpu.flush(0, 0, 1, 1) && unrefs == attempts + 2 && live == original);
 }
 } // namespace
 
@@ -108,6 +177,15 @@ void vio::TestTransport::notify(u16)
             info.modes[0].rect = rect(0, 0, host_width, host_height);
             std::memcpy(memory_.response.data(), &info, sizeof(info));
         }
+        if (type == set_scanout)
+        {
+            ++scanouts;
+            if (bad_scanout)
+            {
+                reported_length = sizeof(Header) - 1;
+                bad_scanout = false;
+            }
+        }
         if (type == resource_unref)
         {
             ++unrefs;
@@ -117,7 +195,7 @@ void vio::TestTransport::notify(u16)
             return;
         }
         complete(
-            refuse || type == rejected ? 0u
+            refuse || type == rejected ? response_error
             : type == get_display_info ? response_ok_display_info
                                        : response_ok_nodata
         );
@@ -166,6 +244,15 @@ void native_module_log(const NativeModuleContext&, std::string_view)
 
 Result<void*> native_module_allocate(const NativeModuleContext&, usize size, AllocationContext)
 {
+    if (size == 1)
+    {
+        assert(!vio::pinned);
+        if (vio::no_memory)
+        {
+            return Status::fault("allocation failed");
+        }
+        vio::pinned = true;
+    }
     if (size > limit)
     {
         return Status::io_error("limit");
@@ -177,6 +264,11 @@ Result<void*> native_module_allocate(const NativeModuleContext&, usize size, All
 Status native_module_free(const NativeModuleContext&, void* ptr, usize size)
 {
     assert(!vio::resetting || vio::reset_reads > vio::delay);
+    if (size == 1)
+    {
+        assert(vio::pinned);
+        vio::pinned = false;
+    }
     assert(size <= live);
     live -= size;
     std::free(ptr);
@@ -194,6 +286,7 @@ Result<u64> native_module_dma_map(uptr address, usize, DmaDirection, u64)
 
 Status native_module_dma_unmap(u64, usize, DmaDirection)
 {
+    assert(!vio::resetting || vio::reset_reads > vio::delay);
     return Status::success();
 }
 
@@ -215,6 +308,11 @@ Result<u64> arch::monotonic_nanoseconds()
     {
         return Status::io_error("clock failed");
     }
+    if (frozen && !vio::resetting)
+    {
+        assert(++stationary <= (1u << 20) + 1);
+        return now;
+    }
     now += command_timeout_ns + 1;
     return now;
 }
@@ -232,24 +330,96 @@ Status native_module_publish_device(
 
 Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
 {
+    ++vio::withdrawn;
     return Status::success();
 }
 } // namespace ok
 
 int main()
 {
-    for (bool stuck : {false, true})
+    // Each load gets fresh module storage.
+    enum class Failure
+    {
+        timeout,
+        short_info,
+        long_info,
+        stationary_clock,
+        stuck,
+        clock,
+        publish,
+        rejected_start,
+        allocation,
+        unload
+    };
+    for (auto scenario :
+         {Failure::timeout,
+          Failure::short_info,
+          Failure::long_info,
+          Failure::stationary_clock,
+          Failure::stuck,
+          Failure::clock,
+          Failure::publish,
+          Failure::rejected_start,
+          Failure::allocation,
+          Failure::unload})
     {
         auto child = fork();
         assert(child >= 0);
         if (!child)
         {
             NativeModuleContext context{};
-            vio::delay = stuck ? 100 : 2;
-            stall = stuck;
-            vio::publish_failed = !stuck;
-            assert(!init(context) && vio::resetting);
-            assert(stuck ? live == 1 : !live && vio::reset_reads > vio::delay);
+            reported_length = scenario == Failure::short_info  ? sizeof(Header)
+                              : scenario == Failure::long_info ? sizeof(DisplayInfo) + 1
+                                                               : 0;
+            frozen = scenario == Failure::stationary_clock;
+            stall = frozen || scenario == Failure::timeout || scenario == Failure::stuck || scenario == Failure::clock;
+            clock_failed = scenario == Failure::clock;
+            vio::delay = scenario == Failure::stuck ? 100 : clock_failed ? 0 : 2;
+            vio::reject_start = scenario == Failure::rejected_start;
+            vio::publish_failed = scenario == Failure::publish;
+            vio::no_memory = scenario == Failure::allocation;
+            if (scenario == Failure::unload)
+            {
+                assert(init(context) && !vio::pinned);
+                delayed = resource_unref;
+                assert(gpu.set_mode(1));
+                const auto both = live;
+                assert(both == (1024 * 768 + 800 * 600) * 4);
+                vio::delay = 100;
+                assert(!exit(context) && !vio::withdrawn && live == both);
+                assert(!gpu.activate() && !gpu.flush(0, 0, 1, 1));
+                vio::delay = vio::reset_reads + 2;
+                assert(exit(context) && vio::withdrawn == 1 && !live);
+            }
+            else
+            {
+                auto status = init(context);
+                assert(!status);
+                if (stall)
+                {
+                    assert(status.code() == StatusCode::would_block || scenario == Failure::stuck);
+                }
+                if (scenario == Failure::short_info || scenario == Failure::long_info)
+                {
+                    assert(posted == 1 && acknowledged == 1);
+                }
+            }
+            if (vio::no_memory)
+            {
+                assert(!posted && !vio::resetting);
+            }
+            else
+            {
+                assert((posted != 0) == !vio::reject_start);
+                assert(vio::resetting && vio::reset_reads);
+                assert(live == (scenario == Failure::stuck ? 1u : 0u));
+                assert(vio::pinned == (scenario == Failure::stuck));
+                if (vio::pinned)
+                {
+                    complete(response_ok_display_info);
+                    assert(!gpu.flush(0, 0, 1, 1));
+                }
+            }
             _exit(0);
         }
         int status{};
@@ -258,6 +428,7 @@ int main()
     assert(gpu.initialize({}));
     assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
     assert(gpu.activate());
+    malformed_replies();
     // A slow card needs one transfer and one flush, even across GET_INFO.
     stall = true;
     assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
@@ -322,6 +493,14 @@ int main()
     assert(host_size.read(file, {}, reinterpret_cast<uptr>(&hint), 4, pos) == 4 && hint == 6);
     host_width = 640;
     host_height = 480;
+    delayed = get_display_info;
+    vio::events = 1;
+    assert(gpu.mode_count() == 8 && command() == get_display_info);
+    reported_length = sizeof(Header);
+    complete(response_ok_display_info);
+    assert(gpu.mode_count() == 8 && host_size.suggestion == 6);
+    delayed = 0;
+    assert(gpu.mode_count() == 8 && !host_size.suggestion);
     vio::events = 1;
     assert(gpu.mode_count() == 8 && !host_size.suggestion && !vio::events);
     const auto idle = posted;
@@ -338,6 +517,7 @@ int main()
     for (auto type : {resource_create_2d, resource_attach_backing, set_scanout, resource_unref})
     {
         delayed = type;
+        const auto scans = scanouts;
         const auto before = unrefs;
         const bool committed = type == resource_unref;
         assert(gpu.set_mode(7).ok() == committed);
@@ -348,6 +528,10 @@ int main()
         delayed = 0;
         assert(gpu.flush(0, 0, 10, 10));
         assert(unrefs == before + 1 && live == gpu.mode().pitch * gpu.mode().height);
+        if (type == set_scanout)
+        {
+            assert(scanouts == scans + 2);
+        }
         assert(gpu.set_mode(2));
     }
     delayed = get_display_info;
@@ -386,7 +570,7 @@ int main()
         clock_failed = broken_clock;
         stall = true;
         const auto status = gpu.flush(1, 2, 3, 4);
-        assert(!status && (broken_clock || status.code() == StatusCode::would_block));
+        assert(status.code() == StatusCode::would_block);
         clock_failed = false;
         memory_.response[0] = std::byte{42};
         Memory saved;
