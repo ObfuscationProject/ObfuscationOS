@@ -118,6 +118,11 @@ a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
 repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
+If the display is still retiring from another lease, `PRESENT` returns
+`EAGAIN`. The compositor keeps damage and callbacks and retries after 25 ms,
+doubling up to 1 s. The timer delays repaint while the event loop continues
+to serve clients and the seat. Only an accepted frame advances the serial,
+records content and starts the vblank watchdog. Suspension cancels the retry.
 
 ## Compositor
 
@@ -244,7 +249,8 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
   (`xmake compositor-host-test`): the compositor with the in-memory seat,
   wlprobe and wlgrow built with the host compiler from the same pinned
   sources -- scripted input, frame dumps, the feature sequence below, the
-  growing unsealed pool, a revocation -- and, given `--musl-x86_64`, the
+  growing unsealed pool with two refused presents, a revocation -- and,
+  given `--musl-x86_64`, the
   cross-built static musl x86_64 clients against it; once more with ASan,
   UBSan and LeakSanitizer (any report but pixman's known signed shift fails
   the run). The session mode runs there against a fake `sessiond`

@@ -357,6 +357,7 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending;
+    int retry_waiting, retry_ms;
     uint32_t frame_serial;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */

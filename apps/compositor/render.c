@@ -360,31 +360,6 @@ void comp_repaint(struct comp_server* server)
         }
         pixman_image_set_clip_region32(server->scene, NULL);
     }
-    pixman_box32_t* extents = pixman_region32_extents(&server->damage);
-    int count = 0;
-    pixman_region32_rectangles(&server->damage, &count);
-    pending_damage_rects = (uint32_t)count;
-    pending_damage_box[0] = scene_damaged ? (uint32_t)extents->x1 : 0;
-    pending_damage_box[1] = scene_damaged ? (uint32_t)extents->y1 : 0;
-    pending_damage_box[2] = scene_damaged ? (uint32_t)(extents->x2 - extents->x1) : 0;
-    pending_damage_box[3] = scene_damaged ? (uint32_t)(extents->y2 - extents->y1) : 0;
-    /* Digests cost a pass over the frame: only for the records. */
-    pending_damage_digest = scene_damaged && comp_tracing ? frame_digest_rect(
-                                                                server->scene_pixels,
-                                                                server->width,
-                                                                pending_damage_box[0],
-                                                                pending_damage_box[1],
-                                                                pending_damage_box[2],
-                                                                pending_damage_box[3]
-                                                            )
-                                                          : 0;
-    pending_frame_digest =
-        comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
-    ++server->frame_serial;
-    if (comp_tracing)
-    {
-        report_contents(server);
-    }
     /* 2. The scanout: damaged scene, the cursor's old and new rectangles, the cursor. */
     pixman_region32_t copy;
     pixman_region32_init(&copy);
@@ -404,8 +379,6 @@ void comp_repaint(struct comp_server* server)
     int hx = 0, hy = 0;
     cursor_image(server, &cursor, &hx, &hy);
     int px = wl_fixed_to_int(server->seat.pointer_x), py = wl_fixed_to_int(server->seat.pointer_y);
-    pending_pointer[0] = px;
-    pending_pointer[1] = py;
     int show = cursor && !server->seat.cursor_hidden;
     int32_t rect[4] =
         {px - hx, py - hy, cursor ? pixman_image_get_width(cursor) : 0, cursor ? pixman_image_get_height(cursor) : 0};
@@ -450,9 +423,53 @@ void comp_repaint(struct comp_server* server)
     pixman_region32_fini(&copy);
     server->cursor_drawn = show;
     memcpy(server->cursor_rect, rect, sizeof(rect));
+    /* 3. Keep damage and callbacks until the display accepts the frame. */
+    if (backend_present(server) != 0)
+    {
+        if (errno == EAGAIN)
+        {
+            int delay = server->retry_ms ? 2 * server->retry_ms : 25;
+            server->retry_ms = delay > 1000 ? 1000 : delay;
+            server->retry_waiting = 1;
+            wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
+        }
+        else if (errno != EACCES) /* Revocation has its own display event. */
+        {
+            comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
+            server->quit = 1;
+        }
+        return;
+    }
+    server->retry_ms = 0;
+    pending_pointer[0] = px;
+    pending_pointer[1] = py;
+    pixman_box32_t* extents = pixman_region32_extents(&server->damage);
+    int count = 0;
+    pixman_region32_rectangles(&server->damage, &count);
+    pending_damage_rects = (uint32_t)count;
+    pending_damage_box[0] = scene_damaged ? (uint32_t)extents->x1 : 0;
+    pending_damage_box[1] = scene_damaged ? (uint32_t)extents->y1 : 0;
+    pending_damage_box[2] = scene_damaged ? (uint32_t)(extents->x2 - extents->x1) : 0;
+    pending_damage_box[3] = scene_damaged ? (uint32_t)(extents->y2 - extents->y1) : 0;
+    /* Digests cost a pass over the frame: only for the records. */
+    pending_damage_digest = scene_damaged && comp_tracing ? frame_digest_rect(
+                                                                server->scene_pixels,
+                                                                server->width,
+                                                                pending_damage_box[0],
+                                                                pending_damage_box[1],
+                                                                pending_damage_box[2],
+                                                                pending_damage_box[3]
+                                                            )
+                                                          : 0;
+    pending_frame_digest =
+        comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
+    ++server->frame_serial;
+    if (comp_tracing)
+    {
+        report_contents(server);
+    }
     server->cursor_changed = 0;
     pixman_region32_clear(&server->damage);
-    /* 3. Present; frame callbacks complete at its vblank. */
     wl_list_for_each(surface, &server->surfaces, link)
     {
         if (!comp_surface_visible(surface))
@@ -463,11 +480,6 @@ void comp_repaint(struct comp_server* server)
         wl_list_init(&surface->frames);
     }
     server->present_pending = 1;
-    if (backend_present(server) != 0)
-    {
-        comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
-        server->quit = 1;
-    }
 }
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)

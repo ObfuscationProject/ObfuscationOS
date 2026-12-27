@@ -5,7 +5,14 @@ kernel's input UAPI (`ok/uapi/input.h`, `/dev/input/eventN`, read by the seat
 lease holder). Each implements the kernel's `ok::display::InputDevice`
 (`ok/display/device.hpp`) and publishes it with `ModuleDeviceClass::input` and
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
-(64 events, drops counted) when seat0 reads it.
+(512 events, drops counted) when seat0 reads it.
+
+A zero poll confirms an empty backlog and ends the discard of input from
+before the lease. Virtio checks the used ring even with an interrupt pending.
+The PS/2 controller looks past batches of bytes for the other port. A USB
+disconnect discards the device's staged records and previous state and reports
+loss to the seat once, so the seat can release that device's held keys and
+buttons. Empty polls and ordinary transfer errors leave held input alone.
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |

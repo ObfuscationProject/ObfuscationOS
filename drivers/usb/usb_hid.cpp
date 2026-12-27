@@ -103,6 +103,20 @@ public:
         for (usize guard = 0; guard < 16; ++guard)
         {
             auto got = host_->interrupt(index_, report);
+            if (!got && got.status().code() == StatusCode::no_device)
+            {
+                host_ = nullptr;
+                queue_.head = queue_.count = 0;
+                modifiers_ = buttons_ = 0;
+                for (auto& key : keys_)
+                {
+                    key = 0;
+                }
+                positioned_ = false;
+                x_ = y_ = 0;
+                report_loss();
+                return 0;
+            }
             if (!got || !got.value())
             {
                 break;

@@ -134,5 +134,14 @@ int main()
         refuse = false;
         assert(gpu.flush(0, 0, 10, 10));
         assert(posted == acknowledged);
+
+        assert(gpu.activate());
+        stall = true;
+        assert(!gpu.deactivate());
+        assert(!gpu.deactivate());
+        complete(response_ok_nodata);
+        stall = false;
+        assert(gpu.deactivate());
+        assert(posted == acknowledged);
     }
 }

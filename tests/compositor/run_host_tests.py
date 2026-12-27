@@ -264,6 +264,7 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
         if mapped.group(7) != "client":
             raise AssertionError("wlgrow asked for no decorations")
         frames["D"] = frame_checks(session.text(), "D", window)
+        session.send("retire")
         for pattern in ("E", "F"):
             session.send("key 57 1", "key 57 0")
             session.until(line.format(pattern))
@@ -273,6 +274,10 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
     finally:
         code = session.finish()
     text = session.text()
+    refused = re.findall(r"OK_FAKE refused frame=(\d+) pending=(\d+)", text)
+    if (len(refused) != 2 or refused[0] != refused[1] or refused[0][1] != "0" or
+            "present=watchdog" in text or "fail=present" in text):
+        raise AssertionError(f"refused presents must leave the frame idle: {refused}")
     sizes = [int(size) for size in re.findall(r"OK_WL_GROW pool=(?:created|grown) size=(\d+)", text)]
     if "sealed=no" not in text or len(sizes) != 3 or sizes[2] % 4096 == 0:
         raise AssertionError(f"pool did not grow unsealed in three steps: {sizes}")

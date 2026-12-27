@@ -93,7 +93,7 @@ public:
     {
     }
 
-    void open_all()
+    bool open_all()
     {
         ok_seat_lease lease{};
         seat_ = open("/dev/seat0", O_RDWR | O_CLOEXEC);
@@ -107,8 +107,17 @@ public:
         ok_window_connect connect{};
         connect.version = OK_WINDOW_UAPI_VERSION;
         connect.role = OK_WINDOW_ROLE_COMPOSITOR;
-        if (windows_ < 0 || request(windows_, OK_WINDOW_IOC_CONNECT, connect) != 0)
+        if (windows_ < 0)
         {
+            fail("open-windows");
+        }
+        if (request(windows_, OK_WINDOW_IOC_CONNECT, connect) != 0)
+        {
+            // Before CONNECT the lost lease shows up as a refused role.
+            if (errno == EPERM || errno == ENXIO)
+            {
+                return false;
+            }
             fail("connect");
         }
         ok_window_screen screen{};
@@ -120,6 +129,10 @@ public:
         screen.grip = grip;
         if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
         {
+            if (errno == ENXIO)
+            {
+                return false;
+            }
             fail("set-screen");
         }
         const int fonts = titles_.open_fonts(options_.fonts);
@@ -130,6 +143,7 @@ public:
             canvas_.clip.height,
             fonts
         );
+        return true;
     }
 
     // Until the lease is taken away.
@@ -268,7 +282,6 @@ private:
             record.windows = reinterpret_cast<std::uintptr_t>(entries);
             if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
             {
-                scene_retry_ = {};
                 break;
             }
             if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
@@ -293,8 +306,8 @@ private:
             }
             return false;
         }
-        auto& now = scenes_[newest_ ^= 1];
-        const auto& before = scenes_[newest_ ^ 1];
+        auto& now = scenes_[newest_ ^ 1];
+        const auto& before = scenes_[newest_];
         now.desktop = record.desktop;
         now.cursor = record.cursor;
         now.pointer_x = record.pointer_x;
@@ -317,7 +330,8 @@ private:
             title_retry_ = {};
         }
         Damage damage(canvas_.clip);
-        if (presents_)
+        // A refused frame may have overwritten any part of the shared canvas.
+        if (presents_ && !scene_retry_.due)
         {
             difference(before, now, damage);
         }
@@ -332,12 +346,19 @@ private:
         present.flags = OK_DISPLAY_PRESENT_EVENT;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
+            if (errno == EAGAIN)
+            {
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
             if (errno != EACCES)
             {
                 fail("present");
             }
             return true; // The lease is gone; the event that says so is queued.
         }
+        scene_retry_ = {};
+        newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
         serial_ = record.serial;
@@ -498,8 +519,10 @@ int run(int argc, char** argv)
     // Too large for the stack, and made once.
     alignas(Compositor) static std::byte storage[sizeof(Compositor)];
     auto& compositor = *new (storage) Compositor(options);
-    compositor.open_all();
-    compositor.run();
+    if (compositor.open_all())
+    {
+        compositor.run();
+    }
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }

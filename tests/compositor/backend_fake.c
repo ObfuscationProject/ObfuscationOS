@@ -12,6 +12,7 @@
  *                              abs X Y | absbutton X Y CODE VALUE (one frame, the button first) | abswheel N
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
+ *                              retire (refuse the next two presents) |
  *                              lose (the next present's vblank never comes)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
@@ -75,7 +76,7 @@ static int display_event(int fd, uint32_t mask, void* data)
     return 0;
 }
 
-static int lose_vblank;
+static int lose_vblank, retiring;
 
 static void emit_from(struct comp_server* server, unsigned device, uint32_t type, uint32_t code, int32_t value)
 {
@@ -144,6 +145,10 @@ static void command(struct comp_server* server, const char* text)
         {
             comp_selection_withhold(&server->shown->selection, a);
         }
+    }
+    else if (!strcmp(text, "retire"))
+    {
+        retiring = 2;
     }
     else if (!strcmp(text, "lose"))
     {
@@ -308,6 +313,13 @@ int backend_present(struct comp_server* server)
     if (!fake.leased)
     {
         errno = EACCES;
+        return -1;
+    }
+    if (retiring)
+    {
+        --retiring;
+        comp_log("OK_FAKE refused frame=%u pending=%d\n", server->frame_serial, server->present_pending);
+        errno = EAGAIN;
         return -1;
     }
     ++fake.sequence;

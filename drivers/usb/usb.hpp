@@ -65,7 +65,8 @@ public:
     virtual ok::Status control(ok::usize index, const Setup& setup, std::span<ok::u8> data) = 0;
     // Configures the selected interrupt IN endpoint and keeps transfers queued.
     virtual ok::Status start_interrupt(ok::usize index) = 0;
-    // The next completed interrupt transfer's bytes (0 when none yet).
+    // Zero when empty. A confirmed disconnect returns no_device once,
+    // discarding queued transfers; the index then stays empty.
     virtual ok::Result<ok::usize> interrupt(ok::usize index, std::span<ok::u8> report) = 0;
 
 protected:

@@ -80,7 +80,10 @@ killed if its process still exists. At most four clients; a fifth gets
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge); `--ignore-disable` makes it the
-misbehaving client the forced revocation is tested with.
+misbehaving client the forced revocation is tested with. Like `seatprobe`,
+it retries a display still retiring from a previous lease. On `EAGAIN` the
+tools wait 25, 50, 100, 200 and 400 ms before successive attempts, leaving
+time for the seatd reply. Only a successful present can supply a vblank.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
 still succeeds. After 3 s seatd hands the seat on anyway and logs

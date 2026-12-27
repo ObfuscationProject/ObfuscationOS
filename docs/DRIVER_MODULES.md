@@ -173,7 +173,11 @@ numbers `/dev/displayN` and `/dev/input/eventN`. User space reaches the
 devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
 kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
 present, vblank, poll and blocking reads, input events, the rescue chord.
-`apps/seatprobe` is the minimal client.
+`apps/seatprobe` is the minimal client. While a scanout retires, the seat
+retries its blank flush and then its deactivation until each succeeds.
+`PRESENT` and `SET_MODE` on that display return `EAGAIN` during retirement.
+The probe retries both with the bounded delays used by
+[`seatclient`](SEAT_SESSION.md). A refused present produces no vblank event.
 
 - `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
   1024x768 over module memory (a host resource per mode, switched in place);
@@ -196,7 +200,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reposted as soon as their events arrive: the interrupt handler moves every
   completed event into a 256-event staging ring and gives the buffer back
   (without a line, poll() does), and seat0's service pass reads the staging
-  ring through poll(). An event that finds the staging ring full is dropped
+  ring through poll(). Before returning zero, poll() also checks for completed
+  buffers whose interrupt has yet to run. It serializes that harvest with
+  the interrupt handler. An event that finds the staging ring full is dropped
   and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
   test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration
@@ -232,7 +238,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
   `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper.
+  helper. A port status change or transfer completion checks the root port.
+  A disconnected port, a change of connection since enumeration or a lost
+  slot stops interrupt transfers. The host discards completed reports and
+  returns `no_device` once. An ordinary transaction error alone leaves the
+  device attached. Reconnecting does not reuse the old slot.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
@@ -241,6 +251,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   parses the descriptor (field offsets, sizes, logical ranges, buttons,
   wheel) and refuses what it cannot represent; its hosted model test is
   `tests/drivers/hid_report_tests.cpp` (`tests/tools/test_hid_report.py`).
+  On disconnect all three kinds discard staged records and previous reports,
+  call `report_loss()` in `poll()` and stay empty until reboot.
+  `tests/drivers/usb_loss_tests.cpp` drives this path with simulated events.
 
 Device coverage per profile in QEMU (`scripts/test_display_input.py` adds a
 `virtio-gpu`, a seat keyboard bound to the GPU console and, on the PCI

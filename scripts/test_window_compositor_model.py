@@ -30,6 +30,11 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
         subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
                         "-I", str(include), *(str(ROOT / source) for source in SOURCES), "-o", str(binary)], check=True)
         output = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
+    # Only the ninth attempt was accepted. Earlier scenes have no frame record.
+    if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:
+        raise ValueError("unexpected frame trace during presentation retry")
+    if output.count("OK_WINDOW_COMPOSITOR end=lease\n") != 6:
+        raise ValueError("a lease did not end cleanly")
     found = MARKER.search(output)
     if not found:
         raise ValueError("the model did not report success")

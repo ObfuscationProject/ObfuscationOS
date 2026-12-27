@@ -12,8 +12,10 @@ window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]
 ```
 
 It needs the seat lease, so it runs as the display user or root. It ends when the
-lease is taken away. It keeps nothing that a window needs: another one that is
-started later finds every window where it was.
+lease is taken away, including during startup. A refused compositor role
+(`EPERM` at `CONNECT` after acquisition) or an ended connection (`ENXIO` at
+`CONNECT`, `SET_SCREEN` or `GET_SCENE`) takes the same successful exit path.
+A later compositor finds every window where it was.
 
 ## A frame
 
@@ -46,6 +48,12 @@ started later finds every window where it was.
    scene, releases buffers and lets a lock finish. `FRAME` tells a program
    to draw its next picture. It does not prove that the previous picture was
    visible. It can arrive while that picture still awaits a mapping.
+
+If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
+1 s, then gets a fresh scene and redraws the whole buffer. The refused attempt
+may have overwritten the buffer. It advances no frame or trace, waits for no
+vblank and sends no `FRAME_DONE`. A successful present resets the delay.
+Revocation still ends the wait.
 
 The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
@@ -87,8 +95,9 @@ package and replaces it only after the archive and manifest are complete.
   steps that move, stack, resize, retitle and redraw windows with and without
   pictures. Composing only the damage must give the same pixels as drawing the
   whole scene anew. A scripted clock and devices exercise vblank, scene
-  notifications, scene growth and allocation failures, lease loss, title
-  recovery, mapping retries, replacement and a switch to the greeter.
+  notifications, scene growth and allocation failures, startup lease loss,
+  refused presents, title recovery, mapping retries, replacement and a switch
+  to the greeter.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
   fixture packaging, traces and screenshot comparisons.
 - `scripts/test_window_compositor.py` runs the guest checks listed at its top.

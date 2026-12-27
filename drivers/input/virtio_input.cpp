@@ -127,16 +127,17 @@ public:
         {
             return 0;
         }
-        // Without an interrupt line this pass harvests; the first harvest
-        // also runs before a line is bound, so a full used ring cannot
-        // leave the device without buffers (and so without interrupts).
-        if (!interrupt_bound_ && harvest())
-        {
-            static_cast<void>(transport_.acknowledge());
-        }
         if (!interrupt_attempted_ && interrupt::platform_irqs_started())
         {
             attach_interrupt();
+        }
+        // An empty staging ring may precede a pending interrupt.
+        if (!interrupt_bound_ || !staging_.size())
+        {
+            if (harvest() && !interrupt_bound_)
+            {
+                static_cast<void>(transport_.acknowledge());
+            }
         }
         usize count = 0;
         os::drivers::input_detail::Staged event{};
@@ -212,8 +213,7 @@ private:
     }
 
     // The top half: acknowledge, then take every completed event and give
-    // its buffer back. It takes no lock: it is the staging ring's only
-    // producer once the line is bound, and poll() only consumes.
+    // its buffer back.
     static void serve_interrupt(void* context, interrupt::IrqLine)
     {
         auto& device = *static_cast<VirtioInput*>(context);
@@ -226,6 +226,10 @@ private:
 
     usize harvest()
     {
+        // The top half can run on another CPU. Both callers have local IRQs masked.
+        while (harvesting_.exchange(1, std::memory_order_acquire))
+        {
+        }
         const auto moved = os::drivers::input_detail::harvest<queue_size>(
             ring_,
             events_,
@@ -239,6 +243,7 @@ private:
             vio::barrier();
             transport_.notify(0);
         }
+        harvesting_.store(0, std::memory_order_release);
         return moved;
     }
 
@@ -252,6 +257,7 @@ private:
     vio::Ring<queue_size>& ring_;
     Event* events_;
     u16 available_{0}, used_{0};
+    std::atomic<u32> harvesting_{};
     os::drivers::input_detail::Staging<staging_capacity> staging_{};
     u32 capabilities_{0};
     display::InputAxis axes_[max_axes]{};

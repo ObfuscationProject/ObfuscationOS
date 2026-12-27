@@ -49,6 +49,7 @@ void comp_seat_suspend(struct comp_server* server)
     server->lease_held = 0;
     /* No vblank comes for the frame in flight; its callbacks go with the next one. */
     server->present_pending = 0;
+    server->retry_waiting = server->retry_ms = 0;
     wl_event_source_timer_update(server->present_watchdog, 0);
     comp_session_update_shown(server);
     comp_control_suspended(server);

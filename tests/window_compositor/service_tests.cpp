@@ -29,6 +29,10 @@ unsigned failures, backoffs, capacity = 8;
 int elapsed;
 bool mapped, pending;
 unsigned display_event;
+unsigned long end_at;
+int end_error;
+bool ended, retiring;
+unsigned offered, retries;
 
 int device_open(const char* path, int)
 {
@@ -69,6 +73,13 @@ int device_unmap(void* address, std::size_t length)
 
 int device_request(int, unsigned long number, void* record)
 {
+    assert(!ended);
+    if (number == end_at)
+    {
+        ended = true;
+        errno = end_error;
+        return -1;
+    }
     switch (number)
     {
         case OK_SEAT_IOC_ACQUIRE:
@@ -91,6 +102,12 @@ int device_request(int, unsigned long number, void* record)
         {
             assert(scene == completed && !pending);
             auto& next = *static_cast<ok_window_scene*>(record);
+            if (retiring)
+            {
+                next.serial = 100 + offered;
+                next.cursor = OK_WINDOW_CURSOR_HIDDEN;
+                return 0;
+            }
             assert(next.capacity == capacity);
             if (!scene && capacity < OK_WINDOW_MAX_DESKTOP_WINDOWS)
             {
@@ -137,6 +154,18 @@ int device_request(int, unsigned long number, void* record)
             break;
         case OK_DISPLAY_IOC_PRESENT:
             assert(!pending);
+            if (retiring)
+            {
+                if (++offered <= std::size(waits))
+                {
+                    errno = EAGAIN;
+                    return -1;
+                }
+                assert(offered == retries + 1);
+                pending = true;
+                static_cast<ok_display_present*>(record)->sequence = 1;
+                return 0;
+            }
             pending = true;
             static_cast<ok_display_present*>(record)->sequence = scene;
             if (scene < locked)
@@ -162,6 +191,15 @@ int device_request(int, unsigned long number, void* record)
             assert(screen[60 * width + 20] == (mapped ? picture[0] : OK_THEME_INK));
             break;
         case OK_WINDOW_IOC_FRAME_DONE:
+            if (retiring)
+            {
+                assert(pending && static_cast<ok_window_frame*>(record)->serial == 99 + offered);
+                pending = false;
+                retiring = false;
+                ended = true;
+                errno = ENXIO;
+                return -1;
+            }
             assert(pending && static_cast<ok_window_frame*>(record)->serial == scene);
             pending = false;
             ++completed;
@@ -174,10 +212,17 @@ int device_request(int, unsigned long number, void* record)
 
 int device_poll(pollfd* sources, nfds_t count, int timeout)
 {
-    assert(count == 2 && !display_event);
+    assert(count == 2 && !display_event && !ended);
     auto& output = sources[sources[0].fd == display ? 0 : 1];
     auto& input = sources[sources[0].fd == windows ? 0 : 1];
     assert(output.events & POLLIN);
+    if (retiring && !pending)
+    {
+        assert(!(input.events & POLLIN) && retries < std::size(waits));
+        assert(timeout == waits[retries++]);
+        elapsed += timeout;
+        return 0;
+    }
     if (failures > backoffs)
     {
         assert(!(input.events & POLLIN) && !pending);
@@ -236,7 +281,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
         }
         auto& event = *static_cast<ok_display_event*>(data);
         event.type = display_event;
-        event.sequence = scene;
+        event.sequence = retiring ? 1 : scene;
         display_event = 0;
     }
     else
@@ -295,6 +340,23 @@ void service_tests()
     picture[0] = picture[320] = 0x123456;
     char name[] = "window-compositor";
     char* args[]{name, nullptr};
+    const auto lose_lease = [&](unsigned long step, int error)
+    {
+        end_at = step;
+        end_error = error;
+        assert(compositor_main(1, args) == 0 && ended);
+        ended = false;
+    };
+    lose_lease(OK_WINDOW_IOC_CONNECT, EPERM);
+    lose_lease(OK_WINDOW_IOC_CONNECT, ENXIO);
+    lose_lease(OK_WINDOW_IOC_SET_SCREEN, ENXIO);
+    lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);
+    end_at = 0;
+    retiring = true;
+    char trace[] = "--trace";
+    char* traced[]{name, trace, nullptr};
+    assert(compositor_main(2, traced) == 0 && ended && retries == std::size(waits) && !pending);
+    ended = false;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
     assert(backoffs == 8 && failures == 9);

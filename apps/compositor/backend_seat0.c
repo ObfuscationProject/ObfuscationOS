@@ -316,10 +316,6 @@ int backend_present(struct comp_server* server)
     request.flags = OK_DISPLAY_PRESENT_EVENT;
     if (ioctl(seat0.display_fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
     {
-        if (errno == EACCES)
-        {
-            return 0; /* revoked: the event that says so is queued */
-        }
         return -1;
     }
     seat0.pending_sequence = request.sequence;

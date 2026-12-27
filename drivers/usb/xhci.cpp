@@ -41,9 +41,11 @@ enum : u32
     trb_configure_endpoint = 12,
     trb_transfer_event = 32,
     trb_command_completion = 33,
+    trb_port_status_change = 34,
 };
 
-constexpr u32 code_success = 1, code_short_packet = 13;
+constexpr u32 code_success = 1, code_slot_not_enabled = 11, code_short_packet = 13;
+constexpr u32 connected = 1, connect_change = 1u << 17;
 
 struct Trb
 {
@@ -90,6 +92,7 @@ struct Device
     u8 slot{0};
     u8 dci{0};
     bool interrupt_running{false};
+    bool gone{}, loss_pending{};
     alignas(64) ContextBlock output{};
     alignas(64) ContextBlock input{};
     alignas(64) Ring control{};
@@ -202,6 +205,10 @@ public:
         {
             return Status::invalid_argument("no such USB device");
         }
+        if (memory_.devices[index].gone)
+        {
+            return Status::no_device("USB device disconnected");
+        }
         return control_transfer(memory_.devices[index], setup, data);
     }
 
@@ -212,6 +219,10 @@ public:
             return Status::invalid_argument("no such USB device");
         }
         auto& device = memory_.devices[index];
+        if (device.gone)
+        {
+            return Status::no_device("USB device disconnected");
+        }
         if (device.interrupt_running)
         {
             return Status::success();
@@ -241,6 +252,10 @@ public:
         {
             return status;
         }
+        if (device.gone)
+        {
+            return Status::no_device("USB device disconnected");
+        }
         const usize length = device.info.max_packet < report_bytes ? device.info.max_packet : report_bytes;
         for (auto& buffer : device.buffers)
         {
@@ -264,6 +279,11 @@ public:
         }
         process_events();
         auto& device = memory_.devices[index];
+        if (device.loss_pending)
+        {
+            device.loss_pending = false;
+            return Status::no_device("USB device disconnected");
+        }
         if (!device.ready_count)
         {
             return usize{0};
@@ -370,6 +390,20 @@ private:
     }
 
     // --- Events ---
+    static void disconnect(Device& device)
+    {
+        device.interrupt_running = false;
+        device.ready_head = device.ready_count = 0;
+        device.gone = device.loss_pending = true;
+    }
+
+    bool port_lost(const Device& device) const
+    {
+        // CSC also catches an unplug and replug between two polls.
+        const auto state = read32(operational_ + 0x400 + 0x10u * (device.info.port - 1));
+        return !(state & connected) || (state & connect_change);
+    }
+
     struct Completion
     {
         bool done{false};
@@ -399,6 +433,18 @@ private:
             if (completion && parameter == wanted && (type == trb_command_completion || type == trb_transfer_event))
             {
                 *completion = {true, status >> 24, control, status & 0xffffff};
+            }
+            else if (type == trb_port_status_change)
+            {
+                const auto port = static_cast<u8>(parameter >> 24);
+                for (usize index = 0; index < count_; ++index)
+                {
+                    auto& device = memory_.devices[index];
+                    if (device.info.port == port && !device.gone && port_lost(device))
+                    {
+                        disconnect(device);
+                    }
+                }
             }
             else if (type == trb_transfer_event)
             {
@@ -432,6 +478,12 @@ private:
                 continue;
             }
             const auto code = status >> 24;
+            // A transaction error alone does not establish a disconnect.
+            if (code == code_slot_not_enabled || port_lost(device))
+            {
+                disconnect(device);
+                return;
+            }
             // Which buffer: the completed TRB's parameter names it.
             u64 buffer = 0;
             const u8* source = nullptr;
@@ -451,7 +503,7 @@ private:
             }
             const usize length = device.info.max_packet < report_bytes ? device.info.max_packet : report_bytes;
             const auto remaining = status & 0xffffff;
-            if (source && (code == code_success || code == code_short_packet) && remaining <= length
+            if (source && (code == code_success || code == code_short_packet) && remaining < length
                 && device.ready_count < 8)
             {
                 const auto slot_index = (device.ready_head + device.ready_count) % 8;
@@ -624,10 +676,11 @@ private:
             {
                 return Status::io_error("USB port reset timed out");
             }
-            write32(portsc, (read32(portsc) & neutral) | (1u << 21) | (1u << 17)); // Clear PRC, CSC.
         }
+        // Establish the connection baseline even on an already enabled port.
+        write32(portsc, (read32(portsc) & neutral) | (1u << 21) | connect_change);
         const auto state = read32(portsc);
-        if (!(state & 2))
+        if (!(state & connected) || !(state & 2))
         {
             return Status::io_error("USB port did not enable");
         }
