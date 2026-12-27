@@ -13,7 +13,7 @@ from kernel_sdk import validate_sdk
 
 class NativePowerWrapperTests(unittest.TestCase):
     def test_actual_syscall6_marshalling_and_errno_with_explicit_sdk(self):
-        self.assertIn('OK_TEST_KERNEL_SDK', os.environ, 'Set OK_TEST_KERNEL_SDK to the explicit exported SDK')
+        self.assertTrue(os.environ.get('OK_TEST_KERNEL_SDK'), 'Set OK_TEST_KERNEL_SDK to the explicit exported SDK')
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()
         manifest = validate_sdk(sdk, os.environ.get('OK_TEST_KERNEL_ARCH', 'x86_64'), os.environ.get('OK_TEST_KERNEL_MODE', 'debug'))
         self.assertEqual(manifest['native_power_profile'], 'original-init-scalar-prepare-queued-commit-v1')

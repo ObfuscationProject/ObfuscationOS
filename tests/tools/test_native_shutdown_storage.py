@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class NativeShutdownStorageTests(unittest.TestCase):
     def test_actual_storage_action_ownership_and_consumption_policy(self):
-        self.assertIn('OK_TEST_KERNEL_SDK', os.environ,
+        self.assertTrue(os.environ.get('OK_TEST_KERNEL_SDK'),
                       'Set OK_TEST_KERNEL_SDK to an explicit exported SDK')
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()
         for header in ('ok/core/shutdown_storage.hpp',):
