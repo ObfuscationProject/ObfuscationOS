@@ -597,6 +597,10 @@ int okpkg_check_activation(const struct okpkg_manifest* manifest, char* error, s
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
+        if (manifest->layout == OKPKG_LAYOUT_STORE && entry->kind == OKPKG_DIR && (entry->mode & 0022))
+        {
+            return fail(error, error_size, "writable store directory: %s", entry->path);
+        }
         if (entry->exported && !executable_export(manifest, entry->path))
         {
             return fail(error, error_size, "bad export: %s", entry->path);

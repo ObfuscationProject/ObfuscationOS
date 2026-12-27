@@ -2441,7 +2441,7 @@ static int command_info(const char* name)
 }
 
 /* Every listed path is checked separately. Count children to catch extras. */
-static int count_children(const char* path, size_t* remaining)
+static int check_children(const struct okpkg_manifest* manifest, const char* path, const char* directory)
 {
     struct names names;
     if (snapshot(path, &names))
@@ -2449,21 +2449,26 @@ static int count_children(const char* path, size_t* remaining)
         return -1;
     }
     free_names(&names);
-    if (names.count > *remaining)
+    size_t expected = 0;
+    size_t length = strlen(directory);
+    for (size_t i = 0; i < manifest->count; ++i)
     {
-        return error("unexpected entries in generation at %s", path);
+        const char* entry = manifest->entries[i].path;
+        const char* slash = strrchr(entry, '/');
+        if (slash ? (size_t)(slash - entry) == length && !strncmp(entry, directory, length) : !length)
+        {
+            ++expected;
+        }
     }
-    *remaining -= names.count;
-    return 0;
+    return names.count == expected ? 0 : error("unexpected entries in generation at %s", path);
 }
 
 /* Re-hash every installed entry against the stored manifest. */
 static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked)
 {
     int bad = 0;
-    size_t remaining = manifest->count;
     struct stat directory;
-    if (lstat(base, &directory) || !S_ISDIR(directory.st_mode) || count_children(base, &remaining))
+    if (lstat(base, &directory) || !S_ISDIR(directory.st_mode) || check_children(manifest, base, ""))
     {
         return 1;
     }
@@ -2484,7 +2489,8 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
             error("changed type or mode %s", path);
             return 1;
         }
-        if (entry->kind == OKPKG_DIR && count_children(path, &remaining))
+        /* A legacy sticky directory may already contain application data. */
+        if (entry->kind == OKPKG_DIR && entry->mode != 01777 && check_children(manifest, path, entry->path))
         {
             return 1;
         }
@@ -2514,7 +2520,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
         }
         ++*checked;
     }
-    return bad || remaining;
+    return bad;
 }
 
 static int verify_one(const char* name, void* context)

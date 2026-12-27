@@ -757,16 +757,34 @@ class HostedPackages(unittest.TestCase):
     def test_sticky_and_exact_modes(self):
         tree = make_tree(self.work / "tree", {"bin/mode": "test"})
         (tree / "bin").chmod(0o1777)
-        repo = self.work / "repo"
-        repo.mkdir()
-        (repo / "mode-1.okpkg").write_bytes(okpkg.pack("mode", "1", ARCH, "store", tree, []))
-        okpkg.write_index(repo, ARCH, 1, self.secret)
-        self.run_pkg("install", "mode", repo=repo)
-        directory = self.root / "var/pkg/store/mode/1/files/bin"
-        self.assertEqual(directory.stat().st_mode & 0o7777, 0o1777)
-        self.run_pkg("verify")
-        directory.chmod(0o777)
+        system = okpkg.pack("mode", "1", ARCH, "system", tree, [])
+        self.assertEqual(okpkg.parse(system)["entries"][0]["mode"], 0o1777)
+        with self.assertRaises(ValueError):
+            okpkg.pack("mode", "1", ARCH, "store", tree, [])
+        (tree / "bin").chmod(0o755)
+        bad = okpkg.pack("mode", "1", ARCH, "store", tree, []).replace(b"dir bin 0755", b"dir bin 1777")
+        with self.assertRaises(ValueError):
+            okpkg.parse(bad)
+        archive = self.work / "mode-1.okpkg"
+        archive.write_bytes(bad)
+        self.assertIn("error", self.cli("package", archive))
+
+    def test_legacy_writable_generation(self):
+        cut = self.run_pkg("--fault", "flip", "install", "greet", repo=self.repo1, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        txn = self.root / "var/pkg/txn"
+        txn.write_bytes(txn.read_bytes().replace(b"TXN 2", b"TXN 1"))
+        generation = self.root / "var/pkg/store/greet/1.0"
+        info = generation / "info"
+        info.write_bytes(info.read_bytes().replace(b"dir share 0755", b"dir share 1777"))
+        scratch = generation / "files/share"
+        scratch.chmod(0o1777)
+        (scratch / "state").touch()
+        self.run_pkg("recover", PKG_DENY="B1")
         self.run_pkg("verify", ok=False)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet", ok=False)
+        self.run_pkg("remove", "greet")
 
     def test_cut_and_contention_model(self):
         from package_cuts import explore

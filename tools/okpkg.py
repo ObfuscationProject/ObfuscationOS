@@ -40,7 +40,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9+_-]{0,23}")
 VERSION = re.compile(r"[0-9]{1,5}(\.[0-9]{1,5}){0,3}(-[0-9]{1,4})?")
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
 FILE_MODES = (0o755, 0o644, 0o700, 0o600, 0o555, 0o444)
-DIR_MODES = (0o755, 0o700, 0o1777)
+DIR_MODES = {"store": (0o755, 0o700), "system": (0o755, 0o700, 0o1777)}
 MANIFEST_MAX = 64 * 1024
 FILES_MAX = 256
 PAYLOAD_MAX = 16 * 1024 * 1024
@@ -273,7 +273,7 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
             lines.append(f"symlink {relative} {target}")
             nodes[relative] = {"kind": "symlink", "target": target}
         elif stat.S_ISDIR(mode):
-            if stat.S_IMODE(mode) not in DIR_MODES:
+            if stat.S_IMODE(mode) not in DIR_MODES[layout]:
                 raise ValueError(f"unsupported directory mode {stat.S_IMODE(mode):o}: {relative}")
             lines.append(f"dir {relative} {stat.S_IMODE(mode):04o}")
             nodes[relative] = {"kind": "dir", "mode": stat.S_IMODE(mode)}
@@ -380,7 +380,7 @@ def parse(blob: bytes) -> dict:
                 raise ValueError("package entries are not sorted")
         if key in ("dir", "file", "symlink") and info["exports"]:
             raise ValueError("entries follow the exports")
-        if key == "dir" and len(fields) == 2 and _mode(fields[1]) in DIR_MODES:
+        if key == "dir" and len(fields) == 2 and _mode(fields[1]) in DIR_MODES[info["layout"]]:
             info["entries"].append({"kind": "dir", "path": fields[0], "mode": int(fields[1], 8)})
         elif key == "file" and len(fields) == 4 and _mode(fields[1]) in FILE_MODES and re.fullmatch(
                 r"0|[1-9][0-9]{0,9}", fields[2]) and re.fullmatch(r"[0-9a-f]{64}", fields[3]):
