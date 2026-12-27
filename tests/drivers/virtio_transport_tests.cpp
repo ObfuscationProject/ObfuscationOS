@@ -64,10 +64,25 @@ void configuration()
     MmioTransport mmio;
     assert(!mmio.configuration().load(0, values));
     mmio.base_ = base;
+    write<u32>(base + 4, 2);
     config = mmio.configuration();
     assert(config.load(0, values) && values[0] == 0x12345678);
     assert(config.load(244, values) && !config.load(248, values));
     assert(!config.write8(256, 1) && !config.write8(~u32{0}, 1));
+
+    write<u32>(base + 4, 1);
+    config = mmio.configuration();
+    assert(config.generation == 0);
+    assert(config.load(0, values) && values[0] == 0x12345678);
+
+    write<u32>(base + 4, 3);
+    assert(!mmio.configuration().load(0, values));
+    u32 reads{}, previous = 42;
+    assert(!read_legacy(previous, [&] { return ++reads; }));
+    assert(reads == 16 && previous == 42);
+    reads = 0;
+    assert(read_legacy(previous, [&] { return ++reads < 3 ? reads : 7u; }));
+    assert(reads == 4 && previous == 7);
 
     u32 generation{}, samples{}, output{};
     auto sample = [&]

@@ -150,6 +150,22 @@ bool read_stable(Values& out, Generation generation, Sample sample)
     return false;
 }
 
+// Version 1 MMIO has no configuration generation register.
+template <typename Values, typename Sample>
+bool read_legacy(Values& out, Sample sample)
+{
+    for (usize attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto values = sample();
+        if (values == sample())
+        {
+            out = values;
+            return true;
+        }
+    }
+    return false;
+}
+
 struct DeviceConfig
 {
     uptr address{};
@@ -180,21 +196,38 @@ struct DeviceConfig
         {
             return false;
         }
-        return read_stable(
-            out,
-            [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); },
-            [&]
+        auto sample = [&]
+        {
+            std::array<T, Count> values{};
+            for (usize i = 0; i < Count; ++i)
             {
-                std::array<T, Count> values{};
-                for (usize i = 0; i < Count; ++i)
-                {
-                    values[i] = read<T>(address + offset + i * sizeof(T));
-                }
-                return values;
+                values[i] = read<T>(address + offset + i * sizeof(T));
             }
-        );
+            return values;
+        };
+        if (!generation)
+        {
+            return mmio && read_legacy(out, sample);
+        }
+        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
     }
 };
+
+// Both legacy MMIO platforms use little-endian guest-native fields.
+inline DeviceConfig mmio_configuration(uptr base)
+{
+    if (!base)
+    {
+        return {};
+    }
+    const auto version = read<u32>(base + 4);
+    if (version != 1 && version != 2)
+    {
+        return {};
+    }
+    // The smallest platform slot is 512 bytes including the registers.
+    return {base + 0x100, 0x100, version == 1 ? 0 : base + 0xfc, true};
+}
 
 inline constexpr usize queue_capacity = 4;
 
@@ -323,8 +356,7 @@ public:
 
     [[nodiscard]] DeviceConfig configuration() const
     {
-        // The smallest platform slot is 512 bytes including the registers.
-        return base_ ? DeviceConfig{base_ + 0x100, 0x100, base_ + 0xfc, true} : DeviceConfig{};
+        return mmio_configuration(base_);
     }
 
 private:

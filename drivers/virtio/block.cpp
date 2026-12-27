@@ -5,7 +5,7 @@
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
 #include "poll.hpp"
-#include "reset.hpp"
+#include "transport.hpp"
 
 #include <array>
 #include <new>
@@ -142,6 +142,12 @@ struct alignas(4096) Queue
 
 static_assert(offsetof(Queue, used) == 4096);
 
+u64 read_capacity(virtio::DeviceConfig config)
+{
+    std::array<u32, 2> words{};
+    return config.load(0, words) ? (u64{words[1]} << 32) | words[0] : 0;
+}
+
 class MmioTransport
 {
 public:
@@ -206,17 +212,7 @@ public:
 
     u64 capacity() const
     {
-        for (usize i = 0; i < 8; ++i)
-        {
-            const auto generation = read<u32>(base_ + 0xfc);
-            const auto low = read<u32>(base_ + 0x100);
-            const auto high = read<u32>(base_ + 0x104);
-            if (legacy_ || generation == read<u32>(base_ + 0xfc))
-            {
-                return (u64{high} << 32) | low;
-            }
-        }
-        return 0;
+        return read_capacity(virtio::mmio_configuration(base_));
     }
 
     Status setup(Queue& queue)
@@ -339,17 +335,7 @@ public:
 
     u64 capacity() const
     {
-        for (usize i = 0; i < 8; ++i)
-        {
-            const auto generation = read<u8>(common_ + 21);
-            const auto low = read<u32>(device_);
-            const auto high = read<u32>(device_ + 4);
-            if (generation == read<u8>(common_ + 21))
-            {
-                return (u64{high} << 32) | low;
-            }
-        }
-        return 0;
+        return read_capacity({device_, 8, common_ + 21, false});
     }
 
     Status setup(Queue& queue)

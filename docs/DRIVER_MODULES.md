@@ -667,7 +667,10 @@ exposes the 256 bytes common to the Arm and RISC-V apertures. Reads of
 arrays of 8-, 16- or 32-bit fields require natural alignment and return
 host-order values. A change to the PCI byte or MMIO word generation retries
 the whole sample, up to eight attempts. A failed read leaves its output
-untouched. Input requires the selector, size and advertised payload to fit
+untouched. Legacy MMIO has no generation register. The shared reader
+requires two identical samples within eight pairs on that transport. The
+block driver uses this path for legacy capacity. GPU and input still claim
+only modern devices. Input requires the selector, size and advertised payload to fit
 before enabling its queue. The GPU does not need device configuration.
 
 ## Failed block and entropy probes
