@@ -64,7 +64,7 @@ struct terminal
     term_picture picture;
     unsigned long long requested_bytes;
     int master;
-    pid_t child;
+    pid_t child, recipient;
     int scrollback, font_size;
     term_select select;
     /* output for the PTY that it has not taken yet */
@@ -312,6 +312,35 @@ static void refresh(struct terminal* terminal)
     }
 }
 
+static void reset_field(struct terminal* terminal)
+{
+    ++terminal->text_field;
+    terminal->recipient = 0;
+    if (terminal->preedit.length)
+    {
+        terminal->preedit = (gui_preedit){0};
+        refresh(terminal);
+    }
+}
+
+static pid_t recipient(struct terminal* terminal)
+{
+#ifdef OK_GUI_NATIVE
+    /* A slave can disable echo after BEGIN, before the kernel offers a key. */
+    (void)terminal;
+    return 0;
+#else
+    struct termios attributes;
+    if (terminal->scrollback || getenv("OK_TERMINAL_PRIVATE") || tcgetattr(terminal->master, &attributes)
+        || !(attributes.c_lflag & ECHO))
+    {
+        return 0;
+    }
+    pid_t group = tcgetpgrp(terminal->master);
+    return group > 0 ? group : 0;
+#endif
+}
+
 static void scroll_view(struct terminal* terminal, int view)
 {
     if (view > terminal->term.history_count)
@@ -324,6 +353,7 @@ static void scroll_view(struct terminal* terminal, int view)
     }
     if (view != terminal->scrollback)
     {
+        reset_field(terminal);
         terminal->scrollback = view;
         refresh(terminal);
     }
@@ -376,11 +406,17 @@ static void paste(void* user, const char* text, size_t length, int error)
  * told to it. */
 static int text_state(void* user, gui_text_state* out)
 {
-    const struct terminal* terminal = user;
+    struct terminal* terminal = user;
     const term_view* view = &terminal->view;
-    if (terminal->scrollback)
+    pid_t group = recipient(terminal);
+    if (group != terminal->recipient)
     {
-        return 0; /* typing returns to the cursor first */
+        reset_field(terminal);
+        terminal->recipient = group;
+    }
+    if (!group)
+    {
+        return 0;
     }
     int col = terminal->term.x < view->cols ? terminal->term.x : view->cols - 1;
     out->x = GUI_CONTENT_X + TERM_PAD + col * view->cell_width;
@@ -395,6 +431,11 @@ static int text_state(void* user, gui_text_state* out)
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* terminal = user;
+    if (!terminal->recipient || recipient(terminal) != terminal->recipient)
+    {
+        reset_field(terminal);
+        return;
+    }
     gui_preedit before = terminal->preedit;
     memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
     gui_preedit_set(&terminal->preedit, edit);
@@ -460,7 +501,10 @@ static void key(void* user, const gui_key* key_event)
         return;
     }
     scroll_view(terminal, 0);
-    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    if (recipient(terminal))
+    {
+        gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    }
     send_bytes(terminal, bytes, length);
 }
 
