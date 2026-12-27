@@ -445,6 +445,21 @@ void expect(usize index, u16 type, u16 code, i32 value)
     CHECK(record.type == type && record.code == code && record.value == value);
 }
 
+// A lost device without held keys. ABI 102 still marks the loss with a SYN.
+void only_boundary(usize count)
+{
+    CHECK(!count || (kernel_module_abi_version == 102 && count == 1));
+    if (count)
+    {
+        expect(0, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
+    }
+}
+
+void lose(usize index)
+{
+    only_boundary(poll(index));
+}
+
 void check_empty()
 {
     CHECK(controller.device_count() == 0);
@@ -452,6 +467,14 @@ void check_empty()
     for (const auto address : memory_.dcbaa)
     {
         CHECK(!address);
+    }
+    for (usize index = 0; index < 3; ++index)
+    {
+        if (inputs[index])
+        {
+            once(index, 0); // The first poll after a loss returns nothing.
+            only_boundary(once(index));
+        }
     }
 }
 
@@ -518,7 +541,7 @@ void reconnect()
         expect(1, 3, 1, 0);
         CHECK(inputs[2]->axis(0).value().maximum == 32767);
         Model::change(4, pass ? empty : tablet);
-        CHECK(!poll(2));
+        lose(2);
     }
     check_empty();
 }
@@ -586,7 +609,7 @@ void failures()
         ticks += timeout_ns;
         CHECK(!poll() && controller.device_count() == 1);
         Model::change(1, empty);
-        CHECK(!poll());
+        lose(0);
         check_empty();
     }
     Model::bad_length = true;
@@ -608,7 +631,8 @@ void failures()
     CHECK(!poll() && controller.device_count() == 1);
     Model::delay = trb_disable_slot;
     Model::change(1, mouse);
-    CHECK(!poll() && !controller.device_count() && memory_.dcbaa[1]);
+    lose(0);
+    CHECK(!controller.device_count() && memory_.dcbaa[1]);
     ticks += timeout_ns;
     CHECK(!poll() && memory_.dcbaa[1]);
     Model::resume();
@@ -634,7 +658,7 @@ void takeover()
     Model::fail = trb_disable_slot;
     Model::change(1, empty);
     settle();
-    CHECK(!once());
+    lose(0);
     CHECK(!Model::fail && memory_.dcbaa[1] && Model::posted == posted + 1);
     Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
     CHECK(once() == 2);
@@ -854,6 +878,220 @@ void unleased_taps()
     check_empty();
 }
 
+// Leaves the keyboard on `port` without an outstanding transfer, so that the
+// next acquisition resets it.
+void exhaust(u8 port)
+{
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    CHECK(seat.release(1));
+    for (u8 usage : {4, 5, 6})
+    {
+        Model::tap(port, usage);
+    }
+    CHECK(Model::queued[port] == 2);
+}
+
+void expect_tap(u8 port)
+{
+    ok_input_event batch[8]{};
+    CHECK(seat.read_input(2, 0, ticks, batch).status().code() == StatusCode::would_block);
+    Model::tap(port, 7);
+    CHECK(seat.read_input(2, 0, ticks, batch).value() == 4);
+    CHECK(batch[0].code == 32 && batch[0].value && batch[2].code == 32 && !batch[2].value);
+}
+
+// A device waiting for a host entry cannot take the one a reset frees.
+void reset_keeps_entry()
+{
+    for (bool fails : {false, true})
+    {
+        for (u8 port = 2; port <= 5; ++port)
+        {
+            Model::change(port, port == 2 ? keyboard : other);
+            settle();
+        }
+        Model::change(1, other);
+        settle();
+        CHECK(controller.device_count() == 4);
+        exhaust(2);
+        CHECK(seat.acquire(2, [](auto) { return false; }));
+        if (fails)
+        {
+            Model::fail = trb_address_device;
+        }
+        settle();
+        CHECK(!Model::fail && controller.device_count() == 4);
+        CHECK(controller.device(0)->port == (fails ? 1 : 2));
+        if (fails)
+        {
+            // The keyboard gets the next free place, after its delay.
+            ticks += timeout_ns;
+            Model::change(1, empty);
+            settle();
+            CHECK(controller.device(0)->port == 2);
+        }
+        expect_tap(2);
+        // Unplugged during the reset, it gives the entry to the waiting device.
+        Model::change(1, other);
+        settle();
+        CHECK(seat.release(2));
+        exhaust(2);
+        CHECK(seat.acquire(2, [](auto) { return false; }));
+        Model::change(2, empty);
+        settle();
+        CHECK(controller.device_count() == 4 && controller.device(0)->port == 1);
+        CHECK(seat.release(2));
+        for (u8 port : {1, 3, 4, 5})
+        {
+            Model::change(port, empty);
+        }
+        settle();
+        check_empty();
+    }
+}
+
+// A second keyboard types only once the first one is gone or fails.
+void reset_keeps_node()
+{
+    enum class Outcome
+    {
+        returns,
+        returns_again,
+        gone,
+        command_fails,
+        disable_fails
+    };
+    for (auto outcome :
+         {Outcome::returns, Outcome::returns_again, Outcome::gone, Outcome::command_fails, Outcome::disable_fails})
+    {
+        Model::change(1, mouse);
+        settle();
+        Model::change(2, keyboard);
+        settle();
+        // The duplicate comes first in the host's order.
+        Model::change(1, keyboard);
+        settle();
+        CHECK(controller.device(0)->port == 1 && controller.device(1)->port == 2);
+        exhaust(2);
+        CHECK(seat.acquire(2, [](auto) { return false; }));
+        u8 working = 1;
+        switch (outcome)
+        {
+            case Outcome::returns_again:
+                // Taken again while the keyboard is being configured.
+                Model::delay = trb_configure_endpoint;
+                settle();
+                CHECK(Model::deferred.parameter && seat.release(2));
+                CHECK(seat.acquire(2, [](auto) { return false; }));
+                Model::resume();
+                working = 2;
+                break;
+            case Outcome::returns:
+                working = 2;
+                break;
+            case Outcome::gone:
+                Model::change(2, empty);
+                break;
+            case Outcome::command_fails:
+                Model::fail = trb_address_device;
+                break;
+            case Outcome::disable_fails:
+                Model::fail = trb_disable_slot;
+                break;
+        }
+        settle();
+        CHECK(!Model::fail);
+        expect_tap(working);
+        ticks += timeout_ns;
+        settle();
+        expect_tap(working);
+        CHECK(seat.release(2));
+        Model::change(1, empty);
+        Model::change(2, empty);
+        settle();
+        check_empty();
+    }
+}
+
+// With many ports one call does not reach the reset device's. The duplicate,
+// configured again first, still leaves it the node.
+void slow_scan()
+{
+    CHECK(Model::ports == 255);
+    Model::change(1, tablet);
+    settle(1);
+    Model::change(2, mouse);
+    settle(1);
+    Model::change(1, mouse);
+    settle(1);
+    CHECK(controller.device(0)->port == 1 && controller.device(1)->port == 2);
+    CHECK(inputs[1]->deactivate());
+    for (usize i = 0; i < in_flight; ++i)
+    {
+        Model::report(2, {0, 5, 0});
+    }
+    CHECK(inputs[1]->activate());
+    CHECK(!poll(1));
+    settle(1);
+    CHECK(controller.device_count() == 2);
+    Model::report(2, {0, 7, 0});
+    CHECK(once(1) == 2);
+    expect(0, OK_INPUT_TYPE_REL, OK_INPUT_REL_X, 7);
+    Model::change(1, empty);
+    Model::change(2, empty);
+    settle(1);
+    check_empty();
+}
+
+// With a confirmed loss the seat drops unread motion. The reader then skips
+// to the next SYN, and must still see the replacement's first click.
+void first_click_after_loss()
+{
+    Model::change(1, mouse);
+    settle();
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    for (bool late : {false, true})
+    {
+        Model::report(1, {0, 5, 0});
+        CHECK(!seat.service(ticks));
+        Model::change(1, mouse);
+        if (late)
+        {
+            settle(2); // The replacement already runs when the node is polled again.
+        }
+        else
+        {
+            CHECK(!seat.service(ticks) && !seat.service(ticks));
+            CHECK(seat.input_readable(1, 1)); // The loss wakes the reader.
+            settle(1);
+        }
+        Model::report(1, {1, 0, 0});
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            CHECK(!seat.service(ticks));
+        }
+        comp_pointer_frame frame{};
+        frame.discard = kernel_module_abi_version == 102;
+        ok_input_event batch[8]{};
+        const auto count = seat.read_input(1, 1, ticks, batch).value();
+        unsigned clicks = 0;
+        for (usize i = 0; i < count; ++i)
+        {
+            if (comp_frame_accept(&frame, batch[i].type, batch[i].code))
+            {
+                clicks += batch[i].type == OK_INPUT_TYPE_KEY && batch[i].value;
+            }
+        }
+        CHECK(clicks == 1);
+        Model::report(1, {0, 0, 0});
+        CHECK(seat.read_input(1, 1, ticks, batch).value() == 2);
+    }
+    CHECK(seat.release(1));
+    Model::change(1, empty);
+    settle();
+    check_empty();
+}
+
 void lease_during_setup()
 {
     for (auto step : {trb_address_device, trb_configure_endpoint})
@@ -918,16 +1156,13 @@ void dropped_release()
         Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
         CHECK(!seat.service(ticks));
     }
-    Model::change(1, empty);
-    CHECK(!seat.service(ticks));
+    CHECK(seat.input_info(0).value().dropped == info.dropped + 2);
     // Another device still owns the same button. Drop only the partial frame and Shift.
     comp_pointer_frame pending{};
     pending.dx = 8;
     CHECK(comp_frame_button(&pending, OK_INPUT_BTN_RIGHT, 1));
     CHECK(comp_pressed_change(&pressed, 0, OK_INPUT_BTN_LEFT, 1));
     CHECK(!comp_pressed_change(&pressed, 1, OK_INPUT_BTN_LEFT, 1));
-    const auto dropped = seat.input_info(0).value().dropped;
-    CHECK(dropped == info.dropped + 2);
     u32 released = 0;
     comp_input_lost(
         &pressed,
@@ -944,6 +1179,7 @@ void dropped_release()
     CHECK(comp_pressed_change(&pressed, 1, 42, 1) && comp_pressed_change(&pressed, 1, 42, 0));
     CHECK(comp_pressed_change(&pressed, 1, OK_INPUT_BTN_LEFT, 0));
     CHECK(seat.release(1));
+    Model::change(1, empty);
     settle();
     check_empty();
 }
@@ -1168,7 +1404,8 @@ void reuse()
     Model::change(1, tablet);
     CHECK(!poll() && controller.device(0)->port == 2);
     Model::change(2, empty);
-    CHECK(!poll() && controller.device(0)->port == 1);
+    lose(0);
+    CHECK(controller.device(0)->port == 1);
     CHECK(controller.device(1)->generation == mouse_id);
     Model::report(4, {0, 0, 4, 0, 0, 0, 0, 0});
     CHECK(poll() == 2);
@@ -1269,13 +1506,15 @@ int main(int argc, char** argv)
         CHECK(!(Model::state[255] & connection_change));
         const auto posted = Model::posted;
         Model::change(2, keyboard);
-        CHECK(!poll(1) && Model::posted == posted);
+        lose(1);
+        CHECK(Model::posted == posted);
         Model::change(2, mouse);
         CHECK(!poll(1) && Model::posted == posted + 1);
         Model::change(1, empty);
         Model::change(2, empty);
-        CHECK(!poll(1));
+        lose(1);
         check_empty();
+        slow_scan();
     }
     else
     {
@@ -1289,6 +1528,9 @@ int main(int argc, char** argv)
         full_queues();
         lease_backlog();
         unleased_taps();
+        reset_keeps_entry();
+        reset_keeps_node();
+        first_click_after_loss();
         lease_during_setup();
         first_tablet_click();
         lease_change();

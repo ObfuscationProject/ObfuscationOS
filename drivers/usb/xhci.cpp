@@ -4,7 +4,7 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v6, drivers/usb/usb.hpp); class drivers issue their own class
+// (os.usb.host.v7, drivers/usb/usb.hpp); class drivers issue their own class
 // requests and start interrupt transfers through it. Their service calls
 // retire disconnected slots and enumerate replacement devices.
 //
@@ -99,6 +99,7 @@ struct Device
     usb::DeviceInfo info{};
     u8 slot{0};
     u8 dci{0};
+    u8 reserved{0}; // Port that gets this entry back after an input reset.
     bool live{false}, interrupt_running{false};
     u64 retry_at{0};
     alignas(64) ContextBlock output{};
@@ -307,6 +308,18 @@ public:
     u64 generation() const override
     {
         return generation_;
+    }
+
+    bool returning(u8 port) const override
+    {
+        for (const auto& device : memory_.devices)
+        {
+            if (device.reserved && device.reserved == port)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void discard(usize index, DiscardReason reason) override
@@ -842,15 +855,19 @@ private:
         return false;
     }
 
-    Device* free_device()
+    Device* free_device(u8 port)
     {
         usize used = 0;
         Device* free = nullptr;
         for (auto& device : memory_.devices)
         {
-            if (device.slot)
+            if (device.slot || (device.reserved && device.reserved != port))
             {
                 ++used;
+            }
+            else if (device.reserved)
+            {
+                return &device; // Its slot is still free: other ports count it as used.
             }
             else if (!free)
             {
@@ -870,7 +887,19 @@ private:
     {
         // Even an enabled SuperSpeed port needs a reset to flush device input.
         reset_input_[device.info.port] = true;
+        device.reserved = device.info.port;
         retire(device);
+    }
+
+    void give_up_place(u8 port)
+    {
+        for (auto& device : memory_.devices)
+        {
+            if (device.reserved == port)
+            {
+                device.reserved = 0;
+            }
+        }
     }
 
     static void release(Device& device)
@@ -889,6 +918,7 @@ private:
     void reject(Device& device)
     {
         retire(device);
+        device.reserved = 0;
         retry_[device.info.port] = now_ns() + timeout_ns;
     }
 
@@ -910,8 +940,9 @@ private:
         {
             retry_[port] = 0;
             reset_input_[port] = false;
+            give_up_place(port);
         }
-        auto* device = free_device();
+        auto* device = free_device(port);
         if (!device || !(state & connected) || occupied(port) || now < retry_[port])
         {
             return;
@@ -1067,6 +1098,7 @@ private:
                                                  : Status::io_error("xHCI request timed out");
             if (step == Step::disable)
             {
+                device.reserved = 0;
                 device.retry_at = now + timeout_ns;
             }
             else if (step == Step::control || step == Step::configure)
@@ -1117,6 +1149,7 @@ private:
                 break;
             case Step::set_configuration:
                 device.live = true;
+                device.reserved = 0;
                 return Status::success();
             case Step::disable:
                 release(device);

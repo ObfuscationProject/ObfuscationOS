@@ -17,7 +17,7 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v6` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v7` |
 | `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v5`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
@@ -220,7 +220,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v6` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v7` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
@@ -251,6 +251,11 @@ and duplicates waiting to take over. For any device that could retain
 old input, ordinary service disables the old slot, resets the port and
 enumerates the device again without the usual failure delay. Input during
 this reset can be lost. Other active endpoints continue to run.
+
+A device under such a reset keeps its host entry and, for the attached
+device of a kind, its node: a device that waits for a free entry and a
+duplicate that waits for the node get them only if the first device
+disconnects, or if its Disable Slot, reset or setup fails.
 
 Seat0 polls during service while a lease is held and on reads. With no
 lease, changes wait for acquisition. Boot alone drives setup synchronously.
@@ -315,8 +320,10 @@ undelivered records and releases keys and buttons already sent to seat0,
 followed by SYN_REPORT. ABI 100 keeps already queued seat events readable.
 With the native window SDK (ABI 102), the first poll on loss calls
 `report_loss()` and returns zero. For native windows the seat clears the old
-queue and cancels grabs without activating a frame button. Raw releases follow on
-the next poll, ahead of replacement input.
+queue and cancels grabs without activating a frame button. Raw releases and a
+SYN_REPORT follow on the next poll, ahead of replacement input. The SYN comes
+without releases too: it wakes the reader, which skips a lost node's pointer
+events up to the next SYN and must not skip the replacement's first frame.
 
 An open descriptor stays valid and can read a replacement of the same
 kind. An empty node behaves like an idle input device. Tablet axes retain
@@ -341,10 +348,19 @@ sparse slot reuse, delayed resets, commands and control transfers, descriptor
 retry with limited seat capacity, disconnects during binding, takeover
 during disable retries, service budgets, full queues, lease snapshots
 with immediate replenishment, taps retained by an exhausted or standby
-keyboard, acquisition during setup, stationary tablet clicks, compositor
-ownership after overflow and 1,024 cycles beside a live mouse. With
-ABI 102 it also checks native loss ordering. It drives the real
-`seatprobe` input loop with simulated file operations.
+keyboard, acquisition during setup, places kept during an input reset,
+stationary tablet clicks, compositor ownership after overflow and 1,024
+cycles beside a live mouse. With ABI 102 it also checks native loss ordering
+and the SYN after a loss. It drives the real `seatprobe` input loop with
+simulated file operations.
+
+`scripts/test_usb_hotplug_guest.py` does it in a guest of the USB profiles,
+with the ext4 desktop image of `scripts/test_tablet_input.py`: QMP removes
+and adds `usb-kbd` and `usb-tablet` and sends their events, and wledit under
+the compositor must report them. Its cases, one boot each, are devices
+present at boot, replacement, devices added to an empty bus, removal while a
+key, Shift or a button is held, twenty rounds with a look at free memory,
+keys typed without a seat holder, a second keyboard, and a full host.
 
 #### Kernel contract needed for physical node removal
 

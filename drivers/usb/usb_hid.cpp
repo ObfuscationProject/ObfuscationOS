@@ -63,6 +63,8 @@ public:
         host_ = &host;
         index_ = index;
         generation_ = host.device(index)->generation;
+        port_ = host.device(index)->port;
+        returning_ = 0;
         layout_ = layout;
     }
 
@@ -75,6 +77,16 @@ public:
     {
         // A standby or half-configured device had no transfers to drain.
         reset_after_ = generation;
+        if (host_ && host_->returning(port_))
+        {
+            returning_ = port_;
+        }
+    }
+
+    // Port of the device that an input reset took from this node, else 0.
+    u8 returning() const
+    {
+        return returning_;
     }
 
     bool stale(const usb::DeviceInfo& info) const
@@ -244,6 +256,12 @@ private:
             {
                 key(code, false);
             }
+        }
+        // report_loss() drops what the seat has queued. Its reader skips events
+        // up to the next SYN, which must not be the replacement's first.
+        if constexpr (requires { this->report_loss(); })
+        {
+            pending_sync_ = true;
         }
         if (queue_.count || pending_sync_)
         {
@@ -423,6 +441,7 @@ private:
     usb::Host* host_{nullptr};
     usize index_{0};
     u64 generation_{0}, reset_after_{0};
+    u8 port_{0}, returning_{0};
     bool acquiring_{false}, lost_{false}, pending_sync_{false};
     bool down_[OK_INPUT_BTN_LEFT + usb::hid::max_buttons]{};
     display::InputAxis axes_[2]{{0, 32767, 0}, {0, 32767, 0}};
@@ -558,6 +577,18 @@ public:
             advance(status);
             return;
         }
+        // A node goes back to the device that an input reset took from it.
+        for (const auto& device : devices)
+        {
+            for (usize index = 0; device.returning() && index < usb::max_devices; ++index)
+            {
+                const auto* info = host_->device(index);
+                if (info && info->port == device.returning() && discover(index))
+                {
+                    return;
+                }
+            }
+        }
         for (usize index = 0; index < usb::max_devices; ++index)
         {
             if (discover(index))
@@ -607,6 +638,11 @@ private:
         }
         const auto slot = static_cast<usize>(kind_);
         if (devices[slot].attached() || (!boot && !published_[slot]))
+        {
+            return false;
+        }
+        // A duplicate waits while the node's own device is being reset.
+        if (const auto port = devices[slot].returning(); port != info->port && host_->returning(port))
         {
             return false;
         }

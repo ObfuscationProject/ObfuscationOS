@@ -16,7 +16,7 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v6"};
+inline constexpr std::string_view host_interface{"os.usb.host.v7"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
 inline constexpr std::string_view class_interface{"os.usb.class-driver.v5"};
@@ -70,6 +70,9 @@ public:
     [[nodiscard]] virtual ok::u64 generation() const = 0;
     // A failed class request can leave a connected port without a live slot.
     [[nodiscard]] virtual bool connected_port(ok::u8 port) const = 0;
+    // An input reset retired this port's device, which keeps its place until
+    // it is configured again, disconnects or fails.
+    [[nodiscard]] virtual bool returning(ok::u8 port) const = 0;
     // Only failed setup needs a retry delay.
     enum class DiscardReason
     {
