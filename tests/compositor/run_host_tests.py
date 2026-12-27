@@ -81,7 +81,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
+from compositor_features import (KNOWN_REPORT, Driver, Image, check_window_image, frame_checks,  # noqa: E402
                                  MAPPED, run_features)
 import hosted_lock_input
 import hosted_session  # noqa: E402
@@ -912,11 +912,6 @@ def scenario_repaint(work: Path, program: Path, fonts: Path | None, seeds: int) 
     if done.returncode:
         raise AssertionError(f"a partial repaint differs from a full one:\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
     return {"seeds": seeds}
-
-
-# Upstream pixman's colour conversion shifts an 8-bit value into the sign bit
-# of an int (every fill does); gcc defines that. Anything else fails the run.
-KNOWN_REPORT = re.compile(r"pixman/pixman\.c:\d+:\d+: runtime error: left shift of \d+ by 24 places")
 
 
 def check_sanitizers(out: Path) -> int:

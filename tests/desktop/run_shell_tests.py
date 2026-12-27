@@ -51,6 +51,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import desktop_shell as shell  # noqa: E402
+from compositor_features import KNOWN_REPORT  # noqa: E402
 import desktop_session as ds  # noqa: E402
 import repaint_programs  # noqa: E402
 
@@ -400,7 +401,9 @@ class Session(shell.PanelDriver):
         os.close(self.fifo)
         for name in self.files:
             text = self.text(name)
-            if re.search(r"(Address|Undefined|Leak)Sanitizer|runtime error:", text):
+            reports = [line for line in text.splitlines()
+                       if re.search(r"(Address|Undefined|Leak)Sanitizer|runtime error:", line)]
+            if any(name != "compositor" or not KNOWN_REPORT.search(line) for line in reports):
                 raise AssertionError(f"a sanitizer report in {self.files[name]}")
             for secret in secrets:
                 if name != "typed" and (secret in text or secret.encode().hex() in text):
