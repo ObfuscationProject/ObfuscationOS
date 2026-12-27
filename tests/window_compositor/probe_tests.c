@@ -246,6 +246,8 @@ static void check_client(void)
 
 int main(int argc, char** argv)
 {
+    assert(PROCESS_WINDOWS + REMAINING_WINDOWS == 247 && REMAINING_WINDOWS == 119);
+    assert(hoard_height(128 * LARGE_WIDTH) == 128 && hoard_height(2 * LARGE_WIDTH * LARGE_HEIGHT) == LARGE_HEIGHT);
     check_client();
     fflush(stdout);
     return probe_main(argc, argv);

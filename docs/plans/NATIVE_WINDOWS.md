@@ -179,8 +179,8 @@ First values, each with its own error, checked before anything is allocated:
 | | |
 | --- | --- |
 | Desktops | 8, plus the greeter's |
-| Connections | 64 per opening PID, 224 programs per desktop, 224 per non-root opening uid, 256 in the system |
-| Windows | 64 per connection, 128 per opening PID, 256 per desktop |
+| Connections | 64 per opening PID, 212 programs per desktop, 212 per non-root opening uid, 256 in the system |
+| Windows | 64 per connection, 128 per opening PID, 247 ordinary slots plus eight layers and one candidate per desktop |
 | Buffers | 3 per window |
 | Buffer memory | half of RAM together, a quarter for one desktop, an eighth kept for the greeter |
 | Unread keys and buttons | 256 per connection (step 2) |

@@ -83,7 +83,9 @@ and keeps the regions it missed until reuse. A resize resets all three ages.
 Only damage since the last accepted picture goes into `PRESENT`, up to 16
 rectangles. An empty change list sends nothing. A refused client present
 (`EAGAIN`, `EBUSY`, `ENOSPC` or `ENOMEM`) retains damage and retries after
-25 ms, doubling to 1 s. After `EAGAIN` the client reuses the painted buffer without drawing
+25 ms, doubling to 1 s. Six consecutive memory refusals suspend
+timed retries until a new configure, release or application redraw.
+After `EAGAIN` the client reuses the painted buffer without drawing
 unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
@@ -155,10 +157,10 @@ package and replaces it only after the archive and manifest are complete.
   screenshot; frames and titles are checked at a few places only.
   Then `window-probe limits` (`tests/window_compositor/limits.h`) fills a
   desktop: 300 windows one after the other, a descriptor per window up to the
-  process's last, 64 windows on a connection, 128 in a process and 256 on the
+  process's last, 64 windows on a connection, 128 in a process and 247 ordinary slots on the
   desktop, and all the picture memory a process may have. Each refusal must be
   `ENOSPC` and take nothing. While one program has its full share, another
-  still draws and gets its `FRAME` with 256 windows in the scene. After the
+  still draws and gets its `FRAME` with 247 ordinary windows in the scene. After the
   first one ends or is killed, a new program must get the same share again.
 
 ## Limits
@@ -168,7 +170,8 @@ package and replaces it only after the archive and manifest are complete.
   be admitted, the compositor reports set-screen failure and exits.
   Select an affordable mode before restarting it.
 - A process may have 128 windows and half of its desktop's picture memory. A
-  desktop holds 256 windows, all of which this program can map at once. A window
+  desktop holds 256 windows including eight protected layers and a
+  candidate. The compositor can map all of them at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel
   `docs/modules/window-service.md`, "Limits and memory"). A program with one
   descriptor per window ends at the 64 files of a process.

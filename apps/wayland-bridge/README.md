@@ -213,7 +213,7 @@ visibility and input and checks clipboard access.
 | Retained storage | Client / bridge process | 8 MiB / 12 MiB |
 | Pixel work | Client per dispatch | 32 MiB |
 | Native pictures including replacement space | Bridge process | GET_BUDGET, including all peers |
-| Native windows including hidden windows and popups | Client / bridge process / desktop | 64 / 128 / 256 |
+| Native windows including hidden windows and popups | Client / bridge process / desktop | 64 / 128 / 247 ordinary |
 | Clients | Bridge process | 20, subject to available descriptors |
 | Live resources / surfaces | Client | 1,024 / 128 |
 | Outstanding configures including retired offers | Role | 64 |
@@ -241,7 +241,7 @@ ends only the offending connection and releases its share. Subsurfaces
 and cursor images use no window slots. The bridge has no CPU isolation
 between clients.
 
-Tests fill both bridge limits and model 192 unrelated native windows,
+Tests fill both bridge limits and model 183 unrelated native windows,
 reuse the freed slots, reject another uid, duplicate acknowledgements
 and floods of callbacks or configures, and end a desktop with live
 windows. An unmodified wlgrow runs as a separate process on WAYLAND_SOCKET

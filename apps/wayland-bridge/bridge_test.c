@@ -100,7 +100,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_create* c = va_arg(ap, struct ok_window_create*);
             assert(c->size == sizeof(*c));
-            if (windows - destroyed + outside >= OK_WINDOW_MAX_DESKTOP_WINDOWS)
+            if (windows - destroyed + outside >= OK_WINDOW_MAX_PROGRAM_WINDOWS)
             {
                 va_end(ap);
                 errno = ENOSPC;
@@ -1352,7 +1352,7 @@ static void admission(void)
     wl_display_disconnect(a);
     bridge_dispatch(&bridge, 0);
     assert(bridge.windows == 64);
-    outside = 192;
+    outside = OK_WINDOW_MAX_PROGRAM_WINDOWS - 64;
     wl_display_disconnect(fill(1, 1));
     assert(bridge.windows == 64 && wl_list_length(&bridge.peers) == 1);
     outside = 0;
