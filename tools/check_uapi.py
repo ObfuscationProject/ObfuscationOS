@@ -6,7 +6,7 @@ from pathlib import Path
 
 EXPECTED_DEFINES = {
     "OK_UAPI_VERSION_MAJOR": 0,
-    "OK_UAPI_VERSION_MINOR": 22,
+    "OK_UAPI_VERSION_MINOR": 23,
     "OK_UAPI_VERSION_PATCH": 0,
     "OK_MAP_FIXED": 0x10,
     "OK_SYS_READ": 0,
@@ -90,6 +90,8 @@ EXPECTED_DEFINES = {
     "OK_NATIVE_MOUNT_INFO_VERSION": 1,
     "OK_SYS_MOUNT_INFO": 1034,
     "OK_SYS_PTY_PAIR": 1035,
+    "OK_SYS_CHILD_EVENTS": 1036,
+    "OK_NATIVE_CHILD_EVENTS_VERSION": 1,
     "OK_NATIVE_PTY_PAIR_VERSION": 1,
     "OK_NATIVE_PTY_NONBLOCK": 0x0800,
     "OK_NATIVE_PTY_CLOEXEC": 0x080000,
@@ -256,6 +258,9 @@ def main() -> int:
     text = syscall.read_text(encoding="utf-8")
     validate_directives(text)
     defines = parse_defines(text)
+    numbers = [value for name, value in defines.items() if name.startswith("OK_SYS_")]
+    if len(numbers) != len(set(numbers)):
+        raise SystemExit("duplicate UAPI syscall number")
     for symbol, expected in EXPECTED_DEFINES.items():
         if symbol not in defines:
             raise SystemExit(f"missing UAPI symbol: {symbol}")

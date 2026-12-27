@@ -100,6 +100,10 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
+This paired worktree uses module ABI 103 and global UAPI 0.23.0.
+The playback UAPI has its own version, 1. Rebuild all modules with the
+paired export. A combined ABI bump must follow the kernel exporter.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
