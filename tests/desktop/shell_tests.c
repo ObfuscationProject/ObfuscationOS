@@ -148,9 +148,13 @@ static void test_repeat(void)
     CHECK(gui_repeat_timeout(&repeat, 1400) == 40);
     /* A client that was away for a second sends one repetition, not 25. */
     CHECK(gui_repeat_fire(&repeat, 0, 2400, &out) && !gui_repeat_fire(&repeat, 0, 2401, &out));
+    CHECK(!gui_repeat_fire(&repeat, GUI_MOD_CTRL, 2440, &out) && !repeat.held);
+    gui_repeat_key(&repeat, &a, 2450);
+    CHECK(!gui_repeat_fire(&repeat, GUI_MOD_ALT, 2850, &out) && !repeat.held);
+    gui_repeat_key(&repeat, &a, 2900);
     a.pressed = 0;
-    gui_repeat_key(&repeat, &a, 2500);
-    CHECK(gui_repeat_timeout(&repeat, 2500) == -1);
+    gui_repeat_key(&repeat, &a, 2950);
+    CHECK(gui_repeat_timeout(&repeat, 2950) == -1);
     gui_repeat_key(&repeat, &enter, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
     gui_repeat_key(&repeat, &ctrl_a, 3000);
@@ -583,6 +587,15 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(confirm.answer == -1);
     confirm.answer = 0;
     dk_confirm_key(&confirm, &right);
+    gui_key space = press(57, 0);
+    space.pressed = 2;
+    dk_confirm_key(&confirm, &space);
+    CHECK(confirm.answer == 0);
+    gui_widget* yes = gui_focused(&confirm.ui);
+    dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 1);
+    gui_ui_pointer_cancel(&confirm.ui);
+    dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 0);
+    CHECK(!yes->pressed && confirm.answer == 0);
     dk_confirm_key(&confirm, &enter);
     CHECK(confirm.answer == 1);
     dk_confirm_close(&confirm);

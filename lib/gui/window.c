@@ -198,11 +198,25 @@ static void keyboard_enter(
     }
 }
 
+static void cancel_pointer(gui_window* window)
+{
+    if (window->left_down)
+    {
+        window->left_down = 0;
+        window->clicks = 0;
+        if (window->handlers.pointer_cancel)
+        {
+            window->handlers.pointer_cancel(window->user);
+        }
+    }
+}
+
 static void keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface)
 {
     (void)keyboard, (void)serial, (void)surface;
     gui_window* window = data;
     window->mods = 0;
+    cancel_pointer(window);
     gui_repeat_stop(&window->repeat);
     if (window->handlers.focus)
     {
@@ -282,17 +296,7 @@ static void pointer_enter(
 static void pointer_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface)
 {
     (void)pointer, (void)serial, (void)surface;
-    gui_window* window = data;
-    /* The compositor took the pointer from a held button (a window move):
-     * the application still sees the drag end. */
-    if (window->left_down)
-    {
-        window->left_down = 0;
-        if (window->handlers.pointer_button)
-        {
-            window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, BTN_LEFT, 0);
-        }
-    }
+    cancel_pointer(data);
 }
 
 static int near(int a, int b)
@@ -348,6 +352,10 @@ static void pointer_button(
     }
     if (button == BTN_LEFT)
     {
+        if (!pressed && !window->left_down)
+        {
+            return;
+        }
         window->left_down = pressed != 0;
     }
     if (window->handlers.pointer_button)
@@ -494,9 +502,9 @@ void gui_window_paste(gui_window* window)
     gui_clip_paste(window->clip);
 }
 
-static void widget_copy(void* context, const char* text, size_t length)
+static int widget_copy(void* context, const char* text, size_t length)
 {
-    gui_window_copy(context, text, length);
+    return gui_window_copy(context, text, length);
 }
 
 static void widget_paste(void* context)

@@ -15,7 +15,8 @@
  *   open PATH_HEX, language N (1: Chinese)
  *   load RESULT DATA_HEX|-  /  save RESULT     file results, in order
  *   key CODE MODS PRESSED / button B PRESSED X Y / wheel S X Y
- *   motion X Y / paste HEX|- / pastefail ERRNO
+ *   motion X Y / cancel / blur / close / paste HEX|- / pastefail ERRNO
+ *   copy ERRNO                            clipboard copy result (0 on success)
  *   text PREEDIT_HEX|- BEGIN END COMMIT_HEX|- BEFORE AFTER     an input method's edit
  *   frame N EVENTS DIGEST
  * or
@@ -330,7 +331,7 @@ struct replay
 
 static int io_line(const char* line)
 {
-    static const char* const kinds[] = {"load ", "save ", "list ", "op ", "size ", "read "};
+    static const char* const kinds[] = {"load ", "save ", "copy ", "list ", "op ", "size ", "read "};
     for (size_t index = 0; index < sizeof(kinds) / sizeof(kinds[0]); ++index)
     {
         if (!strncmp(line, kinds[index], strlen(kinds[index])))
@@ -513,6 +514,8 @@ static int replay_read(void* context, const char* path, char** data, size_t* len
 struct target
 {
     void* state;
+    gui_ui* ui;
+    editor* ed;
     void (*key)(void* state, const gui_key* key);
     void (*button)(void* state, int x, int y, unsigned button, int pressed);
     void (*wheel)(void* state, int x, int y, int steps);
@@ -619,6 +622,21 @@ static int replay_events(
             else if (sscanf(line, "button %u %d %d %d", &button, &pressed, &x, &y) == 4)
             {
                 target->button(target->state, x, y, button, pressed);
+                ++events;
+            }
+            else if (!strcmp(line, "cancel"))
+            {
+                gui_ui_pointer_cancel(target->ui);
+                ++events;
+            }
+            else if (target->ed && !strcmp(line, "blur"))
+            {
+                editor_focus(target->ed, 0);
+                ++events;
+            }
+            else if (target->ed && !strcmp(line, "close"))
+            {
+                editor_request_quit(target->ed);
                 ++events;
             }
             else if (sscanf(line, "wheel %d %d %d", &steps, &x, &y) == 3)
@@ -731,8 +749,15 @@ static void ed_motion(void* s, int x, int y)
     editor_pointer_motion(s, x, y);
 }
 
-/* The application asks for the clipboard at the shortcut; the answer comes
- * as an event. */
+/* A cut depends on the reported copy result. */
+static int replay_clipboard_copy(void* context, const char* text, size_t length)
+{
+    (void)text, (void)length;
+    const char* result = next_io(context, "copy");
+    return result && !strcmp(result, "0") ? 0 : -1;
+}
+
+/* The paste answer comes as an event. */
 static void replay_ask(void* context)
 {
     (void)context;
@@ -788,6 +813,8 @@ static int run_editor(const struct line_list* script, const char* font_dir)
     }
     struct target target = {
         .state = &ed,
+        .ui = &ed.ui,
+        .ed = &ed,
         .key = ed_key,
         .button = ed_button,
         .wheel = ed_wheel,
@@ -800,7 +827,7 @@ static int run_editor(const struct line_list* script, const char* font_dir)
         .paste_failed = ed_paste_failed,
         .text = ed_text
     };
-    ed.ui.clipboard.paste = replay_ask;
+    ed.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
     int failures = replay_events(script, &target, width, height, "editor");
     printf("editor io_failed=%d\n", replay.failed);
     editor_free(&ed);
@@ -882,6 +909,7 @@ static int run_files(const struct line_list* script, const char* font_dir)
     }
     struct target target = {
         .state = &app,
+        .ui = &app.ui,
         .key = fm_key,
         .button = fm_button,
         .wheel = fm_wheel,
@@ -893,7 +921,7 @@ static int run_files(const struct line_list* script, const char* font_dir)
         .paste = fm_paste,
         .text = fm_text
     };
-    app.ui.clipboard.paste = replay_ask;
+    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
     int failures = replay_events(script, &target, width, height, "files");
     printf("files io_failed=%d\n", replay.failed);
     files_free(&app);
@@ -962,6 +990,7 @@ static int run_logs(const struct line_list* script, const char* font_dir)
     }
     struct target target = {
         .state = &app,
+        .ui = &app.ui,
         .key = lg_key,
         .button = lg_button,
         .wheel = lg_wheel,
@@ -1059,6 +1088,7 @@ static int run_settings(const struct line_list* script, const char* font_dir)
     free(titles[1]);
     struct target target = {
         .state = &app,
+        .ui = &app.ui,
         .key = pf_key,
         .button = pf_button,
         .wheel = pf_wheel,
@@ -1147,6 +1177,7 @@ static int run_tasks(const struct line_list* script, const char* font_dir)
     }
     struct target target = {
         .state = &app,
+        .ui = &app.ui,
         .key = tm_key,
         .button = tm_button,
         .wheel = tm_wheel,
@@ -1157,7 +1188,7 @@ static int run_tasks(const struct line_list* script, const char* font_dir)
         .paste = tm_paste,
         .sample = tm_sample
     };
-    app.ui.clipboard.paste = replay_ask;
+    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
     int failures = replay_events(script, &target, width, height, "tasks");
     printf("tasks io_failed=%d\n", replay.failed);
     tasks_free(&app);

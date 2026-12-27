@@ -465,7 +465,11 @@ void files_key(files_app* app, const gui_key* key)
         default:
             break;
     }
-    gui_ui_key(&app->ui, key);
+    if (gui_ui_key(&app->ui, key) < 0)
+    {
+        app->confirm_delete = -1;
+        set_message(app, gui_text("Copy failed", "复制失败"));
+    }
     sync_name(app);
 }
 

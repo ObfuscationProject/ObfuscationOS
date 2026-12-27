@@ -287,6 +287,14 @@ static void focus(void* user, int focused)
     gui_window_redraw(app->window);
 }
 
+static void pointer_cancel(void* user)
+{
+    struct app* app = user;
+    gui_report("OK_TASKS ev=%u cancel\n", ++app->events);
+    gui_ui_pointer_cancel(&app->tasks.ui);
+    gui_window_redraw(app->window);
+}
+
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct app* app = user;
@@ -317,6 +325,13 @@ static void wheel(void* user, int x, int y, int steps)
     gui_report("OK_TASKS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     tasks_wheel(&app->tasks, x, y, steps);
     after_event(app);
+}
+
+static int copy_text(void* context, const char* text, size_t length)
+{
+    int result = gui_window_copy(context, text, length);
+    gui_report("OK_TASKS copy result=%d\n", result ? errno : 0);
+    return result;
 }
 
 /* An entry takes at most GUI_ENTRY_LIMIT bytes, so a longer paste is cut
@@ -447,6 +462,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
+        .pointer_cancel = pointer_cancel,
         .wheel = wheel,
         .pointer_motion = pointer_motion,
         .presented = presented,
@@ -461,6 +477,7 @@ int main(int argc, char** argv)
         return fail("window");
     }
     app.tasks.ui.clipboard = gui_window_clipboard(app.window);
+    app.tasks.ui.clipboard.copy = copy_text;
     char title[260];
     const size_t title_length = strlen(name) < 128 ? strlen(name) : 128;
     gui_hex(title, name, title_length);

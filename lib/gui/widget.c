@@ -844,16 +844,6 @@ static void entry_move(gui_widget* widget, size_t caret, int extend)
     }
 }
 
-static int copy_text(gui_ui* ui, const char* text, size_t length)
-{
-    if (!length || !ui->clipboard.copy)
-    {
-        return 0;
-    }
-    ui->clipboard.copy(ui->clipboard.context, text, length);
-    return 1;
-}
-
 static int entry_command(gui_widget* widget, int command)
 {
     size_t from, to;
@@ -867,8 +857,16 @@ static int entry_command(gui_widget* widget, int command)
             return 1;
         case GUI_EDIT_COPY:
         case GUI_EDIT_CUT:
-            copy_text(widget->ui, widget->text + from, to - from);
-            if (command == GUI_EDIT_CUT && from != to)
+            if (from == to)
+            {
+                return 1;
+            }
+            gui_clipboard* clip = &widget->ui->clipboard;
+            if (!clip->copy || clip->copy(clip->context, widget->text + from, to - from))
+            {
+                return -1;
+            }
+            if (command == GUI_EDIT_CUT)
             {
                 entry_replace(widget, "", 0);
             }
@@ -1158,6 +1156,10 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
     {
         return 0;
     }
+    if (key->pressed != 1 && (key->sym == GUI_KEY_ENTER || gui_edit_command(key)))
+    {
+        return 0;
+    }
     if (ui->menu_open >= 0)
     {
         gui_widget* menu = &ui->widgets[ui->menu_open];
@@ -1184,7 +1186,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
     switch (widget->kind)
     {
         case GUI_BUTTON:
-            if (key->sym == GUI_KEY_ENTER || (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' '))
+            if (key->pressed == 1 && (key->sym == GUI_KEY_ENTER || (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' ')))
             {
                 activate(ui, widget, 0);
                 used = 1;
@@ -1212,7 +1214,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             /* Left and Right choose a segment at once (no Enter needed). */
             int step = key->sym == GUI_KEY_LEFT ? -1 : key->sym == GUI_KEY_RIGHT ? 1 : 0;
             int next = widget->selected + step;
-            if (step && next >= 0 && next < widget->item_count)
+            if (key->pressed == 1 && step && next >= 0 && next < widget->item_count)
             {
                 widget->selected = next;
                 activate(ui, widget, next);
@@ -1221,7 +1223,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             break;
         }
         case GUI_SCROLL:
-            used = widget->content_key && widget->content_key(widget, key, widget->user);
+            used = widget->content_key ? widget->content_key(widget, key, widget->user) : 0;
             if (!used)
             {
                 int page = widget->height - 4;
@@ -1288,14 +1290,8 @@ int gui_ui_pointer_motion(gui_ui* ui, int x, int y)
     return 1;
 }
 
-int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed)
+void gui_ui_pointer_cancel(gui_ui* ui)
 {
-    ui->pointer_x = x;
-    ui->pointer_y = y;
-    if (button != BTN_LEFT)
-    {
-        return 0;
-    }
     if (ui->drag >= 0)
     {
         gui_widget* widget = &ui->widgets[ui->drag];
@@ -1305,6 +1301,28 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
             widget->marked = 0;
         }
         ui->dirty = 1;
+    }
+    for (int index = 0; index < ui->count; ++index)
+    {
+        if (ui->widgets[index].pressed)
+        {
+            ui->widgets[index].pressed = 0;
+            ui->dirty = 1;
+        }
+    }
+}
+
+int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed)
+{
+    ui->pointer_x = x;
+    ui->pointer_y = y;
+    if (button != BTN_LEFT)
+    {
+        return 0;
+    }
+    if (pressed || ui->drag >= 0)
+    {
+        gui_ui_pointer_cancel(ui);
         if (!pressed)
         {
             return 1;
@@ -1315,6 +1333,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         gui_widget* menu = &ui->widgets[ui->menu_open];
         if (!pressed)
         {
+            gui_ui_pointer_cancel(ui);
             return 1;
         }
         if (inside(menu, x, y))
@@ -1340,43 +1359,41 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         {
             continue;
         }
-        if (widget->focusable && pressed)
+        if (!pressed)
+        {
+            int clicked = widget->pressed;
+            gui_ui_pointer_cancel(ui);
+            if (clicked)
+            {
+                activate(ui, widget, 0);
+            }
+            return 1;
+        }
+        if (widget->focusable)
         {
             gui_focus(ui, widget);
         }
         switch (widget->kind)
         {
             case GUI_BUTTON:
-                if (pressed)
-                {
-                    widget->pressed = 1;
-                }
-                else if (widget->pressed)
-                {
-                    widget->pressed = 0;
-                    activate(ui, widget, 0);
-                }
+                widget->pressed = 1;
                 break;
             case GUI_ENTRY:
-                if (pressed)
-                {
-                    widget->clicks = pressed;
-                    entry_press(widget, x, pressed);
-                    ui->drag = index;
-                }
+                widget->clicks = pressed;
+                entry_press(widget, x, pressed);
+                ui->drag = index;
                 break;
             case GUI_LIST:
-                if (pressed)
+            {
+                int item = widget->top + (y - widget->y - 2) / row_height(ui);
+                if (item >= 0 && item < widget->item_count)
                 {
-                    int item = widget->top + (y - widget->y - 2) / row_height(ui);
-                    if (item >= 0 && item < widget->item_count)
-                    {
-                        widget->selected = item;
-                    }
+                    widget->selected = item;
                 }
                 break;
+            }
             case GUI_SEGMENTED:
-                if (pressed && widget->item_count)
+                if (widget->item_count)
                 {
                     int item = (x - widget->x) * widget->item_count / widget->width;
                     if (item >= 0 && item < widget->item_count && item != widget->selected)
@@ -1387,7 +1404,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
                 }
                 break;
             case GUI_SCROLL:
-                if (pressed && widget->content_click)
+                if (widget->content_click)
                 {
                     widget->clicks = pressed;
                     widget->content_click(widget, x - widget->x - 2, y - widget->y - 2 + widget->offset, widget->user);
@@ -1403,11 +1420,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         ui->dirty = 1;
         return 1;
     }
-    /* A release outside the pressed button cancels it. */
-    for (int index = 0; index < ui->count; ++index)
-    {
-        ui->widgets[index].pressed = 0;
-    }
+    gui_ui_pointer_cancel(ui);
     return 0;
 }
 

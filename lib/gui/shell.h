@@ -73,6 +73,7 @@ typedef struct gui_layer_handlers
     void (*draw)(void* user, gui_canvas* canvas);
     void (*key)(void* user, const gui_key* key);
     void (*pointer_button)(void* user, int x, int y, uint32_t button, int pressed);
+    void (*pointer_cancel)(void* user);
     void (*pointer_motion)(void* user, int x, int y);
     void (*wheel)(void* user, int x, int y, int steps);
     void (*focus)(void* user, int focused);

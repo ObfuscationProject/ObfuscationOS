@@ -52,7 +52,7 @@ struct gui_layer
     struct gui_shm pool;
     int width, height; /* of the pool; 0: not configured */
     int transparent, buffers;
-    int redraw, closing;
+    int redraw, closing, left_down;
     int damage[4]; /* x0, y0, x1, y1 */
     unsigned frames;
     uint32_t pending_digest;
@@ -365,12 +365,25 @@ static void keyboard_enter(
     }
 }
 
+static void cancel_pointer(gui_layer* layer)
+{
+    if (layer && layer->left_down)
+    {
+        layer->left_down = 0;
+        if (layer->handlers.pointer_cancel)
+        {
+            layer->handlers.pointer_cancel(layer->user);
+        }
+    }
+}
+
 static void keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t serial, struct wl_surface* surface)
 {
     (void)keyboard, (void)serial, (void)surface;
     gui_shell* shell = data;
     gui_layer* layer = shell->key_focus;
     shell->key_focus = NULL;
+    cancel_pointer(layer);
     gui_repeat_stop(&shell->repeat);
     if (layer && layer->handlers.focus)
     {
@@ -473,7 +486,9 @@ static void pointer_enter(
 static void pointer_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface)
 {
     (void)pointer, (void)serial, (void)surface;
-    ((gui_shell*)data)->pointer_focus = NULL;
+    gui_shell* shell = data;
+    cancel_pointer(shell->pointer_focus);
+    shell->pointer_focus = NULL;
 }
 
 static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)
@@ -496,13 +511,16 @@ static void pointer_button(
     gui_layer* layer = shell->pointer_focus;
     if (layer && layer->handlers.pointer_button)
     {
-        layer->handlers.pointer_button(
-            layer->user,
-            shell->pointer_x,
-            shell->pointer_y,
-            button,
-            state == WL_POINTER_BUTTON_STATE_PRESSED
-        );
+        int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
+        if (button == 0x110u)
+        {
+            if (!pressed && !layer->left_down)
+            {
+                return;
+            }
+            layer->left_down = pressed;
+        }
+        layer->handlers.pointer_button(layer->user, shell->pointer_x, shell->pointer_y, button, pressed);
     }
 }
 

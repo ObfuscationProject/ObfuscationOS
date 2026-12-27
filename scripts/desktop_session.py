@@ -47,6 +47,7 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
+              r"|(?P<action>cancel|blur|close)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
               r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
@@ -56,6 +57,7 @@ EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?
               r"|paste-error=(?P<failed>\d+)|sample=(?P<sample>[0-9a-f]+)|(?P<tick>tick)|select=(?P<select>-?\d+))")
 EDIT_LINE = re.compile(r"OK_EDIT (?:io=load path=[0-9a-f]+ result=(?P<load>\d+) bytes=(?P<loaded>\d+) "
                        r"fnv=0x[0-9a-f]{8} data=(?P<data>[0-9a-f]*|-)"
+                       r"|copy bytes=\d+ fnv=0x[0-9a-f]{8} result=(?P<copy>\d+)"
                        r"|io=save path=[0-9a-f]+ result=(?P<save>\d+) bytes=(?P<saved>\d+) fnv=0x[0-9a-f]{8}"
                        r"|" + EVENT_BODY +
                        r"|frame=(?P<frame>\d+) events=(?P<events>\d+) bytes=(?P<bytes>\d+) fnv=0x(?P<fnv>[0-9a-f]{8}) "
@@ -191,6 +193,8 @@ def event_line(match: re.Match) -> str:
     """The reference script's line for one EVENT_BODY match."""
     if match["key"] is not None:
         return f"key {match['key']} {match['mods']} {match['down']}"
+    if match["action"] is not None:
+        return match["action"]
     if match["button"] is not None:
         return f"button {match['button']} {match['clicks']} {match['bx']} {match['by']}"
     if match["wheel"] is not None:
@@ -227,6 +231,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
                 raise RuntimeError("a loaded document too large to replay")
             lines.append(f"load {result} {data if result == 0 else '-'}")
             io.append({"op": "load", "result": result, "bytes": size})
+        elif match["copy"] is not None:
+            lines.append(f"copy {match['copy']}")
         elif match["save"] is not None:
             lines.append(f"save {match['save']}")
             io.append({"op": "save", "result": int(match["save"]), "bytes": int(match["saved"])})
@@ -391,6 +397,8 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"read {m.group(2)} {m.group(4)}")
             io.append({"op": "read", "path": bytes.fromhex(m.group(1)).decode(errors="replace"),
                        "result": int(m.group(2)), "bytes": int(m.group(3))})
+        elif body.startswith("copy result="):
+            lines.append(f"copy {int(body.split('=')[1])}")
         elif body.startswith("io=kill "):
             m = re.match(r"io=kill pid=(\d+) signal=(\d+) result=(\d+)$", body)
             lines.append(f"op {m.group(3)}")
