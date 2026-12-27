@@ -299,8 +299,9 @@ ssize_t st_send(int fd, const void* data, size_t size)
     return (ssize_t)size;
 }
 
-int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+int nc_exchange_until(const char* request, size_t size, struct nc_buffer* reply, uint64_t deadline)
 {
+    (void)deadline;
     (void)request;
     (void)size;
     (void)reply;
@@ -321,8 +322,9 @@ pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
     return DESKTOP;
 }
 
-int pr_runtime_remove(uint32_t uid)
+int pr_runtime_remove(uint32_t uid, uint64_t deadline)
 {
+    (void)deadline;
     assert(!uid);
     ++removed;
     return 0;

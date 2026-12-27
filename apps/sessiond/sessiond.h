@@ -65,8 +65,8 @@ struct pr_launch
 pid_t pr_spawn(const struct pr_launch* launch, int guard, int* exec_fd);
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);
-/* With everything in it. */
-int pr_runtime_remove(uint32_t uid);
+/* Stop recursive cleanup at the shutdown drain deadline, if set. */
+int pr_runtime_remove(uint32_t uid, uint64_t deadline);
 /* The compositor's directory (display, 0711). */
 int pr_display_directory(void);
 

@@ -49,6 +49,7 @@ static void check_launch(const char* scenario)
     login.enrolling = clients;
     start_session("/run/wayland/session-1");
     assert(!ss_count(&table) && clients[0].state == WAIT_START);
+    assert(pr_runtime_remove(login.uid, now) < 0);
     struct pollfd wait = {.fd = login.exec_fd, .events = POLLIN};
     assert(poll(&wait, 1, 5000) == 1);
     struct stat runtime;

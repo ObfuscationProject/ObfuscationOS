@@ -8,7 +8,7 @@
 #include <setjmp.h>
 
 static jmp_buf finished;
-static int scenario, polls, accepted;
+static int scenario, polls, accepted, batch;
 static int display[2], account[2], client[2];
 
 static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
@@ -17,6 +17,15 @@ static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
     if (polls++)
     {
         longjmp(finished, 1);
+    }
+    if (batch)
+    {
+        assert(count == 15);
+        for (unsigned i = 3; i < count; ++i)
+        {
+            fds[i].revents = POLLIN;
+        }
+        return 12;
     }
     assert(count == 5);
     assert(fds[2].fd == display[0] && fds[3].fd == account[0] && fds[4].fd == client[0]);
@@ -44,8 +53,9 @@ static int timed_out, killed, cancelled, shutdown_reply;
 static int attempts, refusal, refuse_send;
 static uint64_t first_request;
 
-static int exchange(const char* request, size_t size, struct nc_buffer* reply)
+static int exchange(const char* request, size_t size, struct nc_buffer* reply, uint64_t deadline)
 {
+    assert(deadline > ticks && deadline <= ticks + 52000);
     assert(strlen(request) == size);
     if (!attempts++)
     {
@@ -60,7 +70,7 @@ static int exchange(const char* request, size_t size, struct nc_buffer* reply)
     return refusal == 3 ? -1 : refusal ? 1 : 0;
 }
 
-#define nc_exchange exchange
+#define nc_exchange_until exchange
 
 static pid_t model_start(
     enum ss_kind kind,
@@ -145,11 +155,18 @@ static int model_kill(pid_t pid, int sig)
 static ssize_t model_receive(int fd, void* bytes, size_t size)
 {
     ticks += elapsed;
+    if (batch)
+    {
+        assert(fd >= 120 && size >= 14);
+        memcpy(bytes, "OKSESS1 STATE\n", 14);
+        return 14;
+    }
     return read(fd, bytes, size);
 }
 
 #undef poll
 #define poll model_poll
+#define st_peer(fd, peer) ((void)(fd), *(peer) = (struct ok_ucred){0}, 0)
 #define st_receive model_receive
 #define st_send model_send
 #define st_clock model_clock
@@ -178,6 +195,18 @@ static int model_guard(pid_t* pid)
     if (recovering)
     {
         replay = 0;
+        return 102;
+    }
+    if (batch)
+    {
+        control.fd = 109;
+        power.operation = NC_REBOOT;
+        power.next = now + 1;
+        power.drain_by = now + 1;
+        for (int i = 0; i < CLIENTS; ++i)
+        {
+            clients[i] = (struct client){.fd = 120 + i, .deadline = now + REQUEST_MS};
+        }
         return 102;
     }
     greeter.pid = 104;
@@ -545,6 +574,22 @@ static void power_budget(void)
     assert(!attempts && power.operation == NC_INVALID);
 }
 
+/* The drain deadline passes during the first of twelve ready STATE calls. */
+static void dispatch_budget(void)
+{
+    polls = attempts = refusal = accounts_ready = 0;
+    batch = 1;
+    elapsed = 250;
+    uint64_t start = ticks;
+    if (!setjmp(finished))
+    {
+        sessiond_main(1, 0, 0);
+        abort();
+    }
+    assert(attempts == 1 && first_request == start + elapsed);
+    assert(query.fd < 0);
+}
+
 int main(void)
 {
     run(ENOMEM);
@@ -557,5 +602,6 @@ int main(void)
     power_during_check();
     guard_recovery();
     power_budget();
+    dispatch_budget();
     return 0;
 }

@@ -332,8 +332,8 @@ static int fake_clock(clockid_t id, struct timespec* out)
 
 static int fake_sleep(const struct timespec* pause, struct timespec* remaining)
 {
-    assert(pause->tv_nsec == 10000000 && !remaining);
-    milliseconds += 10;
+    assert(pause->tv_nsec > 0 && pause->tv_nsec <= 10000000 && !remaining);
+    milliseconds += pause->tv_nsec / 1000000;
     return 0;
 }
 
@@ -837,6 +837,13 @@ static void client_transport(void)
     ends[3].recv_again = -1;
     assert(nc_exchange(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply) < 0 && errno == EAGAIN);
     assert(milliseconds == 2000 && ends[3].closed == 1);
+    reset();
+    ends[3].recv_again = -1;
+    assert(nc_exchange_until(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply, 1017) < 0);
+    assert(errno == EAGAIN && milliseconds == 1017 && ends[3].closed == 1);
+    reset();
+    assert(nc_exchange_until(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply, 1000) < 0);
+    assert(errno == EAGAIN && !socket_calls);
     reset();
     ends[3].input = success;
     ends[3].size = sizeof(success) - 1;

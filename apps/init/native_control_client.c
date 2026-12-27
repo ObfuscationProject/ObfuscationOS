@@ -23,7 +23,7 @@ static int nc_clock(uint64_t* value)
     return 0;
 }
 
-static int nc_budget(uint64_t start, uint64_t* last)
+static int nc_budget(uint64_t deadline, uint64_t* last)
 {
     uint64_t now;
     if (nc_clock(&now) < 0)
@@ -36,7 +36,7 @@ static int nc_budget(uint64_t start, uint64_t* last)
         return -1;
     }
     *last = now;
-    if (now - start >= NC_DEADLINE_MS)
+    if (now >= deadline)
     {
         errno = EAGAIN;
         return -1;
@@ -49,9 +49,10 @@ enum
     NC_PAUSE_MS = 10
 };
 
-static int nc_pause(void)
+static int nc_pause(uint64_t remaining)
 {
-    const struct timespec pause = {0, NC_PAUSE_MS * 1000000};
+    long ms = remaining < NC_PAUSE_MS ? (long)remaining : NC_PAUSE_MS;
+    const struct timespec pause = {0, ms * 1000000};
     return nanosleep(&pause, 0) < 0 && errno != EINTR ? -1 : 0;
 }
 
@@ -60,7 +61,7 @@ static int nc_exchange_once(
     size_t size,
     struct nc_buffer* reply,
     struct nc_request parsed,
-    uint64_t start,
+    uint64_t deadline,
     uint64_t* last
 )
 {
@@ -75,7 +76,7 @@ static int nc_exchange_once(
     memcpy(address.path, NC_PATH, sizeof(NC_PATH));
     for (;;)
     {
-        if (nc_budget(start, last) < 0)
+        if (nc_budget(deadline, last) < 0)
         {
             goto done;
         }
@@ -87,7 +88,7 @@ static int nc_exchange_once(
         {
             goto done;
         }
-        if (nc_pause() < 0)
+        if (nc_pause(deadline - *last) < 0)
         {
             goto done;
         }
@@ -106,7 +107,7 @@ static int nc_exchange_once(
     size_t sent = 0;
     for (;;)
     {
-        if (nc_budget(start, last) < 0)
+        if (nc_budget(deadline, last) < 0)
         {
             goto done;
         }
@@ -148,7 +149,7 @@ static int nc_exchange_once(
             }
             if (!count)
             {
-                if (nc_budget(start, last) < 0)
+                if (nc_budget(deadline, last) < 0)
                 {
                     goto done;
                 }
@@ -224,7 +225,7 @@ static int nc_exchange_once(
         }
         if (count < 0 && (errno == EINTR || errno == EAGAIN))
         {
-            if (nc_pause() < 0)
+            if (nc_pause(deadline - *last) < 0)
             {
                 goto done;
             }
@@ -246,7 +247,7 @@ done:
     return result;
 }
 
-int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+int nc_exchange_until(const char* request, size_t size, struct nc_buffer* reply, uint64_t deadline)
 {
     *reply = (struct nc_buffer){0};
     struct nc_request parsed = nc_parse(request, size);
@@ -260,32 +261,46 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
     {
         return -1;
     }
+    if (start >= deadline)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
+    if (deadline - start > NC_DEADLINE_MS)
+    {
+        deadline = start + NC_DEADLINE_MS;
+    }
     last = start;
     const int power = parsed.operation == NC_HALT || parsed.operation == NC_REBOOT || parsed.operation == NC_POWEROFF;
     static const char busy[] = NC_PREFIX "ERROR code=busy\nEND\n";
     for (unsigned attempt = 1;; ++attempt)
     {
-        int result = nc_exchange_once(request, size, reply, parsed, start, &last);
+        int result = nc_exchange_once(request, size, reply, parsed, deadline, &last);
         /* Only an explicit refusal leaves admission safe to retry. */
         if (!power || result != 1 || reply->size != sizeof(busy) - 1 || memcmp(reply->bytes, busy, sizeof(busy) - 1))
         {
             return result;
         }
-        if (nc_budget(start, &last) < 0)
+        if (nc_budget(deadline, &last) < 0)
         {
             return errno == EAGAIN ? result : -1;
         }
-        if (attempt >= NC_DEADLINE_MS / NC_PAUSE_MS || last - start + NC_PAUSE_MS >= NC_DEADLINE_MS)
+        if (attempt >= NC_DEADLINE_MS / NC_PAUSE_MS || deadline - last <= NC_PAUSE_MS)
         {
             return result;
         }
-        if (nc_pause() < 0)
+        if (nc_pause(deadline - last) < 0)
         {
             return -1;
         }
-        if (nc_budget(start, &last) < 0)
+        if (nc_budget(deadline, &last) < 0)
         {
             return errno == EAGAIN ? result : -1;
         }
     }
+}
+
+int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+{
+    return nc_exchange_until(request, size, reply, UINT64_MAX);
 }

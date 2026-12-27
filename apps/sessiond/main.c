@@ -504,7 +504,7 @@ static void release_launch(void)
             return;
         }
     }
-    pr_runtime_remove(uid);
+    pr_runtime_remove(uid, power.operation ? power.drain_by : 0);
 }
 
 static void cancel_launch(void)
@@ -659,7 +659,7 @@ static void ended(struct ss_session* s)
     struct ss_session gone = *s;
     int last = ss_remove(&table, s);
     int launching = (starting() || login.phase == LAUNCH_FAILED) && login.uid == gone.uid;
-    int removed = last && !launching && pr_runtime_remove(gone.uid) == 0;
+    int removed = last && !launching && pr_runtime_remove(gone.uid, power.operation ? power.drain_by : 0) == 0;
     struct text_line t;
     event_begin(&t, "ended");
     text_kv(&t, "id", gone.id);
@@ -1881,8 +1881,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         refuse(c, "no-session");
         return;
     }
-    if (power.operation && m->kind != SS_LIST && m->kind != SS_STATE && m->kind != SS_WATCH && m->kind != SS_SHUTDOWN
-        && m->kind != SS_REBOOT)
+    if (power.operation && m->kind != SS_STATE && m->kind != SS_WATCH && m->kind != SS_SHUTDOWN && m->kind != SS_REBOOT)
     {
         refuse(c, "shutdown");
         return;
@@ -2307,7 +2306,7 @@ static void power_step(void)
                           : power.operation == NC_HALT ? NC_PREFIX "HALT\n"
                                                        : NC_PREFIX "POWEROFF\n";
     memset(&reply, 0, sizeof(reply));
-    int result = nc_exchange(request, strlen(request), &reply);
+    int result = nc_exchange_until(request, strlen(request), &reply, power.drain_by + POWER_REPLY_MS);
     struct text_line t;
     event_begin(&t, "power");
     text_ks(
@@ -2558,6 +2557,7 @@ int main(int argc, char** argv, char** environment)
             perror("sessiond: poll");
             return 1;
         }
+        power_step();
         expire_control();
         if (expire_worker(&worker))
         {
@@ -2585,6 +2585,7 @@ int main(int argc, char** argv, char** environment)
                 if ((fd->revents & POLLIN) && !(fd->revents & POLLNVAL))
                 {
                     client_readable(owner[i]);
+                    power_step();
                 }
                 if ((fd->revents & terminal) && owner[i]->fd == fd->fd)
                 {
@@ -2616,6 +2617,7 @@ int main(int argc, char** argv, char** environment)
                 accept_client(listener);
             }
         }
+        power_step();
         expire_control();
         reap_children();
         launch_step();

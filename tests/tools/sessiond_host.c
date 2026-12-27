@@ -262,8 +262,9 @@ ssize_t ok_recvmsg(int fd, struct ok_msghdr* m, int flags)
 }
 
 /* PID1: records the request and answers what the test put there. */
-int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+int nc_exchange_until(const char* request, size_t size, struct nc_buffer* reply, uint64_t deadline)
 {
+    (void)deadline;
     char path[256], answer[32] = "0";
     snprintf(path, sizeof(path), "%s/power", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);

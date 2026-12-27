@@ -135,8 +135,9 @@ void pr_close_from(int keep, int other)
     }
 }
 
-int pr_runtime_remove(uint32_t uid)
+int pr_runtime_remove(uint32_t uid, uint64_t deadline)
 {
+    (void)deadline;
     (void)uid;
     abort();
 }

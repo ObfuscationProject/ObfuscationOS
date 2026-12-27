@@ -330,7 +330,7 @@ in the child after use; no record or error contains one.
    launch the desktop. Sessiond ends the graphical session and greeter
    before asking PID1 on `/run/init.sock`, subject to the deadline below.
 
-**Shutdown bound.** From first acceptance, sessiond allows at most 40 s for
+**Shutdown deadlines.** From first acceptance, sessiond allows at most 40 s for
 local teardown, including pending launches, display closure, seat switching,
 account workers, failed launches and survivors.
 If a permitted account transaction is still outstanding then, sessiond
@@ -341,11 +341,15 @@ sessiond asks PID1 at the drain deadline and keeps its sweep records.
 PID1 stops services, quiesces remaining processes and seals the root.
 Sessiond budgets another 12 s for the handoff, including five attempts,
 one-second exchanges and the fallback from unsupported power-off to halt.
-Repeated power requests never reset the clock. Within 52 s sessiond has
-either handed off or stopped trying. On failure login can resume once
-cleanup and guard recovery permit. These are monotonic event-loop deadlines,
-assuming sessiond runs and kernel calls return. PID1's own shutdown
-and the hardware power switch have separate timing.
+Repeated power requests never reset the clock. During shutdown, `LIST`
+returns `shutdown` to avoid a seat lookup. An uncached `STATE` returns
+`busy`. Sessiond checks the timer between client requests and stops
+recursive runtime cleanup at the drain deadline, possibly retaining files.
+It starts no new exchange from 51 s onward and caps each exchange at the
+earlier of one second and 52 s from acceptance. These deadlines take effect
+at the first event-loop opportunity. Scheduling and time spent inside a
+system call can delay that opportunity. PID1 and hardware have separate
+timing.
 
 ### Failures
 

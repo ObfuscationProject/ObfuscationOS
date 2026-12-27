@@ -325,14 +325,24 @@ int pr_display_directory(void)
     return (st.st_mode & 07777) == 0711 ? 0 : chmod(CP_DIRECTORY, 0711);
 }
 
+static int cleanup_expired(uint64_t deadline)
+{
+    uint64_t now;
+    return deadline && (st_clock(&now) < 0 || now >= deadline);
+}
+
 /* Empty an open directory. The user owned it, so every step is relative to a
  * descriptor and never follows a link; the listing restarts after each pass
  * because removals move its entries. */
-static int empty(int directory, unsigned depth)
+static int empty(int directory, unsigned depth, uint64_t deadline)
 {
     char buffer[1024];
     for (unsigned pass = 0; pass < 64; ++pass)
     {
+        if (cleanup_expired(deadline))
+        {
+            return -1;
+        }
         int fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (fd < 0)
         {
@@ -357,11 +367,15 @@ static int empty(int directory, unsigned depth)
             {
                 continue;
             }
+            if (cleanup_expired(deadline))
+            {
+                return -1;
+            }
             ++seen;
             int child = depth ? openat(directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
             if (child >= 0)
             {
-                int inner = empty(child, depth - 1);
+                int inner = empty(child, depth - 1, deadline);
                 close(child);
                 if (!inner && unlinkat(directory, entry->d_name, AT_REMOVEDIR) == 0)
                 {
@@ -385,7 +399,7 @@ static int empty(int directory, unsigned depth)
     return -1;
 }
 
-int pr_runtime_remove(uint32_t uid)
+int pr_runtime_remove(uint32_t uid, uint64_t deadline)
 {
     char path[24];
     runtime_path(path, uid);
@@ -394,7 +408,7 @@ int pr_runtime_remove(uint32_t uid)
     {
         return errno == ENOENT ? 0 : -1;
     }
-    int result = empty(fd, TREE_DEPTH);
+    int result = empty(fd, TREE_DEPTH, deadline);
     close(fd);
     return result < 0 ? -1 : rmdir(path);
 }
