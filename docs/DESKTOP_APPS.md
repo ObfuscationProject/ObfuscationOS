@@ -158,8 +158,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
   with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
-  drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
-  closed) ends the terminal after `waitpid`.
+  drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
+  stops the master watch. The window stays responsive while a 50 ms timer
+  checks for child exit with `waitpid(WNOHANG)`. Close still sends SIGHUP.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`

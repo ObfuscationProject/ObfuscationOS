@@ -239,7 +239,7 @@ static void flush_queue(struct terminal* terminal)
         {
             break;
         }
-        if (wrote < 0)
+        if (wrote <= 0)
         {
             fail("pty-write");
             terminal->queue_done = terminal->queue_length;
@@ -263,6 +263,10 @@ static void flush_queue(struct terminal* terminal)
 /* Returns 0 when all of it is on its way, else -1 and nothing is. */
 static int send_bytes(struct terminal* terminal, const char* data, size_t length)
 {
+    if (terminal->master < 0)
+    {
+        return -1;
+    }
     if (terminal->queue_done)
     {
         memmove(terminal->queue, terminal->queue + terminal->queue_done, terminal->queue_length - terminal->queue_done);
@@ -464,19 +468,38 @@ static void key(void* user, const gui_key* key_event)
     send_bytes(terminal, bytes, length);
 }
 
-static void child_exited(struct terminal* terminal)
+static void reap_child(void* user)
 {
+    struct terminal* terminal = user;
+    if (terminal->master >= 0 || terminal->child <= 0)
+    {
+        return;
+    }
     int status = 0;
-    pid_t done;
-    while ((done = waitpid(terminal->child, &status, 0)) < 0 && errno == EINTR)
-        ;
+    pid_t done = waitpid(terminal->child, &status, WNOHANG);
+    if (!done || (done < 0 && errno == EINTR))
+    {
+        return;
+    }
+    terminal->child = -1;
+    gui_window_set_timer(terminal->window, 0);
     int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (code || gui_reporting())
     {
         gui_message("OK_TERM child=exited status=%d\n", code);
     }
-    gui_window_unwatch(terminal->window, terminal->master);
     gui_window_quit(terminal->window, 0);
+}
+
+/* The child can outlive its last slave descriptor. */
+static void hangup(struct terminal* terminal)
+{
+    gui_window_unwatch(terminal->window, terminal->master);
+    close(terminal->master);
+    terminal->master = -1;
+    terminal->queue_length = terminal->queue_done = 0;
+    gui_window_set_timer(terminal->window, 50);
+    reap_child(terminal);
 }
 
 static void ready(void* user, int fd, short revents)
@@ -540,12 +563,12 @@ static void ready(void* user, int fd, short revents)
             return;
         }
         /* 0 or EIO: the slave side closed. */
-        child_exited(terminal);
+        hangup(terminal);
         return;
     }
-    if (revents & (POLLHUP | POLLERR))
+    if (revents & (POLLHUP | POLLERR | POLLNVAL))
     {
-        child_exited(terminal);
+        hangup(terminal);
     }
 }
 
@@ -819,6 +842,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
         .ready = ready,
+        .timer = reap_child,
         .presented = presented,
         .close = close_request,
         .focus = focus,
@@ -857,7 +881,10 @@ int main(int argc, char** argv)
         fail("dispatch");
     }
     gui_window_close(terminal.window);
-    close(terminal.master);
+    if (terminal.master >= 0)
+    {
+        close(terminal.master);
+    }
     vt_free(&terminal.term);
     gui_chrome_close(&terminal.chrome);
     gui_fontset_close(terminal.mono);

@@ -1,11 +1,24 @@
 /* Feed one ready descriptor without a Wayland connection. */
+#define waitpid check_wait
 #define main terminal_main
 #include "../../apps/gui/terminal/main.c"
 #undef main
 
 #include <assert.h>
 
-static int redraws, titles;
+static int redraws, titles, timer_ms, unwatched, exits, finished;
+
+pid_t check_wait(pid_t child, int* status, int flags)
+{
+    assert(child == 123 && flags == WNOHANG);
+    *status = 0;
+    return finished ? child : 0;
+}
+
+void gui_window_set_timer(gui_window* window, int ms)
+{
+    timer_ms = ms;
+}
 
 void gui_window_damage(gui_window* window, const gui_damage* damage)
 {
@@ -25,6 +38,7 @@ void gui_window_set_title(gui_window* window, const char* title)
 
 void gui_window_unwatch(gui_window* window, int fd)
 {
+    ++unwatched;
 }
 
 int gui_window_watch(gui_window* window, int fd, short events)
@@ -34,7 +48,8 @@ int gui_window_watch(gui_window* window, int fd, short events)
 
 void gui_window_quit(gui_window* window, int status)
 {
-    assert(0);
+    assert(!status);
+    ++exits;
 }
 
 int main(void)
@@ -88,8 +103,17 @@ int main(void)
     );
     assert(read(messages[0], actual, sizeof(actual)) == size && !strcmp(expected, actual));
     close(messages[0]);
-    close(fd[0]);
+    /* The slave went away while the child was still running. */
     close(fd[1]);
+    t.child = 123;
+    ready(&t, fd[0], POLLHUP);
+    assert(unwatched == 1 && timer_ms > 0 && !exits);
+    assert(send_bytes(&t, "x", 1) == -1);
+    reap_child(&t);
+    assert(!exits && timer_ms > 0);
+    finished = 1;
+    reap_child(&t);
+    assert(exits == 1 && !timer_ms && t.child < 0);
     vt_free(&t.term);
     return 0;
 }
