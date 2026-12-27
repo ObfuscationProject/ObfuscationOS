@@ -1,6 +1,7 @@
 /* Native pinyin. Window events and private streams share one poll loop. */
 #define _GNU_SOURCE
 #include "ime_native.h"
+#include "textinput_start.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -25,17 +26,31 @@ static void stop(int number)
     stopping = 1;
 }
 
-static void load_words(char path[512], ime_learn* words, const ime_dict* dict)
+static int load_words(char path[512], ime_learn* words, const ime_dict* dict, int* owner)
 {
+    *owner = -1;
+    path[0] = 0;
     const char* home = getenv("HOME");
     if (!home || *home != '/' || strlen(home) > 450)
     {
-        return;
+        return 1;
     }
     snprintf(path, 512, "%s/.config", home);
     mkdir(path, 0700);
     snprintf(path, 512, "%s/.config/okgui", home);
     mkdir(path, 0700);
+    /* Snapshot children inherit the open even if the engine is killed. */
+    *owner = ti_lock(path, "pinyin-learned.lock");
+    if (*owner < 0)
+    {
+        path[0] = 0;
+        if (errno == EWOULDBLOCK || errno == EINTR)
+        {
+            return 0;
+        }
+        fprintf(stderr, "cannot lock learned words, persistence disabled (errno %d)\n", errno);
+        return 1;
+    }
     snprintf(path, 512, "%s/.config/okgui/pinyin-learned", home);
     size_t size;
     char* data;
@@ -57,6 +72,7 @@ static void load_words(char path[512], ime_learn* words, const ime_dict* dict)
         fprintf(stderr, "cannot load learned words, persistence disabled (errno %d)\n", error);
         path[0] = 0;
     }
+    return 1;
 }
 
 static void save_words(const char* path, ime_engine* engine)
@@ -289,7 +305,11 @@ int main(int argc, char** argv)
         return 1;
     }
     char path[512] = "";
-    load_words(path, &learn, &dict);
+    int owner;
+    if (!load_words(path, &learn, &dict, &owner))
+    {
+        return 3;
+    }
     struct sigaction action = {.sa_handler = stop};
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
@@ -303,7 +323,6 @@ int main(int argc, char** argv)
     ti_popup_close(&service.popup, service.windows);
     gui_fontset_close(service.popup.fonts);
 #endif
-    close(service.windows);
     collect_writer(&service, 1);
     save_words(path, &service.engine);
     if (*path && learn.changed)
@@ -311,6 +330,11 @@ int main(int argc, char** argv)
         fprintf(stderr, "final learned word save failed\n");
         result = 1;
     }
+    if (owner >= 0)
+    {
+        close(owner);
+    }
+    close(service.windows);
     ime_engine_free(&service.engine);
     ime_learn_free(&learn);
     free(data);

@@ -165,9 +165,13 @@ The engine uses the same dictionary and learned word formats as
 [wlime](DESKTOP_APPS.md#wlime-appsguiime). A single child saves a snapshot
 to `$HOME/.config/okgui/pinyin-learned` while the parent continues to
 serve. The child closes service descriptors. A later edit stays dirty.
-On exit release the role before waiting and flushing. Damaged or oversized
-data moves to `pinyin-learned.bad`. An I/O error leaves the original file
-alone and disables persistence for that run.
+The engine takes the exclusive `pinyin-learned.lock` before loading.
+A snapshot inherits that open, so a replacement encountering a surviving
+writer must retry startup. Each save owns a separate temporary file.
+On exit wait for the writer and flush before releasing ownership and
+the window role. Damaged or oversized data moves to `pinyin-learned.bad`.
+Load failures disable persistence for that run. Failed snapshots mark
+the words dirty for another attempt.
 
 ## Hosted checks
 

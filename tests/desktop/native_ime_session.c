@@ -151,6 +151,36 @@ static void session(const char* path, ime_learn* learn)
     close(listener[1]);
 }
 
+static void reload(char path[512], ime_learn* learn)
+{
+    int owner;
+    assert(load_words(path, learn, &dictionary, &owner) && owner >= 0);
+    close(owner);
+}
+
+static void orphan_writer(char path[512], ime_learn* learn)
+{
+    int owner, gate[2];
+    assert(load_words(path, learn, &dictionary, &owner) && owner >= 0 && !pipe(gate));
+    pid_t writer = fork();
+    assert(writer >= 0);
+    if (!writer)
+    {
+        close(gate[1]);
+        char c;
+        assert(read(gate[0], &c, 1) == 1);
+        _exit(0);
+    }
+    close(gate[0]);
+    close(owner);
+    assert(!load_words(path, learn, &dictionary, &owner) && !*path && owner < 0);
+    assert(write(gate[1], "x", 1) == 1);
+    close(gate[1]);
+    int status;
+    assert(waitpid(writer, &status, 0) == writer && WIFEXITED(status) && !WEXITSTATUS(status));
+    reload(path, learn);
+}
+
 int main(void)
 {
     umask(077);
@@ -158,12 +188,12 @@ int main(void)
     char path[512] = "";
     ime_learn learn;
     assert(!ime_learn_init(&learn));
-    load_words(path, &learn, &dictionary);
+    orphan_writer(path, &learn);
     assert(*path && !learn.count);
     session(path, &learn);
     struct stat st;
     assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
-    load_words(path, &learn, &dictionary);
+    reload(path, &learn);
     assert(learn.count == 1 && learn.entries[0].codes[0] == 0x4f60);
     struct ime_service live = {.engine = {.dict = &dictionary, .learn = &learn}};
     struct pollfd fds[STREAMS + 2];
@@ -180,24 +210,30 @@ int main(void)
     assert(!live.writer && learn.changed);
     ime_learn disk;
     assert(!ime_learn_init(&disk));
-    load_words(path, &disk, &dictionary);
+    reload(path, &disk);
     assert(disk.entries[0].count == saved);
     save_words(path, &live.engine);
-    load_words(path, &disk, &dictionary);
+    reload(path, &disk);
     assert(disk.entries[0].count == saved + 1);
     ime_learn_free(&disk);
+    char old[560];
+    snprintf(old, sizeof(old), "%s.okgui-tmp", path);
+    int other = open(old, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(other >= 0 && write(other, "old", 3) == 3);
+    close(other);
     assert(!gui_durable_write(path, "damaged", 7));
-    load_words(path, &learn, &dictionary);
+    assert(!stat(old, &st) && st.st_size == 3);
+    reload(path, &learn);
     assert(*path && !learn.count && access(path, F_OK) < 0 && errno == ENOENT);
     char aside[520];
     snprintf(aside, sizeof(aside), "%s.bad", path);
     assert(!stat(aside, &st) && st.st_size == 7);
     assert(!gui_durable_write(path, "x", 1));
     assert(!truncate(path, IME_LEARNED_FILE + 1));
-    load_words(path, &learn, &dictionary);
+    reload(path, &learn);
     assert(*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
     assert(!mkdir(path, 0700));
-    load_words(path, &learn, &dictionary);
+    reload(path, &learn);
     assert(!*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
     ime_learn_free(&learn);
     puts("native IME session passed");
