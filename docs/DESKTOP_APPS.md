@@ -68,6 +68,12 @@ Esc cancels the close and leaves the work running. While waiting,
 Ctrl+Shift+Q forces termination, which can lose the pending change and
 leave a temporary file. A failed write keeps the window open.
 
+Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
+including a queued save. The session can still kill a program after
+its logout grace period. If the display connection breaks, the program
+reports the wait and its PID on the console. Send SIGQUIT to that PID
+to force termination. There is no automatic deadline that discards work.
+
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
 does not retain old glyph bounds. Scrolling and changes to document

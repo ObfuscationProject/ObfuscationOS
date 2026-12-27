@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 
 typedef struct gui_file_job
@@ -61,6 +62,14 @@ static gui_io_queue gui_file_queue(gui_file_job* job, gui_window* window, void (
     return (gui_io_queue){.submit = gui_file_start, .context = job, .report = report, .user = user};
 }
 
+static void gui_file_join(gui_file_job* job)
+{
+    pthread_join(job->thread, NULL);
+    gui_window_unwatch(job->window, job->pipe[0]);
+    close(job->pipe[0]);
+    job->work.run = NULL;
+}
+
 static int gui_file_finished(gui_file_job* job, int fd, short events)
 {
     if (!job->work.run || fd != job->pipe[0] || !(events & (POLLIN | POLLHUP)))
@@ -73,14 +82,29 @@ static int gui_file_finished(gui_file_job* job, int fd, short events)
     {
         return 0;
     }
-    pthread_join(job->thread, NULL);
-    gui_window_unwatch(job->window, fd);
-    close(fd);
-    job->work.run = NULL;
+    gui_file_join(job);
     return 1;
 }
 
-/* At process exit the worker owns only its static request and private buffers. */
+static void gui_file_force_quit(int number)
+{
+    (void)number;
+    _exit(1);
+}
+
+/* With no display left, finish even the save queued behind the running job. */
+static inline void gui_file_drain(gui_file_job* job, gui_io_queue queue, const char* marker)
+{
+    signal(SIGQUIT, gui_file_force_quit);
+    gui_message("%s waiting for disk, send SIGQUIT to PID %ld to force quit\n", marker, (long)getpid());
+    while (job->work.run)
+    {
+        gui_file_join(job);
+        gui_io_complete(queue, job->work);
+    }
+}
+
+/* Only disposable reads may still be running at exit. */
 static void gui_file_stop(gui_file_job* job)
 {
     if (job->work.run)
@@ -89,5 +113,61 @@ static void gui_file_stop(gui_file_job* job)
         close(job->pipe[0]);
         pthread_detach(job->thread);
     }
+}
+
+/* Wake the window for logout even when the signal reaches a worker. */
+static int gui_exit_pipe[2] = {-1, -1};
+static volatile sig_atomic_t gui_exit_pending;
+
+static void gui_file_signal(int number)
+{
+    int saved = errno;
+    char byte = (char)number;
+    if (gui_exit_pipe[1] < 0)
+    {
+        gui_exit_pending = 1;
+    }
+    else
+    {
+        (void)!write(gui_exit_pipe[1], &byte, 1);
+    }
+    errno = saved;
+}
+
+static inline void gui_file_watch_exit(gui_window* window)
+{
+    if (pipe2(gui_exit_pipe, O_CLOEXEC | O_NONBLOCK) || gui_window_watch(window, gui_exit_pipe[0], POLLIN))
+    {
+        if (gui_exit_pipe[0] >= 0)
+        {
+            close(gui_exit_pipe[0]);
+            close(gui_exit_pipe[1]);
+            gui_exit_pipe[0] = gui_exit_pipe[1] = -1;
+        }
+        gui_window_set_timer(window, 100);
+    }
+    struct sigaction action = {.sa_handler = gui_file_signal, .sa_flags = SA_RESTART};
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+}
+
+static inline int gui_file_exit_requested(int fd)
+{
+    if (fd != gui_exit_pipe[0])
+    {
+        return 0;
+    }
+    if (fd >= 0)
+    {
+        char bytes[32];
+        return read(fd, bytes, sizeof(bytes)) > 0;
+    }
+    if (!gui_exit_pending)
+    {
+        return 0;
+    }
+    gui_exit_pending = 0;
+    return 1;
 }
 #endif

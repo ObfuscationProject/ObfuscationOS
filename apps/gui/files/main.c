@@ -51,6 +51,7 @@ struct app
     int drawn_focus;
     files_app files;
     gui_file_job job;
+    int ending;
     gui_window* window;
     const char *editor, *font_dir;
     unsigned events, drawn_events;
@@ -288,14 +289,40 @@ static void report_completion(void* user)
     gui_report("OK_FILES ev=%u complete\n", ++app->events);
 }
 
+static void close_request(void* user);
+
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
+    if (gui_file_exit_requested(fd))
+    {
+        if (files_writing(&app->files))
+        {
+            app->ending = 1;
+            close_request(app);
+        }
+        else
+        {
+            gui_window_quit(app->window, 0);
+        }
+        return;
+    }
     if (gui_file_finished(&app->job, fd, events))
     {
+        int ending = app->ending && app->files.quit_after_write;
         gui_io_complete(app->files.io.queue, app->job.work);
+        if (ending && !files_writing(&app->files))
+        {
+            gui_window_quit(app->window, 0);
+            return;
+        }
         after_event(app);
     }
+}
+
+static void timer(void* user)
+{
+    ready(user, -1, 0);
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -309,6 +336,10 @@ static void key(void* user, const gui_key* key_event)
         key_event->pressed
     );
     files_key(&app->files, key_event);
+    if (!app->files.quit_after_write)
+    {
+        app->ending = 0;
+    }
     after_event(app);
 }
 
@@ -520,6 +551,7 @@ int main(int argc, char** argv)
     gui_window_handlers handlers = {
         .draw = draw,
         .ready = ready,
+        .timer = timer,
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
@@ -552,6 +584,7 @@ int main(int argc, char** argv)
     free(path_hex);
     free(title_hex);
     gui_report("OK_FILES async\n");
+    gui_file_watch_exit(app.window);
     app.files.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
@@ -563,6 +596,10 @@ int main(int argc, char** argv)
     if (status)
     {
         fail("dispatch");
+    }
+    if (files_writing(&app.files))
+    {
+        gui_file_drain(&app.job, app.files.io.queue, "OK_FILES");
     }
     gui_file_stop(&app.job);
     gui_window_close(app.window);

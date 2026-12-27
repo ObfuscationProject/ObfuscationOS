@@ -6,8 +6,14 @@
 #define gui_window_redraw queue_redraw
 #define gui_window_copy refuse_copy
 #define gui_window_quit quit_window
+#define gui_window_open test_open
+#define gui_window_run test_run
+#define gui_window_close test_close
 #include "../../apps/gui/editor/main.c"
 #undef main
+#include <signal.h>
+#include <sys/wait.h>
+
 #include <assert.h>
 
 static int exits, draws, no_snapshot;
@@ -47,15 +53,20 @@ void quit_window(gui_window* window, int status)
     ++exits;
 }
 
-static int watched = -1, gate[2], refuse_watch;
+static int watched = -1, gate[2], refuse_watch, signal_fd = -1;
 
 int watch_completion(gui_window* window, int fd, short events)
 {
-    assert(watched == -1 && events == POLLIN);
+    assert(events == POLLIN);
     if (refuse_watch)
     {
         errno = ENOSPC;
         return -1;
+    }
+    if (watched >= 0)
+    {
+        assert(signal_fd == -1);
+        signal_fd = watched;
     }
     watched = fd;
     return 0;
@@ -63,6 +74,11 @@ int watch_completion(gui_window* window, int fd, short events)
 
 void unwatch_completion(gui_window* window, int fd)
 {
+    if (signal_fd == fd)
+    {
+        signal_fd = -1;
+        return;
+    }
     assert(watched == fd);
     watched = -1;
 }
@@ -150,6 +166,91 @@ static void test_slow_io(gui_fontset* fonts)
     editor_free(&app.ed);
 }
 
+static int logout;
+
+gui_window* test_open(const char* title, const char* id, int w, int h, const gui_window_handlers* handlers, void* user)
+{
+    return user;
+}
+
+void test_close(gui_window* window)
+{
+}
+
+static int gated_write(void* context, const char* path, const char* data, size_t length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    return real_save(context, path, data, length);
+}
+
+static void dispatch(struct app* app, int fd)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    assert(fd >= 0 && poll(&p, 1, 3000) == 1);
+    ready(app, fd, p.revents);
+}
+
+int test_run(gui_window* window)
+{
+    struct app* app = (void*)window;
+    dispatch(app, watched);
+    app->ed.io.save = gated_write;
+    gui_key down;
+    gui_key_translate(30, 0, 1, &down);
+    key(app, &down);
+    editor_save(&app->ed);
+    key(app, &down);
+    editor_save(&app->ed);
+    key(app, &down);
+    if (logout)
+    {
+        raise(SIGTERM);
+        dispatch(app, signal_fd);
+        assert(!exits && strstr(app->ed.status->text, "Waiting"));
+    }
+    assert(write(gate[1], "xx", 2) == 2);
+    if (logout)
+    {
+        dispatch(app, watched);
+        assert(!exits);
+        dispatch(app, watched);
+        assert(exits);
+        return 0;
+    }
+    errno = EPIPE;
+    return 1;
+}
+
+static void test_shutdown(char* fonts)
+{
+    for (logout = 0; logout <= 1; ++logout)
+    {
+        char path[] = "shutdown-XXXXXX";
+        int fd = mkstemp(path);
+        assert(fd >= 0);
+        close(fd);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            alarm(10);
+            exits = 0;
+            assert(!pipe(gate));
+            char* args[] = {"wledit", "--font-dir", fonts, path, NULL};
+            _exit(editor_main(4, args));
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == !logout);
+        char* data;
+        size_t length;
+        assert(!gui_read_file(path, 16, &data, &length));
+        unlink(path);
+        assert(length == 2 && !strcmp(data, "aa"));
+        free(data);
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -193,6 +294,7 @@ int main(int argc, char** argv)
     assert(app.ed.quit && exits == 2);
     editor_free(&app.ed);
     test_slow_io(fonts);
+    test_shutdown(argv[1]);
     gui_fontset_close(fonts);
     return 0;
 }
