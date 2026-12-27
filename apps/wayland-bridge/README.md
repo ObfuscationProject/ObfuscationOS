@@ -112,15 +112,16 @@ and clears reported minimization because it has no task switcher. Both paths rep
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
 snapshot. Images, cached deltas, clipboard transfers, accepted hit records,
-allocated region capacity and saved commits including their child arrays
+region objects, their allocated capacity and saved commits with child arrays
 share the storage budget. A synchronized leaf folds input and frame
 requests into its last commit until a parent captures it. Application,
-detachment and destruction return storage as each owner releases it. Under native buffer pressure the bridge retires
-idle slots across peers before retrying. Size changes and late releases
-retire obsolete slots immediately, including on minimized windows. Busy pictures stay mapped.
+detachment and destruction return storage as each owner releases it.
+
+Under native buffer pressure the bridge retires idle slots across peers
+before retrying. Size changes and late releases retire obsolete slots
+immediately, including on minimized windows. Busy pictures stay mapped.
 Native picture admission includes page tables and space to replace
-the largest picture. A popup that cannot
-fit is dismissed. An oversized first toplevel is a resource failure.
+the largest picture. A popup that cannot fit is dismissed. An oversized first toplevel is a resource failure.
 For an existing toplevel the bridge checks both snapshot overlap and
 native picture space before offering a size and again on attachment.
 A refused resize releases the incoming buffer, keeps the committed image
@@ -224,6 +225,8 @@ from shm, merged from a synchronized delta, cleared in a slot or composited
 from each intersecting layer. Only damage missed by the chosen slot needs
 painting. A picture that fits a fresh dispatch waits for one if necessary.
 Excessive request work or a single picture over budget is a protocol error.
+Exceeding the storage, window or outstanding configure limits also sends
+an error to the offending client unless a resize can be refused.
 
 Each window has one picture in flight. A stalled client waits on its own
 socket, with no deadline while idle. Each peer costs two descriptors before

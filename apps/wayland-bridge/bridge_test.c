@@ -1276,13 +1276,15 @@ static void region_storage(void)
     struct wl_subsurface* outer = wl_subcompositor_get_subsurface(subs, parent, root);
     struct wl_subsurface* inner = wl_subcompositor_get_subsurface(subs, leaf, parent);
     struct wl_region* region = wl_compositor_create_region(compositor);
+    exchange();
+    assert(peer->bytes == base + sizeof(pixman_region32_t));
     for (int i = 0; i < 100; ++i)
     {
         wl_region_add(region, i * 2, 0, 1, 1);
     }
     exchange();
     size_t region_bytes = peer->bytes - base;
-    assert(region_bytes >= 100 * sizeof(pixman_box32_t));
+    assert(region_bytes >= sizeof(pixman_region32_t) + 100 * sizeof(pixman_box32_t));
     for (int i = 0; i < 80; ++i)
     {
         wl_surface_set_input_region(leaf, region);
@@ -1406,6 +1408,19 @@ static struct wl_display* fill(unsigned count, int refused)
     return display;
 }
 
+static void expect_limit_error(struct wl_display* client)
+{
+    while (!wl_display_get_error(client))
+    {
+        struct pollfd p = {.fd = wl_display_get_fd(client), .events = POLLIN};
+        assert(poll(&p, 1, 1000) > 0);
+        wl_display_dispatch(client);
+    }
+    assert(wl_display_get_error(client) == EPROTO);
+    assert(wl_display_get_protocol_error(client, NULL, NULL) == WL_DISPLAY_ERROR_IMPLEMENTATION);
+    wl_display_disconnect(client);
+}
+
 static void admission(void)
 {
     assert(!bridge_number(NULL) && !bridge_number("") && !bridge_number("-1") && !bridge_number("10a"));
@@ -1418,7 +1433,7 @@ static void admission(void)
     rejected_requests(0);
     rejected_requests(1);
     rejected_requests(2);
-    wl_display_disconnect(fill(65, 1));
+    expect_limit_error(fill(65, 1));
     assert(!bridge.windows && wl_list_empty(&bridge.peers));
     struct wl_display* a = fill(64, 0);
     struct comp_surface* idle = wl_container_of(peer->session.stack.next, idle, stack_link);
@@ -1437,7 +1452,7 @@ static void admission(void)
     assert(reclaimed == 1 && !picture->slots[0].image && !picture->native.age[0].valid && picture->native.busy[1]);
     pressure = 0;
     assert(bridge.windows == 128);
-    wl_display_disconnect(fill(1, 1));
+    expect_limit_error(fill(1, 1));
     assert(bridge.windows == 128 && wl_list_length(&bridge.peers) == 2);
     wl_display_disconnect(a);
     bridge_dispatch(&bridge, 0);
@@ -1455,7 +1470,7 @@ static void admission(void)
         event(OK_WINDOW_EVENT_CONFIGURE, windows, i + 1, 1, 1, 0, 0);
     }
     bridge_dispatch(&bridge, 0);
-    wl_display_disconnect(display);
+    expect_limit_error(display);
     assert(!bridge.windows && destroyed == windows);
 }
 

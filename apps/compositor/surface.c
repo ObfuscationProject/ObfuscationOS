@@ -149,6 +149,7 @@ static void region_destroyed(struct wl_resource* resource)
     pixman_region32_t* region = wl_resource_get_user_data(resource);
 #ifdef OK_WAYLAND_BRIDGE
     release_region(resource, region);
+    bridge_storage(resource, sizeof(*region), 0);
 #endif
     pixman_region32_fini(region);
     free(region);
@@ -1297,9 +1298,19 @@ static void compositor_create_region(struct wl_client* client, struct wl_resourc
         wl_client_post_no_memory(client);
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (!bridge_storage(region, 0, sizeof(pixman_region32_t)))
+    {
+        wl_resource_destroy(region);
+        return;
+    }
+#endif
     pixman_region32_t* rectangles = malloc(sizeof(*rectangles));
     if (!rectangles)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        bridge_storage(region, sizeof(*rectangles), 0);
+#endif
         wl_resource_destroy(region);
         wl_client_post_no_memory(client);
         return;

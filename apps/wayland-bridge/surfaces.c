@@ -178,6 +178,7 @@ void bridge_configure(struct comp_xdg_surface* xdg)
     struct bridge_role* role = &xdg->native;
     if (role->count == sizeof(role->sent) / sizeof(role->sent[0]))
     {
+        wl_client_post_implementation_error(wl_resource_get_client(xdg->resource), "too many outstanding configures");
         bridge_fail(peer_of(xdg->surface->server));
         return;
     }
@@ -273,6 +274,7 @@ void bridge_commit(struct comp_surface* surface)
         gui_rect r = picture_bounds(surface);
         if (clamp_geometry(surface, &r))
         {
+            wl_client_post_implementation_error(wl_resource_get_client(surface->resource), "invalid window geometry");
             bridge_fail(peer_of(surface->server));
             return;
         }
@@ -314,12 +316,14 @@ static void open_role(struct comp_surface* root)
     }
     if (peer->windows >= OK_WINDOW_MAX_WINDOWS || peer->bridge->windows >= 128)
     {
+        wl_client_post_implementation_error(peer->client, "too many native windows");
         bridge_fail(peer);
         return;
     }
     struct bridge_window* window = calloc(1, sizeof(*window));
     if (!window)
     {
+        wl_client_post_no_memory(peer->client);
         bridge_fail(peer);
         return;
     }
@@ -807,6 +811,7 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         if (geometry(root, &box) || (!picture->native.window && create_window(window, peer->fd, box))
             || attributes(window, peer->fd))
         {
+            wl_client_post_implementation_error(peer->client, "cannot fit native window");
             bridge_fail(peer);
             break;
         }
