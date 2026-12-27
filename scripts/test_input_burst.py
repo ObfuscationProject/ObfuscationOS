@@ -125,24 +125,24 @@ def main() -> int:
                 qmp.command("input-send-event", device="gpu0", events=[
                     {"type": "key", "data": {"down": n % 2 == 0, "key": {"type": "qcode", "data": letter}}}])
             result["send_seconds"] = round(time.monotonic() - sent, 3)
-            until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+ max_read=\d+\r?\n",
+            until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+ max_read=\d+ recovery=\d+\r?\n",
                                     client_view(bytes(serial[start:]))) is not None, "the burst report")
             text = client_view(bytes(serial[start:])).decode(errors="replace")
             report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) driver_dropped=(\d+) queued=(\d+) "
-                               r"elapsed_ms=(\d+) max_read=(\d+)", text)
+                               r"elapsed_ms=(\d+) max_read=(\d+) recovery=(\d+)", text)
             if not report:
                 raise RuntimeError("malformed seatprobe burst report")
             got = sequence(int(report.group(1)), report.group(3))
             result["report"] = {"keys": int(report.group(1)), "device": report.group(2), "dropped": int(report.group(4)),
                                 "driver_dropped": int(report.group(5)), "queued": int(report.group(6)), "elapsed_ms": int(report.group(7)),
-                                "max_read": int(report.group(8))}
+                                "max_read": int(report.group(8)), "recovery": int(report.group(9))}
             missing = len(want) - len(got)
             result["received"] = len(got)
-            if got != want[:len(got)] or missing or int(report.group(4)) or int(report.group(5)):
+            if got != want[:len(got)] or missing or int(report.group(4)) or int(report.group(5)) or int(report.group(9)):
                 first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), len(got))
                 result["first_difference"] = first
                 raise RuntimeError(f"{len(got)} of {len(want)} key events in order up to {first}, "
-                                   f"kernel dropped {report.group(4)}, driver dropped {report.group(5)}")
+                                   f"kernel dropped {report.group(4)}, driver dropped {report.group(5)}, recovery {report.group(9)}")
             until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the lease release")
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} burst={args.events} received={len(got)} in_order=yes "

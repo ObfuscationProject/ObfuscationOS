@@ -233,8 +233,10 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   records preceding the loss and follow the marker with releases of both
   Ctrl and Alt keys so the kernel rescue chord forgets its modifiers.
   The burst probe reports the last observed `driver_dropped` alongside
-  seat0's `dropped`. A seat overflow can discard a marker. Neither counter
-  measures events lost inside hardware.
+  seat0's `dropped`. Only letter presses and releases count toward the burst.
+  The `recovery` field counts Ctrl and Alt releases separately for that
+  device. The workload injects none. A seat overflow can discard a marker.
+  Neither counter measures events lost inside hardware.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes

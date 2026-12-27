@@ -30,6 +30,7 @@ class BurstTests(unittest.TestCase):
             output = subprocess.check_output([binary], text=True, timeout=10)
             self.assertIn("keys=1638 device=keyboard sequence=" + ",".join(["30:1", "30:0"] * 819) + " dropped=", output)
             self.assertIn("fail=burst-truncated", output)
+            self.assertRegex(output, r"keys=2 device=keyboard sequence=30:1,30:0 dropped=3 driver_dropped=9 .*recovery=4")
 
     def test_sequence_limit_and_truncation(self):
         import test_input_burst as burst
