@@ -299,6 +299,14 @@ int test_run(gui_window* window)
         }
         else
         {
+            /* The last key came after the last save: asked first, not thrown away. */
+            assert(!exits && app->ed.dirty && !app->ed.write_error);
+            raise(SIGHUP);
+            dispatch(app, signal_fd);
+            assert(!exits && app->ed.quit_armed);
+            editor_undo(&app->ed);
+            raise(SIGTERM);
+            dispatch(app, signal_fd);
             assert(exits && !app->ed.write_error);
         }
         return 0;

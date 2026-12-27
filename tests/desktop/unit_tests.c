@@ -795,6 +795,10 @@ static int fake_load(void* context, const char* path, char** data, size_t* lengt
         return ENOENT;
     }
     *data = malloc(fs->length + 1);
+    if (!*data)
+    {
+        return ENOMEM;
+    }
     memcpy(*data, fs->data, fs->length);
     *length = fs->length;
     return 0;
@@ -1924,12 +1928,148 @@ void* __real_malloc(size_t size);
 
 void* __wrap_malloc(size_t size)
 {
-    if (fail_input)
+    if (fail_input && !--fail_input) /* the fail_input-th from here on */
     {
-        fail_input = 0;
         return NULL;
     }
     return __real_malloc(size);
+}
+
+/* What the user did not ask for must not end in the file. */
+static void test_kept_text(gui_fontset* fonts)
+{
+    static editor ed;
+    gui_io_work work = {0};
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    struct fake_clip clip = {0};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+
+    /* A clipboard whose owner ended before it wrote anything. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    complete_work(&work);
+    ctrl(&ed, 30);
+    ctrl(&ed, 47);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    editor_paste(&ed, "", 0);
+    CHECK(!strcmp(ed.data, "old") && !ed.change_count && work.run);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.refused[0] && fs.length == 3 && !memcmp(fs.data, "old", 3));
+    gui_key escape;
+    gui_key_translate(1, 0, 1, &escape);
+    editor_key(&ed, &escape);
+
+    /* Composing over a selection and giving up; then with a result. */
+    gui_text_edit preedit = {.commit = "", .preedit = "ni", .preedit_length = 2, .begin = 2, .end = 2};
+    gui_text_edit nothing = {.commit = "", .preedit = ""},
+                  result = {.commit = ZHONG, .commit_length = 3, .preedit = ""};
+    ctrl(&ed, 30);
+    editor_text_edit(&ed, &preedit);
+    editor_text_edit(&ed, &nothing);
+    CHECK(!strcmp(ed.data, "old") && !ed.dirty && !ed.change_count && ed.marked);
+    editor_text_edit(&ed, &preedit);
+    editor_text_edit(&ed, &result);
+    CHECK(!strcmp(ed.data, ZHONG) && ed.change_count == 1);
+    editor_undo(&ed);
+    CHECK(!strcmp(ed.data, "old") && !ed.dirty);
+
+    /* A conversion that was lost on its way. */
+    gui_text_edit lost = {.commit = "", .preedit = "", .refused = 1};
+    editor_text_edit(&ed, &lost);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.refused[0]);
+    editor_free(&ed);
+
+    /* Copying from the path while the document's paste waits for the file. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    clip = (struct fake_clip){0};
+    editor_open(&ed, "note");
+    ctrl(&ed, 30);
+    ctrl(&ed, 47);
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    ctrl(&ed, 46);
+    CHECK(!clip.copies && strstr(ed.message, "in progress"));
+    complete_work(&work);
+    CHECK(clip.asks == 1);
+    editor_paste(&ed, "xyz", 3);
+    CHECK(!strcmp(ed.data, "xyz"));
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    ctrl(&ed, 46);
+    CHECK(clip.copies == 1);
+    editor_free(&ed);
+
+    /* The memory for undoing runs out somewhere in the replay. */
+    for (int count = 1; count < 16; ++count)
+    {
+        fs = (struct fake_fs){.path = "note", .data = "old", .length = 3, .exists = 1};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        editor_open(&ed, "note");
+        ctrl(&ed, 30);
+        type(&ed, "x");
+        editor_undo(&ed);
+        editor_save(&ed);
+        editor_request_quit(&ed);
+        fail_input = count;
+        while (work.run)
+        {
+            complete_work(&work);
+        }
+        fail_input = 0;
+        CHECK(fs.length == 3 && !memcmp(fs.data, "old", 3) && (!ed.path[0] || !strcmp(ed.data, "old")));
+        editor_free(&ed);
+    }
+
+    /* Neither a full queue nor a refusal takes the way out away. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    static char block[1u << 20];
+    memset(block, 'a', sizeof(block));
+    gui_text_edit much = {.commit = block, .commit_length = sizeof(block), .preedit = ""};
+    for (int count = 0; count < 3; ++count)
+    {
+        editor_text_edit(&ed, &much);
+    }
+    while (!ed.refused[0])
+    {
+        type(&ed, "a");
+    }
+    ctrl(&ed, 16);
+    CHECK(!ed.quit && strstr(ed.status->text, "Ctrl+Shift+Q"));
+    ctrl(&ed, 16);
+    type(&ed, "a");
+    CHECK(!ed.quit && !ed.quit_after_save);
+    gui_key force;
+    gui_key_translate(16, GUI_MOD_CTRL | GUI_MOD_SHIFT, 1, &force);
+    editor_key(&ed, &force);
+    CHECK(ed.quit && ed.force_quit);
+    editor_free(&ed);
+
+    /* Logging out asks before it discards what was typed since the last save. */
+    work = (gui_io_work){0};
+    fs = (struct fake_fs){.path = "note", .data = "old", .length = 3, .exists = 1};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    complete_work(&work);
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    editor_logout(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.dirty && !strcmp(ed.data, "abold") && fs.length == 4);
+    editor_logout(&ed);
+    CHECK(!ed.quit && ed.quit_armed);
+    editor_undo(&ed);
+    editor_logout(&ed);
+    CHECK(ed.quit && !ed.dirty);
+    editor_free(&ed);
 }
 
 /* Compute the requested text without using the load, clipboard or write schedule. */
@@ -3136,10 +3276,10 @@ static void test_text_input(gui_fontset* fonts)
     edit = committing(ZHONG, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
-    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: composing replaces the selection */
+    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: the commit replaces the selection */
     edit = composing("w");
     editor_text_edit(&ed, &edit);
-    CHECK(document_is(&ed, ""));
+    CHECK(document_is(&ed, "one" ZHONG));
     edit = committing(WEN, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, WEN));
@@ -3262,6 +3402,7 @@ int main(int argc, char** argv)
     test_close_during_write(ui);
     test_save_model(ui);
     test_loading_model(ui);
+    test_kept_text(ui);
     test_queued_save(ui);
     test_operation_order(ui);
     test_input_during_open(ui);

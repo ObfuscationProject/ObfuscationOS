@@ -1014,7 +1014,7 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     damaged = learned.read_bytes()[:-20]
     learned.write_bytes(damaged)
     session = ime_session(work / "third", compositor, tools, env, work / "third.txt", learned)
-    if "OK_IME learned=damaged errno=22 aside=0" not in session.text():
+    if "OK_IME learned=damaged aside=0" not in session.text():
         raise AssertionError("the damaged file was not noticed")
     third = ime_end(session, Windows(session), tools, None)
     if Path(f"{learned}.bad").read_bytes() != damaged or learned.exists():

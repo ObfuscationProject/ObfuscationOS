@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,8 @@
 static int overlap, stalled;
 static int foreign, ownership_error, owners, change_mode;
 static ino_t owned;
+static int old_kernel; /* no rename that refuses an occupied name */
+static const char *taken, *newer;
 
 int __real_fstat(int fd, struct stat* status);
 
@@ -74,6 +77,33 @@ static void expect(const char* path, const char* contents)
     free(data);
 }
 
+long __real_syscall(long number, ...);
+
+long __wrap_syscall(long number, ...)
+{
+    if (old_kernel)
+    {
+        errno = old_kernel;
+        return -1;
+    }
+    va_list arguments;
+    va_start(arguments, number);
+    int from = va_arg(arguments, int);
+    const char* source = va_arg(arguments, const char*);
+    int to = va_arg(arguments, int);
+    const char* target = va_arg(arguments, const char*);
+    unsigned flags = va_arg(arguments, unsigned);
+    va_end(arguments);
+    return __real_syscall(number, from, source, to, target, flags);
+}
+
+static void put(const char* path, const char* text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && __real_write(fd, text, strlen(text)) == (ssize_t)strlen(text));
+    close(fd);
+}
+
 int __real_fsync(int fd);
 
 int __wrap_fsync(int fd)
@@ -82,6 +112,17 @@ int __wrap_fsync(int fd)
     {
         assert(!chmod("note", 0400));
         change_mode = 0;
+    }
+    if (taken) /* somebody else's file under the temporary name */
+    {
+        assert(!unlink(taken));
+        put(taken, "theirs");
+        taken = NULL;
+    }
+    if (newer) /* saved under the old name while the file moves */
+    {
+        assert(!rename(newer, "note"));
+        newer = NULL;
     }
     if (overlap)
     {
@@ -150,9 +191,35 @@ int main(void)
     assert(!mkdir("folder", 0755) && !mkdir("folder/inner", 0755) && !mkdir("vacant", 0755));
     assert(gui_move_file("folder", "vacant") == EEXIST && gui_move_file("folder", "note") == EEXIST);
     assert(!gui_move_file("folder", "renamed") && access("folder", F_OK) && !access("renamed/inner", F_OK));
+    static const int answers[] = {ENOSYS, EINVAL, EOPNOTSUPP};
+    for (int step = 0; step < 3; ++step)
+    {
+        /* Without that rename a folder stays, and a file still moves. */
+        old_kernel = answers[step];
+        assert(gui_move_file("renamed", "folder") == EOPNOTSUPP && !access("renamed/inner", F_OK));
+        assert(gui_move_file("note", "link") == EEXIST && gui_move_file("note", "vacant") == EEXIST);
+        assert(!gui_move_file("note", "moved") && access("note", F_OK));
+        assert(!gui_move_file("moved", "note") && access("moved", F_OK));
+    }
+    put("newer", "newest");
+    newer = "newer";
+    assert(gui_move_file("note", "moved") == ESTALE);
+    expect("note", "newest");
+    expect("moved", "first");
+    assert(!rename("moved", "note"));
+    old_kernel = 0;
+    assert(!gui_make_directory("made") && gui_make_directory("made") == EEXIST);
+    assert(gui_remove("made", 0) && !gui_remove("made", 1) && gui_remove("made", 1) == ENOENT);
     assert(!rmdir("renamed/inner") && !rmdir("renamed") && !rmdir("vacant"));
-    unlink("link");
+    assert(!gui_remove("link", 0));
     expect("note", "first");
+    char temporary[80];
+    snprintf(temporary, sizeof(temporary), ".g%06x01", (unsigned)getpid() & 0xffffff);
+    taken = temporary;
+    assert(gui_durable_write("note", "lost", 4) == ESTALE);
+    expect(temporary, "theirs");
+    expect("note", "first");
+    unlink(temporary);
     umask(mask);
     stalled = 1;
     alarm(2);
