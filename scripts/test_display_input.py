@@ -259,8 +259,9 @@ def main() -> int:
             expected = {"virtio-gpu0"} | ({"ramfb0"} if args.arch in RAMFB else set())
             if devices != expected:
                 raise RuntimeError(f"client presented on {sorted(devices)}, expected {sorted(expected)}")
-            if [(d[2], d[3]) for d in displays if d[1] == "virtio-gpu0"] != [("1024", "768")]:
-                raise RuntimeError("expected 1024x768 for the initial 640x480 host window")
+            started = [(d[2], d[3]) for d in displays if d[1] == "virtio-gpu0"]
+            if started != [("1024", "768")]:
+                raise RuntimeError(f"virtio-gpu0 started in {sorted(started)} for a host size of 640x480, expected 1024x768")
             # virtio-gpu offers several modes: the client switched to 800x600.
             mode_set = re.search(r"OK_DISPLAY_CLIENT scope=hardware display=\d+ device=virtio-gpu0 mode_set=pass "
                                  r"modes=(\d+) mode=(\d+)x(\d+)", transcript)

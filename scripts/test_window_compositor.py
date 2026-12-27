@@ -45,6 +45,7 @@ from qemu_distro import command_for
 from test_display_input import MMIO, Qmp, client_view, read_ppm, seat_devices
 
 FAILURES = (b"OK_TEST_FAIL ", b"OK_WINDOW_COMPOSITOR fail=", b"state=failed", b"KERNEL PANIC", b"ASSERTION FAILED")
+# What drivers/display/virtio_gpu.cpp starts in for a host window that has no size yet.
 MODE = (1024, 768)
 THEME = {name: int(value, 16) for name, value in re.findall(
     r"#define OK_THEME_(\w+) 0x([0-9a-f]+)u",

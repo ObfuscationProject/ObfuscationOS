@@ -13,6 +13,26 @@
 
 namespace ok
 {
+Status arch::initialize_clock()
+{
+    return {};
+}
+
+Result<u64> arch::monotonic_nanoseconds()
+{
+    return Status::fault("unexpected clock read");
+}
+
+Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    return Status::fault("unexpected allocation");
+}
+
+Status native_module_free(const NativeModuleContext&, void*, usize)
+{
+    return Status::fault("unexpected free");
+}
+
 Status native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,

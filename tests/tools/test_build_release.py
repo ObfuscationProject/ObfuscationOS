@@ -403,7 +403,7 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(token, batch)
                 self.assertNotIn("pause", batch)
                 text = release.readme(arch, {"kernel": KERNEL, "os": SYSTEM}, "10.2.0")
-                minimum = "10.2" if arch == "ppc" else "8.2"
+                minimum = {"ppc": "10.2", "loongarch64": "9.1"}.get(arch, "8.2")
                 self.assertIn(f"requires QEMU {minimum} or newer", text)
                 self.assertIn("Windows PowerShell   .\\start.cmd", text)
                 self.assertIn("Command Prompt       start.cmd", text)
@@ -420,7 +420,7 @@ class ReleaseTests(unittest.TestCase):
         def expand(line):
             return re.sub(r"%([a-zA-Z]+)%", lambda m: env.get(m[1], m[0]), line)
 
-        for arch, minimum in (("ppc", (10, 2)), ("i386", (8, 2))):
+        for arch, minimum in (("ppc", (10, 2)), ("loongarch64", (9, 1)), ("i386", (8, 2))):
             lines = release.start_cmd(arch).splitlines()
             probes = [expand(line) for line in lines if line.startswith('"%QEMU%"')]
             self.assertEqual(len(probes), 5)

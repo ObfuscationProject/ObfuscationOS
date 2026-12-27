@@ -267,6 +267,7 @@ private:
         {
             usage = 0;
         }
+        x_ = y_ = 0;
         positioned_ = false;
     }
 
@@ -446,9 +447,17 @@ private:
             }
             report = report.subspan(1);
         }
+        i32 raw_x = 0, raw_y = 0;
+        const bool has_x = usb::hid::read_field(report, layout_.x, raw_x);
+        const bool has_y = usb::hid::read_field(report, layout_.y, raw_y);
+        // A null axis has no fallback until this tablet has a position.
+        if (!positioned_ && (!has_x || !has_y))
+        {
+            return;
+        }
+        const i32 x = has_x ? raw_x : x_;
+        const i32 y = has_y ? raw_y : y_;
         i32 value = 0;
-        const i32 x = usb::hid::read_field(report, layout_.x, value) ? value : x_;
-        const i32 y = usb::hid::read_field(report, layout_.y, value) ? value : y_;
         u8 buttons = buttons_;
         for (u8 bit = 0; bit < usb::hid::max_buttons; ++bit)
         {

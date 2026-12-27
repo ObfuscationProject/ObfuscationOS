@@ -83,6 +83,24 @@ static void test_held(struct comp_server* server, struct comp_session* user)
     comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
     assert(!server->seat.buttons_down);
 
+    /* The drag still belongs to the first mouse after it lets go of left. */
+    press(server, 1);
+    comp_window_grab_begin(server, &window, COMP_GRAB_MOVE, 0);
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT, 1, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    comp_seat_input(server, 0, COMP_EV_KEY, COMP_BTN_LEFT + 1, 1, 0);
+    press(server, 0);
+    assert(server->seat.grab == COMP_GRAB_MOVE && server->seat.buttons_down == 2);
+    comp_seat_input_lost(server, 0);
+    comp_seat_input(server, 0, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(server->seat.grab == COMP_GRAB_NONE && server->seat.buttons_down == 1);
+    comp_seat_input(server, 1, COMP_EV_REL, COMP_REL_X, 9, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(window.x == 10);
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT, 0, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(!server->seat.buttons_down);
+
     press(server, 1);
     comp_window_grab_begin(server, &window, COMP_GRAB_MOVE, 0);
     assert(server->seat.grab == COMP_GRAB_MOVE);
