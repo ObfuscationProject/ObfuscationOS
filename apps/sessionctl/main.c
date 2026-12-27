@@ -46,6 +46,7 @@ static int exchange(const struct ss_message* request, int print_all, uint64_t* c
     }
     const unsigned timeout = request->kind == SS_LOCK       ? LOCK_MS
                              : request->kind == SS_ACTIVATE ? ACTIVATE_MS
+                             : request->kind == SS_STATE    ? SS_QUERY_MS + 1000
                                                             : DEADLINE_MS;
     const uint64_t deadline = request->kind == SS_WATCH ? UINT64_MAX : now + timeout;
     char line[SS_LINE + 1], buffer[2 * SP_LINE];

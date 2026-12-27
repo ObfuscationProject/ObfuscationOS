@@ -23,6 +23,15 @@ class SessionLoopTests(unittest.TestCase):
             subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),
                            check=True, timeout=10)
 
+    def test_sessionctl(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'sessionctl'
+            sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-idirafter', 'lib/okcrt/include',
+                            '-I', sdk / 'include', 'tests/sessionctl_tests.c', 'apps/session/session.c', 'apps/seat/seat_protocol.c',
+                            '-o', binary], cwd=ROOT, check=True)
+            subprocess.run([binary], check=True)
+
     def test_loop(self):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
         with tempfile.TemporaryDirectory() as directory:

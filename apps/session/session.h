@@ -48,6 +48,7 @@
 
 enum
 {
+    SS_QUERY_MS = 5000,
     SS_SESSIONS = 8,
     SS_TTY = 16,
     SS_NAME = 32,

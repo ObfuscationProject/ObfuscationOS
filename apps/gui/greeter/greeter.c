@@ -274,6 +274,9 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
     }
     if (app->mode == GR_STARTING && app->message == GR_NO_SERVICE && app->wanted < 0)
     {
+        /* Consume the retry once, through STATE and the following USERS. */
+        app->message = GR_NOTHING;
+        changed = 1;
         ask(app, SC_STATE);
     }
     return changed;

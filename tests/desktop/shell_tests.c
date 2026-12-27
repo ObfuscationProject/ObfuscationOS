@@ -288,6 +288,17 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(asks(&app, SC_STATE, &call));
     gr_sent(&app, 0);
 
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_sent(&app, 0);
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 ERROR code=accounts");
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_STATE, &call));
+
     /* The first account. */
     reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);

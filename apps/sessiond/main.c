@@ -1167,7 +1167,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
     }
     job->committing = job->detached = 0;
     job->pid = pid;
-    job->deadline = now + (reading ? REQUEST_MS : SESSIOND_WORKER_MS);
+    job->deadline = now + (reading ? SS_QUERY_MS : SESSIOND_WORKER_MS);
     job->kind = m->kind;
     job->id = (uint32_t)m->id;
     c->state = reading ? WAIT_QUERY : WAIT_WORKER;
