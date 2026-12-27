@@ -35,13 +35,13 @@ struct guard_record
     int32_t sid, add;
 };
 
-static int proc_fd = -1;
+static int proc_fd = -1, load_fd = -1;
 
-static void close_except(int keep, int other)
+static void close_except(int keep, int other, int third)
 {
     for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
-        if (fd != keep && fd != other)
+        if (fd != keep && fd != other && fd != third)
         {
             close(fd);
         }
@@ -50,7 +50,7 @@ static void close_except(int keep, int other)
 
 void pr_close_from(int keep)
 {
-    close_except(keep, -1);
+    close_except(keep, -1, -1);
 }
 
 /* Children */
@@ -384,13 +384,38 @@ int pr_zombie(pid_t pid)
     return end && !strncmp(end, ") Z ", 4);
 }
 
+/* The final loadavg field is the highest PID under the task table lock.
+ * Without a boundary only actual EOF can finish a walk. */
+static uint32_t last_pid(void)
+{
+    char line[96];
+    ssize_t n = pread(load_fd, line, sizeof(line), 0);
+    if (n <= 1 || line[n - 1] != '\n')
+    {
+        return 0;
+    }
+    line[n - 1] = 0;
+    const char* space = strrchr(line, ' ');
+    uint64_t pid;
+    return space && !sp_unsigned(space + 1, strlen(space + 1), INT32_MAX, &pid) ? (uint32_t)pid : 0;
+}
+
 /* PID cookies in /proc advance even when earlier processes disappear. */
 static int discover(struct pr_kill* k, int directory, int sig)
 {
     char entries[4096];
-    unsigned seen = 0;
-    for (;;)
+    if (!k->cursor)
     {
+        k->through = last_pid();
+        k->validating = 0;
+    }
+    if (lseek(directory, k->cursor, SEEK_SET) < 0)
+    {
+        return -1;
+    }
+    for (unsigned batch = 0; batch < 4; ++batch)
+    {
+        uint64_t pid = 0;
         ssize_t count = getdents64(directory, entries, sizeof(entries));
         if (!count)
         {
@@ -428,8 +453,7 @@ static int discover(struct pr_kill* k, int directory, int sig)
             {
                 continue;
             }
-            uint64_t pid;
-            if (++seen > PR_MEMBERS || sp_unsigned(name, n, INT32_MAX, &pid) < 0 || !pid)
+            if (sp_unsigned(name, n, INT32_MAX, &pid) < 0 || !pid)
             {
                 return -1;
             }
@@ -457,7 +481,23 @@ static int discover(struct pr_kill* k, int directory, int sig)
                 k->member[k->count++] = (pid_t)pid;
             }
         }
+        if (k->through && pid >= k->through)
+        {
+            if (k->count || k->validating)
+            {
+                return 0;
+            }
+            /* Cover births during the walk without chasing unrelated forks forever. */
+            k->through = last_pid();
+            k->validating = 1;
+            if (k->through && pid >= k->through)
+            {
+                return 0;
+            }
+        }
     }
+    k->cursor = lseek(directory, 0, SEEK_CUR);
+    return k->cursor > 0 ? 1 : -1;
 }
 
 static int scan(struct pr_kill* k, uint64_t now, int sig)
@@ -470,12 +510,22 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
             k->member[kept++] = k->member[i];
         }
     }
+    if (k->count && !kept)
+    {
+        /* The last known member could have forked during validation. */
+        k->cursor = 0;
+    }
     k->count = kept;
     if (kept && now - k->probed < PR_PROBE_MS && !k->retry)
     {
         return 0;
     }
-    k->retry = lseek(proc_fd, 0, SEEK_SET) < 0 || discover(k, proc_fd, sig) < 0;
+    int result = discover(k, proc_fd, sig);
+    if (result <= 0)
+    {
+        k->cursor = 0;
+    }
+    k->retry = result != 0;
     k->probed = now;
     return k->retry ? -1 : 0;
 }
@@ -606,6 +656,10 @@ int pr_guard_start(pid_t* pid)
     {
         return -1;
     }
+    if (load_fd < 0 && (load_fd = open("/proc/loadavg", O_RDONLY | O_CLOEXEC)) < 0)
+    {
+        return -1;
+    }
     int channel[2];
     if (pipe2(channel, O_CLOEXEC) < 0)
     {
@@ -617,7 +671,7 @@ int pr_guard_start(pid_t* pid)
     if (!*pid)
     {
         proc_fd = directory;
-        close_except(channel[0], proc_fd);
+        close_except(channel[0], proc_fd, load_fd);
         guard_main(channel[0]);
     }
     int error = errno;

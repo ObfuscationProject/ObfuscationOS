@@ -216,6 +216,11 @@ in the child after use; no record or error contains one.
    parent never waits. Discovery and cached checks exclude a confirmed
    `Z` in `/proc/PID/stat`. Unknown state keeps a matching PID eligible for
    signals and retry. Sessiond still collects its own children with `waitpid`.
+   Each sweep saves its own directory cookie after four batches. The member
+   array bounds simultaneous members only. The last PID in the kernel's
+   `/proc/loadavg` bounds a walk under churn. Before declaring emptiness at
+   that boundary the scanner samples again and covers the new range too.
+   A missing bound requires actual directory EOF.
 6. `SHUTDOWN` and `REBOOT` cancel a pending login with `END` and answer
    the waiting client with `ERROR code=shutdown`. A late `START` reply cannot
    launch the desktop. They end any graphical session and then ask PID1

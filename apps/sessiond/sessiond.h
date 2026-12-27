@@ -79,6 +79,9 @@ struct pr_kill
     unsigned count;
     uint64_t started, probed;
     int retry, reported;
+    off_t cursor;
+    uint32_t through;
+    int validating;
 };
 
 /* A failed state lookup cannot prove death. */

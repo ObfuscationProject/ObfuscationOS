@@ -49,19 +49,39 @@ static _Noreturn void guard_exit(int status)
 
 static int fail_open, fail_read, member, sent, listed, forks, opens, rewinds;
 
+static int churn, high, late, samples, batches, cursor;
+
+static inline ssize_t proc_bound(int fd, void* out, size_t size, off_t offset)
+{
+    assert(fd >= 0 && offset == 0);
+    ++samples;
+    return snprintf(out, size, "0.00 0.00 0.00 1/4 %d\n", churn ? high : 47);
+}
+
+#define pread proc_bound
+
 static inline off_t proc_seek(int fd, off_t offset, int whence)
 {
-    assert(fd >= 0 && offset == 0 && whence == SEEK_SET);
+    assert(fd >= 0 && offset >= 0);
+    if (whence == SEEK_CUR)
+    {
+        return cursor;
+    }
+    assert(whence == SEEK_SET);
     ++rewinds;
     listed = 0;
-    return 0;
+    return cursor = (int)offset;
 }
 
 #define lseek proc_seek
 
 static int proc_open(const char* path, int flags, ...)
 {
-    if (!strcmp(path, "/proc/47/stat"))
+    if (!strcmp(path, "/proc/loadavg"))
+    {
+        return host_open("/dev/null", flags);
+    }
+    if (!strcmp(path, "/proc/47/stat") || !strcmp(path, "/proc/171/stat"))
     {
         if (no_state)
         {
@@ -88,6 +108,19 @@ static ssize_t proc_read(int fd, void* buffer, size_t size)
         errno = ENOMEM;
         return -1;
     }
+    if (churn)
+    {
+        ++batches;
+        uint16_t length = 32;
+        for (int i = 0; i < 8; ++i)
+        {
+            char* entry = (char*)buffer + i * length;
+            memcpy(entry + 16, &length, 2);
+            snprintf(entry + 19, length - 19, "%d", ++cursor);
+        }
+        high = cursor + 80;
+        return 8 * length;
+    }
     if (!member || listed++)
     {
         return 0;
@@ -100,13 +133,22 @@ static ssize_t proc_read(int fd, void* buffer, size_t size)
 
 static pid_t proc_sid(pid_t pid)
 {
+    if (churn)
+    {
+        if (pid == late)
+        {
+            /* The target arrives after the first boundary was sampled. */
+            return 42;
+        }
+        return 9;
+    }
     assert(pid == 47);
     return 42;
 }
 
 static int proc_kill(pid_t pid, int sig)
 {
-    assert(pid == 47);
+    assert(pid == 47 || (churn && pid == late));
     if (!member)
     {
         errno = ESRCH;
@@ -191,6 +233,23 @@ int main(void)
     no_state = sent = 0;
     status_line = "47 (app) Z 1 47 42\n";
     assert(pr_kill_step(&sweep, PR_TERM_MS + 1, &left) && !sent);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        churn = 1;
+        high = 112;
+        batches = samples = sent = 0;
+        late = pass ? 171 : 0;
+        no_state = 1;
+        pr_kill_begin(&sweep, 42, 0);
+        for (int step = 1; step <= 20 && sweep.sid && !sent; ++step)
+        {
+            int before = batches;
+            pr_kill_step(&sweep, step * 100, &left);
+            assert(batches - before <= 4);
+        }
+        assert(pass ? (sent == SIGTERM && sweep.sid) : (!sweep.sid && !sent));
+        assert(samples >= 2 && batches > 8);
+    }
     assert(!forks);
     return 0;
 }
