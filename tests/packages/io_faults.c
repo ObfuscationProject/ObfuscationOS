@@ -120,7 +120,10 @@ ssize_t __real_write(int fd, const void* data, size_t size);
 ssize_t __wrap_write(int fd, const void* data, size_t size)
 {
     static int partial;
-    if (getenv("PKG_FULL") && fd > 2 && (partial || (size > 2 && !memcmp(data, "#!", 2))))
+    struct stat st;
+    off_t at = lseek(fd, 0, SEEK_CUR);
+    int grows = at < 0 || fstat(fd, &st) || at > st.st_size || size > (size_t)(st.st_size - at);
+    if (getenv("PKG_FULL") && fd > 2 && grows && (partial || (size > 2 && !memcmp(data, "#!", 2))))
     {
         if (!partial++)
         {
@@ -132,9 +135,6 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
     const char* pipe = getenv("PKG_EVENTS");
     if (fd > 2 && (!pipe || fd != atoi(pipe)) && (pipe || getenv("PKG_DENY")))
     {
-        struct stat st;
-        off_t at = lseek(fd, 0, SEEK_CUR);
-        int grows = at < 0 || fstat(fd, &st) || at > st.st_size || size > (size_t)(st.st_size - at);
         if (grows && deny_space('B'))
         {
             return -1;
