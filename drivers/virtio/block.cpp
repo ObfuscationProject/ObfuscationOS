@@ -274,14 +274,9 @@ private:
         {
             return Status::unsupported("clean shutdown has no qualified legacy Virtio block transport");
         }
-        if (!ready_ || !writable_ || !flush_ || !capacity_)
+        if (!writable_ || !flush_ || !capacity_)
         {
-            return Status::unsupported("Virtio block shutdown requires the ready writable FLUSH transport");
-        }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
-        {
-            return Status::unsupported("Virtio block shutdown transport state is not qualified");
+            return Status::unsupported("Virtio block shutdown requires a writable FLUSH transport");
         }
         return {};
     }
@@ -291,6 +286,15 @@ private:
         if (auto status = capability_locked(); !status)
         {
             return status;
+        }
+        if (!ready_)
+        {
+            return Status::unsupported("Virtio device is no longer ready");
+        }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
+        {
+            return Status::unsupported("Virtio block shutdown transport state is not qualified");
         }
         if (busy_ || available_ != used_)
         {

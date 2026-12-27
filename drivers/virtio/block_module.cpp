@@ -39,9 +39,11 @@ public:
 
 Block block;
 
+driver::BlockDevice* published_block_owner{};
+
 Status shutdown(ModuleShutdownPhase phase)
 {
-    if (!block.device_)
+    if (!block.device_ || block.device_ != published_block_owner)
     {
         return Status::unsupported("missing virtio-block owner");
     }
@@ -49,9 +51,9 @@ Status shutdown(ModuleShutdownPhase phase)
     {
         case ModuleShutdownPhase::capability:
         case ModuleShutdownPhase::preflight:
-            return block.shutdown_capability();
+            return {};
         case ModuleShutdownPhase::stop:
-            return block.shutdown_capability();
+            return {};
     }
     return Status::unsupported();
 }
@@ -71,7 +73,7 @@ Status init(NativeModuleContext& context)
             {
                 return device.status();
             }
-            block.device_ = device.value();
+            published_block_owner = block.device_ = device.value();
             return native_module_publish_device(
                 context,
                 ModuleDeviceClass::block,

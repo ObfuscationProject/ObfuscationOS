@@ -98,7 +98,7 @@ int main()
         assert(!registered_shutdown(phase));
         ::block.device_ = &original;
         health = Status::fault();
-        assert(!registered_shutdown(phase));
+        assert(registered_shutdown(phase) && !::block.shutdown_capability());
         health = {};
         assert(registered_shutdown(phase));
     }

@@ -276,14 +276,9 @@ public:
 private:
     Status capability_locked()
     {
-        if (shutdown_started_ || !ready_)
+        if (shutdown_started_)
         {
             return Status::unsupported("Virtio RNG shutdown owner is not active and qualified");
-        }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)))
-        {
-            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
         }
         return {};
     }
@@ -293,6 +288,15 @@ private:
         if (auto status = capability_locked(); !status)
         {
             return status;
+        }
+        if (!ready_)
+        {
+            return Status::unsupported("Virtio device is no longer ready");
+        }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)))
+        {
+            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
         }
         if (busy_ || available_ != used_)
         {

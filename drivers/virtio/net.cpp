@@ -124,8 +124,17 @@ Status VirtioNetDevice::capability_locked() const
 
 Status VirtioNetDevice::shutdown_capability() const
 {
-    const DeviceGuard guard(device_lock);
-    return capability_locked();
+    // The loader can ask while the network service is starting the link.
+    return this == &virtio_net_device() ? Status{} : Status::unsupported();
+}
+
+Status VirtioNetDevice::shutdown_owner() const
+{
+    if (retired_ || (owner && owner != this) || active_ != (owner == this))
+    {
+        return Status::unsupported("Virtio net ownership unresolved");
+    }
+    return {};
 }
 
 Status VirtioNetDevice::shutdown_transmit_idle(usize& pending)

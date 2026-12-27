@@ -252,7 +252,7 @@ drivers::EntropyDriver* entropy_driver()
 int main()
 {
     using namespace os::boot;
-    usize pending{};
+    usize pending{42};
     Kernel kernel;
     DistributionRuntime runtime;
     assert(runtime.self_test(kernel));
@@ -261,7 +261,7 @@ int main()
     entropy = nullptr;
     assert(runtime.shutdown_capability(kernel) && runtime.shutdown_preflight(kernel));
     assert(!runtime.shutdown_capability(wrong) && !runtime.shutdown_preflight(wrong));
-    assert(!runtime.shutdown_transmit_idle(kernel, pending) && !nic.samples);
+    assert(!runtime.shutdown_transmit_idle(kernel, pending) && !nic.samples && !pending);
     kernel.source = &stranger;
     assert(!runtime.shutdown_capability(kernel) && !runtime.shutdown_preflight(kernel));
     entropy = &rng;
@@ -288,6 +288,9 @@ int main()
     current = &nic;
     nic.drain = {};
     assert(runtime.shutdown_transmit_idle(kernel, pending) && nic.samples == 3 && !pending);
+    nic.live = false;
+    assert(runtime.shutdown_capability(kernel) && !runtime.shutdown_preflight(kernel));
+    nic.live = true;
     assert(!runtime.shutdown_preflight(kernel));
     rng.idle = {};
     rng.health = Status::fault();
@@ -313,5 +316,5 @@ int main()
     assert(failed_rng.self_test(kernel) && failed_rng.network_link(kernel));
     assert(failed_rng.shutdown_stop_producers(kernel).code() == StatusCode::fault);
     assert(failed_rng.shutdown_stop_producers(kernel).code() == StatusCode::fault);
-    assert(!kernel.source && rng.stops == 2 && nic.stops == 1);
+    assert(!kernel.source && rng.stops == 2 && nic.stops == 2);
 }

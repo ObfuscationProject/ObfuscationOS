@@ -91,6 +91,9 @@ int main()
             reinterpret_cast<ok::uptr>(registers);
         source.transport_.status(15);
         source.ready_ = true;
+        source.transport_.status(79);
+        assert(source.capability_shutdown() && !source.preflight_shutdown());
+        source.transport_.status(15);
         std::byte out[2]{};
         virtio::stale = false;
         assert(source.fill({out, 1}) && out[0] == std::byte{0x75});

@@ -104,6 +104,7 @@ int main()
     assert(device.shutdown_preflight().code() == StatusCode::fault);
     used.index = 0;
     transport.status(79);
+    assert(device.shutdown_capability());
     assert(!device.shutdown_preflight());
     transport.status(15);
     assert(tx.ownership.count() == 2 && !tx.ownership.consumed());

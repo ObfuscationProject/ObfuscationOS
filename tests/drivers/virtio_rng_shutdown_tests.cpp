@@ -86,7 +86,7 @@ int main()
     assert(!registered_shutdown(capability));
     entropy.source_ = &source;
     health = Status::fault();
-    assert(!registered_shutdown(preflight));
+    assert(registered_shutdown(preflight) && !entropy.shutdown_capability());
     health = {};
     assert(!registered_shutdown(stop) && !stops);
     reset_result = Status::fault();

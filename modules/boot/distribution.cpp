@@ -264,6 +264,7 @@ Status DistributionRuntime::shutdown_capability(Kernel& kernel)
 
 Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel, usize& pending)
 {
+    pending = 0;
     auto* link = ethernet();
     if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_)
     {
@@ -294,7 +295,8 @@ Status DistributionRuntime::check_inventory(Kernel& kernel, bool final)
         return status;
     }
     auto* link = ethernet();
-    if (network_started_ != (link && link->active()) || (network_started_ && link != network_owner_))
+    if ((network_started_ && (!link || link != network_owner_))
+        || (final && network_started_ != (link && link->active())))
     {
         return Status::unsupported("distribution network owner differs from boot");
     }
@@ -324,36 +326,28 @@ Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
                : shutdown_stopped_ ? Status{}
                                    : Status::busy("distribution shutdown callback is active");
     }
-    if (auto status = shutdown_preflight(kernel); !status)
+    if (kernel_ != &kernel)
     {
-        return status;
+        return Status::unsupported("shutdown kernel changed");
     }
     shutdown_started_ = true;
-    auto fail = [&](Status status)
-    {
-        shutdown_failure_ = status;
-        return status;
-    };
-    // Window owners were refused before PREPARE, and the coordinator has
-    // closed ordinary admission.
     const auto* source = kernel.posix().entropy_source();
     kernel.posix().set_entropy_source(nullptr);
-    if (auto status = stop_entropy_shutdown(source); !status)
-    {
-        return fail(status);
-    }
-    // The kernel closed its link poller with admission; the device reset
-    // retires the NIC's DMA before storage is sealed.
+    shutdown_failure_ = stop_entropy_shutdown(source);
+    // A peer failure cannot leave a known NIC producing DMA.
     if (network_started_)
     {
         const net::ServiceScope service;
-        if (auto status = ethernet()->stop(); !status)
+        auto* link = ethernet();
+        auto status =
+            link && link == network_owner_ ? link->stop() : Status::unsupported("shutdown link owner changed");
+        if (shutdown_failure_ && !status)
         {
-            return fail(status);
+            shutdown_failure_ = status;
         }
     }
     shutdown_stopped_ = true;
-    return {};
+    return shutdown_failure_;
 }
 
 } // namespace os::boot

@@ -90,9 +90,10 @@ Status shutdown(ModuleShutdownPhase phase)
         case ModuleShutdownPhase::capability:
             return ethernet.shutdown_capability();
         case ModuleShutdownPhase::preflight:
-            return ethernet.shutdown_preflight();
+            return os::drivers::virtio_net_device().shutdown_owner();
         case ModuleShutdownPhase::stop:
-            return ethernet.active() ? Status::busy("virtio-net still active") : ethernet.shutdown_capability();
+            return ethernet.active() ? Status::busy("virtio-net still active")
+                                     : os::drivers::virtio_net_device().shutdown_owner();
     }
     return Status::unsupported();
 }
@@ -114,7 +115,7 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    if (ethernet.active() || !ethernet.shutdown_capability())
+    if (ethernet.active() || !os::drivers::virtio_net_device().shutdown_owner())
     {
         return Status::busy("virtio-net link is active");
     }

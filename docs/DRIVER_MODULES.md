@@ -795,7 +795,8 @@ module preflight freezes that inventory.
 
 After IRQ closure the distribution revokes the POSIX entropy source and
 resets the RNG. The RNG module requires that acknowledgement. Module stops
-can run in any order. Virtio input retires every claimed queue, even without
+run in descending loader slot order. A failed entropy reset still allows
+a known network owner to stop. Virtio input retires every claimed queue, even without
 a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
 restart after stop. Ramfb requires both firmware descriptors back
 and acknowledgement of any rescue write owed by the module. HID stops
@@ -808,14 +809,17 @@ through the final storage operations and leaves its reset to storage.
 PREPARE tries the network service gate on the calling CPU. A single
 hold covers the TCP owner check and live capability callbacks under the
 kernel lock. Contention can return `EBUSY` before teardown. Capability
-callbacks must never wait on a request gate.
-`os.driver.ethernet.v4` admits a healthy started link during PREPARE even
-with outstanding TX. COMMIT on any CPU samples the used index up to
+callbacks must never wait on a request gate. Block and entropy try their
+request gates for a short ownership and feature check. Device health,
+capacity readback and queue state wait for final preflight. The module
+callbacks check delegation to the original owners.
+`os.driver.ethernet.v4` admits a started link during PREPARE even with
+outstanding TX. COMMIT on any CPU samples the used index up to
 65536 times. Each sample restores credits for validated completions and
 reports the remaining owners even on error. The kernel can submit queued
 frames between samples. At the bound the kernel counts unconfirmed TX
 as abandoned. CPU 0 validates late completions on a copy of the ledger
-during final module and distribution preflight. A healthy NIC may still
+during final distribution preflight. A healthy NIC may still
 hold descriptors. The distribution resets it once. After acknowledgement
 the driver checks the retained used ring again before clearing the queues.
 The distribution keeps any stop error and the module verifies the NIC

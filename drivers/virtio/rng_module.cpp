@@ -43,9 +43,11 @@ public:
 
 Entropy entropy;
 
+driver::EntropySource* published_rng_owner{};
+
 Status shutdown(ModuleShutdownPhase phase)
 {
-    if (!entropy.source_)
+    if (!entropy.source_ || entropy.source_ != published_rng_owner)
     {
         return Status::unsupported("missing virtio-rng owner");
     }
@@ -53,7 +55,7 @@ Status shutdown(ModuleShutdownPhase phase)
     {
         case ModuleShutdownPhase::capability:
         case ModuleShutdownPhase::preflight:
-            return entropy.shutdown_capability();
+            return {};
         case ModuleShutdownPhase::stop:
             return entropy.stopped_ ? Status{} : Status::busy("virtio-rng reset was not acknowledged");
     }
@@ -75,7 +77,7 @@ Status init(NativeModuleContext& context)
             {
                 return source.status();
             }
-            entropy.source_ = source.value();
+            published_rng_owner = entropy.source_ = source.value();
             return native_module_publish_device(
                 context,
                 ModuleDeviceClass::entropy,
