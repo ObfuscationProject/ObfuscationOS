@@ -52,7 +52,9 @@ greeter's own socket, with exclusive keyboard focus.
 The greeter waits for `END` before showing a form. An empty snapshot selects
 enrollment. Otherwise the list starts with the administrator. An interrupted
 reply is discarded and never enables enrollment. Escape can dismiss a
-discovery error without cancelling the next retry.
+discovery error without cancelling the next retry. A `created` event
+during discovery or idle enrollment requests a fresh snapshot, so console
+registration replaces the form. A pending graphical check keeps its own reply.
 
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong

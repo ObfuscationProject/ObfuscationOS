@@ -220,6 +220,11 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         app->wanted = -1;
         enter(app, GR_POWER, GR_NOTHING);
     }
+    else if (!strcmp(event->text, "created") && !app->busy && (app->mode == GR_ENROLL || app->mode == GR_STARTING))
+    {
+        /* Console registration can overtake an empty snapshot. */
+        gr_begin(app, 0, 0, NULL);
+    }
     else if (!strcmp(event->text, "locked"))
     {
         if (app->session != event->id)

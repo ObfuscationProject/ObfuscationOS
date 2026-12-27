@@ -324,6 +324,8 @@ static void test_greeter(const gui_font_data* fonts)
     tap(&app, K_ENTER);
     CHECK(app.busy && asks(&app, SC_ENROLL_LOGIN, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
     gr_sent(&app, 0);
+    struct sc_reply created = parsed("EVENT created id=3");
+    CHECK(!gr_event(&app, &created) && app.busy && !gr_take(&app, &call));
     /* The service refuses the name: both passwords go, the name stays. */
     reply(&app, "OKSESS1 ERROR code=name");
     CHECK(
@@ -344,7 +346,21 @@ static void test_greeter(const gui_font_data* fonts)
     reply(&app, "OKSESS1 CREATED id=5");
     CHECK(app.mode == GR_OPENING && app.session == 5 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
 
-    /* An account made elsewhere, on the console: the form gives way to the login. */
+    /* Console registration invalidates an idle enrollment form. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "END");
+    type(&app, "pw");
+    tap(&app, K_ENTER);
+    type(&app, "pw");
+    CHECK(gr_filled(&app) && app.again.length);
+    CHECK(gr_event(&app, &created) && app.mode == GR_STARTING && wiped(&app) && !app.again.length);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && !strcmp(app.users[0], "ada"));
+
+    /* The console can also win while the graphical request is in flight. */
     gr_begin(&app, 0, 0, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
