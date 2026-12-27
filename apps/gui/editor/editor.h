@@ -49,8 +49,8 @@ typedef struct editor
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
-    editor_request request;
-    int pending, edited_during_load, saving_at, quit_after_save;
+    editor_request request, queued;
+    int pending, edited_during_load, saving_at, queued_at, quit_after_save;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
     char path[512], open_armed[512];

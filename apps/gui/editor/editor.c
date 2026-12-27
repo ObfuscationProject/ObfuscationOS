@@ -142,7 +142,7 @@ static void forget_changes(editor* ed)
     }
     ed->change_count = ed->change_at = 0;
     ed->saved_at = ed->dirty ? -1 : 0;
-    ed->saving_at = -1;
+    ed->saving_at = ed->queued_at = -1;
     ed->sealed = 1;
 }
 
@@ -155,6 +155,10 @@ static void forget_oldest(editor* ed)
     if (ed->saving_at >= 0)
     {
         --ed->saving_at;
+    }
+    if (ed->queued_at >= 0)
+    {
+        --ed->queued_at;
     }
     if (ed->saved_at >= 0)
     {
@@ -240,6 +244,10 @@ static void record(editor* ed, int kind, size_t from, size_t to, const char* tex
     if (ed->saving_at > ed->change_at)
     {
         ed->saving_at = -1;
+    }
+    if (ed->queued_at > ed->change_at)
+    {
+        ed->queued_at = -1;
     }
     if (ed->saved_at > ed->change_at)
     {
@@ -816,6 +824,8 @@ static void run_file(void* data)
                        : ed->io.load(ed->io.context, r->path, &r->data, &r->length);
 }
 
+static void start_save(editor* ed);
+
 static void loaded(void* context, int start_error)
 {
     editor* ed = context;
@@ -826,6 +836,12 @@ static void loaded(void* context, int start_error)
     ed->request.data = NULL;
     size_t length = ed->request.length;
     int error = start_error ? start_error : ed->request.error;
+    if (ed->queued.save)
+    {
+        free(data);
+        start_save(ed);
+        return;
+    }
     if (ed->edited_during_load)
     {
         free(data);
@@ -951,6 +967,20 @@ static void saved(void* context, int start_error)
     {
         ed->saved_at = ed->saving_at;
         ed->dirty = ed->saved_at != ed->change_at;
+    }
+    else
+    {
+        /* The rename may have succeeded before a directory sync failed. */
+        ed->saved_at = -1;
+        ed->dirty = 1;
+    }
+    if (ed->queued.save)
+    {
+        start_save(ed);
+        return;
+    }
+    if (!error)
+    {
         if (ed->quit_after_save && !ed->dirty)
         {
             ed->quit = 1;
@@ -965,9 +995,6 @@ static void saved(void* context, int start_error)
     }
     else
     {
-        /* The rename may have succeeded before a directory sync failed. */
-        ed->saved_at = -1;
-        ed->dirty = 1;
         snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
     }
     ed->quit_after_save = 0;
@@ -975,36 +1002,45 @@ static void saved(void* context, int start_error)
     update_status(ed);
 }
 
+static void start_save(editor* ed)
+{
+    ed->request = ed->queued;
+    ed->queued = (editor_request){0};
+    ed->saving_at = ed->queued_at;
+    ed->pending = 1;
+    gui_io_submit(ed->io.queue, (gui_io_work){run_file, saved, ed});
+}
+
 void editor_save(editor* ed)
 {
-    if (busy(ed))
-    {
-        return;
-    }
     if (!ed->path[0])
     {
         set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
         update_status(ed);
         return;
     }
-    /* A later keystroke must neither alter the write nor inherit its clean mark. */
-    ed->request = (editor_request){.save = 1, .length = ed->length, .data = malloc(ed->length + 1)};
-    if (!ed->request.data)
+    /* Coalesce requests at the keystroke, never at completion. */
+    char* snapshot = copy_bytes(ed->data, ed->length);
+    if (!snapshot)
     {
-        saved(ed, ENOMEM);
+        set_message(ed, gui_text("Save failed: out of memory", "保存失败：内存不足"));
+        update_status(ed);
         return;
     }
-    memcpy(ed->request.data, ed->data, ed->length + 1);
-    strcpy(ed->request.path, ed->path);
+    free(ed->queued.data);
+    ed->queued = (editor_request){.save = 1, .length = ed->length, .data = snapshot};
+    strcpy(ed->queued.path, ed->path);
     ed->sealed = 1;
-    ed->saving_at = ed->change_at;
-    ed->pending = 1;
+    ed->queued_at = ed->change_at;
     if (ed->io.queue.submit)
     {
         set_message(ed, gui_text("Saving...", "正在保存…"));
         update_status(ed);
     }
-    gui_io_submit(ed->io.queue, (gui_io_work){run_file, saved, ed});
+    if (!ed->pending)
+    {
+        start_save(ed);
+    }
 }
 
 static void confirm_quit(editor* ed)
@@ -1113,6 +1149,7 @@ void editor_free(editor* ed)
     }
     free(ed->changes);
     ed->changes = NULL;
+    free(ed->queued.data);
     free(ed->data);
     ed->data = NULL;
 }

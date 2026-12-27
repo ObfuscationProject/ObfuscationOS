@@ -1669,6 +1669,49 @@ static void complete_work(gui_io_work* pending)
     work.done(work.data, 0);
 }
 
+static void test_queued_save(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    ed.io.queue = (gui_io_queue){hold_work, &work};
+    type(&ed, "a");
+    ctrl(&ed, 31);
+    type(&ed, "b");
+    ctrl(&ed, 31);
+    type(&ed, "c");
+    ctrl(&ed, 31);
+    type(&ed, "d");
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && work.run && fs.length == 1 && fs.data[0] == 'a');
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!work.run && !ed.quit && ed.dirty && !strcmp(ed.data, "abcd") && !strstr(ed.status->text, "Saved"));
+    CHECK(fs.length == 3 && !memcmp(fs.data, "abc", 3));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "abc"));
+    ctrl(&ed, 31);
+    editor_undo(&ed);
+    ctrl(&ed, 31);
+    editor_request_quit(&ed);
+    fs.fail_save = ENOSPC;
+    complete_work(&work);
+    CHECK(!ed.quit && work.run);
+    fs.fail_save = 0;
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(ed.quit && !ed.dirty && fs.length == 2 && !memcmp(fs.data, "ab", 2));
+    editor_free(&ed);
+}
+
 static void test_pending_files(gui_fontset* fonts)
 {
     gui_io_work pending = {0};
@@ -2679,6 +2722,7 @@ int main(int argc, char** argv)
     test_files(ui);
     test_logs(ui);
     test_pending_files(ui);
+    test_queued_save(ui);
     test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);

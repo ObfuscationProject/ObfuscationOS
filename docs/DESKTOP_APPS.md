@@ -235,7 +235,10 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   A write of zero bytes with data outstanding fails with `EIO` and
   leaves the destination intact.
   An interrupted save may leave a temporary file. Later writers skip
-  occupied names and fail after 128 attempts. Save writes a snapshot.
+  occupied names and fail after 128 attempts. Save takes a snapshot
+  at each Ctrl+S. While a request runs, only the newest waiting snapshot
+  is kept. It runs even if the preceding request fails. Saving the
+  current document during Open cancels the switch to the other file.
   Later edits remain modified. A close during a save waits for success
   and keeps the window open if the document has changed.
 
