@@ -83,8 +83,10 @@ deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
 cannot confirm a switch. Every ENABLE has a deadline, including automatic
 grants. On failure or expiry seatd sends DISABLE and waits for retirement
 before trying the last confirmed client, then the oldest eligible waiter.
-Failed clients need an explicit SWITCH to retry. A newer SWITCH or REVOKE
-takes precedence. The rescue chord keeps the seat free.
+A sole client whose initial automatic grant fails gets one fresh grant
+one second after acknowledging DISABLED. Another registration, SWITCH or
+REVOKE cancels the retry. Further failures and failed explicit switches
+require an explicit SWITCH. The rescue chord keeps the seat free.
 
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during

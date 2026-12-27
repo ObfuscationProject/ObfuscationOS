@@ -128,7 +128,8 @@ typed into the greeter never is).
   connection drops replies and events and nothing else.
 - `seat_client.c`: OKSEAT1. The lease is taken on `ENABLE` and given back
   inside `DISABLE`'s handler. The first completed frame confirms the grant.
-  A failed acquisition waits for a new grant. Sessions and sockets stay
+  A failed acquisition waits for a new grant. Seatd retries a sole startup
+  client once after a second. Sessions and sockets stay
   meanwhile. A failed release forces exit without acknowledging `DISABLED`.
   The nodes leave the event loop with the lease (they poll as errors without
   it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.

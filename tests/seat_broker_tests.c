@@ -275,8 +275,54 @@ static void handback(void)
     }
 }
 
+static void startup_retry(void)
+{
+    for (int path = 0; path < 4; ++path)
+    {
+        struct sb_broker b;
+        struct sb_actions a = {0};
+        int error = 0;
+        sb_init(&b);
+        int client = sb_open(&b, 10, 71, 71, 0, &a);
+        assert(!sb_acquired(&b, client, 1, 0, EBUSY));
+        a.count = 0;
+        sb_tick(&b, 1, &a);
+        assert(has(&a, SB_SEND_DISABLE, client));
+        assert(!sb_disabled(&b, client, 1, 2, &a));
+        a.count = 0;
+        sb_tick(&b, 1001, &a);
+        assert(!a.count && b.active < 0);
+        if (path == 1)
+        {
+            assert(!sb_revoke(&b, 1001, &a, &error));
+        }
+        if (path == 2)
+        {
+            assert(!sb_switch(&b, b.clients[client].id, 1001, &a, &error));
+        }
+        if (path == 3)
+        {
+            sb_closed(&b, client, 0, 1001, &a);
+        }
+        sb_tick(&b, 1002, &a);
+        if (path == 1 || path == 3)
+        {
+            assert(b.active < 0 && !a.count);
+            continue;
+        }
+        assert(b.active == client && a.count == 1 && grant_of(&a, SB_SEND_ENABLE, client) == 2);
+        assert(sb_acquired(&b, client, 1, 1, 0) < 0);
+        assert(!sb_acquired(&b, client, 2, 0, EIO));
+        sb_tick(&b, 1003, &a);
+        assert(!sb_disabled(&b, client, 2, 1004, &a));
+        sb_tick(&b, 10000, &a);
+        assert(b.active < 0 && b.enables == 2);
+    }
+}
+
 int main(void)
 {
+    startup_retry();
     handback();
     protocol();
     handover();

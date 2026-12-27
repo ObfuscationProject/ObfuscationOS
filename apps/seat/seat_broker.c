@@ -69,6 +69,8 @@ const char* sb_state_name(enum sb_state state)
 static void enable(struct sb_broker* broker, int slot, uint64_t deadline, struct sb_actions* actions)
 {
     struct sb_client* client = &broker->clients[slot];
+    broker->startup = 0;
+    broker->retry_at = 0;
     client->state = SB_ACTIVE;
     client->grant = ++broker->next_grant;
     client->generation = 0;
@@ -157,6 +159,7 @@ int sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid, u
         {
             continue;
         }
+        broker->startup = 0;
         clear(client);
         client->state = SB_IDLE;
         client->id = ++broker->next_id;
@@ -167,6 +170,14 @@ int sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid, u
         if (broker->active < 0 && broker->target < 0 && !broker->hold)
         {
             enable(broker, slot, now + SB_SWITCH_MS, actions);
+            broker->startup = client->id;
+            for (int i = 0; i < SB_CLIENTS; ++i)
+            {
+                if (i != slot && broker->clients[i].state != SB_FREE)
+                {
+                    broker->startup = 0;
+                }
+            }
         }
         return slot;
     }
@@ -190,6 +201,7 @@ int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t gen
     }
     if (!error)
     {
+        broker->startup = 0;
         broker->previous = client->id;
         client->deadline = 0;
     }
@@ -224,6 +236,10 @@ int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now
     if (broker->active == slot)
     {
         seat_free(broker, now, actions);
+        if (client->id == broker->startup && client->acquire_error && !broker->hold)
+        {
+            broker->retry_at = now + SB_RETRY_MS;
+        }
     }
     return 0;
 }
@@ -235,6 +251,11 @@ void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, stru
         return;
     }
     struct sb_client* client = &broker->clients[slot];
+    if (client->id == broker->startup)
+    {
+        broker->startup = 0;
+        broker->retry_at = 0;
+    }
     client->connected = 0;
     switch (client->state)
     {
@@ -294,6 +315,7 @@ int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_act
         *error = EALREADY;
         return -1;
     }
+    broker->startup = 0;
     broker->hold = 0;
     ++broker->switches;
     if (broker->active < 0)
@@ -332,7 +354,7 @@ int sb_switch_result(const struct sb_broker* broker, uint32_t id, uint64_t grant
 
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error)
 {
-    if (broker->active < 0)
+    if (broker->active < 0 && !broker->retry_at)
     {
         *error = ENOENT;
         return -1;
@@ -340,8 +362,10 @@ int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions
     broker->hold = 1;
     broker->previous = 0;
     broker->target = -1;
+    broker->startup = 0;
+    broker->retry_at = 0;
     ++broker->revocations;
-    if (broker->clients[broker->active].state == SB_ACTIVE)
+    if (broker->active >= 0 && broker->clients[broker->active].state == SB_ACTIVE)
     {
         disable(broker, broker->active, now, actions);
     }
@@ -353,8 +377,15 @@ void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
     for (int slot = 0; slot < SB_CLIENTS; ++slot)
     {
         struct sb_client* client = &broker->clients[slot];
-        if (client->state == SB_ACTIVE && !client->generation && !broker->hold
-            && (client->acquire_error || now >= client->deadline))
+        if (broker->retry_at && now >= broker->retry_at && client->id == broker->startup && usable(client)
+            && !broker->hold && broker->target < 0 && broker->active < 0)
+        {
+            enable(broker, slot, now + SB_SWITCH_MS, actions);
+        }
+        else if (
+            client->state == SB_ACTIVE && !client->generation && !broker->hold
+            && (client->acquire_error || now >= client->deadline)
+        )
         {
             if (!client->acquire_error)
             {
