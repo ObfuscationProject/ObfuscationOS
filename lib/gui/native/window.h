@@ -29,7 +29,7 @@ struct gui_window
     char title[OK_WINDOW_TEXT_CAPACITY];
     struct picture pictures[OK_WINDOW_MAX_BUFFERS];
     gui_damage next;
-    int painting, quit, status;
+    int painting, quit, status, close_pending;
     unsigned frames;
     uint32_t digest;
 

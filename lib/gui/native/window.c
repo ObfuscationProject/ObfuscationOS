@@ -136,14 +136,7 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
                 }
                 break;
             case OK_WINDOW_EVENT_CLOSE:
-                if (window->handlers.close)
-                {
-                    window->handlers.close(window->user);
-                }
-                else
-                {
-                    gui_window_quit(window, 0);
-                }
+                window->close_pending = 1;
                 break;
             default:
                 if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
@@ -499,7 +492,7 @@ void gui_window_set_timer(gui_window* window, int interval_ms)
 
 static int timeout(gui_window* window)
 {
-    if (window->paste_pending)
+    if (window->paste_pending || window->close_pending)
     {
         return 0;
     }
@@ -584,7 +577,7 @@ static int run(gui_window* window)
         }
         /* Drain queued releases before repeating, even after a slow draw. */
         int received = 0;
-        if (fds[0].revents & POLLIN)
+        if ((fds[0].revents & POLLIN) || window->close_pending)
         {
             while (!window->quit && !window->lost && received < (int)OK_WINDOW_MAX_QUEUED)
             {
@@ -615,6 +608,19 @@ static int run(gui_window* window)
             if (!window->quit && window->paste_pending)
             {
                 native_paste(window);
+            }
+            /* CLOSE can overtake an entire queue of older edits. */
+            if (window->close_pending && !window->lost && !window->quit && !window->paste_pending)
+            {
+                window->close_pending = 0;
+                if (window->handlers.close)
+                {
+                    window->handlers.close(window->user);
+                }
+                else
+                {
+                    gui_window_quit(window, 0);
+                }
             }
         }
         for (int i = 1; i <= count && !window->quit && !window->lost; ++i)

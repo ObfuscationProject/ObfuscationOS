@@ -693,7 +693,13 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     }
     if (model.test == DEFAULT_CLOSE)
     {
+        CHECK(!model.step++);
         send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
+        for (unsigned i = 0; i < 20; ++i)
+        {
+            key_event(32, 1, i + 1, 0);
+        }
         return 1;
     }
     CHECK(model.test == SESSION && count == (model.ready ? 1u : 3u));
@@ -1110,6 +1116,10 @@ int main(void)
                     gui_window_set_timer(model.window, 1);
                 }
                 CHECK(gui_window_run(model.window) == (closes || test == COMPOSE ? 0 : 1));
+                if (test == DEFAULT_CLOSE)
+                {
+                    CHECK(model.presses == 20);
+                }
                 if (test == LOST_REQUEST)
                 {
                     CHECK(errno == ENXIO && model.cancels == 1 && !model.focused && !model.ups);
