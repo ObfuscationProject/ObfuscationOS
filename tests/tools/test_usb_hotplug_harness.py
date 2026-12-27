@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import test_usb_hotplug_guest as harness  # noqa: E402
@@ -68,6 +69,17 @@ class EventTests(unittest.TestCase):
                 guest = Guest(typed("k"))
                 guest.reply = lambda text, reply=reply: reply
                 guest.expect_text("one")
+
+    def test_memory_that_does_not_come_back_is_a_leak(self):
+        for after, passes in (((900, 700, 998), True), ((900,) * 7, False)):
+            readings = iter((800, 1000, *after))
+            guest = mock.Mock(free_kib=lambda: next(readings), close=dict)
+            with self.subTest(after=after):
+                if passes:
+                    self.assertEqual(harness.case_rounds(guest)["free_kib"], [800, 1000, *after])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "free memory"):
+                        harness.case_rounds(guest)
 
     def test_no_event_is_sent_for_a_missing_device(self):
         with self.assertRaisesRegex(RuntimeError, "not plugged in"):

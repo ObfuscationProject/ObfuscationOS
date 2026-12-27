@@ -17,7 +17,7 @@ events that QMP sends there travel xHCI -> usb-hid -> seat0 -> the compositor
             the replacement types lower case and drags nothing;
   rounds    twenty rounds of remove and add for each device, half of them
             without a pause, over all four ports: every round's device works
-            and sessions after them have as much free memory as before;
+            and as much memory is free afterwards as before;
   unleased  between two sessions nobody holds the seat; eight keys typed and a
             tablet moved then do not reach the next session, whose own keys
             arrive, and whose first click lands where the tablet is;
@@ -56,6 +56,7 @@ from test_tablet_input import EVENT, FRAME, axis_value
 ROUNDS = 20
 # Free memory may be this much less after the rounds than before them.
 MEMORY_SLACK_KIB = 64
+SESSIONS_AFTER = 6
 LETTERS = {code: letter for letter, code in ds.EVDEV.items() if len(letter) == 1} | {ds.EVDEV["spc"]: " "}
 EDIT_KEY = re.compile(r"OK_EDIT ev=\d+ key=(\d+) mods=(\d+) pressed=(\d)\n")
 EDIT_BUTTON = re.compile(r"OK_EDIT ev=\d+ button=(\d+) pressed=(\d) ")
@@ -227,7 +228,13 @@ class UsbGuest(desk.Guest):
         """The pointer goes to (x, y), which must not be where it is."""
         pattern = FRAME.format(x=x, y=y)
         before = len(re.findall(pattern, self.view()))
-        return self.probe(lambda: self.point(x, y), lambda: len(re.findall(pattern, self.view())) > before,
+
+        def move() -> None:
+            # The compositor reports no frame whose vblank came a second late.
+            # Only another motion makes it draw, and report, the position again.
+            self.point(x ^ 1, y)
+            self.point(x, y)
+        return self.probe(move, lambda: len(re.findall(pattern, self.view())) > before,
                           f"the pointer at {x},{y}")
 
     def click_at(self, cx: int, cy: int) -> None:
@@ -244,6 +251,15 @@ class UsbGuest(desk.Guest):
 
     def inside(self, cx: int, cy: int) -> tuple[int, int]:
         return self.window["x"] + cx, self.window["y"] + cy
+
+    def state(self) -> dict:
+        """QEMU's view of a failed guest: whether it still runs, and its bus."""
+        def ask(line: str) -> str:
+            return self.qmp.command("human-monitor-command", **{"command-line": line})
+        try:
+            return {line: ask(line) for line in ("info usb", "info registers", "info pic")}
+        except (OSError, RuntimeError) as error:
+            return {"error": repr(error)}
 
     def free_kib(self) -> int:
         """The kernel's free memory once the ended session has given all of its back."""
@@ -267,11 +283,9 @@ def case_boot(guest: UsbGuest) -> dict:
     if not re.search(rb"OK_USB host=xhci0 devices=2 hid=bound", guest.serial):
         raise RuntimeError("the USB host did not configure both devices at boot")
     guest.open("/root/usb-boot.txt")
-    # Present at boot: the first event counts, nothing is repeated.
+    # Present at boot: the first key counts, nothing is repeated.
     guest.expect_text("Usb 42 Keys")
-    x, y = guest.inside(97, 171)
-    guest.point(x, y)
-    guest.until(lambda: re.search(FRAME.format(x=x, y=y), guest.view()) is not None, f"the pointer at {x},{y}")
+    guest.tablet_works(*guest.inside(97, 171))
     guest.click_at(97, 171)
     return guest.close()
 
@@ -383,17 +397,23 @@ def case_rounds(guest: UsbGuest) -> dict:
         guest.expect_text(" End")
         return {"attempts": attempts} | guest.close()
 
-    # Free memory alternates between two values from session to session, about
-    # 2 MiB apart also without hotplug, so the higher of two is compared.
-    free, records = [], {}
-    for path, rounds in (("warm", 2), ("short", 0), ("rounds", ROUNDS), ("last", 0)):
-        records[path] = session(f"/root/usb-{path}.txt", rounds)
+    # Free memory moves between two levels, about 2 MiB apart, from session to
+    # session also without hotplug. What the rounds leaked never comes back; a
+    # low level does within a few sessions.
+    session("/root/usb-warm.txt", 2)
+    free = [guest.free_kib()]
+    session("/root/usb-before.txt", 0)
+    free.append(guest.free_kib())
+    wanted = max(free) - MEMORY_SLACK_KIB
+    result = session("/root/usb-rounds.txt", ROUNDS)
+    free.append(guest.free_kib())
+    while free[-1] < wanted and len(free) < 3 + SESSIONS_AFTER:
+        session(f"/root/usb-after{len(free)}.txt", 0)
         free.append(guest.free_kib())
-    record = records["rounds"]
-    record.update(rounds=ROUNDS, free_kib=free)
-    if max(free[:2]) - max(free[2:]) > MEMORY_SLACK_KIB:
+    result.update(rounds=ROUNDS, free_kib=free)
+    if free[-1] < wanted:
         raise RuntimeError(f"free memory after each session: {free} KiB; the third had {ROUNDS} rounds")
-    return record
+    return result
 
 
 def type_unheld(guest: UsbGuest) -> None:
@@ -412,15 +432,15 @@ def case_unleased(guest: UsbGuest) -> dict:
     # Where the second session's window (as the first's) has its text.
     guest.point(*guest.inside(97, 171))
     guest.open("/root/usb-second.txt")
+    stale = [LETTERS.get(int(code), code) for code, state in SEAT_KEY.findall(guest.view()) if state == "1"]
+    if stale:
+        raise RuntimeError(f"the next holder got keys typed without a holder: {stale}")
     guest.click_at(97, 171)
     guest.keyboard_works("z")
     guest.expect_text(" Second")
     text = typed_text(guest.view())
-    codes = {int(code) for code, _ in SEAT_KEY.findall(guest.view())}
-    stale = sorted(LETTERS.get(code, str(code)) for code in
-                   codes - {ds.EVDEV[qcode] for qcode in (*"zsecond", "spc", "shift")})
-    if stale or not re.fullmatch(r"z+ Second", text):
-        raise RuntimeError(f"the next holder got {text!r} (typed without a holder: {stale})")
+    if not re.fullmatch(r"z+ Second", text):
+        raise RuntimeError(f"the next holder got {text!r}")
     return {"first": first["text"]} | guest.close()
 
 
@@ -522,6 +542,8 @@ def main() -> int:
                 print(f"PASS scope=hardware arch={args.arch} case={name}", flush=True)
             except Exception as error:  # the other cases still run
                 record.update(status="failed", error=repr(error), traceback=traceback.format_exc())
+                if guest is not None:
+                    record["machine"] = guest.state()
                 print(f"FAIL arch={args.arch} case={name}: {error}", flush=True)
             finally:
                 if guest is not None:
