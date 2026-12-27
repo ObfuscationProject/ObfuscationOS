@@ -1626,7 +1626,10 @@ def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcop
 
 
 NATIVE_MODULE_PROFILE = "okmod-elf-rel-v1"
-NATIVE_MODULE_HEADERS = ("include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp")
+NATIVE_MODULE_HEADERS = ("include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
+                         "include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp")
+DRIVER_SERVICES = ("ok::arch::pci_config_read", "ok::arch::pci_config_write",
+                   "ok::arch::pci_config_update", "ok::display::settle_rescue_console")
 NATIVE_MODULE_MAGIC = 0x4F4B4D44  # "OKMD"
 NATIVE_MODULE_MAX_SYMBOLS = 16384  # The kernel loader's bound (src/core/module_elf.hpp, max_symbols).
 ELF_MACHINES = {"i386": (3, 1, 1), "x86_64": (62, 2, 1), "aarch64": (183, 2, 1), "arm32": (40, 1, 1),
@@ -1650,6 +1653,12 @@ def module_exports(sdk: Path) -> set[str]:
     names = (sdk / "module/exports.txt").read_text().splitlines()
     if not names or any(not name or name != name.strip() for name in names) or len(names) != len(set(names)):
         raise ValueError("kernel SDK module export list is empty, blank or repeats a name")
+    # Check qualified names here. package_module checks the compiler's exact
+    # imports, including the profile-specific argument types.
+    for service in DRIVER_SERVICES:
+        prefix = "_ZN" + "".join(f"{len(part)}{part}" for part in service.split("::")) + "E"
+        if not any(name.startswith(prefix) for name in names):
+            raise ValueError(f"kernel SDK module export list is missing {service}")
     return set(names)
 
 

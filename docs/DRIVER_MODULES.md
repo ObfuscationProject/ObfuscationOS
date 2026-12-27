@@ -29,6 +29,13 @@ strips debug information, and refuses the module unless its `.ok_module`
 descriptor carries the expected name and the SDK's ABI and every undefined
 symbol is in the SDK's `module/exports.txt`. A driver that needs a kernel
 function the kernel does not export fails here, at build time, not at boot.
+The SMP desktop drivers require the matching kernel SDK even while the
+module ABI remains 100. SDK admission checks the headers and exports for
+`ok::arch::pci_config_read`, `pci_config_write`, `pci_config_update` and
+`ok::display::settle_rescue_console` on every profile. Packaging checks
+the exact linkage names emitted for that profile. Rebuild all modules
+together with the matching SDK.
+
 Since module ABI 94 (ObfuscationKernel `feat/gpu-k1`) the SDK also exports
 the kernel memory, kernel mapping and blocking-context services
 (`native_module_*`), and the kernel resolves an import from another module

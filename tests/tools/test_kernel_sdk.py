@@ -207,7 +207,32 @@ def nondeclaration_marker_sources(declaration):
         sources.append(declaration + "[[maybe_unused]] int (" + field + ") = 0;\n")
     return sources
 
+# Linkage names from the x86_64 module objects.
+DRIVER_EXPORTS = ("_ZN2ok4arch15pci_config_readENS0_11PciFunctionEt",
+                  "_ZN2ok4arch16pci_config_writeENS0_11PciFunctionEtj",
+                  "_ZN2ok4arch17pci_config_updateENS0_11PciFunctionEtjj",
+                  "_ZN2ok7display21settle_rescue_consoleEb")
+
+
 class KernelSdkTests(unittest.TestCase):
+    def test_driver_service_contract(self):
+        for name in ("include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp"):
+            digest = self.manifest["files"].pop(name)
+            self.save()
+            with self.subTest(header=name), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][name] = digest
+        name = "module/exports.txt"
+        exports = self.sdk / name
+        original = exports.read_text()
+        for symbol in DRIVER_EXPORTS:
+            exports.write_text(original.replace(symbol, symbol.replace("2ok", "2os")))
+            self.manifest["files"][name] = hashlib.sha256(exports.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, "module export"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+
+
     def test_native_module_profile_is_required(self):
         validate_sdk(self.sdk, "x86_64", "debug")
         for field, value, diagnostic in (("module_profile", "okmod-elf-rel-v0", "native module profile"),
@@ -716,6 +741,7 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS),
                      "include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
+                     "include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp",
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -746,7 +772,7 @@ class KernelSdkTests(unittest.TestCase):
                        BOOT_ARCHIVE_DIRECTORY_HEADER.encode() if name == "include/" + BOOT_ARCHIVE_DIRECTORY_PROFILE_HEADER else
                        FUTEX_WAKE_OPERATION_HEADER.encode() if name == "include/" + FUTEX_WAKE_OPERATION_PROFILE_HEADER else
                        FUTEX_REQUEUE_HEADER.encode() if name == "include/" + FUTEX_REQUEUE_PROFILE_HEADER else
-                       b"memcpy\nmemset\n" if name == "module/exports.txt" else name.encode())
+                       ("memcpy\nmemset\n" + "\n".join(DRIVER_EXPORTS)).encode() if name == "module/exports.txt" else name.encode())
             path.write_bytes(content)
             files[name] = hashlib.sha256(content).hexdigest()
         self.manifest = {"schema": 1, "abi_version": 100, "kernel_version": "0.1.0",
