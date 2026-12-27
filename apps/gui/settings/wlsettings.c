@@ -57,18 +57,10 @@ static void report_hex(char* out, size_t capacity, const char* text)
     gui_hex(out, text, length);
 }
 
-static int real_save(void* context, int plain, int locale_mode, int wallpaper)
+static int real_save(void* context, const char* key, const char* value)
 {
     (void)context;
-    const char* const keys[] = {"names", "locale", "wallpaper"};
-    const char* const values[] = {
-        plain ? "plain" : "fun",
-        locale_mode == PREFS_LOCALE_AUTO ? NULL
-        : locale_mode == PREFS_LOCALE_ZH ? "zh"
-                                         : "en",
-        gui_wallpaper_name(wallpaper)
-    };
-    int error = gui_settings_set(keys, values, 3);
+    int error = gui_settings_set(&key, &value, 1);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_operation_error("OK_PREFS", "save", error);

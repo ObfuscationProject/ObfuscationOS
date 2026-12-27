@@ -34,7 +34,6 @@ int main(int argc, char** argv)
     gui_name_style style;
     gui_locale locale;
     int locale_set;
-    gui_settings_read(&style, &locale, &locale_set);
     int error = 0;
     if (!strcmp(argv[1], "name"))
     {
@@ -52,45 +51,24 @@ int main(int argc, char** argv)
         }
         return 0;
     }
-    if (!strcmp(argv[1], "names"))
-    {
-        if (!strcmp(argv[2], "fun"))
-        {
-            style = GUI_NAMES_FUN;
-        }
-        else if (!strcmp(argv[2], "plain"))
-        {
-            style = GUI_NAMES_PLAIN;
-        }
-        else
-        {
-            return 2;
-        }
-    }
-    else if (!strcmp(argv[1], "locale"))
-    {
-        if (!strcmp(argv[2], "zh") || !strcmp(argv[2], "en"))
-        {
-            locale = !strcmp(argv[2], "zh") ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
-            locale_set = 1;
-        }
-        else if (!strcmp(argv[2], "auto"))
-        {
-            locale_set = 0;
-        }
-        else
-        {
-            return 2;
-        }
-    }
-    else if (strcmp(argv[1], "show"))
-    {
-        return 2;
-    }
     if (strcmp(argv[1], "show"))
     {
-        error = gui_settings_save(style, locale_set, locale);
+        const char* key = argv[1];
+        const char* value = argv[2];
+        int names = !strcmp(key, "names") && (!strcmp(value, "plain") || !strcmp(value, "fun"));
+        int locale_key =
+            !strcmp(key, "locale") && (!strcmp(value, "zh") || !strcmp(value, "en") || !strcmp(value, "auto"));
+        if (!names && !locale_key)
+        {
+            return 2;
+        }
+        if (!strcmp(value, "auto"))
+        {
+            value = NULL;
+        }
+        error = gui_settings_set(&key, &value, 1);
     }
+    gui_settings_read(&style, &locale, &locale_set);
     printf(
         "OK_SETTINGS names=%s locale=%s path=%s result=%d\n",
         style == GUI_NAMES_PLAIN ? "plain" : "fun",

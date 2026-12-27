@@ -736,7 +736,7 @@ extern "C"
     /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
-    /* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+    /* The durable replacement of `path`: a private temporary file in the same
      * directory, written, fsync'ed and closed, renamed over PATH, then the
      * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
     int gui_durable_write(const char* path, const void* data, size_t length);
@@ -807,7 +807,7 @@ extern "C"
     int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
     /* One value: 1 when some file sets `key`. */
     int gui_settings_get(const char* key, char* value, size_t capacity);
-    /* Set (or with a NULL value remove) keys, keeping every other line. */
+    /* Set (or with a NULL value remove) keys, under a stable file lock, keeping every other line. */
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
 
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */

@@ -1892,13 +1892,22 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
 
 static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper;
 
-static int fake_prefs_save(void* context, int plain, int locale_mode, int wallpaper)
+static int fake_prefs_save(void* context, const char* key, const char* value)
 {
     (void)context;
     ++prefs_saves;
-    prefs_plain = plain;
-    prefs_locale = locale_mode;
-    prefs_wallpaper = wallpaper;
+    if (!strcmp(key, "names"))
+    {
+        prefs_plain = !strcmp(value, "plain");
+    }
+    else if (!strcmp(key, "locale"))
+    {
+        prefs_locale = !value ? PREFS_LOCALE_AUTO : !strcmp(value, "zh") ? PREFS_LOCALE_ZH : PREFS_LOCALE_EN;
+    }
+    else if (!strcmp(key, "wallpaper"))
+    {
+        prefs_wallpaper = gui_wallpaper_find(value);
+    }
     return 0;
 }
 

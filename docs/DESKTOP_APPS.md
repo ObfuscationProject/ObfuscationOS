@@ -198,11 +198,12 @@ erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to th
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
-- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
-  interrupted save is removed first), written, `fsync`ed and closed, renamed
+- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): a sibling
+  `PATH.okgui-tmp.PID.ATTEMPT` is created exclusively, written, `fsync`ed and closed, renamed
   over PATH, then the directory is opened and `fsync`ed. Success is reported
   only after all of that; a failure keeps the document modified and shows
-  the errno.
+  the errno. An interrupted save may leave a temporary file. Later writers
+  skip occupied names and fail after 128 collisions.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
@@ -339,7 +340,7 @@ window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by defau
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
 the command line. Both replace the user's settings file durably
-(`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
+(`gui_settings_set`, one key per action, for root the system's `/etc/okgui/settings.conf`, for
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which

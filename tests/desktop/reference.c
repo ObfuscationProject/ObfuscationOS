@@ -1009,9 +1009,9 @@ static int run_logs(const struct line_list* script, const char* font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static int replay_prefs_save(void* context, int plain, int locale_mode, int wallpaper)
+static int replay_prefs_save(void* context, const char* key, const char* value)
 {
-    (void)plain, (void)locale_mode;
+    (void)key, (void)value;
     return replay_op(context);
 }
 

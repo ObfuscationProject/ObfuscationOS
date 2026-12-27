@@ -14,9 +14,9 @@ static const char* text(const prefs_app* app, const char* en, const char* zh)
     return app->chinese ? zh : en;
 }
 
-static void save(prefs_app* app)
+static void save(prefs_app* app, const char* key, const char* value)
 {
-    int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
+    int error = app->io.save(app->io.context, key, value);
     char line[160];
     if (error)
     {
@@ -64,7 +64,7 @@ static void names_action(gui_widget* widget, int index, void* user)
     prefs_app* app = user;
     app->plain = index == 1;
     show_title(app);
-    save(app);
+    save(app, "names", app->plain ? "plain" : "fun");
 }
 
 static void language_action(gui_widget* widget, int index, void* user)
@@ -72,7 +72,7 @@ static void language_action(gui_widget* widget, int index, void* user)
     (void)widget;
     prefs_app* app = user;
     app->locale_mode = index;
-    save(app);
+    save(app, "locale", index == PREFS_LOCALE_AUTO ? NULL : index == PREFS_LOCALE_ZH ? "zh" : "en");
 }
 
 static void wallpaper_action(gui_widget* widget, int index, void* user)
@@ -80,7 +80,7 @@ static void wallpaper_action(gui_widget* widget, int index, void* user)
     (void)widget;
     prefs_app* app = user;
     app->wallpaper_choice = index;
-    save(app);
+    save(app, "wallpaper", gui_wallpaper_name(index));
 }
 
 static void done_action(gui_widget* widget, int index, void* user)

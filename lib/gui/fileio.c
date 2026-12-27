@@ -124,19 +124,19 @@ int gui_sync_parent(const char* path)
 int gui_durable_write(const char* path, const void* data, size_t length)
 {
     char temporary[600];
-    if (snprintf(temporary, sizeof(temporary), "%s.okgui-tmp", path) >= (int)sizeof(temporary))
+    int fd = -1;
+    for (unsigned attempt = 0; attempt < 128; ++attempt)
     {
-        return ENAMETOOLONG;
-    }
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && errno == EEXIST)
-    {
-        /* A temporary left by an interrupted save. */
-        if (unlink(temporary))
+        int size = snprintf(temporary, sizeof(temporary), "%s.okgui-tmp.%ld.%u", path, (long)getpid(), attempt);
+        if (size < 0 || (size_t)size >= sizeof(temporary))
         {
-            return errno;
+            return ENAMETOOLONG;
         }
         fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd >= 0 || errno != EEXIST)
+        {
+            break;
+        }
     }
     if (fd < 0)
     {
