@@ -79,6 +79,9 @@ struct bridge_peer
 #endif
     struct comp_surface *pointer_root, *keyboard_root, *grab;
     uint32_t press, serial;
+    struct comp_surface* dismissing;
+    uint32_t outside;
+    int dismissal;
     uint32_t cursor_frame;
     int cursor_started;
     int button;
@@ -115,6 +118,7 @@ int bridge_monitor(int fd, uint32_t mask, void* data);
 int bridge_main(int argc, char** argv);
 int bridge_read(int fd, uint32_t mask, void* data);
 int bridge_dispatch(struct bridge* bridge, int timeout);
+void bridge_dismiss_pending(struct bridge_peer* peer);
 void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event);
 void bridge_fail(struct bridge_peer* peer);
 int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, gui_rect size);

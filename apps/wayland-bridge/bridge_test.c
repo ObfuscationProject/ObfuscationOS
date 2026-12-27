@@ -217,7 +217,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             if (refuse_popup && present.window != 1)
             {
                 va_end(ap);
-                errno = ENXIO;
+                errno = refuse_popup == 2 ? EAGAIN : ENXIO;
                 return -1;
             }
             assert(pread(fd, pixels, 4096, present.buffer * 4096) == 4096);
@@ -1525,9 +1525,23 @@ int main(int argc, char** argv)
     event(OK_WINDOW_EVENT_CONFIGURE, created.window, 17, 7, 6, 3, 4);
     exchange();
     xdg_surface_ack_configure(role, config);
+    refuse_popup = 2;
     commit(child, buffer, 0, 0);
     exchange();
+    assert(!peer->grab && peer->server.seat.keyboard_focus == mapped);
+    struct comp_surface* popup = wl_container_of(peer->session.stack.prev, popup, stack_link);
+    popup->xdg->native.window->picture.native.refused_at -= 1000;
+    refuse_popup = 0;
+    exchange();
     assert(peer->grab && peer->server.seat.keyboard_focus == peer->grab);
+    event(OK_WINDOW_EVENT_DISMISSED, created.window, 920, 0, 0, 0, 0);
+    event(OK_WINDOW_EVENT_KEY, 1, 919, 28, 1, 0, 0);
+    assert(peer->server.seat.keyboard_focus == popup);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 920, 272, 1, 2, 2);
+    assert(
+        !peer->grab && peer->server.seat.keyboard_focus == mapped && !peer->press
+        && !peer->server.seat.keys_sent[28 / 8]
+    );
 #endif
     event(OK_WINDOW_EVENT_CONFIGURE, 1, 313, 10, 10, 0, 0);
     exchange();

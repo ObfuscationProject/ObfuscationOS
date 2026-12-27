@@ -2,6 +2,7 @@
 #include "bridge.h"
 #include "text_input.h"
 
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -230,6 +231,15 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
     wl_list_for_each_safe(peer, next, &bridge->peers, link)
     {
         uint32_t now = comp_now_ms();
+        if (peer->dismissal && !peer->failed)
+        {
+            /* The outside press may belong to another connection. */
+            struct pollfd input = {.fd = peer->fd, .events = POLLIN};
+            if (poll(&input, 1, 0) == 0)
+            {
+                bridge_dismiss_pending(peer);
+            }
+        }
         int delay = peer->failed ? -1 : bridge_paint(peer, now);
         if (peer->failed)
         {

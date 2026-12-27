@@ -81,7 +81,10 @@ waits for the service to constrain its extent and, on the extended stream,
 resolve its parent-relative coordinates. It gets one xdg-shell v1 offer.
 A later incompatible placement dismisses it. The opening Wayland serial
 maps to the native press on a grabbed popup. An unavailable or invalid
-grab gets popup_done. Nested grabs follow the popup parent chain. Ordinary
+grab gets popup_done. A grab takes keyboard focus on the first accepted
+native picture. Older keys keep their recipient up to the matching outside
+press, which is consumed. Without a serial, ambiguous presses are dropped
+until the connection drains. Nested grabs follow the popup parent chain. Ordinary
 popups are passive on the extended service.
 
 Up to 64 outstanding configures pair Wayland serials with native offers.

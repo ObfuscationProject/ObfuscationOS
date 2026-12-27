@@ -322,8 +322,6 @@ void comp_surface_map(struct comp_surface* root)
             dismiss(root);
             return;
         }
-        peer->grab = root;
-        comp_seat_focus_keyboard(root->server, root);
     }
     if (!root->xdg->native.window)
     {
@@ -390,6 +388,10 @@ void comp_surface_unmap(struct comp_surface* surface)
     {
         return;
     }
+    if (peer->dismissing == surface)
+    {
+        peer->dismissing = NULL;
+    }
     if (peer->keyboard_root == surface)
     {
         peer->keyboard_root = NULL;
@@ -397,7 +399,10 @@ void comp_surface_unmap(struct comp_surface* surface)
     if (peer->grab == surface)
     {
         struct comp_surface* parent = surface->xdg->parent;
-        peer->grab = parent && parent->xdg && parent->xdg->native.grab_serial ? parent : NULL;
+        peer->grab = parent && parent->xdg && parent->xdg->native.grab_serial && parent->xdg->native.window
+                             && parent->xdg->native.window->picture.native.displayed_width
+                         ? parent
+                         : NULL;
         if (peer->keyboard_root && !surface->destroying)
         {
             comp_seat_focus_keyboard(surface->server, peer->grab ? peer->grab : peer->keyboard_root);
@@ -713,9 +718,15 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
     }
     wl_list_for_each(root, &peer->session.stack, stack_link)
     {
-        if (!root->mapped)
+        if (!root->mapped || root == peer->dismissing)
         {
             continue;
+        }
+        int capture = root->xdg->native.grab_serial && !root->xdg->native.window->picture.native.displayed_width;
+        if (capture && (peer->dismissal || root->xdg->parent != (peer->grab ? peer->grab : peer->keyboard_root)))
+        {
+            dismiss(root);
+            return 0;
         }
         struct bridge_window* window = root->xdg->native.window;
         struct picture* picture = &window->picture;
@@ -803,6 +814,11 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         {
             callbacks(root, &window->presenting);
             bridge_accepted(window, now);
+            if (capture)
+            {
+                peer->grab = root;
+                comp_seat_focus_keyboard(root->server, root);
+            }
         }
         int delay = gui_native_timeout(&picture->native, now);
         if (delay >= 0 && (timeout < 0 || delay < timeout))
@@ -813,8 +829,34 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
     return timeout;
 }
 
+void bridge_dismiss_pending(struct bridge_peer* peer)
+{
+    peer->dismissal = 0;
+    peer->press = 0;
+    peer->outside = 0;
+    if (peer->dismissing)
+    {
+        dismiss(peer->dismissing);
+    }
+}
+
 void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
 {
+    if (peer->dismissal)
+    {
+        if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1] && event->serial == peer->outside
+            && peer->outside)
+        {
+            bridge_dismiss_pending(peer);
+            return;
+        }
+        /* Without the old recipient or a serial a queued activation is ambiguous. */
+        if ((!peer->outside || !peer->dismissing) && event->values[1]
+            && (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON))
+        {
+            return;
+        }
+    }
     if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
         peer->bridge->globals.quit = 1;
@@ -877,7 +919,18 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                 comp_xdg_close(root);
                 break;
             case OK_WINDOW_EVENT_DISMISSED:
-                if (xdg->popup)
+                if (xdg->popup && xdg->native.grab_serial)
+                {
+                    peer->dismissal = 1;
+                    peer->outside = event->serial;
+                    /* A parent dismissal also retires its grabbed descendants. */
+                    if (!peer->dismissing || peer->dismissing->xdg->parent == root)
+                    {
+                        peer->dismissing = root;
+                    }
+                    peer->press = 0;
+                }
+                else if (xdg->popup)
                 {
                     dismiss(root);
                 }
