@@ -1000,10 +1000,6 @@ void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
     int local = gui_focused(&ed->ui) == ed->text && ed->ui.menu_open < 0 && !(key->mods & GUI_MOD_CTRL)
                 && key->sym != GUI_KEY_F10 && key->sym != GUI_KEY_TAB;
     const int w = ed->width, h = ed->height, offset = ed->text->offset, extent = ed->text->content_height;
-    size_t from, to;
-    editor_selection(ed, &from, &to);
-    int first = local ? line_index(ed, from) : 0;
-    int last = local ? line_index(ed, to) : 0;
     char status[200];
     snprintf(status, sizeof(status), "%s", ed->status->text);
     int pending = ed->ui.dirty;
@@ -1020,18 +1016,9 @@ void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
         gui_damage_add(damage, w, h, (gui_rect){0, 0, w, h});
         return;
     }
-    int caret = line_index(ed, ed->caret);
-    if (caret < first)
-    {
-        first = caret;
-    }
-    if (caret > last)
-    {
-        last = caret;
-    }
-    int height = line_height(ed);
-    int y = ed->text->y + 2 + TEXT_PAD - offset + first * height;
-    gui_damage_add(damage, w, h, (gui_rect){ed->text->x, y - 2, ed->text->width, (last - first + 1) * height + 4});
+    /* The shaped ink can extend past either edge of the old or new line. */
+    const gui_widget* view = ed->text;
+    gui_damage_add(damage, w, h, (gui_rect){view->x + 2, view->y + 2, view->width - 10, view->height - 4});
     if (strcmp(status, ed->status->text))
     {
         gui_damage_add(damage, w, h, (gui_rect){0, h - STATUSBAR, w, STATUSBAR});

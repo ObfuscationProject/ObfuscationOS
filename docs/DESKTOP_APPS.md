@@ -54,9 +54,10 @@ per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank.
 
-The editor invalidates affected lines and changed status text for local
-keystrokes. Scrolling or changing the document height can invalidate the
-whole view. The terminal compares the visible cells, cursor, selection,
+Local editor keystrokes repaint the text viewport and any changed status
+text. Shaped marks can extend beyond the line metrics, and the editor
+does not retain old glyph bounds. Scrolling and changes to document
+height can also require the scrollbar and chrome to be repainted. The terminal compares the visible cells, cursor, selection,
 preedit and title with the previous request. Output with no visible effect
 can advance the byte count without a new picture. Both use the same
 clipped drawing functions as a full render. Each buffer starts with a full

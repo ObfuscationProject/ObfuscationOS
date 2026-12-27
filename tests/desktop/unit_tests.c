@@ -809,6 +809,17 @@ static void paint_editor(void* user, gui_canvas* canvas)
     editor_draw(user, canvas);
 }
 
+/* Model a positioned mark four pixels above the first line. */
+static void paint_overhang(void* user, gui_canvas* canvas)
+{
+    editor* ed = user;
+    editor_draw(ed, canvas);
+    if (ed->length)
+    {
+        gui_fill(canvas, ed->text->x + 12, ed->text->y + 4, 2, 4, GUI_TEXT);
+    }
+}
+
 struct terminal_case
 {
     vt term;
@@ -855,10 +866,21 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
         }
         if (i == 3 || i == 4)
         {
-            CHECK(damage.count == 1 && damage.rects[0].height < 50);
+            CHECK(damage.count == 1 && damage.rects[0].height == ed.text->height - 4);
         }
         check_picture(&pair, &damage, paint_editor, &ed);
     }
+    editor_open(&ed, "/root/empty");
+    type(&ed, "a");
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_overhang, &ed);
+    gui_key erase;
+    gui_key_translate(14, 0, 1, &erase);
+    damage.count = 0;
+    editor_key_damage(&ed, &erase, &damage);
+    CHECK(!ed.length);
+    check_picture(&pair, &damage, paint_overhang, &ed);
     editor_free(&ed);
     free(pair.pixels);
 
