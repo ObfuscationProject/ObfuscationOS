@@ -857,7 +857,7 @@ private:
         // One request in flight (kernel rank block_request, a serving gate): a
         // second CPU waits serving its interrupts, since the holder may wait
         // for a line routed to it; a re-entry on the holding CPU is busy.
-        const RequestGate::Guard gate(request_gate_);
+        const RequestGate::Guard gate(irq_.request_gate());
         if (!gate.status())
         {
             return Status::busy("Virtio block request is already active");
@@ -911,9 +911,10 @@ private:
         };
         const auto clock = [] { return arch::monotonic_nanoseconds(); };
         const auto signalled = [&] { return signalled_.take(); };
-        const auto wait = [&] { return detail::wait_for_device_line(line_); };
+        interrupt::DeviceCompletion completion_wait{irq_};
+        const auto wait = [&] { return completion_wait.wait(); };
         const auto completed =
-            interrupt_bound_
+            completion_wait.interrupt_mode()
                 ? detail::wait_until(
                       detail::block_request,
                       ready,
@@ -932,14 +933,14 @@ private:
         {
             return fail(completed.message());
         }
-        interrupt::count_device_wait(interrupt::DeviceWait::block, interrupt_bound_);
+        interrupt::count_device_wait(completion_wait);
         const auto observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
         const auto element = queue_.used.ring[used_ % queue_size];
         ++used_;
         // With the line bound only the bottom half reads the ISR: a read here
         // drops INTx under an interrupt the CPU has not taken yet, and the
         // 8259 then delivers it as spurious.
-        if (!interrupt_bound_)
+        if (!irq_.bound())
         {
             transport_.acknowledge();
         }
@@ -979,15 +980,13 @@ private:
         {
             return;
         }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioBlock::serve_interrupt, this))
+        if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
         {
             return;
         }
-        line_ = line.value().line;
         transport_.enable_interrupts();
         queue_.available.flags = 0;
         barrier();
-        interrupt_bound_ = true;
     }
 
     static void serve_interrupt(void* context, interrupt::IrqLine)
@@ -1001,11 +1000,10 @@ private:
 
     Transport transport_{};
     Queue& queue_;
-    bool interrupt_attempted_{}, interrupt_bound_{};
-    interrupt::IrqLine line_{};
+    bool interrupt_attempted_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
-    RequestGate request_gate_{};
+    interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &VirtioBlock::serve_interrupt};
     u16 available_{}, used_{};
     u64 capacity_{};
     bool writable_{}, flush_{}, ready_{}, busy_{}, shutdown_started_{}, shutdown_finished_{};

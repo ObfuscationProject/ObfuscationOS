@@ -42,7 +42,7 @@ bool platform_irqs_started()
     return false;
 }
 
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void*)
+Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
 {
     ++irq_calls;
     return Status::unsupported();
@@ -70,7 +70,7 @@ void post_event(EventSource)
     ++irq_calls;
 }
 
-void count_device_wait(DeviceWait, bool)
+void count_device_wait(DeviceCompletion&)
 {
     ++irq_calls;
 }

@@ -53,7 +53,7 @@ inline constexpr WaitSubject network_transmit{
 };
 inline constexpr WaitSubject network_reset{"Virtio net monotonic clock regressed", "Virtio net reset timed out"};
 
-// Serialized boot-CPU polling. Completion wins a deadline tie; a clock error
+// Bounded polling on the calling CPU. Completion wins a deadline tie; a clock error
 // is explicit. Iteration count and CPU speed are not elapsed-time measures.
 // Inside a free syscall (KERNEL_FREE: no kernel lock) every pass serves this
 // CPU's pending top halves, so a kernel-lock holder waiting for a line routed
@@ -194,15 +194,4 @@ inline bool wait_for_device_interrupt()
     return true;
 }
 
-// The same for a driver waiting on its own bound line: top halves of other
-// lines on other CPUs do not end the halt (the kernel's waiting_line).
-inline bool wait_for_device_line(ok::interrupt::IrqLine line)
-{
-    if (!ok::interrupt::wait_for_line(line))
-    {
-        return false;
-    }
-    static_cast<void>(ok::interrupt::drain_platform_irqs());
-    return true;
-}
 } // namespace os::drivers::detail

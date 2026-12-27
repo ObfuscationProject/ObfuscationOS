@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ok/core/types.hpp>
+#include <ok/interrupt/platform.hpp>
 
 #include <array>
 #include <span>
@@ -10,8 +11,7 @@ namespace os::drivers
 class VirtioNetDevice;
 VirtioNetDevice& virtio_net_device();
 
-// Serialized boot-CPU polling over modern Virtio MMIO or PCI, coherent QEMU
-// RAM, Ethernet MTU 1500, no offloads or interrupt claim.
+// The kernel network service gate serializes link operations on any CPU.
 class VirtioNetDevice final
 {
 public:
@@ -68,6 +68,8 @@ private:
     ok::Result<ok::usize> poll_receive_locked(ok::usize budget);
     ok::Result<ok::u16> submit_transmit_locked(std::span<const std::byte> frame);
     void attach_interrupt();
+    static void serve_interrupt(void*, ok::interrupt::IrqLine);
+    ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};
     std::array<ok::u8, 6> mac_{};
     bool active_{}, retired_{};
 };
