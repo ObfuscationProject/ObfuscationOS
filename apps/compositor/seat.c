@@ -246,6 +246,12 @@ void comp_seat_focus_keyboard(struct comp_server* server, struct comp_surface* s
             }
         }
         comp_xdg_set_activated(surface, 1);
+        /* The frame shows the focus. The state may say so already: the first
+         * configure announces it, and a layer surface can have the keyboard then. */
+        if (surface->xdg && surface->xdg->ssd)
+        {
+            comp_damage_window(surface);
+        }
         comp_trace("OK_COMPOSITOR focus=keyboard surface=%u\n", surface->id);
     }
     comp_text_input_focus(server, surface);

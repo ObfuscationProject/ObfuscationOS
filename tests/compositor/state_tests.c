@@ -7,6 +7,7 @@
 
 void test_buffers(void);
 void test_cache(struct comp_server* server);
+void test_focus(struct comp_server* server);
 void test_resize(struct comp_server* server);
 
 static void init_session(struct comp_session* session, struct comp_server* server)
@@ -14,6 +15,9 @@ static void init_session(struct comp_session* session, struct comp_server* serve
     session->server = server;
     wl_list_init(&session->stack);
     wl_list_init(&session->input_popups);
+    wl_list_init(&session->toplevel_lists);
+    wl_list_init(&session->text_inputs);
+    comp_selection_init(&session->selection);
     for (int i = 0; i < COMP_LAYERS; ++i)
     {
         wl_list_init(&session->layers[i]);
@@ -103,6 +107,7 @@ int main(void)
     test_held(&server, &user);
     test_buffers();
     test_cache(&server);
+    test_focus(&server);
     test_resize(&server);
     wl_display_destroy(server.display);
     pixman_region32_fini(&server.damage);

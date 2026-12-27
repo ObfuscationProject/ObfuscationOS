@@ -136,6 +136,16 @@ void test_resize(struct comp_server* server)
     pixman_image_unref(window.image);
 }
 
+static struct wl_client* new_client(struct comp_server* server, int* peer)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    struct wl_client* client = wl_client_create(server->display, pair[0]);
+    assert(client);
+    *peer = pair[1];
+    return client;
+}
+
 static struct comp_surface* new_surface(struct comp_server* server, struct wl_client* client)
 {
     struct wl_resource* compositor = wl_resource_create(client, &wl_compositor_interface, 5, 0);
@@ -173,10 +183,8 @@ static void commit(struct comp_surface* surface, int size)
 /* A subsurface that stops being synchronized with a state still cached. */
 void test_cache(struct comp_server* server)
 {
-    int pair[2];
-    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
-    struct wl_client* client = wl_client_create(server->display, pair[0]);
-    assert(client);
+    int peer;
+    struct wl_client* client = new_client(server, &peer);
     for (int nested = 0; nested <= 1; ++nested)
     {
         struct comp_surface *top = new_surface(server, client), *middle = new_surface(server, client),
@@ -216,6 +224,33 @@ void test_cache(struct comp_server* server)
         }
     }
     wl_client_destroy(client);
-    close(pair[1]);
+    close(peer);
     assert(wl_list_empty(&server->surfaces));
+}
+
+/* The keyboard comes back from a layer surface to a window whose first
+ * configure said activated: the frame changes although the state does not. */
+void test_focus(struct comp_server* server)
+{
+    int peer;
+    struct wl_client* client = new_client(server, &peer);
+    struct comp_surface* window = new_surface(server, client);
+    struct comp_xdg_surface xdg = {.ssd = 1, .activated = 1, .toplevel = window->resource, .surface = window};
+    window->role = COMP_ROLE_TOPLEVEL;
+    window->xdg = &xdg;
+    window->mapped = 1;
+    window->x = 5;
+    window->y = 36;
+    window->width = window->height = 32;
+    pixman_region32_clear(&server->damage);
+    comp_seat_focus_keyboard(server, window);
+    check_outer(window);
+    pixman_region32_clear(&server->damage);
+    comp_seat_focus_keyboard(server, NULL);
+    check_outer(window);
+    window->mapped = 0;
+    window->role = COMP_ROLE_NONE;
+    window->xdg = NULL;
+    wl_client_destroy(client);
+    close(peer);
 }
