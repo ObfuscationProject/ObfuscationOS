@@ -53,9 +53,9 @@ end
 - Symlinks are relative and must resolve inside the package tree.
 - File modes are 0755, 0644, 0700, 0600, 0555 or 0444; directory modes 0755,
   or 0700. System packages can also use 1777 for directories such as /tmp.
-  No set-id bits. Keep application state outside store generations. Version 1
-  recovery verifies declared entries but tolerates extra files directly
-  inside an old sticky directory. Save such data before upgrade or removal.
+  No set-id bits. Keep application state outside store generations. Older
+  packages could have sticky directories. Save data from them before upgrade
+  or removal.
 - `export bin/CMD` (store packages only) publishes a command. The exact
   path must be a manifest entry beneath a real bin directory. Follow each
   component through the manifest to a declared executable regular file.

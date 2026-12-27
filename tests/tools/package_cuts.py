@@ -274,3 +274,89 @@ def explore_download(case):
         if serial == "2\n":
             case.assertIn("serial=2", case.run_pkg("search").stdout)
     case.assertGreater(len(seen), 100)
+
+
+# Directories out of reach, fixed, ordinary and open to every user.
+KINDS = ("link", "file", 0, 0o500, 0o755, 0o1777)
+
+
+def replaced(case, state, name, outside, check):
+    """Check every way to find something else under a name."""
+    saved = outside / "saved"
+    for kind in KINDS:
+        with case.subTest(entry=str(name), replacement=kind if isinstance(kind, str) else oct(kind)):
+            restore(outside, ())
+            restore(case.root, state)
+            path = case.root / name
+            if isinstance(kind, int) and path.is_dir() and not path.is_symlink():
+                path.chmod(kind)  # Keep the children, they must stay out of reach.
+            else:
+                if path.is_symlink() or path.exists():
+                    path.rename(saved)
+                if kind == "link":
+                    path.symlink_to(saved)
+                elif kind == "file":
+                    path.write_bytes(b"foreign")
+                else:
+                    path.mkdir()
+                    path.chmod(kind)
+            before = image(outside)
+            try:
+                check()
+                case.assertEqual(image(outside), before)
+            finally:
+                if not path.is_symlink() and path.is_dir():
+                    path.chmod(0o755)
+
+
+def explore_entries(case):
+    """Replace every name the manager ever writes, also those seen only between two writes."""
+    from pathlib import PurePosixPath as P
+    from test_fetch_output import URL, response
+    peer = case.work / "peer"
+    outside = case.work / "outside"
+    peer.mkdir()
+    outside.mkdir()
+    witnesses = {}
+
+    def collect(state):
+        for name, _, _ in state:
+            witnesses.setdefault(name, state)
+
+    for repo in (case.repo1, case.repo2):
+        for file in repo.iterdir():
+            (peer / file.name).write_bytes(response(file.read_bytes()))
+        trace(case, ("install", "greet"), URL, collect, HTTP_PEER=str(peer))
+    live = image(case.root)
+    trace(case, ("upgrade",), case.repo3, collect)
+    trace(case, ("remove", "greet"), None, collect)
+    case.assertGreater(len(witnesses), 40)
+
+    # docs/PACKAGES.md: the serial, the slot, the links and the directories leading to them and to the commands.
+    store = P("var/pkg/store/greet")
+    vital = {P("var/pkg/serial"), P("var/pkg/txn"), P("usr/pkg/bin"), *P("usr/pkg/bin").parents, store,
+             *store.parents, *(store / n for n in ("cur", "prev", "prev.tmp", "1.0", "2.0", "3.0"))}
+    for name, state in sorted(witnesses.items()):
+        def recover():
+            result = case.run_pkg("recover", ok=None, PKG_DENY="B1")
+            case.assertIn(result.returncode, (0, 1) if P(name) in vital else (0,), result)
+            if result.returncode == 0:
+                case.assertFalse(case.pending())
+        replaced(case, state, name, outside, recover)
+
+    # Whatever a new record finds, recovery can finish without room for a single block.
+    names = {name for name, _, _ in live if P("var/pkg/cache") not in name.parents and
+             not {store / "1.0/files", store / "2.0/files"} & {name, *name.parents}}
+    names |= {store / n for n in ("cur.tmp", "prev.tmp", "_", "3.0", "3.0.new")}
+    for name in sorted(names):
+        for command in (("upgrade",), ("rollback", "greet"), ("remove", "greet")):
+            def begin():
+                result = case.run_pkg("--fault", "journal", *command, repo=case.repo3, ok=None)
+                case.assertIn(result.returncode, (1, 99), result)
+                path = case.root / name
+                if result.returncode == 99:
+                    if path.is_dir() and not path.is_symlink():
+                        path.chmod(path.stat().st_mode | 0o700)  # In a guest root is not held up by modes.
+                    case.run_pkg("recover", PKG_DENY="B1")
+                    case.assertFalse(case.pending())
+            replaced(case, live, name, outside, begin)

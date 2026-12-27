@@ -591,6 +591,10 @@ class HostedPackages(unittest.TestCase):
                 self.run_pkg("remove", "greet")
                 self.assertEqual(self.state()[2], ["greet"] if damage == "command" else [])
 
+    def test_directory_entry_model(self):
+        from package_cuts import explore_entries
+        explore_entries(self)
+
     def test_refused_switch_leaves_nothing_pending(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         before = self.state()
