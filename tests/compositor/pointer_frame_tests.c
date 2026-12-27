@@ -24,8 +24,27 @@ static int32_t value_for(int32_t pixel, uint32_t extent, int64_t span)
     return (int32_t)(((int64_t)pixel * span + extent - 1) / extent);
 }
 
+static void lost_position(void)
+{
+    struct comp_pressed pressed = {0};
+    struct comp_pointer_frame tablet = {0}, mouse = {0};
+    tablet.has_abs[0] = 1;
+    tablet.abs[0] = 256;
+    comp_input_lost(&pressed, &tablet, 0, NULL, NULL);
+    CHECK(!tablet.has_abs[0]);
+    CHECK(!comp_frame_accept(&tablet, COMP_EV_ABS, COMP_ABS_Y));
+    CHECK(comp_frame_accept(&mouse, COMP_EV_KEY, COMP_BTN_LEFT));
+    CHECK(!comp_frame_accept(&tablet, COMP_EV_SYN, 1));
+    CHECK(!comp_frame_accept(&tablet, COMP_EV_KEY, COMP_BTN_LEFT));
+    CHECK(!comp_frame_accept(&tablet, COMP_EV_SYN, COMP_SYN_REPORT));
+    CHECK(comp_frame_accept(&tablet, COMP_EV_ABS, COMP_ABS_X));
+    CHECK(comp_frame_accept(&tablet, COMP_EV_KEY, COMP_BTN_LEFT));
+    CHECK(comp_frame_accept(&tablet, COMP_EV_SYN, COMP_SYN_REPORT));
+}
+
 int main(void)
 {
+    lost_position();
     const struct comp_abs_axis qemu = {0, 32767};
     static const uint32_t extents[] = {480, 640, 768, 1024, 1080, 1280, 1920};
     for (unsigned index = 0; index < sizeof(extents) / sizeof(extents[0]); ++index)
