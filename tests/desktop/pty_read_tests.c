@@ -87,8 +87,37 @@ static void wide_edits(void)
     vt_free(&term);
 }
 
-int main(void)
+static void resize_child(char* self)
 {
+    struct terminal t = {.term = {.cols = 40, .rows = 12}};
+    char* program[] = {self, "--check-size", NULL};
+    setenv("COLUMNS", "80", 1);
+    setenv("LINES", "24", 1);
+    pid_t child = spawn(&t, program);
+    assert(child > 0);
+    struct pollfd input = {.fd = t.master, .events = POLLIN};
+    assert(poll(&input, 1, 5000) == 1);
+    char ready_byte;
+    assert(read(t.master, &ready_byte, 1) == 1 && ready_byte == '!');
+    struct winsize size = {.ws_row = 8, .ws_col = 20};
+    assert(ioctl(t.master, TIOCSWINSZ, &size) == 0);
+    assert(write(t.master, "\n", 1) == 1);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(t.master);
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--check-size"))
+    {
+        struct winsize size;
+        assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 40 && size.ws_row == 12);
+        assert(write(1, "!", 1) == 1 && getchar() == '\n');
+        assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 20 && size.ws_row == 8);
+        return getenv("COLUMNS") || getenv("LINES");
+    }
+    resize_child(argv[0]);
     assert(gui_wcwidth(0x754c) == 2 && gui_wcwidth(0x0301) == 0);
     assert(setlocale(LC_CTYPE, "C.UTF-8"));
     for (uint32_t c = 0; c <= 0x10ffff; ++c)

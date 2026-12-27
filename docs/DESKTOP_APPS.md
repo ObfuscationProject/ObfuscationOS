@@ -156,7 +156,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 - PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
-  with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
+  with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
+  current PTY size after a resize. The master is non-blocking and
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.

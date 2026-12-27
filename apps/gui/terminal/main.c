@@ -712,11 +712,9 @@ static pid_t spawn(struct terminal* terminal, char** program)
             close(slave);
         }
         setenv("TERM", "xterm", 1);
-        char columns[16], lines[16];
-        snprintf(columns, sizeof(columns), "%d", terminal->term.cols);
-        snprintf(lines, sizeof(lines), "%d", terminal->term.rows);
-        setenv("COLUMNS", columns, 1);
-        setenv("LINES", lines, 1);
+        /* BusyBox lets environment sizes override later PTY resizes. */
+        unsetenv("COLUMNS");
+        unsetenv("LINES");
         shell_defaults();
         signal(SIGPIPE, SIG_DFL);
         execv(program[0], program);
