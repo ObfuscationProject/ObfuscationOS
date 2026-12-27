@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import okpkg  # noqa: E402
+from test_fetch_output import PEER, URL, response  # noqa: E402
 
 LIBRARY = sorted(str(p) for p in (ROOT / "lib/okpkg/src").glob("*.c")) + [str(ROOT / "lib/netproto/src/sha256.c")]
 FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
@@ -184,7 +185,8 @@ class HostedPackages(unittest.TestCase):
         cls.pkg = base / "pkg"
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
-        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
+        import build_packages
+        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
                         "-Wl,--wrap=flock,--wrap=open,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
                         "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
@@ -513,6 +515,59 @@ class HostedPackages(unittest.TestCase):
     def test_cut_and_contention_model(self):
         from package_cuts import explore
         explore(self)
+
+    def test_remote_update_and_offline_reuse(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+
+        def serve(repo):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+
+        serve(self.repo1)
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.assertIn("version=1.0", self.run_pkg("search", "ree").stdout)
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        self.run_pkg("install", "greet")
+        serve(self.repo2)
+        archive = peer / "greet-2.0.okpkg"
+        for payload in (b"short", b"x" * 5000, bytes((self.repo2 / archive.name).stat().st_size)):
+            archive.write_bytes(response(payload))
+            self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual(self.greet(), "1.0")
+            self.assertNotIn("version=2.0", self.run_pkg("search").stdout)
+        serve(self.repo2)
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.run_pkg("upgrade", HTTP_PEER=str(peer))
+        self.assertEqual(self.greet(), "2.0")
+        serve(self.repo1)
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=False)
+        self.assertIn("version=2.0", self.run_pkg("search").stdout)
+        self.run_pkg("rollback", "greet")
+        self.assertEqual(self.greet(), "1.0")
+
+    def test_remote_refusals_and_cut(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), keys=self.work, ok=False)
+        result = self.run_pkg("--fault", "snapshot", "update", repo=URL, HTTP_PEER=str(peer), ok=False)
+        self.assertEqual(result.returncode, 99)
+        self.run_pkg("recover")
+        self.assertNotIn("version=2.0", self.run_pkg("search").stdout)
+        for name, data in (("INDEX.sig", b"bad"), ("INDEX", b"x" * 32769)):
+            (peer / name).write_bytes(response(data))
+            self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual([p.name for p in (self.root / "var/pkg/cache").iterdir()], ["1"])
+
+    def test_snapshot_cut_model(self):
+        from package_cuts import explore_update
+        explore_update(self)
 
     # apps/pkg ----------------------------------------------------------------------
 

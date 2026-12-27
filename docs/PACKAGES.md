@@ -86,6 +86,37 @@ srv/repo2/
   `build_packages.py --key DIR`); the signing key stays beside the build as
   `key/signing.key` and is never staged into an image.
 
+### Offline and HTTP use
+
+The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
+Use `-r DIR` for an explicit local repository. The first remote update
+requires an operator-supplied HTTP directory. No server is built in.
+
+```sh
+pkg search
+pkg install tool
+pkg -r "$URL" update
+pkg search tool
+pkg upgrade
+pkg update
+```
+
+Update fetches only bounded INDEX and INDEX.sig. It checks the installed
+track key, architecture, store layout and serial. Search uses local metadata.
+Install and upgrade fetch missing archives on demand from the saved origin.
+An explicit `-r "$URL" install NAME` checks the archive before accepting
+the new snapshot. Downloads use the OS resolver and HTTP parser, enforce
+the indexed size and SHA-256 and pass through the same package parser and
+transaction as offline installs. A cached archive works offline, even after
+removal. Rollback needs no index. Bootstrap accepts only local directories.
+
+The accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
+Its signed index and origin are synced before the serial advances. A cut
+leaves the prior snapshot or the new one. Recovery clears unselected cache
+directories, including partial transfers. Never reuse a serial for different
+index contents. A newer serial also retires older offline repositories.
+HTTP offers no privacy or availability guarantee. Use only public packages.
+
 ## Store and transactions
 
 ```text
@@ -243,7 +274,6 @@ rescue tree get neither.
 ## Not yet
 
 - Package dependencies, configuration files outside the store, multiple
-  repositories, network fetch (`fetch` exists; repositories are local
-  directories), and key rotation or revocation.
+  active repositories, HTTPS and automatic revocation.
 - Partitioning: the installer formats the whole disk.
 - A run-time mount after formatting (install takes a reboot).

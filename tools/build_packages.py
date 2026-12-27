@@ -6,7 +6,7 @@ never execute target code.
                     [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
                     [--key DIR] --out NEW_DIR
 
-`pkg` (apps/pkg/pkg.c over lib/okpkg and the netproto SHA-256) and the
+`pkg` (apps/pkg/pkg.c over lib/okpkg and the HTTP and DNS client) and the
 demonstration program `greet` (two versions) are static musl C programs for
 the Linux personality (decision 0001), compiled through tools/musl_cc.py like
 the network programs. The output holds:
@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import okpkg  # noqa: E402
 import ports  # noqa: E402
 
-HEADERS = [ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
+HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/okpkg_cli.c", ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
 GREET = ROOT / "apps/pkg/greet.c"
 GREET_VERSIONS = ("1.0", "2.0")
@@ -99,7 +99,8 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
 
 
 def library_sources() -> list[Path]:
-    return ports.tree_files(ROOT / "lib/okpkg/src", "*.c") + [ROOT / "lib/netproto/src/sha256.c"]
+    return (ports.tree_files(ROOT / "lib/okpkg/src", "*.c") + ports.tree_files(ROOT / "lib/netproto/src", "*.c")
+            + [ROOT / "apps/net/net.c", ROOT / "apps/net/download.c"])
 
 
 def build_inputs(library=None) -> dict:

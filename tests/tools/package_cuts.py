@@ -27,12 +27,12 @@ def restore(root, state):
         p.chmod(mode)
 
 
-def trace(case, args, repo, submit, *, contend=False):
+def trace(case, args, repo, submit, *, contend=False, **extra):
     """An overlap has just two observable orders. Either process can win the lock.
     Probe both lock classes at every step and real contenders at acquisition."""
     reader, writer = os.pipe()
     command = [case.pkg, "-R", case.root, "-K", case.keys, "-r", repo, *args]
-    env = dict(os.environ, PKG_EVENTS=str(writer), PKG_MODEL_FAST="1")
+    env = dict(os.environ, PKG_EVENTS=str(writer), PKG_MODEL_FAST="1", **extra)
     flushes = 0
     fd = os.open(case.root, os.O_RDONLY)
     with os.fdopen(reader, "rb") as events, subprocess.Popen(
@@ -129,3 +129,30 @@ def explore(case):
         case.run_pkg("recover")
         case.assertEqual(image(case.root), clean)
     case.assertGreater(len(seen), 100)
+
+
+def explore_update(case):
+    from test_fetch_output import URL, response
+    peer = case.work / "peer"
+    peer.mkdir()
+    pending = set()
+    seen = set()
+    for repo in (case.repo1, case.repo2):
+        for file in repo.iterdir():
+            (peer / file.name).write_bytes(response(file.read_bytes()))
+        trace(case, ("update",), URL, pending.add, HTTP_PEER=str(peer), contend=True)
+    while pending:
+        state = pending.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        restore(case.root, state)
+        trace(case, ("recover",), case.repo1, pending.add)
+        directory = case.root / "var/pkg"
+        serial = directory / "serial"
+        expected = {serial.read_text().strip()} if serial.exists() else set()
+        cache = directory / "cache"
+        case.assertEqual({p.name for p in cache.iterdir()} if cache.exists() else set(), expected)
+        if expected:
+            case.assertIn("serial=" + expected.pop(), case.run_pkg("search").stdout)
+    case.assertGreater(len(seen), 20)

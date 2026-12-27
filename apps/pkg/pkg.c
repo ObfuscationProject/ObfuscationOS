@@ -1,6 +1,6 @@
 /* pkg: the ObfuscationOS package manager (decision 0005, docs/PACKAGES.md).
  *
- *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION]
+ *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION] | update | search [TEXT]
  *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] upgrade [NAME]
  *   pkg [-R ROOT] rollback NAME
  *   pkg [-R ROOT] remove NAME
@@ -8,7 +8,7 @@
  *   pkg  -R ROOT  -r REPO [-K KEYDIR] bootstrap [NAME...]
  *   pkg format DEVICE        mke2fs (product features) and e2fsck -fn
  *
- * A repository is a directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
+ * A repository is a local or HTTP directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
  * files. The index must carry an Ed25519 signature by a key in KEYDIR
  * (default /etc/pkg/keys, never relative to ROOT), name this build's
  * architecture and a serial no older than the newest one this root accepted;
@@ -29,6 +29,8 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "../net/net.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -57,7 +59,7 @@
 #define PROVISIONAL_EPOCH 1735689600u
 
 static const char* root = "";
-static const char* repository = "/var/pkg/repo";
+static const char* repository;
 static const char* key_directory = "/etc/pkg/keys";
 static const char* fault_step;
 
@@ -614,10 +616,180 @@ static int store_serial(uint32_t serial)
 
 /* ---- repository -------------------------------------------------------------- */
 
-static int load_index(void)
+static char location[PATH_CAPACITY], origin[PATH_CAPACITY];
+static int staged;
+static int check_space(uint64_t bytes, size_t nodes);
+
+/* The accepted serial selects a complete directory. Unselected trees are private. */
+static int clean_cache(void)
 {
+    char cache[PATH_CAPACITY], keep[16];
+    struct names names;
+    uint32_t seen;
+    if (rpath(cache, "/var/pkg/cache") || snapshot(cache, &names))
+    {
+        return -1;
+    }
+    int status = names.count ? stored_serial(&seen) : 0;
+    if (!status && names.count)
+    {
+        okpkg_format(keep, sizeof(keep), "%u", seen);
+        for (size_t i = 0; !status && i < names.count; ++i)
+        {
+            char path[PATH_CAPACITY];
+            if (strcmp(names.items[i], keep) && (join(path, cache, names.items[i]) || remove_tree(path)))
+            {
+                status = -1;
+            }
+        }
+    }
+    free_names(&names);
+    return status;
+}
+
+static int download(const char* name, char* file, uint64_t size, const uint8_t* hash)
+{
+    char url[PATH_CAPACITY];
+    if (join(url, origin, name) || rpath(file, "/var/pkg/cache/incoming/%s", name)
+        || make_directories("/var/pkg/cache/incoming") || net_download(url, 0, 60, file, hash, size, hash != NULL))
+    {
+        return error("download failed: %s", name);
+    }
+    return 0;
+}
+
+static int stage_metadata(const char* name, size_t limit)
+{
+    char path[PATH_CAPACITY], source[PATH_CAPACITY];
+    size_t size;
+    if (download(name, source, limit, NULL) || join(path, location, name))
+    {
+        return -1;
+    }
+    uint8_t* data = read_file(source, limit, &size);
+    if (!data)
+    {
+        return error("cannot read %s", source);
+    }
+    int status = write_atomic(path, data, size, 0644);
+    free(data);
+    return status;
+}
+
+static int set_origin(const char* url)
+{
+    size_t length = strlen(url);
+    if (length >= sizeof(origin) || strncmp(url, "http://", 7) || strpbrk(url, "?#\r\n"))
+    {
+        return error("expected HTTP repository directory");
+    }
+    memmove(origin, url, length + 1);
+    if (origin[length - 1] == '/')
+    {
+        origin[length - 1] = 0;
+    }
+    return 0;
+}
+
+static int cached_origin(void)
+{
+    char path[PATH_CAPACITY];
+    size_t size;
+    if (join(path, location, "origin"))
+    {
+        return -1;
+    }
+    uint8_t* url = read_file(path, sizeof(origin) - 1, &size);
+    if (!url || strlen((char*)url) != size || set_origin((char*)url))
+    {
+        free(url);
+        return error("bad cached repository origin");
+    }
+    free(url);
+    return 0;
+}
+
+static int select_repo(int refresh)
+{
+    if (!repository)
+    {
+        uint32_t seen;
+        if (stored_serial(&seen) || rpath(location, "/var/pkg/cache/%u", seen))
+        {
+            return -1;
+        }
+        struct stat st;
+        if (!lstat(location, &st))
+        {
+            if (!S_ISDIR(st.st_mode) || cached_origin())
+            {
+                return -1;
+            }
+            repository = refresh ? origin : location;
+        }
+        else
+        {
+            if (errno != ENOENT || rpath(location, "/var/pkg/repo"))
+            {
+                return error("cannot select repository");
+            }
+            if (refresh)
+            {
+                return error("first update needs -r http://HOST/PATH");
+            }
+            repository = location;
+        }
+    }
+    if (strncmp(repository, "http://", 7))
+    {
+        return 0;
+    }
+    char path[PATH_CAPACITY];
+    if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || make_directories("/var/pkg/cache/new")
+        || rpath(location, "/var/pkg/cache/new") || stage_metadata("INDEX", OKPKG_INDEX_MAX)
+        || stage_metadata("INDEX.sig", 512) || join(path, location, "origin")
+        || write_atomic(path, origin, strlen(origin), 0644))
+    {
+        return -1;
+    }
+    repository = location;
+    staged = 1;
+    return 0;
+}
+
+static int publish_cache(void)
+{
+    if (!staged)
+    {
+        return 0;
+    }
+    char destination[PATH_CAPACITY];
+    if (rpath(destination, "/var/pkg/cache/%u", index_loaded.serial) || commit())
+    {
+        return -1;
+    }
+    if (rename(location, destination))
+    {
+        return error("publish snapshot: %s", strerror(errno));
+    }
+    strcpy(location, destination);
+    staged = 0;
+    if (commit())
+    {
+        return -1;
+    }
+    fault("snapshot");
+    return store_serial(index_loaded.serial);
+}
+
+static int load_index(int refresh)
+{
+    if (select_repo(refresh))
+    {
+        return -1;
+    }
     char path[PATH_CAPACITY], key_id[17], expected[17], err[160];
-    uint8_t signature[64], public_key[32];
+    uint8_t signature[64], public_key[32] = {0};
     size_t index_size, sig_size, key_size;
     if (join(path, repository, "INDEX"))
     {
@@ -673,6 +845,8 @@ static int load_index(void)
         free(index);
         return error("index signature does not verify");
     }
+    uint8_t index_hash[32];
+    sha256(index, index_size, index_hash);
     status = okpkg_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
     free(index);
     if (status)
@@ -695,6 +869,75 @@ static int load_index(void)
             index_loaded.serial,
             seen
         );
+    }
+    if (*origin)
+    {
+        for (size_t i = 0; i < index_loaded.count; ++i)
+        {
+            if (index_loaded.rows[i].layout != OKPKG_LAYOUT_STORE)
+            {
+                return error("remote system package");
+            }
+        }
+        if (staged && seen == index_loaded.serial)
+        {
+            char previous[PATH_CAPACITY];
+            if (rpath(previous, "/var/pkg/cache/%u", seen))
+            {
+                return -1;
+            }
+            if (!exists(previous) && rpath(previous, "/var/pkg/repo"))
+            {
+                return -1;
+            }
+            if (exists(previous))
+            {
+                if (join(path, previous, "INDEX"))
+                {
+                    return -1;
+                }
+                size_t n;
+                uint8_t* old = read_file(path, OKPKG_INDEX_MAX, &n);
+                if (!old)
+                {
+                    return error("cannot compare current index");
+                }
+                uint8_t digest[32];
+                sha256(old, n, digest);
+                free(old);
+                if (memcmp(digest, index_hash, 32))
+                {
+                    return error("different index at accepted serial");
+                }
+                if (remove_tree(location))
+                {
+                    return -1;
+                }
+                staged = 0;
+                strcpy(location, previous);
+            }
+        }
+    }
+    return 0;
+}
+
+static int search(const char* query)
+{
+    if (repository && !strncmp(repository, "http://", 7))
+    {
+        return error("run update before search");
+    }
+    if (load_index(0))
+    {
+        return -1;
+    }
+    for (size_t i = 0; i < index_loaded.count; ++i)
+    {
+        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        if (row->layout == OKPKG_LAYOUT_STORE && strstr(row->name, query))
+        {
+            out("OK_PKG_SEARCH name=%s version=%s serial=%u\n", row->name, row->version, index_loaded.serial);
+        }
     }
     return 0;
 }
@@ -742,7 +985,13 @@ static int fetch(
     {
         return -1;
     }
-    uint8_t* data = read_file(path, OKPKG_PACKAGE_MAX + OKPKG_MANIFEST_MAX + 64, &size);
+    char incoming[PATH_CAPACITY];
+    int remote = *origin && !exists(path);
+    if (remote && (check_space(row->size, 2) || download(row->file, incoming, row->size, row->sha256)))
+    {
+        return -1;
+    }
+    uint8_t* data = read_file(remote ? incoming : path, (size_t)row->size, &size);
     if (!data)
     {
         return error("read %s: %s", path, strerror(errno));
@@ -763,6 +1012,11 @@ static int fetch(
     {
         free(data);
         return error("%s: manifest identity differs from the index", row->file);
+    }
+    if (remote && (rename(incoming, path) || commit()))
+    {
+        free(data);
+        return error("cannot cache %s", row->file);
     }
     *blob = data;
     return 0;
@@ -1231,7 +1485,7 @@ static int recover(int verbose)
 {
     struct transaction t;
     int present;
-    if (read_transaction(&t, &present))
+    if (read_transaction(&t, &present) || clean_cache())
     {
         return -1;
     }
@@ -1473,7 +1727,7 @@ static int install(const char* name, const char* version, int upgrade_only)
         {
             return -1;
         }
-        if (store_serial(index_loaded.serial))
+        if (publish_cache() || store_serial(index_loaded.serial))
         {
             return -1;
         }
@@ -1495,7 +1749,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    if (check_export_conflicts(&manifest_new))
+    if (check_export_conflicts(&manifest_new) || publish_cache())
     {
         free(blob);
         return -1;
@@ -1599,7 +1853,7 @@ static int upgrade_one(const char* name, void* context)
 
 static int command_upgrade(const char* name)
 {
-    if (load_index())
+    if (load_index(0))
     {
         return -1;
     }
@@ -1624,7 +1878,7 @@ static int command_upgrade(const char* name)
     {
         return -1;
     }
-    if (store_serial(index_loaded.serial))
+    if (publish_cache() || store_serial(index_loaded.serial))
     {
         return -1;
     }
@@ -1922,6 +2176,10 @@ static int command_verify(const char* name)
 static int command_bootstrap(char** names, int count)
 {
     char path[PATH_CAPACITY];
+    if (!repository || !strncmp(repository, "http://", 7) || count > (int)OKPKG_INDEX_ROWS_MAX)
+    {
+        return error("bootstrap needs a local repository and bounded selection");
+    }
     if (!root[0])
     {
         return error("bootstrap needs -R ROOT (a fresh target root)");
@@ -1930,7 +2188,7 @@ static int command_bootstrap(char** names, int count)
     {
         return error("%s exists: bootstrap needs a fresh root", path);
     }
-    if (load_index())
+    if (load_index(0))
     {
         return -1;
     }
@@ -2142,9 +2400,10 @@ static int command_format(const char* device)
 
 static int usage(void)
 {
-    static const char text[] = "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
-                               "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
-                               "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
+    static const char text[] =
+        "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
+        "  update | search [TEXT] | install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
+        "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
     (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
     return 2;
 }
@@ -2217,7 +2476,8 @@ int main(int argc, char** argv)
     int rest = argc - i;
     char** args = argv + i;
     /* The root inode exists even before bootstrap. Keep it locked until exit. */
-    int reader = !strcmp(command, "list") || !strcmp(command, "info") || !strcmp(command, "verify");
+    int reader = !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
+                 || !strcmp(command, "verify");
     int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (lock < 0 || flock(lock, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB))
     {
@@ -2235,7 +2495,11 @@ int main(int argc, char** argv)
         }
     }
     int status;
-    if (!strcmp(command, "list") && !rest)
+    if (!strcmp(command, "search") && rest <= 1)
+    {
+        status = search(rest ? args[0] : "");
+    }
+    else if (!strcmp(command, "list") && !rest)
     {
         status = command_list();
     }
@@ -2263,13 +2527,21 @@ int main(int argc, char** argv)
     {
         status = -1;
     }
+    else if (!strcmp(command, "update") && !rest)
+    {
+        status = load_index(1) || publish_cache() || store_serial(index_loaded.serial);
+        if (!status)
+        {
+            out("OK_PKG op=update serial=%u\n", index_loaded.serial);
+        }
+    }
     else if (!strcmp(command, "install") && rest == 1)
     {
         char *name, *version;
         status = parse_spec(args[0], &name, &version);
         if (!status)
         {
-            status = load_index();
+            status = load_index(0);
         }
         if (!status)
         {
@@ -2291,6 +2563,10 @@ int main(int argc, char** argv)
     else
     {
         return usage();
+    }
+    if (!reader && *origin && clean_cache())
+    {
+        return 1;
     }
     return status ? 1 : 0;
 }
