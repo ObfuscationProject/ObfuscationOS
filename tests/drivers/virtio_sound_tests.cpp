@@ -47,7 +47,7 @@ struct Model
     Fault fault{};
     u32 streams{3}, features{16};
     u16 queue_failure{4};
-    u8 status{};
+    u8 status{}, needs_reset{};
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
@@ -195,7 +195,7 @@ struct Bus
         }
         if (value != 11 || model.fault != Fault::negotiation)
         {
-            model.status = value;
+            model.status = value | (model.needs_reset == value ? 64 : 0);
         }
     }
 
@@ -228,6 +228,10 @@ struct Bus
         auto& ring = dma->rings[q];
         assert(address(ring.descriptors) == desc && address(&ring.available) == avail && address(&ring.used) == used);
         assert(little(ring.available.flags) == 1);
+        if (q == 3 && model.needs_reset == 12)
+        {
+            model.status |= 64;
+        }
         return q == model.queue_failure ? Status::fault("missing queue") : Status{};
     }
 
@@ -485,6 +489,14 @@ void prefill(Device& device, u32 count = 5)
 
 void failures()
 {
+    for (u8 phase : {1, 3, 11, 12, 15})
+    {
+        model.clear();
+        model.needs_reset = phase;
+        Device device;
+        assert(!device.load({}) && !model.charged && !model.events_posted && !model.controls);
+        assert(model.setups == (phase < 12 ? 0 : 4));
+    }
     for (auto fault :
          {Fault::absent,
           Fault::version,

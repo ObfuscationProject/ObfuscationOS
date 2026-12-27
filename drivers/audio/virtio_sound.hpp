@@ -338,8 +338,7 @@ private:
             queue_[events].describe(i, dma_->event[i], vio::descriptor_write);
             queue_[events].publish(i);
         }
-        bus_.status(live);
-        if (!bus_.notify(events) || !command(info))
+        if (!vio::start_device(bus_) || !bus_.notify(events) || !command(info))
         {
             return Status::io_error();
         }

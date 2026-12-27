@@ -133,6 +133,18 @@ struct alignas(4096) Ring
 inline constexpr u8 status_acknowledge = 1, status_driver = 2, status_driver_ok = 4, status_features_ok = 8,
                     status_failed = 128;
 
+template <typename Device>
+bool start_device(Device& device, bool legacy = false)
+{
+    const u8 expected = status_acknowledge | status_driver | (legacy ? 0 : status_features_ok);
+    if (device.status() != expected)
+    {
+        return false;
+    }
+    device.status(expected | status_driver_ok);
+    return device.status() == (expected | status_driver_ok);
+}
+
 // Publish a multi-field snapshot only when it belongs to one generation.
 template <typename Values, typename Generation, typename Sample>
 bool read_stable(Values& out, Generation generation, Sample sample)
@@ -855,15 +867,27 @@ ok::Status negotiate(Bus& transport)
         return status;
     }
     transport.status(status_acknowledge);
+    if (transport.status() != status_acknowledge)
+    {
+        return ok::Status::fault("Virtio acknowledgement failed");
+    }
     transport.status(status_acknowledge | status_driver);
+    if (transport.status() != (status_acknowledge | status_driver))
+    {
+        return ok::Status::fault("Virtio driver status rejected");
+    }
     transport.features(0, 0);
     if (!(transport.features(1) & 1))
     {
         return ok::Status::unsupported("Virtio device does not offer VERSION_1");
     }
     transport.features(1, 1);
+    if (transport.status() != (status_acknowledge | status_driver))
+    {
+        return ok::Status::fault("Virtio status changed during negotiation");
+    }
     transport.status(status_acknowledge | status_driver | status_features_ok);
-    if (!(transport.status() & status_features_ok))
+    if (transport.status() != (status_acknowledge | status_driver | status_features_ok))
     {
         return ok::Status::unsupported("Virtio feature negotiation failed");
     }
