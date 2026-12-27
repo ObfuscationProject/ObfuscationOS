@@ -56,8 +56,8 @@ canonical decimals:
 | Direction | Message | Meaning |
 | --- | --- | --- |
 | client to seatd | `OKSEAT1 OPEN` | register as a seat client (root or `display`; keeps the connection) |
-| | `OKSEAT1 ACQUIRED grant=G generation=N` | the kernel lease it took for grant G |
-| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | its ACQUIRE failed |
+| | `OKSEAT1 ACQUIRED grant=G generation=N` | first presentation completed for grant G |
+| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | acquisition or first presentation failed, or the lease was revoked |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
 | | `OKSEAT1 STATUS` | one-shot status (anyone) |
 | | `OKSEAT1 SWITCH id=N` | root only, answered after the matching grant reports a nonzero lease generation |
@@ -84,11 +84,14 @@ cannot confirm a switch. Every ENABLE has a deadline, including automatic
 grants. On failure or expiry seatd sends DISABLE and waits for retirement
 before trying the last confirmed client, then the oldest eligible waiter.
 Failed clients need an explicit SWITCH to retry. A newer SWITCH or REVOKE
-takes precedence. The rescue chord keeps the seat free. Sessiond keeps serving requests during the
-handover, clearing LIST's active field until seatd confirms the target. A
-refusal before handover restores the previous session if it still exists. On
-ambiguous failure sessiond checks STATUS again and reports only a confirmed
-owner.
+takes precedence. The rescue chord keeps the seat free.
+
+Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
+snapshot for both active and seat fields. It reports zero during
+activation or without a confirmed owner.
+Automatic grants and handbacks need no ACTIVATE. A compositor grant counts
+for its mapped, running desktop only. STATE still names the login session.
+
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge). It reports ACQUIRED only
@@ -234,8 +237,10 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
-`OK_SEAT_IOC_ACQUIRE` and report `ACQUIRED grant=G generation=N`; present
-only while enabled. On `OKSEAT1 DISABLE grant=G` stop presenting, call
+`OK_SEAT_IOC_ACQUIRE` and present only while enabled. Report
+`ACQUIRED grant=G generation=N` after the first completed presentation.
+A failed grant cannot be retried until a fresh ENABLE.
+On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
 it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means

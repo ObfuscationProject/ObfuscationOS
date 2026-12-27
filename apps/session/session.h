@@ -111,7 +111,7 @@ struct ss_session
 struct ss_table
 {
     struct ss_session sessions[SS_SESSIONS];
-    uint32_t next_id, active;
+    uint32_t next_id;
 };
 
 int ss_parse(const char* line, size_t size, struct ss_message* message);

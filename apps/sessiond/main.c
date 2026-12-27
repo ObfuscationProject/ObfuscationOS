@@ -614,7 +614,6 @@ static void start_session(const char* display)
         memset(&graphical, 0, sizeof(graphical));
         graphical.leader_alive = 1;
         graphical.mapped_by = now + READY_MS;
-        table.active = s->id;
         created(s);
     }
     answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
@@ -1239,15 +1238,21 @@ static int seat_status(const struct ss_session* s, uint64_t* client, const char*
         }
         if (!s && active && id == active && pid)
         {
-            pid_t sid = getsid((pid_t)pid);
-            for (unsigned i = 0; i < SS_SESSIONS; i++)
+            /* The compositor holds the lease for the mapped desktop. */
+            struct ss_session* owner;
+            if ((pid_t)pid == control.pid)
             {
-                if (table.sessions[i].id && table.sessions[i].sid == sid)
+                owner = ss_find_graphical(&table);
+                if (!graphical.mapped || (owner && owner->phase != SS_RUNNING))
                 {
-                    table.active = table.sessions[i].id;
-                    break;
+                    owner = 0;
                 }
             }
+            else
+            {
+                owner = ss_find_sid(&table, getsid((pid_t)pid));
+            }
+            *client = owner ? owner->id : 0;
             break;
         }
         if (s && pid && getsid((pid_t)pid) == s->sid)
@@ -1294,7 +1299,7 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
 static struct
 {
     int fd;
-    uint32_t id, previous;
+    uint32_t id;
     uint64_t client, deadline;
     char buffer[SP_LINE];
     size_t used;
@@ -1308,7 +1313,6 @@ static void activation_step(void)
     }
     struct ss_session* s = ss_find(&table, activation.id);
     const char* code = "seatd-unavailable";
-    int rejected = 0;
     if (!s || power.operation)
     {
         code = s ? "shutdown" : "no-session";
@@ -1332,35 +1336,16 @@ static void activation_step(void)
             int valid = !sp_parse(activation.buffer, activation.used, &reply);
             if (valid && reply.kind == SP_OK)
             {
-                table.active = s->id;
                 code = 0;
             }
             else
             {
                 code = "seat-switch-refused";
-                rejected = valid && reply.kind == SP_ERROR
-                           && (!strcmp(reply.code, "no-client") || !strcmp(reply.code, "permission"));
             }
         }
     }
     close(activation.fd);
     activation.fd = -1;
-    if (code && !power.operation && !table.active)
-    {
-        if (rejected)
-        {
-            if (ss_find(&table, activation.previous))
-            {
-                table.active = activation.previous;
-            }
-        }
-        else
-        {
-            uint64_t client;
-            const char* ignored;
-            (void)seat_status(0, &client, &ignored);
-        }
-    }
     struct text_line t;
     event_begin(&t, "activate");
     text_kv(&t, "id", activation.id);
@@ -1402,11 +1387,17 @@ static void request_create(struct client* c, const struct ok_ucred* peer, const 
 
 static void request_list(struct client* c)
 {
+    uint64_t owner = 0;
+    const char* ignored;
+    if (ss_count(&table) && activation.fd < 0)
+    {
+        (void)seat_status(0, &owner, &ignored);
+    }
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OKSESS1 LIST");
     text_kv(&t, "sessions", ss_count(&table));
-    text_kv(&t, "active", table.active);
+    text_kv(&t, "active", owner);
     text_add(&t, "\n");
     int failed = send_line(c, t.bytes, t.size);
     for (unsigned i = 0; !failed && i < SS_SESSIONS; ++i)
@@ -1423,7 +1414,7 @@ static void request_list(struct client* c)
         text_kv(&t, "leader", (uint64_t)s->leader);
         text_kv(&t, "sid", (uint64_t)s->sid);
         text_ks(&t, "tty", s->tty);
-        text_kv(&t, "seat", table.active == s->id);
+        text_kv(&t, "seat", owner == s->id);
         text_add(&t, "\n");
         failed = send_line(c, t.bytes, t.size);
     }
@@ -1605,8 +1596,6 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
                 refuse(c, code);
                 return;
             }
-            activation.previous = table.active;
-            table.active = 0;
             activation.used = 0;
             activation.id = s->id;
             activation.deadline = now + SWITCH_MS;

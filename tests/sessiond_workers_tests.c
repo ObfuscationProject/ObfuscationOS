@@ -23,7 +23,7 @@ ssize_t __wrap_st_receive(int fd, void* bytes, size_t size)
     return (ssize_t)length;
 }
 
-static unsigned status_line;
+static unsigned status_line, confirmed = 7;
 
 int __wrap_st_connect(void)
 {
@@ -44,7 +44,7 @@ int __wrap_st_read_line(int fd, char* buffer, size_t* used, char* line, uint64_t
     assert(fd == 104 && deadline > now);
     if (!status_line++)
     {
-        strcpy(line, "OKSEAT1 STATUS active=7 enables=2 switches=1 revocations=0 forced=0\n");
+        snprintf(line, SP_LINE, "OKSEAT1 STATUS active=%u enables=2 switches=1 revocations=0 forced=0\n", confirmed);
     }
     else if (status_line == 2)
     {
@@ -57,6 +57,17 @@ int __wrap_st_read_line(int fd, char* buffer, size_t* used, char* line, uint64_t
     return (int)strlen(line);
 }
 
+static void check_owner(uint32_t id)
+{
+    char expected[32];
+    snprintf(expected, sizeof(expected), " active=%u\n", id);
+    replies[0] = 0;
+    struct client listing = {.fd = 102};
+    request_list(&listing);
+    assert(strstr(replies, expected));
+    replies[0] = 0;
+}
+
 static void switch_seat(void)
 {
     struct ss_session* s = ss_create(&table, 0, 0, 451, 451, "console");
@@ -66,27 +77,32 @@ static void switch_seat(void)
     activation.id = s->id;
     activation.deadline = now + 100;
     activation_step();
-    assert(!table.active && clients[0].fd == 101);
+    assert(clients[0].fd == 101);
     seat_reply = "OKSEAT1 ";
     activation_step();
-    assert(!table.active && clients[0].fd == 101);
+    assert(clients[0].fd == 101);
     seat_reply = "OK\n";
     activation_step();
-    assert(table.active == s->id && clients[0].fd == -1);
+    assert(clients[0].fd == -1);
     struct ss_session* old = ss_create(&table, 0, 0, getsid(0), getsid(0), "tty1");
     assert(old);
+    check_owner(old->id);
     for (int rejected = 1; rejected >= 0; --rejected)
     {
-        table.active = 0;
-        activation.previous = rejected ? old->id : 0;
         activation.used = 0;
         activation.fd = 103;
         seat_reply = rejected ? "OKSEAT1 ERROR code=no-client\n" : "OKSEAT1 ERROR code=timeout\n";
         activation_step();
-        assert(table.active == old->id);
+        confirmed = 0;
+        check_owner(0);
+        confirmed = 7;
+        check_owner(old->id);
     }
-    ss_remove(&table, old);
     ss_remove(&table, s);
+    check_owner(old->id);
+    confirmed = 0;
+    check_owner(0);
+    ss_remove(&table, old);
 }
 
 ssize_t __wrap_st_send(int fd, const void* bytes, size_t size)
