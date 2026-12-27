@@ -12,14 +12,21 @@ and scene-aware display presentation. Every connection uses CONNECT version 3
 and the same 56-byte event, including the full 64-bit field. A version
 mismatch fails startup. Direct input remains available without a running engine.
 
-The native desktop build stages `/bin/native-session`. After authentication,
-a root launcher runs `native-session UID GID USER HOME [DESKTOP]` for one
-ordinary user. With no desktop argument the manager creates a desktop,
-starts its shell and engine, shows the desktop when the shell is present
-and READY, and ends it on shutdown. Supplying an existing desktop number
-requires a matching owner. Adoption never shows, unlocks or ends that
-desktop. A greeter is ineligible. This supervisor does not implement login
-or change the default Wayland image.
+The native desktop build stages the musl session service from
+`apps/sessiond/native.c` as `/bin/native-session`. After authentication
+a root launcher runs `native-session UID GID USER HOME [DESKTOP]`.
+The manager looks up the desktop by role and user with GET_DESKTOPS.
+Specify a number when there are multiple matches. An explicit number
+must match. Only an unambiguous absence without a number permits creation.
+The manager shows a new desktop after observing its designated shell
+and READY. Adoption preserves visibility, lock, pending cover and the
+connected engine. It never unlocks. A successor replaces an inherited
+shell using its generation. A manager exit leaves the desktop intact.
+
+The optional `--greeter` prefix selects the isolated greeter role with
+its own non-root account and no engine. This launcher supervises one
+selected desktop. It does not implement authentication, switch the
+default Wayland image or provide concurrent login sessions.
 
 The manager reads whole v3 records, drains through EAGAIN and refreshes
 GET_DESKTOPS after changes and on a supervision timer. It uses the observed

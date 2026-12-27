@@ -1,6 +1,6 @@
 /* Exercise the production supervisor and admission code across exec. */
 #define main native_session_main
-#include "../../apps/gui/session/native.c"
+#include "../../apps/sessiond/native.c"
 #undef main
 #include "textinput_protocol.h"
 
@@ -8,6 +8,7 @@
 #include <stdarg.h>
 
 static uint32_t designated, flags, shell_pid;
+static int ambiguous, malformed;
 static uint64_t generation;
 static int denied, retired, interrupt, revoked;
 
@@ -76,6 +77,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         list->count = 2;
         list->entries[0].size = 40;
         list->entries[0].desktop = 41;
+        list->entries[0].uid = ambiguous ? getuid() : getuid() + 1;
+        if (malformed)
+        {
+            list->entries[0].size = 32;
+        }
         list->entries[1] = (struct ok_window_desktop_info){
             .size = 40,
             .desktop = 42,
@@ -175,7 +181,21 @@ int main(int argc, char** argv)
     flags = OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
     interrupt = 1;
     generation = UINT64_C(0x100000007);
-    assert(!observe(&s, &info));
+    s.desktop = 0;
+    assert(!observe(&s, &info) && info.desktop == 42 && info.shell == generation);
+    flags |= OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_INPUT_METHOD;
+    assert(!select_desktop(&s) && s.desktop == 42 && !revoked && !retired);
+    assert(!observe(&s, &info) && info.flags == flags);
+    flags = OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
+    s.desktop = 0;
+    ambiguous = 1;
+    assert(select_desktop(&s) < 0 && errno == EEXIST && !s.desktop);
+    malformed = 1;
+    assert(select_desktop(&s) < 0 && errno == EPROTO);
+    malformed = ambiguous = 0;
+    s.desktop = 99;
+    assert(select_desktop(&s) < 0 && s.desktop == 99);
+    s.desktop = info.desktop;
     generation += UINT64_C(0x100000000);
     assert(!supervise_shell(&s, &info, 1, argv[0]) && !retired);
     assert(!observe(&s, &info) && !supervise_shell(&s, &info, 2, argv[0]) && retired == 1);

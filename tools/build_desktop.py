@@ -101,7 +101,7 @@ TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
 TASKS_MAIN = ROOT / "apps/gui/taskmgr/main.c"
 # The greeter and the desktop shell (docs/DESKTOP_SHELL.md).
 SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
-NATIVE_SESSION = ROOT / "apps/gui/session/native.c"
+NATIVE_SESSION = ROOT / "apps/sessiond/native.c"
 GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
 GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
 SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c")]

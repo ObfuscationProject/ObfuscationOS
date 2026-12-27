@@ -152,7 +152,15 @@ idle. It reports the new account and returns to the login prompt without
 waiting for Enter. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
-### Lifecycle
+### Native window service
+
+The optional musl [native session service](NATIVE_IME.md#interface-and-session-startup)
+is a separate entry point in `apps/sessiond`. It discovers existing desktops
+before creating one, preserves locked and pending states and replaces shells
+by generation. It has no Wayland guard. Losing a manager, shell, compositor
+or lock request cannot authorize logout.
+
+### Wayland lifecycle
 
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
@@ -178,7 +186,7 @@ in the child after use; no record or error contains one.
    refuses five times the login screen comes back. Where the kernel cannot switch
    the machine off, `SHUTDOWN` halts it instead.
 
-### Failures
+### Wayland failures
 
 | What dies | What happens |
 | --- | --- |

@@ -43,20 +43,61 @@ static int request(int fd, unsigned long command, void* record)
 static int observe(struct session* s, struct ok_window_desktop_info* info)
 {
     struct ok_window_desktops list = {.size = sizeof(list)};
-    if (request(s->manager, OK_WINDOW_IOC_GET_DESKTOPS, &list) || list.count > OK_WINDOW_MAX_DESKTOPS)
+    if (request(s->manager, OK_WINDOW_IOC_GET_DESKTOPS, &list))
     {
         return -1;
     }
+    if (list.count > OK_WINDOW_MAX_DESKTOPS)
+    {
+        errno = EPROTO;
+        return -1;
+    }
+    int found = 0;
     for (unsigned i = 0; i < list.count; ++i)
     {
-        *info = list.entries[i];
-        if (info->desktop == s->desktop && info->uid == s->uid
-            && !!(info->flags & OK_WINDOW_DESKTOP_GREETER) == s->greeter)
+        const struct ok_window_desktop_info* item = &list.entries[i];
+        if (item->size != sizeof(*item) || !item->desktop)
         {
-            return 0;
+            errno = EPROTO;
+            return -1;
+        }
+        if ((!s->desktop || item->desktop == s->desktop) && item->uid == s->uid
+            && !!(item->flags & OK_WINDOW_DESKTOP_GREETER) == s->greeter)
+        {
+            if (found)
+            {
+                errno = EEXIST;
+                return -1;
+            }
+            found = 1;
+            *info = *item;
         }
     }
-    return -1;
+    return found ? 0 : 1;
+}
+
+/* An explicit number binds to that desktop only, including during recovery. */
+static int select_desktop(struct session* s)
+{
+    struct ok_window_desktop_info info;
+    int result = observe(s, &info);
+    if (!result)
+    {
+        s->desktop = info.desktop;
+        return 0;
+    }
+    if (result < 0 || s->desktop)
+    {
+        return -1;
+    }
+    struct ok_window_desktop desktop =
+        {.size = sizeof(desktop), .uid = s->uid, .flags = s->greeter ? OK_WINDOW_DESKTOP_GREETER : 0};
+    if (request(s->manager, OK_WINDOW_IOC_CREATE_DESKTOP, &desktop))
+    {
+        return -1;
+    }
+    s->desktop = desktop.desktop;
+    return 1;
 }
 
 static int designate(struct session* s, int engine, pid_t pid)
@@ -119,7 +160,7 @@ static pid_t launch(struct session* s, const char* path, int channel, int engine
     signal(SIGINT, SIG_DFL);
     signal(SIGHUP, SIG_DFL);
     umask(077);
-    if (setgroups(0, NULL) || setgid(s->gid) || setuid(s->uid) || chdir(s->home))
+    if (setsid() < 0 || setgroups(0, NULL) || setgid(s->gid) || setuid(s->uid) || chdir(s->home))
     {
         _exit(126);
     }
@@ -210,7 +251,8 @@ static int supervise_shell(struct session* s, const struct ok_window_desktop_inf
     }
     if (info->shell)
     {
-        if (info->flags & OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE)
+        /* A predecessor's shell has no control stream to this manager. */
+        if (!s->generation || (info->flags & OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE))
         {
             struct ok_window_retire_shell r = {.size = sizeof(r), .desktop = s->desktop, .shell = info->shell};
             if (request(s->manager, OK_WINDOW_IOC_RETIRE_SHELL, &r))
@@ -284,13 +326,17 @@ static int supervise(struct session* s, int show)
             }
             s->next_engine = now + 1000;
         }
-        if (!(info.flags & (OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING)))
+        if (info.flags & (OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_BLANKED))
         {
-            if (supervise_shell(s, &info, now, "/bin/wldesktop"))
+            show = 0;
+        }
+        else
+        {
+            if (supervise_shell(s, &info, now, s->greeter ? "/bin/wlgreeter" : "/bin/wldesktop"))
             {
                 return 1;
             }
-            if (show && info.shell && (info.flags & OK_WINDOW_DESKTOP_READY))
+            if (show && info.shell && info.shell == s->generation && (info.flags & OK_WINDOW_DESKTOP_READY))
             {
                 if (ioctl(s->manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)s->desktop))
                 {
@@ -298,12 +344,8 @@ static int supervise(struct session* s, int show)
                 }
                 show = 0;
             }
-            if (!s->engine && now >= s->next_engine)
+            if (!s->greeter && !s->engine && !(info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) && now >= s->next_engine)
             {
-                if ((info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) && designate(s, 1, 0))
-                {
-                    return 1;
-                }
                 if (start_service(s, "/bin/pinyin", 1))
                 {
                     fprintf(stderr, "pinyin startup failed on desktop %u\n", s->desktop);
@@ -353,11 +395,17 @@ static int runtime_dir(struct session* s)
 
 int main(int argc, char** argv)
 {
-    struct session s = {0};
+    struct session s = {.shell_fd = -1};
+    if (argc > 1 && !strcmp(argv[1], "--greeter"))
+    {
+        s.greeter = 1;
+        ++argv;
+        --argc;
+    }
     if (geteuid() || (argc != 5 && argc != 6) || !(s.uid = number(argv[1])) || !(s.gid = number(argv[2])) || !*argv[3]
         || argv[4][0] != '/' || (argc == 6 && !(s.desktop = number(argv[5]))))
     {
-        fprintf(stderr, "usage: native-session UID GID USER HOME [DESKTOP]\n");
+        fprintf(stderr, "usage: native-session [--greeter] UID GID USER HOME [DESKTOP]\n");
         return 2;
     }
     s.name = argv[3];
@@ -368,6 +416,11 @@ int main(int argc, char** argv)
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
     signal(SIGCHLD, SIG_DFL);
+    long limit = sysconf(_SC_OPEN_MAX);
+    for (long fd = 3; fd < limit && fd < INT_MAX; ++fd)
+    {
+        close((int)fd);
+    }
     s.manager = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     struct ok_window_connect connect =
         {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = OK_WINDOW_ROLE_MANAGER};
@@ -375,15 +428,11 @@ int main(int argc, char** argv)
     {
         return 1;
     }
-    int created = !s.desktop;
-    if (created)
+    int created = select_desktop(&s);
+    if (created < 0)
     {
-        struct ok_window_desktop desktop = {.size = sizeof(desktop), .uid = s.uid};
-        if (request(s.manager, OK_WINDOW_IOC_CREATE_DESKTOP, &desktop))
-        {
-            return 1;
-        }
-        s.desktop = desktop.desktop;
+        close(s.manager);
+        return 1;
     }
     char path[80];
     snprintf(path, sizeof(path), "/run/ok-desktop-%u-%u", s.uid, s.desktop);
@@ -393,17 +442,9 @@ int main(int argc, char** argv)
     if (!observe(&s, &info) && !runtime_dir(&s))
     {
         result = supervise(&s, created);
-        if (s.engine && stop_engine(&s))
-        {
-            result = 1;
-        }
         detach_shell(&s);
-        terminate(&s.shell);
     }
-    if (created && ioctl(s.manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)s.desktop))
-    {
-        result = 1;
-    }
+    /* Service loss conveys no authority to end the desktop. */
     close(s.manager);
     return result;
 }
