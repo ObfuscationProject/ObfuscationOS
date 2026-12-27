@@ -25,7 +25,7 @@
  * root and recorded in ROOT/var/pkg/system.
  *
  * `--fault STEP` stops the process at a transaction step after syncing, to
- * test recovery (steps: extracted journal exports prev flip cleanup). */
+ * test recovery (steps: journal staging extracted exports prev serial flip cleanup snapshot). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -114,7 +114,7 @@ static int error(const char* format, ...)
 static int rpath(char* result, const char* format, ...);
 
 /* fsync on the target volume commits the durable writer, including /target. */
-static int commit(void)
+static int sync_volume(void)
 {
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg"))
@@ -151,6 +151,18 @@ static int commit(void)
         }
     }
     return status ? error("durability uncertain: sync %s: %s", path, strerror(saved)) : 0;
+}
+
+static int uncertain;
+
+static int commit(void)
+{
+    if (sync_volume())
+    {
+        uncertain = 1;
+        return -1;
+    }
+    return 0;
 }
 
 static int fault(const char* step)
@@ -304,7 +316,13 @@ static int write_atomic(const char* path, const void* data, size_t size, unsigne
     {
         return error("create %s: %s", temporary, strerror(errno));
     }
-    if (write_all(fd, data, size) || fsync(fd))
+    int status = write_all(fd, data, size);
+    if (!status && fsync(fd))
+    {
+        uncertain = 1;
+        status = -1;
+    }
+    if (status)
     {
         int saved = errno;
         close(fd);
@@ -1071,9 +1089,11 @@ static int current_link(const char* name, const char* which, char* version, size
         okpkg_format(version, capacity, "-");
         return 0;
     }
-    if (okpkg_check_version(version))
+    struct stat st;
+    if (okpkg_check_version(version) || rpath(path, "/var/pkg/store/%s/%s", name, version) || lstat(path, &st)
+        || !S_ISDIR(st.st_mode))
     {
-        return error("%s/%s points at an invalid version", name, which);
+        return error("%s/%s points at an invalid generation", name, which);
     }
     return 0;
 }
@@ -1374,10 +1394,15 @@ static int read_transaction(struct transaction* t, int* present)
     {
         return -1;
     }
-    uint8_t* data = read_file(path, 1024, &size);
+    struct stat st;
+    if (lstat(path, &st))
+    {
+        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+    }
+    uint8_t* data = S_ISREG(st.st_mode) ? read_file(path, 1024, &size) : NULL;
     if (!data)
     {
-        return errno == ENOENT ? 0 : error("read %s: %s", path, strerror(errno));
+        return error("cannot read transaction %s", path);
     }
     *present = 1;
     static const char* const keys[] = {"op", "name", "from", "to", "prev-before", "prev-after", "fresh"};
@@ -1448,8 +1473,8 @@ static int point(const char* name, const char* which, const char* version)
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (load_installed(t->name, t->to, &manifest_old) || point(t->name, "prev", t->prev_after)
-        || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+    if (load_installed(t->name, t->to, &manifest_old) || verify_generation(&manifest_old) || add_exports(&manifest_old)
+        || point(t->name, "prev", t->prev_after) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
     {
         return -1;
     }
@@ -1516,7 +1541,8 @@ static int recover(int verbose)
 {
     struct transaction t;
     int present;
-    if (read_transaction(&t, &present) || clean_cache())
+    uint32_t seen;
+    if (stored_serial(&seen) || read_transaction(&t, &present) || clean_cache())
     {
         return -1;
     }
@@ -1529,6 +1555,22 @@ static int recover(int verbose)
     {
         if (verbose)
         {
+            struct stat st;
+            if (rpath(path, "/var/pkg"))
+            {
+                return -1;
+            }
+            if (!lstat(path, &st))
+            {
+                if (commit())
+                {
+                    return -1;
+                }
+            }
+            else if (errno != ENOENT)
+            {
+                return error("stat %s: %s", path, strerror(errno));
+            }
             out("OK_PKG op=recover state=clean\n");
         }
         return 0;
@@ -1670,6 +1712,11 @@ static int unpack_store(
         if (join(info, final, "info"))
         {
             return -1;
+        }
+        struct stat st;
+        if (lstat(info, &st) || !S_ISREG(st.st_mode))
+        {
+            return error("invalid retained manifest");
         }
         uint8_t* existing = read_file(info, OKPKG_MANIFEST_MAX, &size);
         int same = existing && size == text_size && !memcmp(existing, text, size);
@@ -1818,7 +1865,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     free(blob);
     if (status || verify_generation(&manifest_new))
     {
-        if (undo_switch(&t))
+        if (uncertain || undo_switch(&t))
         {
             error("incomplete cleanup, run pkg recover");
         }
@@ -2595,7 +2642,7 @@ int main(int argc, char** argv)
     {
         return usage();
     }
-    if (!reader && *origin && clean_cache())
+    if (!reader && *origin && !uncertain && clean_cache())
     {
         return 1;
     }

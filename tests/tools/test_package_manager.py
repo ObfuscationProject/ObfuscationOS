@@ -596,6 +596,35 @@ class HostedPackages(unittest.TestCase):
         result = self.run_pkg("update", HTTP_PEER=str(peer), ok=False)
         self.assertIn("different index", result.stderr)
 
+    def test_uncertain_flush_stops_extraction(self):
+        for number in ("3", "4", "5"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, PKG_FAIL_AT=number, ok=False)
+            self.assertIn("recover", result.stderr)
+            self.assertTrue((self.root / "var/pkg/txn").is_file())
+            self.run_pkg("recover")
+            self.assert_consistent()
+
+    def test_recovery_refuses_inconsistent_metadata(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        store = self.root / "var/pkg/store/greet"
+        txn = self.root / "var/pkg/txn"
+        txn.symlink_to("gone")
+        self.run_pkg("recover", ok=False)
+        txn.unlink()
+        (store / "prev").symlink_to("9")
+        self.run_pkg("list", ok=False)
+        self.run_pkg("remove", "greet", ok=False)
+        (store / "prev").unlink()
+        self.run_pkg("--fault", "flip", "upgrade", repo=self.repo2, ok=False)
+        tool = store / "2.0/files/bin/greet"
+        tool.chmod(0o644)
+        self.run_pkg("recover", ok=False)
+        self.assertTrue(txn.is_file())
+        tool.chmod(0o755)
+        (self.root / "usr/pkg/bin/greet").unlink()
+        self.run_pkg("recover")
+        self.assert_consistent()
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):

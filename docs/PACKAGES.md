@@ -187,7 +187,10 @@ root after the other manager exits.
 
 Barriers check fsync on the target volume. Only unsupported directory fsync
 uses a checked marker file. Any failure stops the operation, including a
-failed final flush after transaction removal. Treat the result as uncertain
+failed final flush after transaction removal. An uncertain extraction
+leaves its transaction for explicit recovery. Forward recovery validates
+the published tree and repairs missing exports before cleanup. Broken
+generation links or a nonregular transaction record block cleanup. Treat the result as uncertain
 and recover before retrying. Formatting a raw device uses the recovery halt
 for its device flush.
 
