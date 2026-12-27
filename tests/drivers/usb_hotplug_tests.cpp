@@ -4,6 +4,7 @@
 #include "drivers/input/loss.h"
 #include "inactive_pci.hpp"
 #include "module_shutdown_model.hpp"
+#include "xhci_pin.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -535,19 +536,32 @@ struct ModelPci
         return 0;
     }
 
-    void update_command(u16, u16 set)
+    bool pending_window() const
+    {
+        return false;
+    }
+
+    Status restore_window()
+    {
+        return {};
+    }
+
+    Status command(u16 set)
     {
         master = set & 4;
+        return {};
     }
 
-    void disable_bus_master()
+    Status disable_bus_master()
     {
         master = false;
+        return {};
     }
 
-    void disable()
+    Status disable()
     {
         master = false;
+        return {};
     }
 };
 

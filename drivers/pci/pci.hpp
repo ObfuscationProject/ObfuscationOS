@@ -28,6 +28,10 @@ public:
             static_cast<void>(instance);
             return ok::Status::not_found("PCI is not used on this platform");
         }
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still claimed");
+        }
         usize seen = 0;
         for (u8 slot = 0; slot < 32; ++slot)
         {
@@ -61,6 +65,10 @@ public:
     template <class Probe>
     ok::Status configure_bars(Probe probe)
     {
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still claimed");
+        }
         bars_ = {};
         sizes_ = {};
         auto result = configure_window(

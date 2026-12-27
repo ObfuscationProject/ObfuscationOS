@@ -28,6 +28,7 @@ inline void write<ok::u8>(uptr address, ok::u8 value)
 #include "drivers/input/virtio_input.cpp"
 #else
 #include "drivers/usb/xhci.cpp"
+#include "xhci_pin.hpp"
 #endif
 
 #include <cassert>

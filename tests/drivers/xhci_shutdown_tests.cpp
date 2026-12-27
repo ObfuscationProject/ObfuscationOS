@@ -1,6 +1,7 @@
 #include <ok/core/module_services.hpp>
 #include "drivers/pci/pci.hpp"
 #include "module_shutdown_model.hpp"
+#include "xhci_pin.hpp"
 
 #include <cstdlib>
 
@@ -10,7 +11,7 @@ struct TestFunction
 {
     inline static u32 regs[512]{};
     inline static u32 bar0{0x1000};
-    inline static bool owned{};
+    inline static bool owned{}, refuse_master{}, refuse_disable{}, refuse_restore{};
     inline static unsigned reads{};
 
     ok::Status find_class(u8, u8, u8, usize)
@@ -42,14 +43,41 @@ struct TestFunction
         owned = true;
     }
 
-    void disable()
+    ok::Status command(u16 value)
     {
-        owned = false;
+        assert(value == 0x406);
+        if (refuse_master)
+        {
+            return ok::Status::fault();
+        }
+        owned = true;
+        return {};
     }
 
-    void disable_bus_master()
+    bool pending_window() const
     {
+        return refuse_restore;
+    }
+
+    ok::Status restore_window()
+    {
+        assert(!owned);
+        return refuse_restore ? ok::Status::fault() : ok::Status{};
+    }
+
+    ok::Status disable()
+    {
+        if (refuse_disable)
+        {
+            return ok::Status::fault();
+        }
         owned = false;
+        return {};
+    }
+
+    ok::Status disable_bus_master()
+    {
+        return disable();
     }
 
     u32 config32(u16 offset) const
@@ -154,6 +182,10 @@ int main()
     refuse_registration = true;
     assert(!init(context) && !ticks);
     refuse_registration = false;
+    Xhci rejected;
+    Pci::refuse_master = true;
+    assert(!rejected.initialize(context) && !Pci::owned && !charges && !pins);
+    Pci::refuse_master = false;
     fail_run = true;
     assert(!init(context) && !charges && !Pci::regs[16]);
     registered_shutdown = nullptr;
@@ -180,6 +212,17 @@ int main()
     const auto ring = model_memory->segment.base;
     assert(registered_shutdown(stop) && Pci::regs[16] == 0 && Pci::regs[17] == 1);
     assert(model_memory->segment.base == ring && ring);
+    assert(registered_shutdown(stop) && !Pci::owned && !pins);
+    for (int i = 0; i < 2; ++i)
+    {
+        Xhci quarantined;
+        assert(quarantined.initialize(context));
+        const auto before = charges;
+        Pci::refuse_disable = i == 0;
+        Pci::refuse_restore = i == 1;
+        assert(!quarantined.unwind(Status::busy()) && charges == before && !quarantined.initialize(context));
+        Pci::refuse_disable = Pci::refuse_restore = false;
+    }
     assert(host.service().code() == StatusCode::no_device);
     assert(host.control(0, {}, {}).code() == StatusCode::no_device);
     assert(host.start_interrupt(0).code() == StatusCode::no_device);
@@ -201,6 +244,6 @@ int main()
     assert(failed.initialize(context));
     const auto retained = charges;
     stuck = 2;
-    assert(failed.unwind(Status::busy()).code() == StatusCode::busy && retained == charges);
+    assert(!failed.unwind(Status::busy()) && retained == charges);
     assert(!Pci::owned && !failed.initialize(context));
 }

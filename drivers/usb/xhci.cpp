@@ -16,7 +16,7 @@
 #include <ok/core/module_services.hpp>
 #include "../pci/pci.hpp"
 #include "../virtio/io.hpp"
-#include "../virtio/poll.hpp"
+#include "../virtio/reset.hpp"
 #include "usb.hpp"
 
 #include <new>
@@ -155,7 +155,7 @@ class Xhci final : public usb::Host
 public:
     Status initialize(const NativeModuleContext& context)
     {
-        if (memory_)
+        if (memory_ || uncertain_ || pci_.pending_window())
         {
             return Status::busy("xHCI rings still charged");
         }
@@ -167,13 +167,31 @@ public:
         {
             return status;
         }
-        if (auto status = pci_.configure_bars([&] { return prepare(context); }); !status)
+        // Charge the PCI transaction until the coherent allocation takes over.
+        auto prepared = vio::start_module(
+            context,
+            [&] { return pci_.configure_bars([&] { return prepare(context); }); },
+            [&]
+            {
+                if (uncertain_ || pci_.pending_window())
+                {
+                    return Status::io_error("xHCI probe rollback incomplete");
+                }
+                return Status{};
+            }
+        );
+        if (!prepared)
         {
-            base_ = operational_ = runtime_ = doorbells_ = 0;
-            bar0_ = 0;
-            return status;
+            if (memory_)
+            {
+                return unwind(prepared);
+            }
+            return prepared;
         }
-        pci_.update_command(0, 4);
+        if (auto status = pci_.command(0x406); !status)
+        {
+            return unwind(status);
+        }
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_->dcbaa));
         init_ring(memory_->command);
@@ -213,18 +231,43 @@ public:
     {
         running_ = false;
         // A failed reset keeps both the charge and the module image alive.
-        const auto reset = halt_reset();
-        pci_.disable();
-        if (reset && native_module_dma_free_coherent(buffer_))
+        if (!memory_ || uncertain_)
         {
-            memory_ = nullptr;
-            buffer_ = {};
+            return Status::busy("xHCI rollback unavailable");
         }
+        uncertain_ = true;
+        if (auto status = halt_reset(); !status)
+        {
+            return status;
+        }
+        if (auto status = pci_.disable(); !status)
+        {
+            return status;
+        }
+        if (auto status = pci_.restore_window(); !status)
+        {
+            return status;
+        }
+        if (auto status = native_module_dma_free_coherent(buffer_); !status)
+        {
+            return status;
+        }
+        memory_ = nullptr;
+        buffer_ = {};
+        uncertain_ = false;
         return failure.code() == StatusCode::not_found ? Status::io_error("xHCI publication failed") : failure;
     }
 
     Status shutdown(ModuleShutdownPhase phase)
     {
+        if (phase == ModuleShutdownPhase::stop && stopped_)
+        {
+            return {};
+        }
+        if (!running_ || uncertain_)
+        {
+            return Status::unsupported("xHCI is inactive");
+        }
         // Live requests may still select another function on the shared PCI ports.
         if (phase != ModuleShutdownPhase::capability
             && (pci_.config32(0x10) != bar0_ || ((bar0_ & 4) && pci_.config32(0x14))
@@ -244,7 +287,16 @@ public:
                 return {};
             case ModuleShutdownPhase::stop:
                 running_ = false;
-                return halt_reset();
+                if (auto status = halt_reset(); !status)
+                {
+                    return status;
+                }
+                if (auto status = pci_.disable(); !status)
+                {
+                    return status;
+                }
+                stopped_ = true;
+                return {};
         }
         return Status::unsupported();
     }
@@ -502,13 +554,21 @@ private:
                 }
             ))
         {
-            pci_.disable_bus_master();
+            uncertain_ = true;
+            if (auto status = pci_.disable_bus_master(); !status)
+            {
+                return status;
+            }
             return Status::io_error("xHCI did not halt");
         }
         write32(operational_, 2);
         if (!wait([&] { return (read32(operational_) & 2) == 0 && (read32(operational_ + 4) & (1u << 11)) == 0; }))
         {
-            pci_.disable_bus_master();
+            uncertain_ = true;
+            if (auto status = pci_.disable_bus_master(); !status)
+            {
+                return status;
+            }
             return Status::io_error("xHCI did not reset");
         }
 
@@ -1289,7 +1349,7 @@ private:
     Memory* memory_{};
     Pci pci_{};
     u32 bar0_{};
-    bool running_{};
+    bool running_{}, uncertain_{}, stopped_{};
     Step step_{Step::idle};
     Device* active_{nullptr};
     Completion completion_{};
