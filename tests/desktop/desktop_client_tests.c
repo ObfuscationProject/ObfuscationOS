@@ -1,12 +1,89 @@
 /* A settings change reaches the surfaces that are open, not only the panel. */
 #define main desktop_main
 #define gui_layer_redraw queue_redraw
+#define gui_layer_open test_open_layer
+#define gui_layer_close test_close_layer
+#define gui_shell_output test_output
+#define gui_shell_close_toplevel test_close_task
+#define gui_shell_watch test_watch
+#define sc_start test_start
 #include "../../apps/gui/desktop/main.c"
 #undef main
 #include <assert.h>
 
 static struct desktop desktop;
 static int redraws[SURFACES];
+static int closes, calls;
+
+gui_layer* test_open_layer(gui_shell* shell, const gui_layer_options* options, const gui_layer_handlers* h, void* user)
+{
+    return (gui_layer*)user;
+}
+
+void test_close_layer(gui_layer* layer)
+{
+}
+
+void test_output(const gui_shell* shell, int* width, int* height)
+{
+    *width = 800;
+    *height = 600;
+}
+
+void test_close_task(gui_shell* shell, uint32_t id)
+{
+    assert(id == 513);
+    ++closes;
+}
+
+int test_watch(gui_shell* shell, int fd, short events)
+{
+    return 0;
+}
+
+int test_start(
+    struct sc_call* call,
+    const char* path,
+    enum sc_request request,
+    const char* user,
+    unsigned id,
+    const void* secret,
+    size_t n
+)
+{
+    assert(request == SC_REBOOT);
+    ++calls;
+    return 0;
+}
+
+static void leave(struct desktop* d)
+{
+    memset(d->surfaces, 0, sizeof(d->surfaces));
+    d->call.fd = -1;
+    assert(open_windows(d) == -1);
+    d->listed = 1;
+    toplevel(d, 513, 123, 0, "app", "dirty");
+    choose_power(d, DK_RESTART);
+    assert(d->confirm.windows == 1);
+    d->confirm.answer = 1;
+    confirm_answered(d);
+    assert(closes == 1 && !calls && d->waiting);
+    check_leave(d);
+    assert(closes == 1 && !calls);
+    d->close_deadline = 0;
+    check_leave(d);
+    assert(!calls && !d->waiting && d->confirm.windows == -2);
+    d->confirm.answer = -1;
+    confirm_answered(d);
+    assert(!calls && d->panel.task_count == 1);
+    choose_power(d, DK_RESTART);
+    d->confirm.answer = 1;
+    confirm_answered(d);
+    assert(closes == 2 && !calls);
+    toplevel_removed(d, 513);
+    check_leave(d);
+    assert(calls == 1 && !d->waiting);
+}
 
 void queue_redraw(gui_layer* layer)
 {
@@ -61,6 +138,7 @@ int main(int argc, char** argv)
     assert(followed == gui_canvas_digest(&canvas));
     dk_confirm_close(&d->confirm);
     free(pixels);
+    leave(d);
     dk_fonts_close(&d->fonts);
     gui_font_data_free(data);
     unlink("settings.conf");

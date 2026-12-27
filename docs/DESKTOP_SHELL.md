@@ -36,6 +36,24 @@ Only the first account's name has a text input callback. Both passwords
 stay out of [native text input](NATIVE_IME.md), including on Tab and Enter.
 The session switch and default image remain step 5.
 
+## Closing windows and leaving a session
+
+The desktop and greeter ignore an ordinary frame close. A task close
+asks just that program. The editor keeps dirty text until a fresh Ctrl+Q
+confirms a completed warning frame, even after several close requests.
+
+Log out, Restart and Shut down start on Cancel. With open windows the
+affirmative action asks each listed window to close once. Desktop keeps
+dispatching input. It proceeds only when the list is known empty and its
+launched programs have exited (except the input method). Starting another
+program or choosing another power operation cancels the wait. After five
+seconds, a refusal, hung program or unknown list cancels automatic
+teardown. A separate warning offers Force exit with Cancel selected.
+Only an explicit force decision accepts loss of unsaved work. On ABI 102
+the list is always unknown. Save and close programs manually there.
+An administrator ending a session, service loss or a fatal signal can
+still terminate programs without this exchange.
+
 ## Processes
 
 ```
@@ -113,7 +131,7 @@ frames presented after a session switch.
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
-  how many windows are open, and keep the focus on Cancel, so a bare Enter
+  how many windows are open when known, and keep the focus on Cancel, so a bare Enter
   never ends the session. Confirmation requires a fresh key press or a
   completed click. Losing the pointer or keyboard focus cancels a held
   button without activating it.

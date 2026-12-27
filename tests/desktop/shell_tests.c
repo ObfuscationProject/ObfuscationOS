@@ -628,7 +628,16 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
     /* The confirmation never says yes to a bare Enter. */
+    CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
+    CHECK(dk_leave_policy(0, 1, 5000, 5000) == DK_OFFER_FORCE);
+    CHECK(dk_leave_policy(-1, 0, 5001, 5000) == DK_OFFER_FORCE);
+    CHECK(dk_leave_policy(0, 0, 5001, 5000) == DK_PROCEED);
     dk_confirm confirm;
+    CHECK(!dk_confirm_open(&confirm, &fonts, DK_LOGOUT, -2));
+    CHECK(!strcmp(confirm.ui.widgets[1].text, gui_text("Force exit", "强制退出")));
+    dk_confirm_key(&confirm, &enter);
+    CHECK(confirm.answer == -1);
+    dk_confirm_close(&confirm);
     CHECK(dk_confirm_open(&confirm, &fonts, DK_SHUTDOWN, 2) == 0);
     gui_widget *no = &confirm.ui.widgets[0], *yes = &confirm.ui.widgets[1];
     dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 1);

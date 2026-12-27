@@ -244,6 +244,28 @@ void dk_power_draw(const dk_powermenu* menu, const dk_fonts* fonts, gui_canvas* 
 #define CONFIRM_WIDTH 380
 #define CONFIRM_HEIGHT 172
 
+enum dk_leave dk_leave_policy(int windows, int children, uint64_t now, uint64_t deadline)
+{
+    if (!windows && !children)
+    {
+        return DK_PROCEED;
+    }
+    return now < deadline ? DK_WAIT : DK_OFFER_FORCE;
+}
+
+static const char* affirmative(const dk_confirm* confirm)
+{
+    if (confirm->windows == -2)
+    {
+        return gui_text("Force exit", "强制退出");
+    }
+    if (confirm->windows)
+    {
+        return gui_text("Ask to close", "请求关闭");
+    }
+    return power_label((int)confirm->what);
+}
+
 void dk_confirm_size(int* width, int* height)
 {
     *width = CONFIRM_WIDTH + SHADOW;
@@ -281,7 +303,7 @@ int dk_confirm_open(dk_confirm* confirm, const dk_fonts* fonts, enum dk_power wh
         confirm
     );
     gui_widget* yes =
-        gui_button(&confirm->ui, CONFIRM_WIDTH - 24 - 120, y, 120, 38, power_label((int)what), answer_yes, confirm);
+        gui_button(&confirm->ui, CONFIRM_WIDTH - 24 - 120, y, 120, 38, affirmative(confirm), answer_yes, confirm);
     if (!no || !yes)
     {
         return -1;
@@ -324,20 +346,28 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
                         : confirm->what == DK_RESTART ? gui_text("Restart?", "要重启吗？")
                                                       : gui_text("Shut down?", "要关机吗？");
     char body[160];
-    if (!confirm->windows)
+    if (confirm->windows == -2)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("No program is open.", "没有打开的程序。"));
+        snprintf(body, sizeof(body), "%s", gui_text("Force exit loses unsaved work.", "强制退出会丢失未保存的内容。"));
+    }
+    else if (confirm->windows < 0)
+    {
+        snprintf(body, sizeof(body), "%s", gui_text("Windows unknown. Save your work.", "窗口数未知。请保存工作。"));
+    }
+    else if (!confirm->windows)
+    {
+        snprintf(body, sizeof(body), "%s", gui_text("Save your work before leaving.", "退出前请保存工作。"));
     }
     else if (gui_names_locale() == GUI_LOCALE_ZH)
     {
-        snprintf(body, sizeof(body), "有 %d 个窗口开着，没有保存的内容会丢失。", confirm->windows);
+        snprintf(body, sizeof(body), "有 %d 个窗口开着，请保存工作。", confirm->windows);
     }
     else
     {
         snprintf(
             body,
             sizeof(body),
-            "%d window%s open. Unsaved work will be lost.",
+            "%d window%s open. Save your work.",
             confirm->windows,
             confirm->windows == 1 ? " is" : "s are"
         );
@@ -348,7 +378,7 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
     gui_draw_text(canvas, fonts->ui, 24, middle(fonts->ui, 66, 24), body, strlen(body), OK_THEME_MUTED);
     /* The language may have changed since the question was opened. */
     gui_set_text(&confirm->ui.widgets[0], gui_text("Cancel", "取消"));
-    gui_set_text(&confirm->ui.widgets[1], power_label((int)confirm->what));
+    gui_set_text(&confirm->ui.widgets[1], affirmative(confirm));
     gui_ui_draw(&confirm->ui, canvas);
 }
 
