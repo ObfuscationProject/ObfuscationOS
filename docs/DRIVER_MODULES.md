@@ -17,8 +17,8 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v7` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v5`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v8`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -220,7 +220,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v7` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v8` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
@@ -234,23 +234,33 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 ### USB input hotplug
 
 Polling any USB input node services the shared xHCI host, including when
-all its ports were empty at boot. On lease acquisition the first USB
-activation counts the contiguous entries owned by software on the event
-ring, at most 64, before any transfer can be reposted. It consumes that
-snapshot once for all nodes. An endpoint can keep running if at least
-one transfer was still outstanding. Its acquisition poll drops queued
-records and decodes ready reports without forwarding them or servicing
-the ring again. New completions during replenishment wait for ordinary service.
+all its ports were empty at boot.
 
-Without an outstanding transfer, the peripheral itself can hold old input.
-The host retires exhausted endpoints before replenishment, counting both
-ready reports and completions in the snapshot. A new attachment must
-have started enumeration after the latest lease acquisition and after
-the node lost its previous device. This also covers setup in progress
-and duplicates waiting to take over. For any device that could retain
-old input, ordinary service disables the old slot, resets the port and
-enumerates the device again without the usual failure delay. Input during
-this reset can be lost. Other active endpoints continue to run.
+One rule covers every loss of accounting: the device is reset and set up
+again, which empties its own queue, and it keeps its place meanwhile.
+
+- Lease acquisition. The new holder gets no input from before its lease. No
+  count of transfers tells what a keyboard still holds (QEMU's queues 16
+  scancodes and reports one in each interrupt interval), so an attached
+  keyboard or mouse is always reset. A new attachment must have started
+  enumeration after the latest acquisition and after the node lost its
+  previous device; this also covers setup in progress and duplicates waiting
+  to take over. The usual failure delay does not apply. Input typed during the
+  reset is lost.
+- A tablet would lose its position in a reset, and a click with it. It is read
+  out instead: its reports are dropped until eight polls and 50 ms passed
+  without one, or 32 were dropped. The state they leave is what the next report
+  is compared with.
+- Event Ring Full. The xHCI ring has 64 entries; when nobody polls for long the
+  controller drops events, also completions that carry a buffer. Every device
+  with a running interrupt endpoint is reset.
+
+An interrupt transfer that completes with an error can halt its endpoint. That
+device is retired and set up again after the failure delay of one second.
+
+If initialization or publication of the host fails, the module's memory goes
+back to the kernel. The driver first halts the controller and ends its bus
+mastering, so that it can no longer write there.
 
 A device under such a reset keeps its host entry and, for the attached
 device of a kind, its node: a device that waits for a free entry and a
@@ -277,7 +287,7 @@ bounds. They count work under the kernel lock, independent of device latency.
   submission. A recheck requires a free device slot, so at most three
   live ports were checked in that case. A class submission uses up to two
   accesses. Advancing an outstanding request skips the scan. There are
-  at most two monotonic clock samples.
+  at most two monotonic clock samples, and one more while a tablet is read out.
 - Interrupt completions queue buffer indices without copying payloads.
   Class setup copies at most one 256-byte descriptor or eight slot words.
   A descriptor request clears at most 256 bytes before DMA.
@@ -298,7 +308,8 @@ host clears the context pointer and reuses the slot, address and DMA memory.
 A failed disable keeps the storage reserved for retry. A pending rescan
 leaves the idle host available to set up a waiting duplicate. A timed-out
 command blocks new commands until its completion arrives. A controller
-that never completes it needs recovery outside this driver. HID defers
+that never completes it, or whose completion a full event ring dropped,
+needs recovery outside this driver. HID defers
 submission on a busy host and leaves healthy devices eligible for setup.
 A timed-out control transfer retires its device before EP0 can be used
 again. A failed tablet report descriptor read triggers retirement and retry
@@ -315,25 +326,29 @@ HID serves the first keyboard, mouse and absolute pointer, one of each.
 Another device of the same kind can take over. Each published logical node
 keeps its name, capabilities and seat reference until shutdown. A replacement
 uses its own kind's node, including when it uses another port. Kinds without
-a reserved seat slot cannot be added later. On detach the driver drops
-undelivered records and releases keys and buttons already sent to seat0,
-followed by SYN_REPORT. ABI 100 keeps already queued seat events readable.
+a reserved seat slot cannot be added later. A device that a reset took from its
+node gets it back first, if the port still holds a device of that kind.
+
+On detach the driver drops undelivered records and sends the marker
+`SYN/OS_INPUT_SYN_DROPPED` (`drivers/input/loss.h`), releases of the keys and
+buttons already sent to seat0, and SYN_REPORT. The marker tells the reader that
+what it has of this device is void: the releases after it end no press, so an
+unplugged pointer cancels a drag or a click and never completes it. ABI 100
+keeps already queued seat events readable.
 With the native window SDK (ABI 102), the first poll on loss calls
 `report_loss()` and returns zero. For native windows the seat clears the old
-queue and cancels grabs without activating a frame button. Raw releases and a
-SYN_REPORT follow on the next poll, ahead of replacement input. The SYN comes
-without releases too: it wakes the reader, which skips a lost node's pointer
-events up to the next SYN and must not skip the replacement's first frame.
+queue and cancels grabs without activating a frame button. The marker, the
+releases and the SYN_REPORT follow on the next poll, ahead of replacement input.
 
 An open descriptor stays valid and can read a replacement of the same
 kind. An empty node behaves like an idle input device. Tablet axes retain
 their boot ranges (0..32767 if initially absent). New reports are scaled
-to those ranges because the compositor caches them at open. Acquisition
-invalidates the cached tablet position so the first valid report sends
-both axes even for a stationary click. The compositor tracks presses per
-input node and ignores unmatched releases after a lease change. When a
-seat queue drops records, the compositor clears that node's ownership
-and discards its remaining pointer events through the next SYN_REPORT.
+to those ranges because the compositor caches them at open. Every tablet
+report that changes something sends both axes, so a button acts where the
+tablet is, also when the reader lost a record or another device moved the
+pointer. The compositor tracks presses per input node and ignores unmatched
+releases after a lease change. What it does on a loss is in
+[COMPOSITOR.md](COMPOSITOR.md).
 
 `seatprobe` skips absolute devices and polls all keyboards and relative
 pointers together under `--input-wait-ms`, including the first event. Only
@@ -346,21 +361,24 @@ absolute input.
 transfer cancellation, connection changes during setup, rapid replacement,
 sparse slot reuse, delayed resets, commands and control transfers, descriptor
 retry with limited seat capacity, disconnects during binding, takeover
-during disable retries, service budgets, full queues, lease snapshots
-with immediate replenishment, taps retained by an exhausted or standby
-keyboard, acquisition during setup, places kept during an input reset,
-stationary tablet clicks, compositor ownership after overflow and 1,024
-cycles beside a live mouse. With ABI 102 it also checks native loss ordering
-and the SYN after a loss. It drives the real `seatprobe` input loop with
-simulated file operations.
+during disable retries, service budgets, full queues, a full event ring,
+a halted endpoint, DMA after a failed start, input a keyboard or tablet kept
+from before the lease, acquisition during setup, places kept during an input
+reset and the kind that returns to them, stationary tablet clicks and 1,024
+cycles beside a live mouse. With ABI 102 it also checks native loss ordering.
+It drives the real `seatprobe` input loop and the compositor's reader
+(`apps/compositor/input_dispatch.h`) with simulated file operations.
+`tests/compositor/input_marker_tests.c` covers a loss between the reader's calls.
 
 `scripts/test_usb_hotplug_guest.py` does it in a guest of the USB profiles,
 with the ext4 desktop image of `scripts/test_tablet_input.py`: QMP removes
 and adds `usb-kbd` and `usb-tablet` and sends their events, and wledit under
 the compositor must report them. Its cases, one boot each, are devices
 present at boot, replacement, devices added to an empty bus, removal while a
-key, Shift or a button is held, twenty rounds with a look at free memory,
-keys typed without a seat holder, a second keyboard, and a full host.
+key, Shift or a button is held (the client must see the press cancelled and no
+release), twenty rounds with a look at free memory, keys and tablet input made
+without a seat holder, a second keyboard, and a full host. Its disk is a
+scratch copy attached with `cache=unsafe`.
 
 #### Kernel contract needed for physical node removal
 

@@ -1,11 +1,13 @@
-// Native module "usb-hid". The boot glue binds os.usb.class-driver.v5 to
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v8 to
 // the xHCI host. Seat nodes persist so polling can find the next device
 // even when the last one is gone. Each attachment selects boot protocol
 // for keyboards and mice or reads the absolute pointer report layout.
 
+#include <ok/arch/clock.hpp>
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
+#include "../input/loss.h"
 #include "hid_report.hpp"
 #include "usb.hpp"
 
@@ -51,8 +53,15 @@ enum class Kind : u8
 };
 
 void service_host();
-void acquire_host();
-bool leased{};
+u64 host_generation();
+
+// A tablet keeps its position only without a reset, so its own queue is read
+// out instead. It is empty once no report came for a while in which transfers
+// were posted, and in any case after more reports than the host's buffers
+// (12) and the queue (QEMU: 16) can hold together. A stalled guest finds the
+// time over at once: enough polls must also have looked at the event ring.
+constexpr u64 quiet_ns = 50'000'000;
+constexpr u32 quiet_polls = 8, stale_reports = 32;
 
 template <typename Input>
 class HidDevice final : public Input
@@ -60,27 +69,21 @@ class HidDevice final : public Input
 public:
     void attach(usb::Host& host, usize index, const usb::hid::PointerReport& layout)
     {
+        const auto& info = *host.device(index);
         host_ = &host;
         index_ = index;
-        generation_ = host.device(index)->generation;
-        port_ = host.device(index)->port;
+        generation_ = info.generation;
+        port_ = info.port;
         returning_ = 0;
         layout_ = layout;
+        // Only a tablet gets this far with old input.
+        draining_ = info.generation <= reset_after_;
+        drained_ = quiet_ = 0;
     }
 
     bool attached() const
     {
         return host_ != nullptr;
-    }
-
-    void handover(u64 generation)
-    {
-        // A standby or half-configured device had no transfers to drain.
-        reset_after_ = generation;
-        if (host_ && host_->returning(port_))
-        {
-            returning_ = port_;
-        }
     }
 
     // Port of the device that an input reset took from this node, else 0.
@@ -89,9 +92,10 @@ public:
         return returning_;
     }
 
+    // It may hold input from before the lease or the node's last device.
     bool stale(const usb::DeviceInfo& info) const
     {
-        return info.generation <= reset_after_;
+        return kind_ != Kind::tablet && info.generation <= reset_after_;
     }
 
     void check_connection()
@@ -140,39 +144,44 @@ public:
         return axes_[code];
     }
 
+    // The new holder gets nothing from before its lease. No count of transfers
+    // tells what a keyboard still holds, so it is reset; so is a mouse.
     Status activate() override
     {
-        // All nodes share one event ring and one lease boundary.
-        if (!leased)
+        lost_ = false;
+        if (attached() && kind_ == Kind::tablet)
         {
-            acquire_host();
-            leased = true;
+            forget();
+            draining_ = true;
+            drained_ = quiet_ = 0;
         }
-        acquiring_ = true;
+        else if (attached())
+        {
+            host_->discard(index_, usb::Host::DiscardReason::stale_input);
+            leave();
+        }
+        reset_after_ = host_generation();
+        queue_.head = queue_.count = 0;
+        for (auto& down : down_)
+        {
+            down = false;
+        }
         return Status::success();
     }
 
     Status deactivate() override
     {
-        leased = false;
         return Status::success();
     }
 
     usize poll(std::span<display::InputRecord> out) override
     {
-        if (!acquiring_)
-        {
-            service_host();
-        }
+        service_host();
         // Leave room for eight modifier changes, six releases, six presses and SYN.
         constexpr usize max_records = 8 + 6 + 6 + 1;
         u8 report[64];
         for (usize guard = 0; host_ && guard < 16; ++guard)
         {
-            if (acquiring_)
-            {
-                drain({});
-            }
             if (queue_.count + max_records > Queue::capacity)
             {
                 break;
@@ -185,8 +194,10 @@ public:
             }
             if (!got.value())
             {
+                settle();
                 break;
             }
+            const auto waiting = queue_.count;
             switch (kind_)
             {
                 case Kind::keyboard:
@@ -199,10 +210,17 @@ public:
                     tablet_report({report, got.value()});
                     break;
             }
+            if (draining_)
+            {
+                // Its buttons are the state the next report is compared with.
+                queue_.count = waiting;
+                quiet_ = 0;
+                draining_ = ++drained_ < stale_reports;
+            }
         }
         if constexpr (requires { this->report_loss(); })
         {
-            if (lost_ && !acquiring_)
+            if (lost_)
             {
                 // Cancel native grabs before raw releases or replacement input.
                 lost_ = false;
@@ -210,28 +228,12 @@ public:
                 return 0;
             }
         }
-        const auto moved = drain(out);
-        if (acquiring_)
-        {
-            // The new holder never saw the discarded coordinates.
-            positioned_ = false;
-        }
-        acquiring_ = lost_ = false;
-        return moved;
-    }
-
-private:
-    usize drain(std::span<display::InputRecord> out)
-    {
+        lost_ = false;
         usize moved = 0;
-        while (queue_.count && (acquiring_ || moved < out.size()))
+        while (queue_.count && moved < out.size())
         {
             const auto record = queue_.records[queue_.head];
-            if (!acquiring_)
-            {
-                out[moved++] = record;
-            }
-            pending_sync_ = record.type != OK_INPUT_TYPE_SYN;
+            out[moved++] = record;
             if (record.type == OK_INPUT_TYPE_KEY)
             {
                 down_[record.code] = record.value != 0;
@@ -242,12 +244,55 @@ private:
         return moved;
     }
 
+private:
+    // A poll without a report.
+    void settle()
+    {
+        if (!draining_)
+        {
+            return;
+        }
+        const auto now = arch::monotonic_nanoseconds();
+        if (!quiet_++ && now)
+        {
+            quiet_since_ = now.value();
+        }
+        draining_ = quiet_ < quiet_polls || !now || now.value() - quiet_since_ < quiet_ns;
+    }
+
+    void forget()
+    {
+        modifiers_ = buttons_ = 0;
+        for (auto& usage : keys_)
+        {
+            usage = 0;
+        }
+        positioned_ = false;
+    }
+
+    void leave()
+    {
+        if (host_->returning(port_))
+        {
+            returning_ = port_;
+        }
+        host_ = nullptr;
+        draining_ = false;
+        layout_ = {};
+        forget();
+    }
+
+    // The marker comes before everything else: what the reader has of this
+    // device is void, and the releases after it end no press. The SYN keeps
+    // the replacement's first frame apart.
     void detach()
     {
         lost_ = true;
-        handover(host_->generation());
-        host_ = nullptr;
+        // A standby or half-configured device had no transfers to drain.
+        reset_after_ = host_generation();
+        leave();
         queue_.head = queue_.count = 0;
+        queue_.push({OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(++losses_)});
         // Only release presses already handed to the seat. A second detach
         // can interrupt a partially drained batch of releases.
         for (u16 code = 0; code < std::size(down_); ++code)
@@ -257,23 +302,7 @@ private:
                 key(code, false);
             }
         }
-        // report_loss() drops what the seat has queued. Its reader skips events
-        // up to the next SYN, which must not be the replacement's first.
-        if constexpr (requires { this->report_loss(); })
-        {
-            pending_sync_ = true;
-        }
-        if (queue_.count || pending_sync_)
-        {
-            queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
-        }
-        modifiers_ = buttons_ = 0;
-        for (auto& usage : keys_)
-        {
-            usage = 0;
-        }
-        positioned_ = false;
-        layout_ = {};
+        queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
     void key(u16 code, bool pressed)
@@ -395,54 +424,54 @@ private:
             }
             report = report.subspan(1);
         }
-        bool changed = false;
         i32 value = 0;
-        if (usb::hid::read_field(report, layout_.x, value) && (!positioned_ || value != x_))
+        const i32 x = usb::hid::read_field(report, layout_.x, value) ? value : x_;
+        const i32 y = usb::hid::read_field(report, layout_.y, value) ? value : y_;
+        u8 buttons = buttons_;
+        for (u8 bit = 0; bit < usb::hid::max_buttons; ++bit)
         {
-            x_ = value;
-            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scale(value, layout_.x, axes_[0])});
-            changed = true;
+            if (usb::hid::read_field(report, layout_.buttons[bit], value))
+            {
+                const u8 mask = static_cast<u8>(1u << bit);
+                buttons = static_cast<u8>(value ? buttons | mask : buttons & ~mask);
+            }
         }
-        if (usb::hid::read_field(report, layout_.y, value) && (!positioned_ || value != y_))
+        const i32 wheel = usb::hid::read_field(report, layout_.wheel, value) ? value : 0;
+        if (positioned_ && x == x_ && y == y_ && buttons == buttons_ && !wheel)
         {
-            y_ = value;
-            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, scale(value, layout_.y, axes_[1])});
-            changed = true;
+            return;
         }
-        positioned_ = positioned_ || changed;
+        // Always both axes: the reader may have lost one, or moved the pointer
+        // with another device, and a button acts where this tablet is.
+        x_ = x;
+        y_ = y;
+        positioned_ = true;
+        queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scale(x, layout_.x, axes_[0])});
+        queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, scale(y, layout_.y, axes_[1])});
         constexpr u16
             codes[usb::hid::max_buttons]{OK_INPUT_BTN_LEFT, OK_INPUT_BTN_RIGHT, OK_INPUT_BTN_MIDDLE, 0x113, 0x114};
         for (u8 bit = 0; bit < usb::hid::max_buttons; ++bit)
         {
-            if (!usb::hid::read_field(report, layout_.buttons[bit], value))
+            if ((buttons ^ buttons_) & (1u << bit))
             {
-                continue;
+                key(codes[bit], (buttons >> bit) & 1);
             }
-            const u8 mask = static_cast<u8>(1u << bit);
-            if ((value != 0) == ((buttons_ & mask) != 0))
-            {
-                continue;
-            }
-            buttons_ ^= mask;
-            key(codes[bit], value != 0);
-            changed = true;
         }
-        if (usb::hid::read_field(report, layout_.wheel, value) && value)
+        buttons_ = buttons;
+        if (wheel)
         {
-            queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_WHEEL, value});
-            changed = true;
+            queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_WHEEL, wheel});
         }
-        if (changed)
-        {
-            queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
-        }
+        queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
     usb::Host* host_{nullptr};
     usize index_{0};
     u64 generation_{0}, reset_after_{0};
     u8 port_{0}, returning_{0};
-    bool acquiring_{false}, lost_{false}, pending_sync_{false};
+    bool lost_{false}, draining_{false};
+    u32 losses_{0}, drained_{0}, quiet_{0}; // quiet_ counts polls.
+    u64 quiet_since_{0};
     bool down_[OK_INPUT_BTN_LEFT + usb::hid::max_buttons]{};
     display::InputAxis axes_[2]{{0, 32767, 0}, {0, 32767, 0}};
     Kind kind_{Kind::keyboard};
@@ -551,14 +580,9 @@ public:
         return Status::success();
     }
 
-    void acquire()
+    u64 generation() const
     {
-        host_->acquire_input();
-        const auto generation = host_->generation();
-        for (auto& device : devices)
-        {
-            device.handover(generation);
-        }
+        return host_ ? host_->generation() : 0;
     }
 
     void service()
@@ -578,15 +602,14 @@ public:
             return;
         }
         // A node goes back to the device that an input reset took from it.
-        for (const auto& device : devices)
+        // Its port can hold another kind of device by now, which gets no priority.
+        for (usize index = 0; index < usb::max_devices; ++index)
         {
-            for (usize index = 0; device.returning() && index < usb::max_devices; ++index)
+            const auto* info = host_->device(index);
+            const auto slot = info ? slot_of(*info) : kinds;
+            if (slot < kinds && info->port == devices[slot].returning() && discover(index))
             {
-                const auto* info = host_->device(index);
-                if (info && info->port == device.returning() && discover(index))
-                {
-                    return;
-                }
+                return;
             }
         }
         for (usize index = 0; index < usb::max_devices; ++index)
@@ -610,34 +633,29 @@ private:
         interrupt
     };
 
+    // The node a device can serve, or `kinds`.
+    static usize slot_of(const usb::DeviceInfo& info)
+    {
+        if (info.interface_class != 3 || !info.endpoint)
+        {
+            return kinds;
+        }
+        if (info.interface_subclass == 1)
+        {
+            return info.interface_protocol == 1   ? static_cast<usize>(Kind::keyboard)
+                   : info.interface_protocol == 2 ? static_cast<usize>(Kind::mouse)
+                                                  : kinds;
+        }
+        return info.report_descriptor_length && info.report_descriptor_length <= sizeof(bytes_)
+                   ? static_cast<usize>(Kind::tablet)
+                   : kinds;
+    }
+
     bool discover(usize index, Candidate* boot = nullptr)
     {
         const auto* info = host_->device(index);
-        if (!info || info->generation == seen_[index] || info->interface_class != 3 || !info->endpoint)
-        {
-            return false;
-        }
-        if (info->interface_subclass == 1 && info->interface_protocol == 1)
-        {
-            kind_ = Kind::keyboard;
-        }
-        else if (info->interface_subclass == 1 && info->interface_protocol == 2)
-        {
-            kind_ = Kind::mouse;
-        }
-        else if (
-            info->interface_subclass != 1 && info->report_descriptor_length
-            && info->report_descriptor_length <= sizeof(bytes_)
-        )
-        {
-            kind_ = Kind::tablet;
-        }
-        else
-        {
-            return false;
-        }
-        const auto slot = static_cast<usize>(kind_);
-        if (devices[slot].attached() || (!boot && !published_[slot]))
+        const auto slot = info && info->generation != seen_[index] ? slot_of(*info) : kinds;
+        if (slot == kinds || devices[slot].attached() || (!boot && !published_[slot]))
         {
             return false;
         }
@@ -649,6 +667,7 @@ private:
         // Leave duplicates eligible for takeover when their node is free.
         seen_[index] = info->generation;
         index_ = index;
+        kind_ = static_cast<Kind>(slot);
         if (boot)
         {
             *boot = {info->port, kind_};
@@ -742,9 +761,9 @@ private:
 
 Hid hid;
 
-void acquire_host()
+u64 host_generation()
 {
-    hid.acquire();
+    return hid.generation();
 }
 
 void service_host()

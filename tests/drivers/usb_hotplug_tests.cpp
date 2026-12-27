@@ -2,6 +2,7 @@
 // module is linked separately, so give the host descriptor its own name.
 #include <ok/display/seat.hpp>
 #include "apps/compositor/pointer_frame.h"
+#include "drivers/input/loss.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,31 @@
 #undef ok_native_module_descriptor
 
 extern "C" ok::NativeModuleDescriptor ok_native_module_descriptor;
+
+// The compositor's dispatch on the seat of this test, and what a client makes
+// of the buttons.
+struct comp_server
+{
+    comp_pressed pressed;
+    comp_pointer_frame frame;
+    unsigned presses, clicks, cancels;
+};
+
+static int node_info(int node, unsigned long request, ok_input_device_info* info);
+static ssize_t node_read(int node, ok_input_event* events, size_t bytes);
+static void comp_seat_input_lost(comp_server* server, unsigned device);
+static void comp_seat_input(comp_server* server, unsigned device, u32 type, u32 code, i32 value, u64 time);
+
+#include <sys/ioctl.h>
+#include <unistd.h>
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#define ioctl node_info
+#define read node_read
+#include "apps/compositor/input_dispatch.h"
+#undef read
+#undef ioctl
+#pragma GCC diagnostic pop
 
 extern "C" int run_seatprobe(const ok_input_device_info*, const ok_input_event*, int);
 
@@ -35,6 +61,7 @@ u64 ticks = 1;
 usb::ClassDriver* driver{};
 display::InputDevice* inputs[3]{};
 display::Seat seat;
+int housekeeping{}; // Seat service passes between the reader's GET_INFO and read.
 
 enum Peripheral : u8
 {
@@ -91,19 +118,35 @@ struct Controller
     static constexpr u32 power = 1u << 9;
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
     static inline Peripheral kind[256]{};
-    // The keyboard can retain transitions even when it has no interrupt TD.
-    static inline u8 keys[256][16]{}, queued[256]{};
+    // As QEMU's, a keyboard or tablet keeps reports that found no transfer, or
+    // all of them while its interval has not come (slow). A tablet's position
+    // lasts until a reset.
+    static inline u8 keys[256][16][8]{}, queued[256]{}, place[256][2]{};
+    static inline bool slow{};
     static inline Consumer commands{memory_.command.trbs};
     static inline Slot slots[5]{};
     static inline u32 allocated{}, disabled{}, cancelled{}, posted{}, fail{}, delay{};
     static inline Trb deferred{};
-    static inline u8 delay_address{}, unplug_on_protocol{}, motion_on_post{};
+    static inline u8 delay_address{}, unplug_on_protocol{};
     static inline u32 accesses{}, submissions{}, descriptors{}, dequeue{};
-    static inline bool hold_reset{}, hold_control{}, hold_descriptor{}, unsupported{}, refuse_descriptor{};
+    static inline bool dead{}, hold_reset{}, hold_control{}, hold_descriptor{}, unsupported{}, refuse_descriptor{};
     static inline bool unplug_control{}, change_during_reset{}, bad_length{}, bad_packet{};
 
+    // QEMU's xhci_event: the last free entry but one says that the ring is
+    // full, and further events are lost.
     static void event(u64 parameter, u32 status, u32 control)
     {
+        const u32 used = (event_index + event_ring_size - dequeue) % event_ring_size;
+        if (!running || used == event_ring_size - 1)
+        {
+            return;
+        }
+        if (used == event_ring_size - 2)
+        {
+            parameter = 0;
+            status = 21u << 24;
+            control = 37u << 10;
+        }
         memory_.events[event_index++] = {little(parameter), little(status), little(control | cycle)};
         if (event_index == event_ring_size)
         {
@@ -115,7 +158,7 @@ struct Controller
     static void change(u8 port, Peripheral device, bool notify = true, usb::Speed speed = usb::Speed::full)
     {
         kind[port] = device;
-        queued[port] = 0;
+        queued[port] = place[port][0] = place[port][1] = 0;
         state[port] = power | connection_change | (device ? connected | (static_cast<u32>(speed) << 10) : 0);
         if (notify)
         {
@@ -143,7 +186,7 @@ struct Controller
             case op:
                 return running;
             case op + 4:
-                return running ^ 1;
+                return dead ? 1 : running ^ 1;
             default:
                 return address >= first_port ? state[1 + (address - first_port) / 16] : 0;
         }
@@ -159,6 +202,12 @@ struct Controller
         else if (address == op)
         {
             running = value & 1;
+            if (value & 2)
+            {
+                event_index = dequeue = 0;
+                cycle = 1;
+                commands = {memory_.command.trbs};
+            }
         }
         else if (address >= first_port && address < first_port + 16 * ports)
         {
@@ -179,7 +228,7 @@ struct Controller
                     change(port, mouse);
                     return;
                 }
-                queued[port] = 0;
+                queued[port] = place[port][0] = place[port][1] = 0;
                 state[port] |= enabled | reset_change;
                 event(u64{port} << 24, 1u << 24, trb_port_change << 10);
             }
@@ -203,11 +252,6 @@ struct Controller
                 CHECK(value == 3 && slots[slot].interrupt.next);
                 ++posted;
                 flush_keys(slots[slot].port);
-                if (motion_on_post)
-                {
-                    report(motion_on_post, {0, 9, 0});
-                    motion_on_post = 0;
-                }
             }
         }
     }
@@ -370,20 +414,51 @@ struct Controller
     {
         for (auto& slot : slots)
         {
-            while (slot.active && slot.port == port && queued[port] && slot.interrupt.available())
+            while (!slow && slot.active && slot.port == port && queued[port] && slot.interrupt.available())
             {
-                report(port, {0, 0, keys[port][0], 0, 0, 0, 0, 0});
-                std::memmove(keys[port], keys[port] + 1, --queued[port]);
+                const auto& next = keys[port][0];
+                if (kind[port] == tablet)
+                {
+                    report(port, {next[0], next[1], next[2]});
+                }
+                else
+                {
+                    report(port, {next[0], next[1], next[2], 0, 0, 0, 0, 0});
+                }
+                std::memmove(keys[port], keys[port] + 1, --queued[port] * sizeof(keys[port][0]));
             }
         }
     }
 
+    static void enqueue(u8 port, u8 first, u8 second, u8 third)
+    {
+        CHECK(queued[port] < 16);
+        auto& entry = keys[port][queued[port]++];
+        entry[0] = first;
+        entry[1] = second;
+        entry[2] = third;
+        flush_keys(port);
+    }
+
     static void tap(u8 port, u8 usage)
     {
-        CHECK(kind[port] == keyboard && queued[port] <= 14);
-        keys[port][queued[port]++] = usage;
-        keys[port][queued[port]++] = 0;
-        flush_keys(port);
+        CHECK(kind[port] == keyboard);
+        enqueue(port, 0, 0, usage);
+        enqueue(port, 0, 0, 0);
+    }
+
+    static void move(u8 port, u8 x, u8 y)
+    {
+        CHECK(kind[port] == tablet);
+        place[port][0] = x;
+        place[port][1] = y;
+        enqueue(port, x, y, 0);
+    }
+
+    // A button of a tablet that lies still.
+    static void press(u8 port, bool down)
+    {
+        enqueue(port, place[port][0], place[port][1], down);
     }
 
     static void report(u8 port, std::initializer_list<u8> bytes)
@@ -413,11 +488,24 @@ using Model = Controller;
 Xhci<Model> controller;
 display::InputRecord records[32]{};
 
+// Loss markers are counted, not returned.
+u32 losses{};
+constexpr usize stale_limit = 33; // The driver drops 32 reports at most.
+
 usize once(usize index = 0, usize limit = 32)
 {
     const auto start = ticks;
     Model::accesses = Model::submissions = 0;
-    const auto count = inputs[index]->poll({records, limit});
+    auto count = inputs[index]->poll({records, limit});
+    if (count && records[0].type == OK_INPUT_TYPE_SYN && records[0].code == OS_INPUT_SYN_DROPPED)
+    {
+        ++losses;
+        std::memmove(records, records + 1, --count * sizeof(records[0]));
+    }
+    for (usize i = 0; i < count; ++i)
+    {
+        CHECK(records[i].type != OK_INPUT_TYPE_SYN || records[i].code == OK_INPUT_SYN_REPORT);
+    }
     CHECK(Model::submissions <= 1);
     CHECK(ticks - start <= 2'000'000);
     CHECK(Model::accesses <= 56 + 13 + 4); // Service, report reads and resumed transfers.
@@ -445,19 +533,12 @@ void expect(usize index, u16 type, u16 code, i32 value)
     CHECK(record.type == type && record.code == code && record.value == value);
 }
 
-// A lost device without held keys. ABI 102 still marks the loss with a SYN.
-void only_boundary(usize count)
-{
-    CHECK(!count || (kernel_module_abi_version == 102 && count == 1));
-    if (count)
-    {
-        expect(0, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
-    }
-}
-
+// A lost device without held keys: the marker and its SYN.
 void lose(usize index)
 {
-    only_boundary(poll(index));
+    const auto before = losses;
+    CHECK(poll(index) == 1 && losses == before + 1);
+    expect(0, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
 }
 
 void check_empty()
@@ -472,8 +553,10 @@ void check_empty()
     {
         if (inputs[index])
         {
-            once(index, 0); // The first poll after a loss returns nothing.
-            only_boundary(once(index));
+            once(index, 0); // With ABI 102 the first poll after a loss returns nothing.
+            const auto before = losses;
+            const auto count = once(index);
+            CHECK(count == losses - before);
         }
     }
 }
@@ -508,7 +591,7 @@ void reconnect()
     CHECK(poll() == 3);
     expect(1, 1, 30, 1);
     Model::change(1, mouse);
-    CHECK(poll(0, 1) == 1);
+    CHECK(poll(0, 2) == 1);
     expect(0, 1, 29, 0);
     CHECK(poll() == 2);
     expect(0, 1, 30, 0);
@@ -524,7 +607,7 @@ void reconnect()
     CHECK(poll(1) == 2);
     expect(0, 1, OK_INPUT_BTN_LEFT, 1);
     Model::change(4, mouse);
-    CHECK(poll(1, 1) == 1);
+    CHECK(poll(1, 2) == 1);
     expect(0, 1, OK_INPUT_BTN_LEFT, 0);
     // The release has reached the seat but its SYN is still pending.
     Model::change(4, other);
@@ -544,6 +627,33 @@ void reconnect()
         lose(2);
     }
     check_empty();
+}
+
+// A module whose init fails is unloaded: the controller keeps no access to its
+// memory, whether it never came up or could not be published.
+void failed_start()
+{
+    struct
+    {
+        bool master{true};
+
+        uptr bar(u8)
+        {
+            return Model::base;
+        }
+
+        void disable()
+        {
+            master = false;
+        }
+    } pci[2];
+
+    static Xhci<Model> hosts[2];
+    const NativeModuleContext context{};
+    Model::dead = true;
+    CHECK(!start(context, hosts[0], pci[0]) && !pci[0].master && !Model::running);
+    Model::dead = false;
+    CHECK(start(context, hosts[1], pci[1]).code() == StatusCode::busy && !pci[1].master && !Model::running);
 }
 
 void open_reader()
@@ -566,8 +676,11 @@ void open_reader()
         CHECK(!seat.input_readable(1, 0) && !seat.service(ticks));
     }
     CHECK(seat.input_readable(1, 0));
-    CHECK(seat.read_input(1, 0, ticks, batch).value() == 4);
-    CHECK(batch[0].code == 29 && !batch[0].value && batch[2].code == 56 && !batch[2].value);
+    // The marker first, then the releases and their SYN.
+    CHECK(seat.read_input(1, 0, ticks, batch).value() == 5);
+    CHECK(batch[0].type == OK_INPUT_TYPE_SYN && batch[0].code == OS_INPUT_SYN_DROPPED);
+    CHECK(batch[1].code == 29 && !batch[1].value && batch[3].code == 56 && !batch[3].value);
+    CHECK(batch[4].type == OK_INPUT_TYPE_SYN && batch[4].code == OK_INPUT_SYN_REPORT);
     CHECK(seat.read_input(1, 0, ticks, batch).status().code() == StatusCode::would_block);
     Model::change(5, keyboard, false);
     ticks += 20'000'000;
@@ -579,7 +692,7 @@ void open_reader()
     CHECK(batch[0].code == 14 && batch[0].value == 1);
     Model::change(5, empty);
     CHECK(!seat.service(ticks));
-    CHECK(seat.read_input(1, 0, ticks, batch).value() == 2);
+    CHECK(seat.read_input(1, 0, ticks, batch).value() == 3);
     CHECK(seat.input_count() == 3 && seat.release(1));
     settle();
     check_empty();
@@ -747,7 +860,7 @@ void nonblocking()
 
     Model::delay = trb_disable_slot;
     Model::change(1, empty);
-    CHECK(!once() && Model::deferred.parameter);
+    CHECK(once() <= 1 && Model::deferred.parameter);
     for (int pass = 0; pass < 2; ++pass)
     {
         Model::report(2, {0, 5, 0});
@@ -801,73 +914,57 @@ void full_queues()
     check_empty();
 }
 
+// Polls for the lease holder until every device is set up again and a tablet's
+// queue is read out. Nothing may reach the holder.
+void quiet(u32 index = 0)
+{
+    for (int pass = 0; pass < 96; ++pass)
+    {
+        CHECK(!seat.service(ticks) && !seat.input_readable(2, index));
+    }
+}
+
+void acquire()
+{
+    CHECK(seat.acquire(2, [](auto) { return false; }));
+}
+
+// Nothing from before the lease arrives, wherever it waits.
 void lease_backlog()
 {
     Model::change(1, keyboard);
-    Model::change(2, mouse);
     settle();
-    // Place the press beyond the normal budget, across the cycle boundary.
-    for (usize i = 0; i < event_ring_size - 3; ++i)
+    // In the event ring, beyond one poll's budget.
+    for (usize i = 0; i < event_ring_size - 4; ++i)
     {
         Model::event(0, 1u << 24, trb_port_change << 10);
     }
     Model::report(1, {0, 0, 4, 0, 0, 0, 0, 0});
-    const auto end = Model::event_index;
-    Model::motion_on_post = 2;
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    // A new completion during replenishment belongs to this lease, even on
-    // a node whose activation follows the keyboard's.
-    CHECK(!Model::motion_on_post && Model::dequeue == end);
-    CHECK(!seat.service(ticks) && !seat.input_readable(1, 0));
-    ok_input_event batch[4]{};
-    CHECK(seat.read_input(1, 1, ticks, batch).value() == 2);
-    CHECK(batch[0].type == OK_INPUT_TYPE_REL && batch[0].value == 9);
-    CHECK(seat.release(1));
-
-    // Keep both decoded records and more ready reports than fit in one HID queue.
+    acquire();
+    quiet();
+    CHECK(seat.release(2));
+    // As decoded records, ready reports and in the keyboard.
     for (u8 i = 0; i < buffers; ++i)
     {
         const u8 first = i % 2 ? 4 : 10;
         Model::report(1, {0, 0, first, u8(first + 1), u8(first + 2), u8(first + 3), u8(first + 4), u8(first + 5)});
         CHECK(!once(i ? 1 : 0, 0));
     }
-    // A full ring has the same producer and consumer index.
-    for (usize i = 0; i < event_ring_size - 1; ++i)
+    for (u8 usage : {6, 7, 8})
     {
-        Model::event(0, 1u << 24, trb_port_change << 10);
+        Model::tap(1, usage);
     }
-    // Only one TD remains. The peripheral must hold the following tap.
-    Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
+    CHECK(Model::queued[1]);
+    acquire();
+    quiet();
+    CHECK(!Model::queued[1] && seat.release(2));
+    // In a keyboard that has transfers left: its next interval sends it.
+    Model::slow = true;
     Model::tap(1, 6);
-    CHECK(Model::queued[1] == 2);
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    for (int i = 0; i < 32; ++i)
-    {
-        CHECK(!seat.service(ticks) && !seat.input_readable(1, 0));
-    }
-    CHECK(!Model::queued[1]);
-    CHECK(seat.release(1));
-    Model::change(1, empty);
-    Model::change(2, empty);
-    settle();
-    check_empty();
-}
-
-void unleased_taps()
-{
-    Model::change(1, keyboard);
-    settle();
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    CHECK(seat.release(1));
-    Model::tap(1, 4);
-    Model::tap(1, 5);
-    Model::tap(1, 6);
-    CHECK(Model::queued[1] == 2);
-    CHECK(seat.acquire(2, [](auto) { return false; }));
-    for (int pass = 0; pass < 32; ++pass)
-    {
-        CHECK(!seat.service(ticks) && !seat.input_readable(2, 0));
-    }
+    acquire();
+    Model::slow = false;
+    Model::flush_keys(1);
+    quiet();
     Model::tap(1, 7);
     ok_input_event batch[8]{};
     CHECK(seat.read_input(2, 0, ticks, batch).value() == 4);
@@ -878,11 +975,119 @@ void unleased_taps()
     check_empty();
 }
 
-// Leaves the keyboard on `port` without an outstanding transfer, so that the
-// next acquisition resets it.
+// Events that found the ring full are gone. The transfers they completed are
+// not outstanding any more, and nothing else would tell.
+void ring_overflow()
+{
+    Model::change(1, keyboard);
+    settle();
+    acquire();
+    quiet();
+    CHECK(seat.release(2));
+    for (int i = 0; i < 31; ++i)
+    {
+        Model::change(5, mouse);
+        Model::change(5, empty);
+    }
+    Model::tap(1, 4);
+    Model::tap(1, 5);
+    // The same with a holder that did not read for long.
+    for (bool held : {false, true})
+    {
+        if (!held)
+        {
+            acquire();
+        }
+        else
+        {
+            for (usize i = 0; i < event_ring_size; ++i)
+            {
+                Model::event(0, 1u << 24, trb_port_change << 10);
+            }
+            Model::tap(1, 4);
+            Model::tap(1, 5);
+        }
+        settle();
+        ok_input_event batch[8]{};
+        static_cast<void>(seat.read_input(2, 0, ticks, batch)); // The loss.
+        static_cast<void>(seat.read_input(2, 0, ticks, batch));
+        Model::tap(1, 7);
+        CHECK(seat.read_input(2, 0, ticks, batch).value() == 4);
+        CHECK(batch[0].code == 32 && batch[0].value && batch[2].code == 32 && !batch[2].value);
+    }
+    CHECK(seat.release(2));
+    Model::change(1, empty);
+    settle();
+    check_empty();
+}
+
+// An error halts the endpoint and takes the release with it.
+void halted_endpoint()
+{
+    Model::change(1, keyboard);
+    settle();
+    Model::report(1, {0, 0, 4, 0, 0, 0, 0, 0});
+    CHECK(once() == 2);
+    for (auto& slot : Model::slots)
+    {
+        if (slot.active && slot.port == 1)
+        {
+            const auto id = static_cast<u32>(&slot - Model::slots);
+            Model::event(
+                dma(slot.interrupt.take(trb_normal)),
+                6u << 24,
+                (id << 24) | (3u << 16) | (trb_transfer_event << 10)
+            );
+        }
+    }
+    CHECK(poll() == 2);
+    expect(0, OK_INPUT_TYPE_KEY, 30, 0);
+    CHECK(!controller.device_count());
+    ticks += timeout_ns;
+    settle();
+    Model::tap(1, 5);
+    CHECK(once() == 4);
+    Model::change(1, empty);
+    settle();
+    check_empty();
+}
+
+// A mouse on the port that the keyboard had when it was reset gets no priority
+// over the mouse that has the node.
+void returning_kind()
+{
+    for (u8 pair = 0; pair < 25; ++pair)
+    {
+        // Every pair, as the next scan can begin at any port.
+        const u8 first = 1 + pair / 5, second = 1 + pair % 5;
+        if (first == second)
+        {
+            continue;
+        }
+        Model::change(first, keyboard);
+        Model::change(second, mouse);
+        settle();
+        acquire(); // Resets both.
+        Model::change(first, mouse);
+        settle();
+        CHECK(controller.device_count() == 2);
+        Model::report(second, {0, 7, 0});
+        ok_input_event batch[8]{};
+        CHECK(seat.read_input(2, 1, ticks, batch).value() == 2);
+        CHECK(batch[0].type == OK_INPUT_TYPE_REL && batch[0].value == 7);
+        CHECK(seat.release(2));
+        Model::change(first, empty);
+        Model::change(second, empty);
+        settle();
+        check_empty();
+    }
+}
+
+// Leaves the keyboard on `port` without an outstanding transfer.
 void exhaust(u8 port)
 {
     CHECK(seat.acquire(1, [](auto) { return false; }));
+    settle();
     CHECK(seat.release(1));
     for (u8 usage : {4, 5, 6})
     {
@@ -973,6 +1178,8 @@ void reset_keeps_node()
         settle();
         CHECK(controller.device(0)->port == 1 && controller.device(1)->port == 2);
         exhaust(2);
+        // The acquisition's first polls already submit the command.
+        Model::fail = outcome == Outcome::disable_fails ? u32{trb_disable_slot} : 0;
         CHECK(seat.acquire(2, [](auto) { return false; }));
         u8 working = 1;
         switch (outcome)
@@ -996,7 +1203,6 @@ void reset_keeps_node()
                 Model::fail = trb_address_device;
                 break;
             case Outcome::disable_fails:
-                Model::fail = trb_disable_slot;
                 break;
         }
         settle();
@@ -1043,50 +1249,75 @@ void slow_scan()
     check_empty();
 }
 
-// With a confirmed loss the seat drops unread motion. The reader then skips
-// to the next SYN, and must still see the replacement's first click.
-void first_click_after_loss()
+// The compositor's reader over a mouse that is unplugged and replaced.
+void compositor_reader()
 {
+    constexpr u32 node = 1;
+    comp_server server{};
+    u32 dropped = 0;
+    auto dispatch = [&] { dispatch_input(&server, node, static_cast<int>(node), &dropped); };
+    auto button = [&](bool down)
+    {
+        Model::report(1, {down, 0, 0});
+        dispatch();
+    };
     Model::change(1, mouse);
     settle();
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    for (bool late : {false, true})
+    acquire();
+    quiet();
+    input_baseline(static_cast<int>(node), &dropped);
+    button(true);
+    button(false);
+    CHECK(server.presses == 1 && server.clicks == 1 && !server.cancels);
+    // The release of an unplugged mouse is no click, and the next press is one.
+    button(true);
+    Model::change(1, mouse);
+    settle(2);
+    dispatch();
+    dispatch();
+    CHECK(server.presses == 2 && server.clicks == 1 && server.cancels == 1);
+    button(true);
+    button(false);
+    CHECK(server.presses == 3 && server.clicks == 2);
+    // Motion waits unread. The loss is seen before the read, or during it.
+    for (bool during : {false, true})
     {
         Model::report(1, {0, 5, 0});
         CHECK(!seat.service(ticks));
         Model::change(1, mouse);
-        if (late)
+        if (during)
         {
-            settle(2); // The replacement already runs when the node is polled again.
+            housekeeping = 2;
         }
         else
         {
             CHECK(!seat.service(ticks) && !seat.service(ticks));
-            CHECK(seat.input_readable(1, 1)); // The loss wakes the reader.
-            settle(1);
+            CHECK(seat.input_readable(2, node)); // The loss wakes the reader.
         }
-        Model::report(1, {1, 0, 0});
-        for (int pass = 0; pass < 4; ++pass)
-        {
-            CHECK(!seat.service(ticks));
-        }
-        comp_pointer_frame frame{};
-        frame.discard = kernel_module_abi_version == 102;
-        ok_input_event batch[8]{};
-        const auto count = seat.read_input(1, 1, ticks, batch).value();
-        unsigned clicks = 0;
-        for (usize i = 0; i < count; ++i)
-        {
-            if (comp_frame_accept(&frame, batch[i].type, batch[i].code))
-            {
-                clicks += batch[i].type == OK_INPUT_TYPE_KEY && batch[i].value;
-            }
-        }
-        CHECK(clicks == 1);
-        Model::report(1, {0, 0, 0});
-        CHECK(seat.read_input(1, 1, ticks, batch).value() == 2);
+        dispatch();
+        settle(2);
+        const auto before = server.presses;
+        button(true);
+        button(false);
+        CHECK(server.presses == before + 1 && server.clicks == server.presses - 1);
     }
-    CHECK(seat.release(1));
+    CHECK(seat.release(2));
+    // What another holder lost is no loss of this lease.
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    settle();
+    for (u32 i = 0; i < seat.input_info(node).value().queue_capacity; ++i)
+    {
+        Model::report(1, {0, 5, 0});
+        CHECK(!seat.service(ticks));
+    }
+    CHECK(seat.input_info(node).value().dropped != dropped && seat.release(1));
+    acquire();
+    quiet();
+    input_baseline(static_cast<int>(node), &dropped);
+    button(true);
+    button(false);
+    CHECK(server.presses == 6);
+    CHECK(seat.release(2));
     Model::change(1, empty);
     settle();
     check_empty();
@@ -1115,23 +1346,47 @@ void lease_during_setup()
     }
 }
 
+// Taking the seat drops what a tablet has, but neither its place nor the first
+// click, and every click says where it is.
 void first_tablet_click()
 {
     Model::change(1, tablet);
     settle(2);
-    Model::report(1, {100, 0, 0});
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    CHECK(!seat.input_readable(1, 2));
-    Model::report(1, {100, 0, 1});
     ok_input_event batch[8]{};
-    CHECK(seat.read_input(1, 2, ticks, batch).value() == 4);
-    CHECK(batch[0].type == OK_INPUT_TYPE_ABS && batch[0].code == OK_INPUT_ABS_X && batch[0].value == 32767);
-    CHECK(batch[1].type == OK_INPUT_TYPE_ABS && batch[1].code == OK_INPUT_ABS_Y && !batch[1].value);
-    CHECK(batch[2].type == OK_INPUT_TYPE_KEY && batch[2].code == OK_INPUT_BTN_LEFT && batch[2].value);
-    CHECK(batch[3].type == OK_INPUT_TYPE_SYN);
-    Model::report(1, {100, 0, 0});
-    CHECK(seat.read_input(1, 2, ticks, batch).value() == 2);
-    CHECK(seat.release(1));
+    for (u8 moves : {1, 11, 16})
+    {
+        for (u8 i = 0; i < moves; ++i)
+        {
+            Model::move(1, i, i);
+        }
+        Model::press(1, true);
+        Model::press(1, false);
+        Model::move(1, 100, 50);
+        const auto resets = Model::allocated;
+        acquire();
+        quiet(2);
+        CHECK(!Model::queued[1] && Model::allocated == resets);
+        for (bool down : {true, false})
+        {
+            Model::press(1, down);
+            CHECK(seat.read_input(2, 2, ticks, batch).value() == 4);
+            CHECK(batch[0].type == OK_INPUT_TYPE_ABS && batch[0].code == OK_INPUT_ABS_X && batch[0].value == 32767);
+            CHECK(batch[1].type == OK_INPUT_TYPE_ABS && batch[1].code == OK_INPUT_ABS_Y && batch[1].value == 16384);
+            CHECK(batch[2].type == OK_INPUT_TYPE_KEY && batch[2].code == OK_INPUT_BTN_LEFT && batch[2].value == down);
+            CHECK(batch[3].type == OK_INPUT_TYPE_SYN);
+        }
+        CHECK(seat.release(2));
+    }
+    // One that moves all the time is not silent for long.
+    acquire();
+    usize reports = 0;
+    while (!seat.input_readable(2, 2))
+    {
+        CHECK(++reports <= stale_limit);
+        Model::move(1, static_cast<u8>(reports), 0);
+        CHECK(!seat.service(ticks));
+    }
+    CHECK(reports > 28 && seat.release(2));
     Model::change(1, empty);
     settle(2);
     check_empty();
@@ -1142,6 +1397,7 @@ void dropped_release()
     Model::change(1, keyboard);
     settle();
     CHECK(seat.acquire(1, [](auto) { return false; }));
+    settle();
     auto info = seat.input_info(0).value();
     Model::report(1, {2, 0, 0, 0, 0, 0, 0, 0});
     ok_input_event batch[2]{};
@@ -1184,33 +1440,25 @@ void dropped_release()
     check_empty();
 }
 
+// A tablet's button held since before the lease: its release ends no press,
+// also not one that another device holds.
 void lease_change()
 {
-    Model::change(1, mouse);
-    Model::change(2, keyboard);
-    settle();
-    Model::report(1, {1, 0, 0});
-    Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
-    CHECK(seat.acquire(1, [](auto) { return false; }));
-    CHECK(!seat.input_readable(1, 0) && !seat.input_readable(1, 1));
+    Model::change(1, tablet);
+    settle(2);
+    Model::press(1, true);
+    acquire();
+    quiet(2);
+    Model::press(1, false);
+    ok_input_event batch[8]{};
+    CHECK(seat.read_input(2, 2, ticks, batch).value() == 4);
+    CHECK(batch[2].code == OK_INPUT_BTN_LEFT && !batch[2].value);
     comp_pressed pressed{};
     CHECK(comp_pressed_change(&pressed, 3, OK_INPUT_BTN_LEFT, 1));
-    CHECK(comp_pressed_change(&pressed, 4, OK_INPUT_KEY_A, 1));
+    CHECK(!comp_pressed_change(&pressed, 2, OK_INPUT_BTN_LEFT, batch[2].value));
+    CHECK(comp_pressed_change(&pressed, 3, OK_INPUT_BTN_LEFT, 0));
+    CHECK(seat.release(2));
     Model::change(1, empty);
-    Model::change(2, empty);
-    CHECK(!seat.service(ticks));
-    for (u32 index : {0u, 1u})
-    {
-        ok_input_event batch[4]{};
-        CHECK(seat.read_input(1, index, ticks, batch).value() == 2);
-        const auto code = index ? OK_INPUT_BTN_LEFT : OK_INPUT_KEY_A;
-        CHECK(batch[0].code == code && batch[0].value == 0);
-        CHECK(!comp_pressed_change(&pressed, index, code, batch[0].value));
-        CHECK(!comp_pressed_change(&pressed, index, code, 1));
-        CHECK(!comp_pressed_change(&pressed, index, code, 0));
-        CHECK(comp_pressed_change(&pressed, index ? 3 : 4, code, 0));
-    }
-    CHECK(seat.release(1));
     settle();
     check_empty();
 }
@@ -1378,6 +1626,7 @@ void native_loss()
     Model::change(1, mouse);
     settle();
     CHECK(seat.acquire(1, [](auto) { return false; }));
+    settle();
     seat.set_input_taker(window);
     Model::report(1, {1, 0, 0});
     CHECK(!seat.service(ticks) && window.grabbed);
@@ -1433,6 +1682,43 @@ void reuse()
 }
 } // namespace
 
+static int node_info(int node, unsigned long request, ok_input_device_info* info)
+{
+    CHECK(request == OK_INPUT_IOC_GET_INFO);
+    *info = seat.input_info(static_cast<u32>(node)).value();
+    return 0;
+}
+
+static ssize_t node_read(int node, ok_input_event* events, size_t bytes)
+{
+    for (; housekeeping; --housekeeping)
+    {
+        CHECK(!seat.service(ticks));
+    }
+    const auto got = seat.read_input(2, static_cast<u32>(node), ticks, {events, bytes / sizeof(*events)});
+    return got ? static_cast<ssize_t>(got.value() * sizeof(*events)) : -1;
+}
+
+static void comp_seat_input_lost(comp_server* server, unsigned device)
+{
+    comp_input_lost(
+        &server->pressed,
+        &server->frame,
+        device,
+        [](void* data, u32) { ++*static_cast<unsigned*>(data); },
+        &server->cancels
+    );
+}
+
+static void comp_seat_input(comp_server* server, unsigned device, u32 type, u32 code, i32 value, u64)
+{
+    if (comp_frame_accept(&server->frame, type, code) && type == OK_INPUT_TYPE_KEY
+        && comp_pressed_change(&server->pressed, device, code, value))
+    {
+        ++(value ? server->presses : server->clicks);
+    }
+}
+
 namespace ok
 {
 Status arch::initialize_clock()
@@ -1454,6 +1740,10 @@ Status native_module_publish_device(
     void* object
 )
 {
+    if (name == usb::host_device)
+    {
+        return Status::busy();
+    }
     if (type == ModuleDeviceClass::generic)
     {
         CHECK(name == usb::hid_device && interface == usb::class_interface && !driver);
@@ -1489,6 +1779,10 @@ int main(int argc, char** argv)
         Model::ports = 255;
         Model::change(1, tablet);
         Model::change(2, mouse);
+    }
+    else
+    {
+        failed_start();
     }
     CHECK(controller.initialize(Model::base));
     CHECK(driver->bind(controller, argc > 1 ? 2 : 3));
@@ -1527,10 +1821,12 @@ int main(int argc, char** argv)
         nonblocking();
         full_queues();
         lease_backlog();
-        unleased_taps();
+        ring_overflow();
+        halted_endpoint();
+        returning_kind();
         reset_keeps_entry();
         reset_keeps_node();
-        first_click_after_loss();
+        compositor_reader();
         lease_during_setup();
         first_tablet_click();
         lease_change();

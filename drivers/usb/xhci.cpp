@@ -4,7 +4,7 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v7, drivers/usb/usb.hpp); class drivers issue their own class
+// (os.usb.host.v8, drivers/usb/usb.hpp); class drivers issue their own class
 // requests and start interrupt transfers through it. Their service calls
 // retire disconnected slots and enumerate replacement devices.
 //
@@ -47,9 +47,10 @@ enum : u32
     trb_transfer_event = 32,
     trb_command_completion = 33,
     trb_port_change = 34,
+    trb_host_controller = 37,
 };
 
-constexpr u32 code_success = 1, code_short_packet = 13;
+constexpr u32 code_success = 1, code_short_packet = 13, code_event_ring_full = 21;
 
 constexpr u32 connected = 1, enabled = 2, reset = 1u << 4, connection_change = 1u << 17, reset_change = 1u << 21;
 constexpr u32 changes = 0x7fu << 17;
@@ -221,10 +222,18 @@ public:
         return Status::success();
     }
 
+    void halt()
+    {
+        if (base_)
+        {
+            write32(operational_, read32(operational_) & ~u32{1});
+        }
+    }
+
     Status service() override
     {
         process_events();
-        const auto now = now_ns();
+        const auto now = polled_at_ = now_ns();
         // Keep detecting detach even if a command never completes.
         for (auto& device : memory_.devices)
         {
@@ -272,37 +281,6 @@ public:
             }
         }
         return Status::success();
-    }
-
-    void acquire_input() override
-    {
-        // Count before ringing any doorbells: replenishment can complete immediately.
-        usize completed[max_slots + 1]{};
-        usize count = 0;
-        for (; count < event_ring_size; ++count)
-        {
-            const auto at = event_index_ + count;
-            const auto cycle = event_cycle_ ^ (at >= event_ring_size);
-            const auto control = event_control(at % event_ring_size);
-            if ((control & 1) != cycle)
-            {
-                break;
-            }
-            const auto slot = control >> 24;
-            if (((control >> 10) & 0x3f) == trb_transfer_event && ((control >> 16) & 0x1f) > 1 && slot <= slots_)
-            {
-                ++completed[slot];
-            }
-        }
-        for (auto& device : memory_.devices)
-        {
-            // With no TD left, old input can still be queued inside the device.
-            if (device.interrupt_running && device.ready_count + device.spare_count + completed[device.slot] >= buffers)
-            {
-                restart_input(device);
-            }
-        }
-        process_events(count);
     }
 
     u64 generation() const override
@@ -469,7 +447,7 @@ private:
         while (step_ != Step::idle)
         {
             process_events();
-            advance(now_ns());
+            advance(polled_at_ = now_ns());
         }
     }
 
@@ -575,10 +553,10 @@ private:
     }
 
     // A continuously replenished ring must still yield to the seat.
-    void process_events(usize budget = event_budget)
+    void process_events()
     {
         bool consumed = false;
-        for (usize count = 0; count < budget; ++count)
+        for (usize count = 0; count < event_budget; ++count)
         {
             auto& event = memory_.events[event_index_];
             const auto control = event_control(event_index_);
@@ -592,6 +570,19 @@ private:
             const auto type = (control >> 10) & 0x3f;
             if (type == trb_port_change)
             {
+                scan_ = true;
+            }
+            else if (type == trb_host_controller && status >> 24 == code_event_ring_full)
+            {
+                // Nobody polled for long and events are gone. Which transfers
+                // completed is unknown: every running endpoint starts afresh.
+                for (auto& device : memory_.devices)
+                {
+                    if (device.interrupt_running)
+                    {
+                        restart_input(device);
+                    }
+                }
                 scan_ = true;
             }
             else if (type == trb_command_completion && late_ && parameter == late_)
@@ -682,6 +673,13 @@ private:
                 return;
             }
             const auto code = status >> 24;
+            if (code != code_success && code != code_short_packet)
+            {
+                // The endpoint may have halted: no doorbell runs it again.
+                reject(device);
+                scan_ = true;
+                return;
+            }
             // Which buffer: the completed TRB's parameter names it.
             u64 buffer = 0;
             for (const auto& entry : device.interrupt.trbs)
@@ -703,7 +701,7 @@ private:
             }
             const auto length = packet_length(device);
             const auto remaining = status & 0xffffff;
-            if ((code == code_success || code == code_short_packet) && remaining < length)
+            if (remaining < length)
             {
                 const auto tail = (device.ready_head + device.ready_count++) % buffers;
                 device.ready[tail] = index;
@@ -885,7 +883,7 @@ private:
 
     void restart_input(Device& device)
     {
-        // Even an enabled SuperSpeed port needs a reset to flush device input.
+        // The device can hold input of its own, on an enabled SuperSpeed port too.
         reset_input_[device.info.port] = true;
         device.reserved = device.info.port;
         retire(device);
@@ -919,7 +917,7 @@ private:
     {
         retire(device);
         device.reserved = 0;
-        retry_[device.info.port] = now_ns() + timeout_ns;
+        retry_[device.info.port] = polled_at_ + timeout_ns;
     }
 
     void probe(u8 port, u64 now)
@@ -1184,7 +1182,7 @@ private:
     usize event_index_{0};
     u32 event_cycle_{1};
     bool scan_{true};
-    u64 scan_at_{0}, generation_{0};
+    u64 polled_at_{0}, scan_at_{0}, generation_{0};
     u64 retry_[256]{};
     bool reset_input_[256]{};
     u64 late_{0};
@@ -1192,6 +1190,31 @@ private:
     Device* late_device_{nullptr};
     Status report_failure_{};
 };
+
+// The loader releases the memory of a module whose init failed, so the
+// controller must have lost its access to it by then. Without bus mastering it
+// cannot write, whether it halts or not.
+template <typename Io, typename Pci>
+Status start(const NativeModuleContext& context, Xhci<Io>& host, Pci& pci)
+{
+    auto status = host.initialize(pci.bar(0));
+    if (status)
+    {
+        status = native_module_publish_device(
+            context,
+            ModuleDeviceClass::generic,
+            os::drivers::usb::host_device,
+            os::drivers::usb::host_interface,
+            static_cast<usb::Host*>(&host)
+        );
+    }
+    if (!status)
+    {
+        host.halt();
+        pci.disable();
+    }
+    return status;
+}
 
 Xhci<Registers> host;
 
@@ -1210,17 +1233,7 @@ Status init(NativeModuleContext& context)
     {
         return status;
     }
-    if (auto status = host.initialize(pci.bar(0)); !status)
-    {
-        return status;
-    }
-    return native_module_publish_device(
-        context,
-        ModuleDeviceClass::generic,
-        os::drivers::usb::host_device,
-        os::drivers::usb::host_interface,
-        static_cast<usb::Host*>(&host)
-    );
+    return start(context, host, pci);
 }
 } // namespace
 

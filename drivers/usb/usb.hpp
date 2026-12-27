@@ -16,10 +16,13 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v7"};
+inline constexpr std::string_view host_interface{"os.usb.host.v8"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v5"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v8"};
+// A class driver calls the host it is bound to, and the boot glue compares
+// only names: both change their version together.
+static_assert(class_interface.ends_with(host_interface.substr(host_interface.rfind('.'))));
 
 constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 4;
@@ -64,8 +67,6 @@ public:
     // would_block while busy. Otherwise returns the last class request's
     // result (success if idle) and allows one new submission.
     virtual ok::Status service() = 0;
-    // Consume the lease snapshot and retire exhausted interrupt endpoints.
-    virtual void acquire_input() = 0;
     // Includes enumerations still in progress at an input handover.
     [[nodiscard]] virtual ok::u64 generation() const = 0;
     // A failed class request can leave a connected port without a live slot.
@@ -73,7 +74,8 @@ public:
     // An input reset retired this port's device, which keeps its place until
     // it is configured again, disconnects or fails.
     [[nodiscard]] virtual bool returning(ok::u8 port) const = 0;
-    // Only failed setup needs a retry delay.
+    // Only failed setup needs a retry delay. A device with stale input is
+    // reset, which empties its own queue, and set up again.
     enum class DiscardReason
     {
         failed,

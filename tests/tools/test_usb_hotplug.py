@@ -34,6 +34,14 @@ class UsbHotplugTests(unittest.TestCase):
                     self.assertIn("USB_HOTPLUG_PASS", run.stdout)
                     self.assertEqual(run.stderr, "")
 
+    def test_loss_marker_races(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "input-marker"
+            subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-I" + str(Path(SDK) / "include"), str(ROOT / "tests/compositor/input_marker_tests.c"),
+                            "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
 
 if __name__ == "__main__":
     unittest.main()
