@@ -121,7 +121,11 @@ Install or upgrade of NAME to V (from cur C, prev P):
    Record the switch in `/var/pkg/txn` before extraction, including whether
    the destination exists. Sync the record before creating staging.
 4. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V`, sync.
-   Reuse an existing generation only with byte-identical `info`. Roll back
+   Reuse an existing generation only with byte-identical `info`.
+   Check each entry by type, exact mode (including sticky), symlink target
+   or file length and SHA-256 before activation, including rollback. Verify
+   uses the same checks. Damage blocks activation and leaves the current
+   version in place. Roll back
    failed extractions. Recovery drops private temporary files and any
    incomplete new tree even on a first install.
 5. Create missing exports directly with symlink. Keep exact matches and

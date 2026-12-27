@@ -801,6 +801,11 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         return -1;
     }
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode))
+    {
+        return error("bad manifest %s", path);
+    }
     uint8_t* text = read_file(path, OKPKG_MANIFEST_MAX, &size);
     if (!text)
     {
@@ -812,7 +817,8 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         return error("%s: %s", path, err);
     }
-    if (strcmp(manifest->name, name) || strcmp(manifest->version, version))
+    if (strcmp(manifest->name, name) || strcmp(manifest->version, version) || strcmp(manifest->arch, OKPKG_ARCH)
+        || manifest->layout != OKPKG_LAYOUT_STORE)
     {
         return error("%s: identity differs from its location", path);
     }
@@ -1007,6 +1013,22 @@ static int collect_garbage(const char* name)
     return status;
 }
 
+static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked);
+
+static int verify_generation(const struct okpkg_manifest* manifest)
+{
+    char path[PATH_CAPACITY], base[PATH_CAPACITY];
+    struct stat st;
+    size_t checked = 0;
+    if (rpath(path, "/var/pkg/store/%s/%s", manifest->name, manifest->version) || lstat(path, &st)
+        || !S_ISDIR(st.st_mode) || join(base, path, "files") || lstat(base, &st) || !S_ISDIR(st.st_mode)
+        || verify_tree(manifest, base, &checked))
+    {
+        return error("damaged generation %s %s", manifest->name, manifest->version);
+    }
+    return 0;
+}
+
 /* ---- transactions ----------------------------------------------------------- */
 
 struct transaction
@@ -1141,7 +1163,7 @@ static int point(const char* name, const char* which, const char* version)
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (point(t->name, "prev", t->prev_after) || load_installed(t->name, t->to, &manifest_old)
+    if (load_installed(t->name, t->to, &manifest_old) || point(t->name, "prev", t->prev_after)
         || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
     {
         return -1;
@@ -1306,7 +1328,7 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
         if (entry->kind == OKPKG_DIR)
         {
             if (system ? make_directory(path, entry->mode)
-                       : (mkdir(path, entry->mode & 0777) ? error("mkdir %s: %s", path, strerror(errno)) : 0))
+                       : (mkdir(path, entry->mode & 07777) ? error("mkdir %s: %s", path, strerror(errno)) : 0))
             {
                 return -1;
             }
@@ -1447,6 +1469,10 @@ static int install(const char* name, const char* version, int upgrade_only)
     }
     if (!strcmp(row->version, cur))
     {
+        if (load_installed(name, cur, &manifest_new) || verify_generation(&manifest_new))
+        {
+            return -1;
+        }
         if (store_serial(index_loaded.serial))
         {
             return -1;
@@ -1505,7 +1531,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     fault("journal");
     int status = unpack_store(&manifest_new, payload, blob + text_offset, text_size, fresh);
     free(blob);
-    if (status)
+    if (status || verify_generation(&manifest_new))
     {
         if (undo_switch(&t))
         {
@@ -1624,7 +1650,8 @@ static int command_rollback(const char* name)
     {
         return error("%s has no previous version to roll back to", name);
     }
-    if (load_installed(name, prev, &manifest_new) || check_export_conflicts(&manifest_new))
+    if (load_installed(name, prev, &manifest_new) || verify_generation(&manifest_new)
+        || check_export_conflicts(&manifest_new))
     {
         return -1;
     }
@@ -1782,15 +1809,16 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
         {
             return ++bad;
         }
-        if (entry->kind == OKPKG_DIR)
+        struct stat st;
+        if (lstat(path, &st) || (entry->kind == OKPKG_DIR && !S_ISDIR(st.st_mode))
+            || (entry->kind == OKPKG_FILE && !S_ISREG(st.st_mode))
+            || (entry->kind == OKPKG_SYMLINK && !S_ISLNK(st.st_mode))
+            || (entry->kind != OKPKG_SYMLINK && (st.st_mode & 07777) != entry->mode))
         {
-            if (!is_directory(path))
-            {
-                error("missing directory %s", path);
-                ++bad;
-            }
+            error("changed type or mode %s", path);
+            return 1;
         }
-        else if (entry->kind == OKPKG_SYMLINK)
+        if (entry->kind == OKPKG_SYMLINK)
         {
             if (read_link(path, link, sizeof(link)) || strcmp(link, entry->target))
             {
@@ -1798,7 +1826,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
                 ++bad;
             }
         }
-        else
+        else if (entry->kind == OKPKG_FILE)
         {
             size_t size;
             uint8_t digest[32];

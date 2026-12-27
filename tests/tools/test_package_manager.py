@@ -438,6 +438,49 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("recover")
             self.assert_consistent()
 
+    def test_retained_damage(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet")
+        tree = self.root / "var/pkg/store/greet/2.0/files/bin"
+        tool = tree / "greet"
+        for damage in ("mode", "hash", "size", "type", "link"):
+            data = tool.read_bytes()
+            if damage == "mode":
+                tool.chmod(0o644)
+            elif damage in ("hash", "size"):
+                tool.write_bytes(b"!" * len(data) if damage == "hash" else b"!")
+            elif damage == "type":
+                tool.rename(tree / "real")
+                tool.symlink_to("real")
+            else:
+                (tree / "greet-extra").unlink()
+                (tree / "greet-extra").symlink_to("missing")
+            self.run_pkg("rollback", "greet", ok=False)
+            self.run_pkg("upgrade", repo=self.repo2, ok=False)
+            self.assert_consistent()
+            self.assertEqual(self.state()[:2], ("1.0", "2.0"))
+            if damage == "link":
+                (tree / "greet-extra").unlink()
+                (tree / "greet-extra").symlink_to("greet")
+            tool.unlink()
+            tool.write_bytes(data)
+            tool.chmod(0o755)
+
+    def test_sticky_and_exact_modes(self):
+        tree = make_tree(self.work / "tree", {"bin/mode": "test"})
+        (tree / "bin").chmod(0o1777)
+        repo = self.work / "repo"
+        repo.mkdir()
+        (repo / "mode-1.okpkg").write_bytes(okpkg.pack("mode", "1", ARCH, "store", tree, []))
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        self.run_pkg("install", "mode", repo=repo)
+        directory = self.root / "var/pkg/store/mode/1/files/bin"
+        self.assertEqual(directory.stat().st_mode & 0o7777, 0o1777)
+        self.run_pkg("verify")
+        directory.chmod(0o777)
+        self.run_pkg("verify", ok=False)
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):
