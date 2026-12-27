@@ -59,7 +59,7 @@ struct Model
         refill_race{};
     bool outstanding[6]{};
     u16 tx_head[6]{}, control_head{}, previous_control{};
-    bool repeat_control{}, config_irq{};
+    bool repeat_control{}, config_irq{}, masked{}, mask_fails{};
     bool delayed_consumption{}, newest_first{}, race_tx{};
     u32 xrun_at{};
     std::vector<u32> commands;
@@ -198,7 +198,7 @@ struct Bus
     {
         if (!value)
         {
-            assert(!model.bound);
+            assert(!model.bound || model.mask_fails);
             ++model.resets;
             if (model.fault == Fault::late && model.command)
             {
@@ -359,6 +359,12 @@ struct Bus
         }
     }
 
+    bool mask_interrupts()
+    {
+        assert(model.bound);
+        return model.masked = !model.mask_fails;
+    }
+
     u32 acknowledge()
     {
         ++model.acks;
@@ -504,6 +510,7 @@ Status bind_platform_irq(IrqLine line, IrqTrigger, IrqHandler handler, void* con
 Status unbind_platform_irq(IrqLine line, IrqHandler handler, void* context)
 {
     assert(line == 7 && model.handler == handler && model.context == context && model.bound);
+    assert(model.masked || !model.status);
     if (model.fault == Fault::no_unbind)
     {
         return Status::io_error();
@@ -1041,6 +1048,24 @@ void delayed_duplicates()
     }
 }
 
+void shared_line()
+{
+    if (polling)
+    {
+        return;
+    }
+    model.clear();
+    Device device;
+    assert(device.load({}) && model.bound);
+    model.mask_fails = model.stuck = true;
+    assert(!device.reset() && model.charged && model.bound && !model.masked);
+    const auto acks = model.acks;
+    model.fire();
+    assert(model.acks == acks + 1);
+    model.stuck = false;
+    assert(device.reset() && !model.bound && !model.charged);
+}
+
 void teardown()
 {
     model.clear();
@@ -1097,5 +1122,6 @@ int main()
     missing_interrupts();
     invalid_completions();
     delayed_duplicates();
+    shared_line();
     teardown();
 }

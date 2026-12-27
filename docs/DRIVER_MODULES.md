@@ -228,7 +228,10 @@ can be discarded exactly. The probe requires exact status. After
 `OK_AUDIO_POSITION_UNCERTAIN` the next successful PREPARE starts exact
 with fresh frame totals. A failed command retires the device and the
 kernel requests reset. Probe and publication failures also reset.
-Unbinding synchronizes the line before reset. If reset cannot be confirmed,
+Teardown verifies the PCI function's INTx mask before synchronizing handler
+removal. If masking fails or is unavailable the handler stays bound until
+reset is acknowledged. Other handlers on the line remain active.
+If reset cannot be confirmed,
 the module retains the DMA charge and storage.
 
 ## Display and input (WT2.6)

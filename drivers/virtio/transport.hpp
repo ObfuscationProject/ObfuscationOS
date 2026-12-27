@@ -378,6 +378,11 @@ public:
     {
     }
 
+    bool mask_interrupts()
+    {
+        return false; // MMIO has no function mask. Keep acknowledging through reset.
+    }
+
     [[nodiscard]] DeviceConfig configuration() const
     {
         return mmio_configuration(base_);
@@ -645,6 +650,13 @@ public:
     void enable_interrupts()
     {
         config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+    }
+
+    bool mask_interrupts()
+    {
+        config16(4, static_cast<u16>(config32(4)) | 0x400);
+        const auto command = config32(4);
+        return command != ~u32{} && (command & 0x400);
     }
 
     [[nodiscard]] DeviceConfig configuration() const

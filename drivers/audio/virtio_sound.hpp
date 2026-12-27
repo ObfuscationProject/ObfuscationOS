@@ -295,20 +295,27 @@ public:
         }
         state_ = State::retired;
         position_.available = 0;
-        if (bound_)
+        cancel();
+        if (bound_ && bus_.mask_interrupts())
         {
-            cancel();
-            if (auto status = ok::interrupt::unbind_platform_irq(line_, interrupt, this); !status)
+            if (auto status = unbind(); !status)
             {
                 return status;
             }
-            bound_ = false;
         }
         if (claimed_)
         {
             if (auto status = vio::reset_device(bus_); !status)
             {
                 return status;
+            }
+            // Without a verified mask the handler must survive a failed reset.
+            if (bound_)
+            {
+                if (auto status = unbind(); !status)
+                {
+                    return status;
+                }
             }
             claimed_ = false;
         }
@@ -611,6 +618,16 @@ private:
         report.append(" recovered=");
         number(recovered_);
         ok::native_module_log(owner_, report.view());
+    }
+
+    Status unbind()
+    {
+        auto status = ok::interrupt::unbind_platform_irq(line_, interrupt, this);
+        if (status)
+        {
+            bound_ = false;
+        }
+        return status;
     }
 
     void bind()
