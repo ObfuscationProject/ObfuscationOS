@@ -1477,6 +1477,20 @@ int main(int argc, char** argv)
     exchange();
     assert(mapped->xdg->native.window->picture.native.width == 8);
     wl_buffer_destroy(wider);
+    xdg_toplevel_set_minimized(top);
+    exchange();
+#ifdef OK_WINDOW_ROLE_SHELL
+    assert(mapped->xdg->minimized && (attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#else
+    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 31, 8, 8, OK_WINDOW_STATE_MINIMIZED, 0);
+    exchange();
+#ifndef OK_WINDOW_ROLE_SHELL
+    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 32, 8, 8, 0, 0);
+    exchange();
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(closed == 1);

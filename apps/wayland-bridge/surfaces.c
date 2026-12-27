@@ -584,7 +584,9 @@ static int attributes(struct bridge_window* window, int fd)
 
 void comp_window_minimize(struct comp_surface* surface)
 {
+#ifdef OK_WINDOW_ROLE_SHELL
     surface->xdg->minimized = 1;
+#endif
 }
 
 void comp_window_set_maximized(struct comp_surface* surface, int maximized)
@@ -845,7 +847,9 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                 {
                     window->attributes.state = event->values[2];
                     xdg->maximized = !!(event->values[2] & OK_WINDOW_STATE_MAXIMIZED);
+#ifdef OK_WINDOW_ROLE_SHELL
                     xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
+#endif
                     picture_reclaim(&window->picture, peer->fd, xdg->minimized);
                 }
                 else if (xdg->popup)

@@ -103,7 +103,8 @@ With the shell SDK, the monitor connection subscribes to the real output
 extent. Bound outputs receive mode changes, with the initial mode deferred
 until there is a nonzero size. Client decorations suppress the native
 frame. Frame choice lasts for the mapping. ABI 102 reports a nominal
-1024 × 768 mode and requires native frames. Both paths report 60 Hz.
+1024 × 768 mode and requires native frames. It ignores minimize requests
+and clears reported minimization because it has no task switcher. Both paths report 60 Hz.
 
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
