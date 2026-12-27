@@ -68,7 +68,6 @@ int clipboard_timeout(struct bridge_peer* peer, uint32_t now);
 void clipboard_refresh(struct bridge_peer* peer);
 void clipboard_finish(struct bridge_peer* peer);
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event);
-void bridge_forget(struct comp_surface* surface);
 int bridge_init(struct bridge* bridge, const char* xkb_root);
 void bridge_finish(struct bridge* bridge);
 struct bridge_peer* bridge_add(struct bridge* bridge, int socket, int fd);

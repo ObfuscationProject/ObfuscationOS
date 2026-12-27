@@ -39,6 +39,7 @@ int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positio
 void bridge_restack(struct comp_subsurface* sub, struct comp_subsurface* other, int above);
 void bridge_apply_order(struct comp_surface* surface);
 void bridge_commit(struct comp_surface* surface);
+void bridge_forget(struct comp_surface* surface);
 void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height);
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
 int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image);

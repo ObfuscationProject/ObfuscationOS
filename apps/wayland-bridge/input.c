@@ -49,8 +49,17 @@ static void release_pointer(struct bridge_peer* peer)
 void bridge_forget(struct comp_surface* surface)
 {
     struct bridge_peer* peer = peer_of(surface->server);
-    if (peer->pointer_root == surface)
+    struct comp_seat* seat = &peer->server.seat;
+    if (peer->pointer_root == surface || seat->pointer_focus == surface)
     {
+        if (surface->destroying && seat->pointer_focus == surface)
+        {
+            seat->pointer_focus = NULL;
+        }
+        if (peer->button)
+        {
+            peer->press = 0;
+        }
         release_pointer(peer);
     }
     if (peer->server.seat.keyboard_focus == surface && !surface->destroying)
@@ -158,6 +167,15 @@ static void button(struct bridge_peer* peer, const struct ok_window_event* event
     struct comp_seat* seat = &peer->server.seat;
     unsigned code = event->values[0];
     int pressed = event->values[1];
+    if (wl_list_empty(&seat->pointers))
+    {
+        if (pressed)
+        {
+            peer->press = 0;
+        }
+        release_pointer(peer);
+        return;
+    }
     if (code >= sizeof(peer->buttons) * 8 || !seat->pointer_focus)
     {
         return;
@@ -218,10 +236,13 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
         case OK_WINDOW_EVENT_KEY:
             if (root && seat->keyboard_focus == root && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
-                comp_seat_virtual_key(server, ms, v[0], v[1]);
+                if (!wl_list_empty(&seat->keyboards))
+                {
+                    comp_seat_virtual_key(server, ms, v[0], v[1]);
+                }
                 if (v[1])
                 {
-                    peer->press = event->serial;
+                    peer->press = wl_list_empty(&seat->keyboards) ? 0 : event->serial;
                     peer->serial = wl_display_get_serial(server->display);
                     peer->button = 0;
                 }

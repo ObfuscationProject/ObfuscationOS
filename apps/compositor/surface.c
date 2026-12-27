@@ -217,6 +217,9 @@ void comp_surface_map_children(struct comp_surface* surface)
         {
             comp_surface_damage_tree(child);
             child->mapped = 0;
+#ifdef OK_WAYLAND_BRIDGE
+            bridge_forget(child);
+#endif
             comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", child->id);
         }
         comp_surface_map_children(child);
@@ -841,6 +844,10 @@ static void surface_resource_destroyed(struct wl_resource* resource)
         {
             comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
+#ifdef OK_WAYLAND_BRIDGE
+            bridge_forget(sub->surface);
+            comp_surface_map_children(sub->surface);
+#endif
         }
 #ifdef OK_WAYLAND_BRIDGE
         wl_list_remove(&sub->pending_link);
@@ -951,6 +958,10 @@ static void subsurface_detach(struct comp_subsurface* sub)
         {
             comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
+#ifdef OK_WAYLAND_BRIDGE
+            bridge_forget(sub->surface);
+            comp_surface_map_children(sub->surface);
+#endif
             comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", sub->surface->id);
         }
         sub->surface->sub = NULL;

@@ -113,6 +113,9 @@ The service supplies modifiers and focus. Only a press on the target
 can request a native move or resize. Loss cancels presses and re-enters
 the reported focus with the recovered masks. The pointer hits the top
 child at the local point and stays there through the last button.
+Unmapping that child cancels its grab. Its release cannot click the
+parent. Presses without a bound input device grant no Wayland serial.
+The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
 uses the native arrow because v1 accepts only shapes. Cursor callbacks
 finish locally. Text-input v3 follows keyboard focus. ABI 102 has no

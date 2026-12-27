@@ -527,6 +527,8 @@ static void repeat(void* data, struct wl_keyboard* keyboard, int rate, int delay
     ++repeats;
 }
 
+static struct wl_surface* pointer_child;
+
 static void enter(
     void* data,
     struct wl_pointer* pointer,
@@ -536,7 +538,14 @@ static void enter(
     wl_fixed_t y
 )
 {
-    assert(surface == root && wl_fixed_to_int(x) == 3 && wl_fixed_to_int(y) == 4);
+    if (pointer_child)
+    {
+        assert(surface == pointer_child && !x && !y);
+    }
+    else
+    {
+        assert(surface == root && wl_fixed_to_int(x) == 3 && wl_fixed_to_int(y) == 4);
+    }
     enter_serial = serial;
 }
 
@@ -721,7 +730,7 @@ static void clipboard_test(void)
     exchange();
 }
 
-static void input_test(void)
+static void input_test(struct wl_buffer* buffer)
 {
     static const struct wl_keyboard_listener keyboard_listener = {
         .keymap = keymap,
@@ -751,11 +760,20 @@ static void input_test(void)
     event(OK_WINDOW_EVENT_POINTER, 1, 0, 2, 2, 1, 0);
     exchange();
     assert(keymaps == 1 && repeats == 1 && enters == 1 && enter_serial);
+    wl_pointer_set_cursor(pointer, enter_serial - 1, NULL, 0, 0);
+    exchange();
+    assert(cursor == OK_WINDOW_CURSOR_ARROW);
     wl_pointer_set_cursor(pointer, enter_serial, NULL, 0, 0);
     zwp_text_input_v3_enable(input);
     zwp_text_input_v3_commit(input);
     exchange();
     assert(cursor == OK_WINDOW_CURSOR_HIDDEN);
+    struct wl_surface* bitmap = wl_compositor_create_surface(compositor);
+    wl_pointer_set_cursor(pointer, enter_serial, bitmap, 1, 1);
+    commit(bitmap, buffer, 0, 0);
+    exchange();
+    assert(cursor == OK_WINDOW_CURSOR_ARROW);
+    wl_surface_destroy(bitmap);
     bridge_event(
         peer,
         &(struct ok_window_event){
@@ -786,9 +804,34 @@ static void input_test(void)
     exchange();
     assert(keys == 1 && buttons == 1 && enters == 2 && leaves == 1 && !masks);
     clipboard_test();
+    event(OK_WINDOW_EVENT_SYNC_LOST, 0, 0, 0, 0, 0, 0);
+    pointer_child = wl_compositor_create_surface(compositor);
+    struct wl_subsurface* sub = wl_subcompositor_get_subsurface(subs, pointer_child, root);
+    wl_subsurface_set_position(sub, 3, 4);
+    commit(pointer_child, buffer, 0, 0);
+    wl_surface_commit(root);
+    exchange();
+    unsigned before = buttons;
+    event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 1, 2, 2);
+    exchange();
+    assert(buttons == before + 1);
+    wl_subsurface_destroy(sub);
+    wl_surface_destroy(pointer_child);
+    pointer_child = NULL;
+    exchange();
+    event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 0, 2, 2);
+    exchange();
+    assert(buttons == before + 1 && !peer->server.seat.buttons_down);
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
     zwp_text_input_v3_destroy(input);
+    exchange();
+    event(OK_WINDOW_EVENT_FOCUS, 1, 0, 1, 0, 0, 0);
+    event(OK_WINDOW_EVENT_KEY, 1, 87, 30, 1, 0, 0);
+    assert(!peer->press);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 88, 272, 1, 2, 2);
+    assert(!peer->press && !peer->server.seat.buttons_down);
+    event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0, 0, 0);
     exchange();
 }
 
@@ -1039,7 +1082,7 @@ int main(int argc, char** argv)
     surfaces(buffer, memory);
     child_order(pool, memory);
     random_commits(pool, buffer, memory);
-    input_test();
+    input_test(buffer);
     popup_test(buffer);
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
