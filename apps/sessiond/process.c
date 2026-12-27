@@ -510,9 +510,20 @@ static void guard_main(int input)
         {
             continue;
         }
-        if (count != (ssize_t)sizeof(record))
+        if (count < 0 && (errno == ENOMEM || errno == EAGAIN || errno == ENOSPC))
+        {
+            const struct timespec pause = {.tv_nsec = 50000000L};
+            nanosleep(&pause, 0);
+            continue;
+        }
+        /* Only EOF proves that the last writer is gone. */
+        if (!count)
         {
             break;
+        }
+        if (count != (ssize_t)sizeof(record))
+        {
+            _Exit(1);
         }
         for (unsigned i = 0; i < SESSIONS; ++i)
         {

@@ -230,6 +230,10 @@ in the child after use; no record or error contains one.
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
 
+The guard starts orphan cleanup only on pipe EOF. If the pipe wait cannot
+allocate, it keeps the healthy desktop and retries after 50 ms. A broken
+channel or partial record makes the guard exit for replacement.
+
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 ### Limits

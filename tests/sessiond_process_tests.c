@@ -1,4 +1,43 @@
 #include <assert.h>
+#include <setjmp.h>
+
+static jmp_buf done;
+static int reads, pauses, fault, result;
+
+static ssize_t guard_read(int fd, void* out, size_t size)
+{
+    assert(fd == 99 && size == 2 * sizeof(int32_t));
+    int32_t record[] = {42, 1};
+    if (!reads++)
+    {
+        memcpy(out, record, size);
+        return size;
+    }
+    if (reads <= 4)
+    {
+        errno = fault;
+        return fault ? -1 : 1;
+    }
+    return 0;
+}
+
+static int guard_pause(const struct timespec* delay, struct timespec* rest)
+{
+    assert(!rest && !delay->tv_sec && delay->tv_nsec > 0 && delay->tv_nsec <= 50000000L);
+    ++pauses;
+    return 0;
+}
+
+static _Noreturn void guard_exit(int status)
+{
+    result = status;
+    longjmp(done, 1);
+}
+
+#undef _Exit
+#define _Exit guard_exit
+#define read guard_read
+#define nanosleep guard_pause
 
 static int fail_open, fail_read, member, sent, listed, forks;
 
@@ -62,8 +101,31 @@ static int proc_kill(pid_t pid, int sig)
 #define fork() (++forks, errno = EAGAIN, -1)
 #include "../apps/sessiond/process.c"
 
+static void guard_faults(void)
+{
+    int errors[] = {ENOMEM, EAGAIN, EINTR, EIO, 0};
+    for (volatile unsigned i = 0; i < sizeof(errors) / sizeof(*errors); ++i)
+    {
+        reads = pauses = listed = 0;
+        fault = errors[i];
+        if (!setjmp(done))
+        {
+            guard_main(99);
+        }
+        if (fault == ENOMEM || fault == EAGAIN || fault == EINTR)
+        {
+            assert(reads == 5 && result == 0 && pauses == (fault == EINTR ? 1 : 4));
+        }
+        else
+        {
+            assert(reads == 2 && result && !pauses);
+        }
+    }
+}
+
 int main(void)
 {
+    guard_faults();
     struct pr_kill sweep;
     unsigned left;
     member = fail_open = 1;
