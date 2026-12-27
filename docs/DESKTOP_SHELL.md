@@ -177,6 +177,12 @@ A button activates only when the left press and release hit the same button.
 Releasing elsewhere cancels the press and repaints it.
 A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
+Resizing the greeter keeps the focused field and clears pending gestures
+and preedit. It builds the replacement form before releasing the old one.
+The first layer draw may cache up to 786,432 wallpaper pixels. A larger
+layer or a failed allocation uses a solid background. A failed form
+ends the greeter without submitting the incomplete native picture.
+
 The greeter updates both old and new clock bounds and clips field edits
 to the card. Resizing resets both buffers. Layers with a transparency
 key still repaint in full.

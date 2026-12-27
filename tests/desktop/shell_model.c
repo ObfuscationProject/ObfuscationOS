@@ -171,6 +171,11 @@ static void dismiss(void* user)
     gui_layer_close(overlay);
 }
 
+static void abort_draw(void* user, gui_canvas* canvas)
+{
+    gui_window_quit(user, 1);
+}
+
 static void draw(void* user, gui_canvas* canvas)
 {
     assert(0);
@@ -235,6 +240,14 @@ int main(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
     assert(layer.client.width == 1024 && layer.client.height == 768);
+    uint32_t pixels[16 * 16];
+    gui_native_configure(&layer.client, 16, 16, 7);
+    layer.pictures[0].number = 3;
+    gui_canvas_init(&layer.pictures[0].canvas, pixels, 16, 16, 16);
+    layer.handlers.draw = abort_draw;
+    layer.user = &connection;
+    assert(!native_draw(&layer) && connection.quit && !layer.client.waiting);
+    connection.quit = 0;
     /* A dismissal in the last slot of a read quota must finish without more input. */
     connection.popups = calloc(1, sizeof(*connection.popups));
     assert(connection.popups);

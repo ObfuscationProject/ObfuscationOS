@@ -126,7 +126,7 @@ int native_draw(gui_window* window)
     window->painting = 1;
     gui_paint_buffer(&picture->canvas, &client->age[slot], paint, window);
     window->painting = 0;
-    if (window->quit || window->closing)
+    if (window->quit || window->closing || (window->parent && window->parent->quit))
     {
         return 0;
     }

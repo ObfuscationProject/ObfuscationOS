@@ -463,11 +463,10 @@ static gui_widget* dark_button(gr_app* app, int right, const char* text, const c
     return button;
 }
 
-static void layout(gr_app* app)
+static int build_form(gr_app* app)
 {
     gui_ui* ui = &app->ui;
     unsigned generation = ui->text_field;
-    gui_ui_free(ui);
     gui_ui_init(ui, app->ui_fonts);
     ui->text_field = generation + 1;
     ui->bold = app->bold;
@@ -504,7 +503,10 @@ static void layout(gr_app* app)
             app->user_list = gui_list(ui, x, y, width, height, choose_user, app);
             for (int index = 0; app->user_list && index < app->user_count; ++index)
             {
-                gui_list_add(app->user_list, app->users[index]);
+                if (gui_list_add(app->user_list, app->users[index]))
+                {
+                    return -1;
+                }
             }
             if (app->user_list)
             {
@@ -546,10 +548,12 @@ static void layout(gr_app* app)
             submit,
             app
         );
-        if (go)
+        if (!go || !app->secret_field || (rows && !app->user_list)
+            || (app->mode == GR_ENROLL && (!app->name_entry || !app->again_field)))
         {
-            go->primary = 1;
+            return -1;
         }
+        go->primary = 1;
         first = app->mode == GR_ENROLL && (!app->name[0] || app->message == GR_NAME_TAKEN) ? app->name_entry
                                                                                            : app->secret_field;
     }
@@ -567,30 +571,69 @@ static void layout(gr_app* app)
             power_yes,
             app
         );
-        if (yes)
+        if (!first || !yes)
         {
-            yes->primary = 1;
+            return -1;
         }
+        yes->primary = 1;
     }
     if (app->mode != GR_POWER && app->mode != GR_OPENING && !app->confirm)
     {
         int edge = app->compact ? 16 : 32;
         gui_widget* off = dark_button(app, app->width - edge, gui_text("Shut down", "关机"), "shutdown", shut_down);
-        if (off)
+        if (!off || !dark_button(app, off->x - 12, gui_text("Restart", "重启"), "restart", restart))
         {
-            dark_button(app, off->x - 12, gui_text("Restart", "重启"), "restart", restart);
+            return -1;
         }
         gui_widget* language = dark_button(app, app->width, gui_text("中文", "English"), NULL, switch_language);
-        if (language)
+        if (!language)
         {
-            language->x = edge;
+            return -1;
         }
+        language->x = edge;
     }
     if (first)
     {
         gui_focus(ui, first);
     }
     ui->dirty = 1;
+    return 0;
+}
+
+static int replace_form(gr_app* app, int resize)
+{
+    /* Widgets point into app->ui. Keep the old allocations until every field exists. */
+    gui_ui old = app->ui;
+    gui_widget *name = app->name_entry, *secret = app->secret_field, *again = app->again_field, *users = app->user_list;
+    int y = app->card_y, height = app->card_height;
+    if (build_form(app))
+    {
+        gui_ui_free(&app->ui);
+        app->ui = old;
+        app->name_entry = name;
+        app->secret_field = secret;
+        app->again_field = again;
+        app->user_list = users;
+        app->card_y = y;
+        app->card_height = height;
+        return -1;
+    }
+    if (resize && old.focus >= 0 && old.focus < app->ui.count)
+    {
+        /* Only geometry changes. Preserve the field, never a press or preedit. */
+        gui_focus(&app->ui, &app->ui.widgets[old.focus]);
+    }
+    gui_ui_free(&old);
+    return 0;
+}
+
+static void layout(gr_app* app)
+{
+    if (replace_form(app, 0))
+    {
+        app->failed = 1;
+        app->ui.dirty = 1;
+    }
 }
 
 static void close_fonts(gui_fontset** fonts)
@@ -604,27 +647,34 @@ static void close_fonts(gui_fontset** fonts)
 
 int gr_resize(gr_app* app, int width, int height)
 {
-    uint32_t* backdrop = realloc(app->backdrop, (size_t)width * (size_t)height * 4);
-    if (!backdrop)
+    if (width <= 0 || height <= 0 || app->failed)
     {
         return -1;
     }
-    app->backdrop = backdrop;
-    app->backdrop_wallpaper = -1;
+    int compact = height < 760;
+    gui_fontset* clock =
+        gui_font_data_open(app->data, GUI_FACE_BOLD, compact ? OK_THEME_FONT_CLOCK / 2 : OK_THEME_FONT_CLOCK);
+    gui_fontset* date = gui_font_data_open(app->data, GUI_FACE_UI, compact ? 14 : OK_THEME_FONT_DATE);
+    int w = app->width, h = app->height, old_compact = app->compact;
     app->width = width;
     app->height = height;
-    /* The full card with three fields needs about 750 lines. */
-    app->compact = height < 760;
-    close_fonts(&app->clock);
-    close_fonts(&app->date);
-    app->clock =
-        gui_font_data_open(app->data, GUI_FACE_BOLD, app->compact ? OK_THEME_FONT_CLOCK / 2 : OK_THEME_FONT_CLOCK);
-    app->date = gui_font_data_open(app->data, GUI_FACE_UI, app->compact ? 14 : OK_THEME_FONT_DATE);
-    if (!app->clock || !app->date)
+    app->compact = compact;
+    if (!clock || !date || replace_form(app, 1))
     {
+        close_fonts(&clock);
+        close_fonts(&date);
+        app->width = w;
+        app->height = h;
+        app->compact = old_compact;
         return -1;
     }
-    layout(app);
+    close_fonts(&app->clock);
+    close_fonts(&app->date);
+    app->clock = clock;
+    app->date = date;
+    free(app->backdrop);
+    app->backdrop = NULL;
+    app->backdrop_wallpaper = -1;
     return 0;
 }
 
@@ -679,13 +729,14 @@ static void sync_fields(gr_app* app)
 
 int gr_text_state(gr_app* app, gui_text_state* out)
 {
-    return !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
+    return !app->failed && !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
            && gui_ui_text_state(&app->ui, out);
 }
 
 void gr_text_edit(gr_app* app, const gui_text_edit* edit)
 {
-    if (!app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry && gui_ui_text_edit(&app->ui, edit))
+    if (!app->failed && !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
+        && gui_ui_text_edit(&app->ui, edit))
     {
         sync_fields(app);
     }
@@ -699,7 +750,7 @@ void gr_key(gr_app* app, const gui_key* key)
         app->caps = caps;
         app->ui.dirty = 1;
     }
-    if (!key->pressed || app->busy)
+    if (app->failed || !key->pressed || app->busy)
     {
         return;
     }
@@ -734,7 +785,7 @@ void gr_key(gr_app* app, const gui_key* key)
 
 void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed)
 {
-    if (app->busy)
+    if (app->failed || app->busy)
     {
         return;
     }
@@ -944,6 +995,20 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
 
 static void draw_backdrop(gr_app* app, gui_canvas* canvas)
 {
+    /* The first canvas has the fitted layer size and already owns its picture. */
+    if (!app->backdrop && app->backdrop_wallpaper == -1)
+    {
+        app->backdrop_wallpaper = -2;
+        if ((uint64_t)app->width * app->height <= 1024 * 768)
+        {
+            app->backdrop = malloc((size_t)app->width * app->height * 4);
+        }
+    }
+    if (!app->backdrop)
+    {
+        gui_fill(canvas, 0, 0, app->width, app->height, gui_wallpaper_light(app->wallpaper) ? 0xe0e4ea : 0x172333);
+        return;
+    }
     if (app->backdrop_wallpaper != app->wallpaper)
     {
         gui_canvas cached;
@@ -1211,7 +1276,7 @@ int gr_restore(gr_app* app, const char* line)
         locale == GUI_LOCALE_ZH ? GUI_LOCALE_ZH : GUI_LOCALE_EN
     );
     layout(app);
-    if (focus >= app->ui.count || pressed >= app->ui.count)
+    if (app->failed || focus >= app->ui.count || pressed >= app->ui.count)
     {
         return -1;
     }
