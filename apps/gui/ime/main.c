@@ -15,7 +15,7 @@
  *
  * Markers never hold what was typed, except with --trace (tests):
  *   OK_IME ready syllables=S characters=C bytes=B learned=N
- *   OK_IME learned=damaged errno=E (set aside) | saved entries=N result=E
+ *   OK_IME learned=damaged errno=E (set aside) | saved entries=N result=0 | error=save errno=E
  *   OK_IME mode=chinese|english
  *   OK_IME exit=N | fail=STEP errno=E
  * and with --trace, which the hosted reference renderer replays
@@ -155,6 +155,7 @@ static void learned_save(struct ime* ime)
     int error = data ? gui_durable_write(ime->learned_path, data, size) : ENOMEM;
     if (error == ENOENT)
     { /* a new user: $HOME/.config/okgui */
+        error = 0;
         char directory[sizeof(ime->learned_path)];
         snprintf(directory, sizeof(directory), "%s", ime->learned_path);
         char* last = strrchr(directory, '/');
@@ -165,21 +166,27 @@ static void learned_save(struct ime* ime)
             *parent = 0;
             if (mkdir(directory, 0755) == 0)
             {
-                gui_sync_parent(directory);
+                error = gui_sync_parent(directory);
             }
             *parent = '/';
         }
-        if (mkdir(directory, 0755) == 0)
+        if (!error && mkdir(directory, 0755) == 0)
         {
-            gui_sync_parent(directory);
+            error = gui_sync_parent(directory);
         }
-        error = gui_durable_write(ime->learned_path, data, size);
+        if (!error)
+        {
+            error = gui_durable_write(ime->learned_path, data, size);
+        }
     }
     free(data);
-    if (error || gui_reporting())
+    if (error)
     {
-        gui_message("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+        ime->learn.changed = 1;
+        gui_message("OK_IME error=save errno=%d\n", error);
+        return;
     }
+    gui_report("OK_IME saved entries=%d result=0\n", ime->learn.count);
 }
 
 /* ---- the panel's indicator: OKPANEL1 ------------------------------------------------------ */

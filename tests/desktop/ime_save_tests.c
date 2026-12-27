@@ -27,9 +27,13 @@ int main(void)
     result = ENOSPC;
     ime.learn.changed = 1;
     learned_save(&ime);
+    assert(ime.learn.changed);
+    result = 0;
+    learned_save(&ime);
+    assert(!ime.learn.changed);
     close(1);
     char expected[128], actual[128] = {0};
-    int size = snprintf(expected, sizeof(expected), "OK_IME saved entries=0 result=%d\n", ENOSPC);
+    int size = snprintf(expected, sizeof(expected), "OK_IME error=save errno=%d\n", ENOSPC);
     assert(read(messages[0], actual, sizeof(actual)) == size && !strcmp(expected, actual));
     close(messages[0]);
     return 0;
