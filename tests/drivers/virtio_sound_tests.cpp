@@ -968,6 +968,34 @@ void terminal_events()
     }
 }
 
+void stalled_playback()
+{
+    model.clear();
+    Device device;
+    assert(device.load({}) && device.configure(audio::playback_format));
+    prefill(device);
+    assert(device.start());
+    model.frozen = true;
+    const auto limit = os::drivers::detail::PollLimit::max_stalled;
+    for (u32 i = 1; i < limit; ++i)
+    {
+        assert(device.reap(batch).value() == 0);
+    }
+    assert(!device.reap(batch));
+    assert(!device.start() && device.reset() && !model.charged);
+
+    model.clear();
+    Device clock;
+    assert(clock.load({}) && clock.configure(audio::playback_format));
+    prefill(clock);
+    assert(clock.start());
+    const auto started = now;
+    assert(clock.reap(batch));
+    now = started + 1;
+    model.frozen = true;
+    assert(!clock.reap(batch) && clock.reset());
+}
+
 void missing_interrupts()
 {
     model.clear();
@@ -1211,6 +1239,7 @@ int main()
     delayed_progress();
     refill_fence();
     terminal_events();
+    stalled_playback();
     missing_interrupts();
     invalid_completions();
     delayed_duplicates();

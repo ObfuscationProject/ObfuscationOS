@@ -198,6 +198,7 @@ public:
         {
             slot.since = now.value();
         }
+        progress_ = {now.value()};
         arm(now.value(), now.value());
         return {};
     }
@@ -561,6 +562,11 @@ private:
         }
         if (!discard && state_ == State::running && q.pending())
         {
+            // Service may run without advancing the timer that drives the watchdog.
+            if (!stopping && progress_.expired(now.value()))
+            {
+                return false;
+            }
             auto oldest = now.value();
             for (const auto& slot : slots_)
             {
@@ -696,6 +702,7 @@ private:
     State state_{};
     u32 jacks_{}, streams_{}, stream_{};
     u16 next_control_{}, next_spare_{}, spare_[event_depth]{}, tx_bank_[audio::periods]{};
+    detail::PollLimit progress_{};
     u64 epoch_{};
     Slot slots_[audio::periods]{};
     audio::Completion results_[audio::periods]{};

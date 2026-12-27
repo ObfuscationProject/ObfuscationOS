@@ -246,7 +246,11 @@ on each pass.
 Control and reset waits have a five-second deadline. They also stop on
 a backwards clock or after 2²⁰ consecutive unchanged clock samples. A bound device
 requests a progress check within 30 ms while TX is outstanding. Each head
-still has a five-second failure deadline.
+still has a five-second failure deadline. While TX remains outstanding,
+a regressing sample or 2²⁰ consecutive service samples without clock
+progress retire the device. This counts service opportunities. A stopped
+timer cannot wake an IRQ-only sleeper by itself. The kernel bounds DRAIN
+independently of the module timer.
 Like other module timers, it runs at the next servicing opportunity.
 
 For a running stream the TX snapshot after STOP gives a lower bound.
