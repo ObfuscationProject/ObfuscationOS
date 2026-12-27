@@ -182,7 +182,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked. The driver orders the DMA request
+  back when the lease ends or is revoked. The platform exposes no completion
+  for its separate descriptor. After any successful activation the module
+  therefore writes the original rescue record again at stop and requires
+  firmware acknowledgement, even after lease release. A failed final write
+  prevents seal and schedules no timer. The driver orders the DMA request
   before the doorbell and waits up to one monotonic second. A timed-out
   descriptor stays unavailable until the firmware releases it. A module
   timer checks abandoned writes and restores the boot firmware record

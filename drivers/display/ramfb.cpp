@@ -5,7 +5,7 @@
 // the firmware at its own memory. While a seat lease holder presents here,
 // activate() points the firmware at this module's framebuffer instead; when
 // the lease ends the kernel points it back (ok_platform_display_reclaim), so
-// deactivate() has nothing to undo. ramfb has no vblank and no flush: the
+// stop checks its own rescue write even after a lease ends. The
 // host reads the memory directly.
 //
 // fw_cfg exists on the PC (I/O ports 0x510) and on the Arm, RISC-V and
@@ -325,7 +325,7 @@ public:
         auto status = activation_.activate(config_, write_dma_address);
         if (status)
         {
-            showing_ = true;
+            restore_required_ = true;
         }
         return status;
 #endif
@@ -338,7 +338,7 @@ public:
 
     Status deactivate() override
     {
-        showing_ = false;
+        // Platform reclaim does not report its firmware completion.
         return Status::success();
     }
 
@@ -365,7 +365,16 @@ public:
             case ModuleShutdownPhase::stop:
                 stopped_ = true;
                 // No timer work may be queued once producer retirement begins.
-                return showing_ ? activation_.activate(activation_.rescue, write_dma_address, false) : Status{};
+                if (restore_required_)
+                {
+                    auto status = activation_.activate(activation_.rescue, write_dma_address, false);
+                    if (!status)
+                    {
+                        return status;
+                    }
+                    restore_required_ = false;
+                }
+                return {};
         }
         return Status::unsupported();
 #endif
@@ -381,8 +390,8 @@ public:
     }
 
 private:
-    bool showing_{};
 #if !defined(OS_RAMFB_ABSENT)
+    bool restore_required_{};
     bool stopped_{};
     Activation activation_{};
     alignas(16) Config config_{};
