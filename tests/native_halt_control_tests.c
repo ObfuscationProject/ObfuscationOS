@@ -260,6 +260,39 @@ static void exact_commit_token(const struct power_case* test)
     assert(power_committed_token == good.power_token && !memcmp(&lifecycle, &good, sizeof(good)));
 }
 
+static void power_busy_reply(const struct power_case* test)
+{
+    struct nc_buffer reply;
+    reset();
+    busy_replies = 2;
+    after_busy = test->accepted;
+    assert(!nc_exchange(test->request, strlen(test->request), &reply));
+    assert(socket_calls == 3 && close_calls == 3 && milliseconds == 1020);
+    assert(reply.size == strlen(test->accepted) && !memcmp(reply.bytes, test->accepted, reply.size));
+    reset();
+    busy_replies = 1;
+    after_busy = NC_PREFIX "ERROR code=denied\nEND\n";
+    assert(nc_exchange(test->request, strlen(test->request), &reply) == 1);
+    assert(socket_calls == 2 && close_calls == 2 && strstr(reply.bytes, "code=denied"));
+    reset();
+    ends[3].input = NC_PREFIX "ERROR code=busy\n";
+    ends[3].size = strlen(ends[3].input);
+    assert(nc_exchange(test->request, strlen(test->request), &reply) < 0 && errno == EIO);
+    assert(socket_calls == 1 && close_calls == 1);
+    reset();
+    connect_again = 97;
+    busy_replies = 5;
+    after_busy = test->accepted;
+    assert(nc_exchange(test->request, strlen(test->request), &reply) == 1);
+    assert(socket_calls == 3 && close_calls == 3 && milliseconds <= 1000 + NC_DEADLINE_MS);
+    assert(strstr(reply.bytes, "code=busy"));
+    reset();
+    busy_replies = 1;
+    after_busy = test->accepted;
+    assert(nc_exchange(NC_PREFIX "QUIESCE\n", sizeof(NC_PREFIX "QUIESCE\n") - 1, &reply) == 1);
+    assert(socket_calls == 1 && close_calls == 1);
+}
+
 static void power_transport_cli_and_framing(const struct power_case* test)
 {
     struct native_control control;
@@ -380,6 +413,7 @@ int main(void)
         power_prepare_policy(&power_cases[i]);
         power_clock_failure(&power_cases[i]);
         exact_commit_token(&power_cases[i]);
+        power_busy_reply(&power_cases[i]);
         power_transport_cli_and_framing(&power_cases[i]);
     }
     puts("native halt/reboot/poweroff hosted PREPARE refusal, root authorization, exact token and CLI controls passed");

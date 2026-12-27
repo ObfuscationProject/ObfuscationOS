@@ -2,6 +2,7 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "../apps/init/native_control_protocol.h"
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -30,6 +31,8 @@ static int accepts[8], accept_at, accept_count, socket_fd, socket_error, bind_er
 static int pid, uid, run_mode, run_uid, existing, stat_error, mask, masks[8], mask_count, restore_error;
 static unsigned accept_calls, send_calls, recv_calls, socket_calls, connect_calls, close_calls;
 static int connect_again, clock_error, clock_backwards;
+static unsigned busy_replies;
+static const char* after_busy;
 static uint64_t milliseconds;
 static unsigned power_prepares, power_commits;
 static unsigned power_prepare_advance_ms;
@@ -70,6 +73,18 @@ int ok_socket(int domain, int type, int protocol)
     {
         errno = socket_error;
         return -1;
+    }
+    if (busy_replies || after_busy)
+    {
+        struct endpoint* end = &ends[socket_fd];
+        assert(end->closed == (int)socket_calls - 1);
+        end->read = end->written = 0;
+        end->input = busy_replies ? NC_PREFIX "ERROR code=busy\nEND\n" : after_busy;
+        end->size = strlen(end->input);
+        if (busy_replies)
+        {
+            --busy_replies;
+        }
     }
     return socket_fd;
 }
@@ -347,6 +362,8 @@ static void reset(void)
     mask_count = restore_error = 0;
     accept_calls = send_calls = recv_calls = socket_calls = connect_calls = close_calls = 0;
     connect_again = clock_error = clock_backwards = 0;
+    busy_replies = 0;
+    after_busy = 0;
     milliseconds = 1000;
     power_prepares = power_commits = 0;
     power_prepare_error = power_commit_error = 0;

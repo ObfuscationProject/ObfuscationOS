@@ -477,7 +477,10 @@ clock. DMA storage stays allocated. Any failed
 stop prevents seal. The block module keeps the original disk available
 through the final storage operations and leaves its reset to storage.
 
-The network service gate covers the link on the calling CPU.
+PREPARE tries the network service gate on the calling CPU. A single
+hold covers the TCP owner check and live capability callbacks under the
+kernel lock. Contention can return `EBUSY` before teardown. Capability
+callbacks must never wait on a request gate.
 `os.driver.ethernet.v4` admits a healthy started link during PREPARE even
 with outstanding TX. COMMIT on any CPU samples the used index up to
 65536 times. Each sample restores credits for validated completions and

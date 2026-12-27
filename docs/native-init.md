@@ -412,9 +412,15 @@ prevents another cleanup attempt. Ordinary QUIESCE keeps its control
 endpoint open.
 
 HALT, REBOOT and POWEROFF require a selected terminal backend and every
-owner's admission. PREPARE checks capabilities on PID 1's current CPU.
-Refusal leaves services running. COMMIT drains accepted transmissions
-under the network gate on the committing CPU. CPU 0 checks the final
+owner's admission. PREPARE tries the network gate on PID 1's CPU and
+holds it across the TCP owner and capability checks. Contention can
+return `EBUSY` with services still running. For power requests only,
+the client retries a complete `code=busy` reply on a fresh authenticated
+connection after 10 ms. All attempts share the original one-second client
+deadline. A lost reply does not trigger this retry.
+
+COMMIT drains accepted transmissions under the network gate on the
+committing CPU. CPU 0 checks the final
 inventory, retires interrupts and producers and seals storage. Failed
 stages and their dependents count as abandoned. On failure the kernel
 reports `OK_SHUTDOWN clean=0 failed=...` and dispatches the requested
