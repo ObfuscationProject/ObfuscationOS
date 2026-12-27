@@ -41,7 +41,10 @@ submit previously accepted frames in order. The last of at most 65536
 samples is reserved for accounting. Dropped software frames and
 unconfirmed submissions count as abandoned. Final preflight validates
 late completions on a copy of the ledger. A healthy NIC may still own
-descriptors until reset. A device fault, invalid completion or missing
+descriptors until reset. After reset acknowledgement, stop checks the
+retained used ring against a fresh ledger copy before clearing the queues.
+Valid late completions leave the COMMIT count unchanged. A device fault,
+invalid completion or missing
 reset acknowledgement prevents a clean storage seal. For a stalled backend,
 the halt harness requires the durable seal followed by a positive
 `abandoned_frames` count with `abandoned_stages=0`, then `clean=1 action=halt`.

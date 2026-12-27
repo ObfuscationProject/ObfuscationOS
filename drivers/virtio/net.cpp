@@ -541,6 +541,14 @@ UsedElement used_element(Queue& queue, u16 index)
     return {little(id), little(length)};
 }
 
+Status inspect_transmit()
+{
+    // COMMIT already counted the remaining owners.
+    auto snapshot = tx.ownership;
+    return reap_transmit(snapshot, used_index(tx), queue_size, [](u16 index) { return used_element(tx, index); })
+        .status();
+}
+
 Status publish(Queue& queue, u16 id, bool writable)
 {
     const auto length =
@@ -620,10 +628,7 @@ Status VirtioNetDevice::shutdown_preflight() const
     {
         return status;
     }
-    // COMMIT counted the remaining owners. Validate late completions without releasing DMA before reset.
-    auto snapshot = tx.ownership;
-    return reap_transmit(snapshot, used_index(tx), queue_size, [](u16 index) { return used_element(tx, index); })
-        .status();
+    return inspect_transmit();
 }
 
 Status VirtioNetDevice::start()
@@ -736,12 +741,14 @@ Status VirtioNetDevice::stop()
         retired_ = true;
         return status;
     }
+    // The ordered reset acknowledgement closes the last DMA race with preflight.
+    const auto completion = inspect_transmit();
     rx = {};
     tx = {};
     received.reset();
     owner = nullptr;
     retired_ = false;
-    return Status::success();
+    return completion;
 }
 
 Result<u16> VirtioNetDevice::submit_transmit(std::span<const std::byte> frame)

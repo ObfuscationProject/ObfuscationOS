@@ -490,8 +490,10 @@ reports the remaining owners even on error. The kernel can submit queued
 frames between samples. At the bound the kernel counts unconfirmed TX
 as abandoned. CPU 0 validates late completions on a copy of the ledger
 during final module and distribution preflight. A healthy NIC may still
-hold descriptors. The distribution resets it once and the module verifies
-it stopped. A corrupt completion, unhealthy device or missing reset
+hold descriptors. The distribution resets it once. After acknowledgement
+the driver checks the retained used ring again before clearing the queues.
+The distribution keeps any stop error and the module verifies the NIC
+stopped. A corrupt completion, unhealthy device or missing reset
 acknowledgement prevents a clean storage seal.
 
 Run `scripts/test_halt_after_udp.py --workload send-close --expect clean`

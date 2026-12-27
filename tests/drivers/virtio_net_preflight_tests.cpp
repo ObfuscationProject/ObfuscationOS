@@ -20,12 +20,17 @@ Status unbind_device_irq(DeviceBinding&)
 namespace ok::arch
 {
 bool clock_ready{};
+void (*at_reset)(){};
 
 Result<u64> monotonic_nanoseconds()
 {
     if (!clock_ready)
     {
         return Status::fault();
+    }
+    if (at_reset)
+    {
+        at_reset();
     }
     return u64{1};
 }
@@ -88,4 +93,18 @@ int main()
     assert(tx.ownership.count() == 1 && tx.ownership.owns(0) && owner == &device);
     arch::clock_ready = true;
     assert(device.stop() && !transport.status() && !tx.ownership.count() && !owner);
+
+    // A valid prefix followed by a bad ID arrives as stop starts its reset.
+    transport.status(15);
+    owner = &device;
+    device.active_ = true;
+    assert(tx.ownership.publish(0, 72) && tx.ownership.publish(1, 72));
+    assert(device.shutdown_preflight() && device.shutdown_preflight());
+    arch::at_reset = []
+    {
+        tx.ring.used.ring[0] = {little(u32{1}), 0};
+        tx.ring.used.ring[1] = {little(u32{queue_size}), 0};
+        tx.ring.used.index = little(u16{2});
+    };
+    assert(device.stop().code() == StatusCode::fault && !transport.status());
 }
