@@ -80,7 +80,11 @@ killed if its process still exists. At most four clients; a fifth gets
 an outstanding grant as `enabled` and only a confirmed lease as active.
 SWITCH waits up to six seconds, including the old holder's disable and exit
 deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
-cannot confirm a switch. Sessiond keeps serving requests during the
+cannot confirm a switch. Every ENABLE has a deadline, including automatic
+grants. On failure or expiry seatd sends DISABLE and waits for retirement
+before trying the last confirmed client, then the oldest eligible waiter.
+Failed clients need an explicit SWITCH to retry. A newer SWITCH or REVOKE
+takes precedence. The rescue chord keeps the seat free. Sessiond keeps serving requests during the
 handover, clearing LIST's active field until seatd confirms the target. A
 refusal before handover restores the previous session if it still exists. On
 ambiguous failure sessiond checks STATUS again and reports only a confirmed

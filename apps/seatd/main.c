@@ -320,7 +320,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                     {
                         c->target = id;
                         c->grant = broker.target >= 0 ? broker.next_grant + 1 : broker.clients[broker.active].grant;
-                        c->deadline = now + SB_DISABLE_MS + SB_EXIT_MS + CONTROL_MS;
+                        c->deadline = now + SB_SWITCH_MS;
                         apply(&actions);
                         return;
                     }
@@ -556,6 +556,10 @@ int main(int argc, char** argv, char** environment)
             perror("seatd: clock");
             return 1;
         }
+        /* Retire overdue grants before accepting a late ACQUIRED. */
+        struct sb_actions actions = {0};
+        sb_tick(&broker, now, &actions);
+        apply(&actions);
         if (wait[0].revents & POLLIN)
         {
             accept_one(listener, now);
@@ -577,7 +581,6 @@ int main(int argc, char** argv, char** environment)
             }
             expire_connection(c, now);
         }
-        struct sb_actions actions = {0};
         sb_tick(&broker, now, &actions);
         apply(&actions);
         for (int slot = 0; slot < SB_CLIENTS; ++slot)
