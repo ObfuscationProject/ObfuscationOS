@@ -62,6 +62,11 @@ int main(void)
     assert(!gui_ui_text_edit(&ui, &commit) && w->marked && !strcmp(w->text, full));
     w->caret = 3;
     assert(gui_ui_text_reserve(&ui, &commit) && !strcmp(w->text, full));
+    commit.prepared = 1;
+    w->caret = 4;
+    assert(!gui_ui_text_edit(&ui, &commit) && !strcmp(w->text, full));
+    w->caret = 3;
+    assert(gui_ui_text_reserve(&ui, &commit));
     assert(gui_ui_text_edit(&ui, &commit) && w->length == GUI_ENTRY_LIMIT && !memcmp(w->text, "你a", 4));
     gui_ui_free(&ui);
 
@@ -95,6 +100,10 @@ int main(void)
     assert(!gui_ui_text_reserve(&ed.ui, &commit) && ed.marked && !ed.change_count && !ed.dirty);
     allocations = -1;
     assert(gui_ui_text_reserve(&ed.ui, &commit) && !ed.change_count);
+    ed.mark = 4;
+    assert(!gui_ui_text_edit(&ed.ui, &commit) && !ed.change_count && !ed.reserved.removed);
+    ed.mark = 3;
+    assert(gui_ui_text_reserve(&ed.ui, &commit));
     allocations = 0;
     assert(gui_ui_text_edit(&ed.ui, &commit) && ed.change_count == 1 && !memcmp(ed.data, "你x", 4));
     assert(!strcmp(ed.changes[0].removed, "xxx") && !strcmp(ed.changes[0].inserted, "你"));

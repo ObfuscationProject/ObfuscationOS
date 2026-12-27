@@ -106,7 +106,10 @@ replacement start. Punctuation examines the digit before that edge.
 2. On a kernel KEY press the engine uses the keymap and the current
    context. It sends a PROPOSAL for that serial. The program validates
    strings and reserves the complete replacement before answering STAGED
-   or REJECTED. Preedit alone never removes a selection or changes undo.
+   or REJECTED. Activation waits for selection drags to finish. A prepared
+   edit holds its range, revision and undo storage until application or
+   explicit cancellation. Adjacent typed insertions reserve the joined undo entry.
+   Preedit alone never removes a selection or changes undo.
 3. The engine calls RETURN_KEY once for the press. A rejected proposal
    passes the original key. Only a matching KEY_CONSUMED marker or
    KEY_FORWARD confirms an edit. Apply it once to the original widget

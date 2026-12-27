@@ -457,6 +457,7 @@ extern "C"
         size_t commit_length, preedit_length;
         int begin, end;
         unsigned before, after;
+        int* applied;
         int prepared; /* validated and reserved by gui_ui_text_reserve */
     } gui_text_edit;
 
@@ -592,6 +593,9 @@ extern "C"
         int paste_target;    /* index of the widget that asked for the clipboard, or -1 */
         gui_preedit preedit; /* of the focused field */
         unsigned text_field; /* gui_text_state.field */
+        gui_widget* reserved;
+        size_t reserved_from, reserved_to, reserved_length;
+        unsigned revision, reserved_revision;
     };
 
     void gui_ui_init(gui_ui* ui, gui_fontset* fonts);
@@ -675,6 +679,7 @@ extern "C"
      * field never does), and an edit for it. Reset drops the preedit and starts
      * the field over. */
     int gui_ui_text_state(gui_ui* ui, gui_text_state* out);
+    void gui_ui_text_cancel(gui_ui* ui);
     int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit);
     int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit);
     void gui_ui_text_reset(gui_ui* ui);

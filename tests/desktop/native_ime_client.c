@@ -242,6 +242,11 @@ static void direct(int code)
 
 static void ordering(void)
 {
+    focus(1);
+    ui.drag = 0;
+    gui_text_input_sync(input);
+    assert(!field && !calls);
+    ui.drag = -1;
     offline = 1;
     focus(1);
     gui_text_input_sync(input);

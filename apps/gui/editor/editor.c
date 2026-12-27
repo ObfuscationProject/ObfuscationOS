@@ -243,7 +243,19 @@ static void record(editor* ed, int kind, size_t from, size_t to, const char* tex
     {
         ed->saved_at = -1;
     }
-    if (join_change(ed, kind, from, to, text, length))
+    if (ed->ui.reserved && ed->reserved.kind == CHANGE_TYPED)
+    {
+        editor_change* last = &ed->changes[ed->change_at - 1];
+        memcpy(ed->reserved.inserted + last->inserted_length, text, length);
+        last->inserted_length += length;
+        ed->reserved.inserted[last->inserted_length] = 0;
+        free(last->inserted);
+        last->inserted = ed->reserved.inserted;
+        ed->reserved.inserted = NULL;
+        ed->history_bytes += length;
+        return;
+    }
+    if (!ed->ui.reserved && join_change(ed, kind, from, to, text, length))
     {
         return;
     }
@@ -302,6 +314,7 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     }
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
+    ++ed->ui.revision;
     ed->length = ed->length - (to - from) + length;
     ed->measured = 0;
     /* A drag still held selects from the caret on: the text of its press moved. */
@@ -481,6 +494,10 @@ static void restore(editor* ed, size_t at, size_t length, const char* text, size
 
 void editor_undo(editor* ed)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     if (!ed->change_at)
     {
         set_message(ed, gui_text("Nothing to undo", "没有可撤销的操作"));
@@ -501,6 +518,10 @@ void editor_undo(editor* ed)
 
 void editor_redo(editor* ed)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     if (ed->change_at == ed->change_count)
     {
         set_message(ed, gui_text("Nothing to redo", "没有可重做的操作"));
@@ -558,6 +579,11 @@ static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, 
 {
     (void)scroll;
     editor* ed = user;
+    if (!edit)
+    {
+        clear_reservation(ed);
+        return 1;
+    }
     size_t from, to;
     editor_selection(ed, &from, &to);
     if (edit->before || edit->after)
@@ -572,6 +598,13 @@ static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, 
         return 1;
     }
     size_t removed = to - from;
+    if (edit->prepared && !reserve_only
+        && (!ed->reserved.removed || ed->reserved.at != from || ed->reserved.removed_length != removed
+            || ed->reserved.inserted_length != edit->commit_length || ed->reserved.caret != ed->caret
+            || ed->reserved.marked != ed->marked || (ed->marked && ed->reserved.mark != ed->mark)))
+    {
+        return 0;
+    }
     if (edit->commit_length > EDITOR_MAX_DOCUMENT - (ed->length - removed)
         || (edit->commit_length > removed && reserve(ed, edit->commit_length - removed)))
     {
@@ -581,16 +614,30 @@ static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, 
     if (reserve_only || !edit->prepared)
     {
         clear_reservation(ed);
+        editor_change* last = ed->change_at ? &ed->changes[ed->change_at - 1] : NULL;
+        size_t prefix = reserve_only && !removed && !ed->sealed && last && last->kind == CHANGE_TYPED
+                                && from == last->at + last->inserted_length
+                            ? last->inserted_length
+                            : 0;
         ed->reserved = (editor_change){
+            .kind = prefix ? CHANGE_TYPED : CHANGE_OTHER,
+            .at = from,
+            .caret = ed->caret,
+            .mark = ed->mark,
+            .marked = ed->marked,
             .removed_length = removed,
             .inserted_length = edit->commit_length,
             .removed = malloc(removed + 1),
-            .inserted = malloc(edit->commit_length + 1)
+            .inserted = malloc(prefix + edit->commit_length + 1)
         };
         if (!ed->reserved.removed || !ed->reserved.inserted)
         {
             clear_reservation(ed);
             return 0;
+        }
+        if (prefix)
+        {
+            memcpy(ed->reserved.inserted, last->inserted, prefix);
         }
     }
     if (!reserve_only)
@@ -830,6 +877,10 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
 
 void editor_open(editor* ed, const char* path)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     char* data = NULL;
     size_t length = 0;
     char copy[sizeof(ed->path)];
@@ -876,6 +927,7 @@ void editor_open(editor* ed, const char* path)
     gui_ui_text_reset(&ed->ui);
     ed->measured = 0;
     free(ed->data);
+    ++ed->ui.revision;
     ed->data = data;
     ed->length = length;
     ed->capacity = length + 1;
@@ -902,6 +954,10 @@ void editor_open(editor* ed, const char* path)
 
 void editor_save(editor* ed)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     char message[sizeof(ed->message)];
     int error = ed->io.save(ed->io.context, ed->path, ed->data, ed->length);
     if (error == 0)
@@ -1038,6 +1094,10 @@ void editor_focus(editor* ed, int focused)
 
 void editor_key(editor* ed, const gui_key* key)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     if (!key->pressed)
     {
         return;

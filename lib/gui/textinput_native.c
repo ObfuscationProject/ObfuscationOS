@@ -67,7 +67,7 @@ int gui_text_input_fd(const struct gui_text_input* input)
 static gui_widget* target(struct gui_text_input* input)
 {
     gui_ui* ui = input->ui;
-    if (!input->focused || !ui || ui->menu_open >= 0 || !input->state || !input->edit)
+    if (!input->focused || !ui || ui->drag >= 0 || ui->menu_open >= 0 || !input->state || !input->edit)
     {
         return NULL;
     }
@@ -101,14 +101,18 @@ static gui_text_edit edit_of(const struct ti_reply* r)
     return edit;
 }
 
-static void apply(struct gui_text_input* input)
+static int apply(struct gui_text_input* input)
 {
     gui_text_edit edit = edit_of(&input->proposal);
     if (input->composing || edit.commit_length || edit.preedit_length)
     {
         input->composing = edit.preedit_length != 0;
+        int applied = 0;
+        edit.applied = &applied;
         input->edit(input->user, &edit);
+        return applied;
     }
+    return 1;
 }
 
 static void disconnect(struct gui_text_input* input)
@@ -122,6 +126,10 @@ static void disconnect(struct gui_text_input* input)
 
 static void retire(struct gui_text_input* input)
 {
+    if (input->ui)
+    {
+        gui_ui_text_cancel(input->ui);
+    }
     if (input->tag.field)
     {
         ti_end(input->windows, input->window, input->tag.field);
@@ -274,7 +282,10 @@ static int receive(struct gui_text_input* input)
         {
             return 0;
         }
-        apply(input);
+        if (!apply(input))
+        {
+            return 0;
+        }
         return send_packet(input, TI_CONTEXT_READY, r->tag.serial);
     }
     if (!send_packet(input, input->rejected ? TI_REJECTED : TI_STAGED, r->tag.serial))
@@ -327,6 +338,10 @@ void gui_text_input_sync(struct gui_text_input* input)
     {
         /* The kernel may have queued the decision before the peer died. */
         disconnect(input);
+        if (!input->pending)
+        {
+            retire(input);
+        }
         input->retry = ti_now() + 1000;
         return;
     }
@@ -435,12 +450,12 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             }
             if (input->rejected)
             {
+                gui_ui_text_cancel(input->ui);
                 input->proposal = (struct ti_reply){0};
             }
             input->pending = 0;
             input->dispatch = event->serial;
-            apply(input);
-            if (!same(input))
+            if (!apply(input) || !same(input))
             {
                 retire(input);
                 return 1;
@@ -449,6 +464,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
         else
         {
             input->pending = 0;
+            gui_ui_text_cancel(input->ui);
             disconnect(input);
             input->proposal = (struct ti_reply){0};
             apply(input);
