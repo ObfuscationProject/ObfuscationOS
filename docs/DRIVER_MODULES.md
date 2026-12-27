@@ -197,7 +197,11 @@ Five periods suffice for START. Latency describes buffering downstream.
 
 Only the kernel playback service consumes used entries. The line handler
 acknowledges and posts an audio event, and the service checks one batch,
-reposts event buffers and reports completions by token. An explicit XRUN
+reposts event buffers and reports completions by token. It samples events
+again after TX and through RELEASE. A published XRUN wins over simultaneous
+drain completion or inferred exhaustion. Events seen while idle or before
+START belong to no active stream. The wire event carries no epoch, so this
+relies on RELEASE fencing the old stream before the next START. An explicit XRUN
 and an exhausted running queue have distinct kernel counters. Consumption
 and exhaustion refer to device-published completions. A delayed last entry
 can allow refill or DRAIN. The interface cannot infer speaker position or

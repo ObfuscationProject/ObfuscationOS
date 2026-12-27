@@ -195,7 +195,7 @@ public:
         {
             static_cast<void>(bus_.acknowledge());
         }
-        if (!healthy() || queue_[control].ready() || !recycle() || !harvest(false))
+        if (!healthy() || queue_[control].ready() || !recycle() || !harvest(false) || !recycle())
         {
             return retire();
         }
@@ -244,12 +244,13 @@ public:
         {
             position_.flags |= audio::position_uncertain;
         }
-        state_ = State::idle;
+        // Keep the old epoch active through the final event snapshot.
         cancel();
         if (!command(release) || !harvest(true) || queue_[tx].pending() || !recycle())
         {
             return retire();
         }
+        state_ = State::idle;
         first_ = completed_ = 0;
         underrun_ = missed_ = false;
         position_.available = 0;
@@ -427,6 +428,7 @@ private:
                         && features_)
                     {
                         underrun_ = true;
+                        position_.flags |= audio::position_underrun;
                     }
                     heads[count++] = head;
                     return true;

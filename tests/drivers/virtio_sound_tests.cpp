@@ -55,7 +55,8 @@ struct Model
     bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
     bool outstanding[6]{};
-    bool delayed_consumption{}, newest_first{};
+    bool delayed_consumption{}, newest_first{}, race_tx{};
+    u32 xrun_at{};
     std::vector<u32> commands;
     irq::IrqHandler handler{};
     void* context{};
@@ -117,6 +118,10 @@ struct Model
                 s.maximum = fault == Fault::channels ? 1 : 2;
             }
             bytes += 32 * streams;
+        }
+        if (command == xrun_at)
+        {
+            event(1, 0x1101, 2);
         }
         if (command == 0x105 && stop_race)
         {
@@ -360,6 +365,11 @@ Result<u64> arch::monotonic_nanoseconds()
     if (model.delay && model.command && !--model.delay)
     {
         model.reply();
+    }
+    if (std::exchange(model.race_tx, false))
+    {
+        model.event(0, 0x1101, 2);
+        model.finish(4);
     }
     if (model.frozen)
     {
@@ -801,6 +811,52 @@ void refill_fence()
     assert(service.shutdown());
 }
 
+void terminal_events()
+{
+    model.clear();
+    Device device;
+    assert(device.load({}) && device.configure(audio::playback_format));
+    prefill(device);
+    assert(device.start());
+    model.race_tx = true;
+    assert(device.reap(batch).value() == 2);
+    assert(batch[0].outcome == audio::Outcome::underrun && batch[1].token.serial == 5);
+    assert(device.stop(true) && device.position().flags == (audio::position_uncertain | audio::position_underrun));
+    assert(device.reset());
+    for (u32 phase : {0u, 0x105u, 0x103u})
+    {
+        model.clear();
+        Device draining;
+        audio::Service service;
+        assert(draining.load({}) && service.attach(draining, "virtio-snd0"));
+        assert(service.change_session(1, true));
+        const auto owner = service.offer(&draining, 7, 1).value();
+        assert(service.acquire(owner, 1) && service.configure(owner, audio::playback_format) && service.prepare(owner));
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            assert(service.write(owner, service.epoch(), pcm));
+        }
+        assert(service.start(owner) && service.drain(owner));
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            model.finish(i);
+        }
+        model.xrun_at = phase;
+        model.race_tx = !phase;
+        if (phase)
+        {
+            model.finish(4);
+        }
+        assert(service.service() && service.state() == audio::State::xrun);
+        assert(service.progress().underruns == 1 && !service.progress().missed_refills);
+        assert(service.progress().completed == 4800 && !service.progress().discarded);
+        model.event(3, 0x1101, 2);
+        assert(service.prepare(owner) && !draining.position().flags);
+        assert(service.service() && service.state() == audio::State::prepared);
+        assert(service.shutdown());
+    }
+}
+
 void invalid_completions()
 {
     for (unsigned i = 0; i < 13; ++i)
@@ -922,6 +978,7 @@ int main()
     stop_fence();
     delayed_progress();
     refill_fence();
+    terminal_events();
     invalid_completions();
     teardown();
 }
