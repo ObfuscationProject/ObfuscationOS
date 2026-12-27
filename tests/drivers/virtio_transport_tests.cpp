@@ -119,7 +119,11 @@ void queues()
     pci.notify_multiplier_ = 0xffffffff;
     assert(!setup(pci, 2) && !pci.notify(2));
     pci.notify_multiplier_ = 2;
-    assert(setup(pci, 2));
+    constexpr u64 dma = 0x123456780000ull;
+    assert(pci.setup_dma(2, 8, dma, dma + 128, dma + 4096));
+    assert(read<u32>(base + 32) == 0x56780000 && read<u32>(base + 36) == 0x1234);
+    assert(read<u32>(base + 40) == 0x56780080 && read<u32>(base + 44) == 0x1234);
+    assert(read<u32>(base + 48) == 0x56781000 && read<u32>(base + 52) == 0x1234);
     assert(!setup(pci, 2));
     for (u16 number : {0, 1, 3})
     {
@@ -154,6 +158,11 @@ void queues()
     }
     mmio.status(0);
     assert(!mmio.notify(3));
+    write<u32>(base + 0x44, 0);
+    assert(mmio.setup_dma(3, 8, dma, dma + 128, dma + 4096));
+    assert(read<u32>(base + 0x80) == 0x56780000 && read<u32>(base + 0x84) == 0x1234);
+    assert(read<u32>(base + 0x90) == 0x56780080 && read<u32>(base + 0x94) == 0x1234);
+    assert(read<u32>(base + 0xa0) == 0x56781000 && read<u32>(base + 0xa4) == 0x1234);
 }
 } // namespace
 

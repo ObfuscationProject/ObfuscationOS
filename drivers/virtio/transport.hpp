@@ -1,6 +1,6 @@
 #pragma once
 
-// Modern (version 1) Virtio transports for the display and input driver
+// Modern (version 1) Virtio transports for the display, input and sound driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
 // Input can bind an interrupt after startup.
@@ -303,6 +303,12 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
+        return setup_dma(number, size, physical(descriptors), physical(available), physical(used));
+    }
+
+    // A coherent allocation may use a CPU alias unrelated to its bus address.
+    ok::Status setup_dma(u16 number, u16 size, u64 descriptors, u64 available, u64 used)
+    {
         if (!base_ || number >= configured_.size() || configured_[number] || !size || (size & (size - 1)))
         {
             return ok::Status::invalid_argument("invalid virtio-mmio queue");
@@ -360,9 +366,8 @@ public:
     }
 
 private:
-    void write_address(uptr address, const void* pointer)
+    void write_address(uptr address, u64 value)
     {
-        const auto value = physical(pointer);
         write<u32>(address, static_cast<u32>(value));
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
@@ -462,6 +467,12 @@ public:
     }
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
+    {
+        return setup_dma(number, size, physical(descriptors), physical(available), physical(used));
+    }
+
+    // A coherent allocation may use a CPU alias unrelated to its bus address.
+    ok::Status setup_dma(u16 number, u16 size, u64 descriptors, u64 available, u64 used)
     {
         if (!common_ || number >= queue_notify_.size() || queue_notify_[number] || !size || (size & (size - 1))
             || number >= read<u16>(common_ + 18))
@@ -786,9 +797,8 @@ private:
         return ok::Status::success();
     }
 
-    void write_address(uptr address, const void* pointer)
+    void write_address(uptr address, u64 value)
     {
-        const auto value = physical(pointer);
         write<u32>(address, static_cast<u32>(value));
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
@@ -837,12 +847,14 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
 #endif
 
 // Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
-inline ok::Status negotiate(Transport& transport)
+template <typename Bus>
+ok::Status negotiate(Bus& transport)
 {
     if (auto status = reset_device(transport); !status)
     {
         return status;
     }
+    transport.status(status_acknowledge);
     transport.status(status_acknowledge | status_driver);
     transport.features(0, 0);
     if (!(transport.features(1) & 1))
