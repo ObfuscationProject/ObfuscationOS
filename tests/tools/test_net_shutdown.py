@@ -13,7 +13,7 @@ FLAGS = ['-std=c++23', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address
 
 class NetShutdownTests(unittest.TestCase):
     def build_and_run(self, name, sources, marker):
-        self.assertIn('OK_TEST_KERNEL_SDK', os.environ, 'Set OK_TEST_KERNEL_SDK to an explicit exported SDK')
+        self.assertTrue(os.environ.get('OK_TEST_KERNEL_SDK'), 'Set OK_TEST_KERNEL_SDK to an explicit exported SDK')
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()
         with tempfile.TemporaryDirectory(prefix='net-shutdown-') as directory:
             binary = Path(directory) / name
