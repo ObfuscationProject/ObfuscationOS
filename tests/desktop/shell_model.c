@@ -113,7 +113,8 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             }
             else
             {
-                assert(l->layer == OK_WINDOW_LAYER_OVERLAY && l->keyboard == OK_WINDOW_KEYBOARD_EXCLUSIVE);
+                assert(l->window > 2 || l->layer == OK_WINDOW_LAYER_OVERLAY);
+                assert(l->window > 2 || l->keyboard == OK_WINDOW_KEYBOARD_EXCLUSIVE);
             }
             break;
         }
@@ -319,6 +320,22 @@ int main(void)
     send_event(OK_WINDOW_EVENT_BUTTON, 1, 417, OK_INPUT_BTN_LEFT, 1);
     assert(!gui_shell_run(shell));
     assert(clicked == 1 && focused && tasks == 3 && listed == 2 && removed == 1);
+
+    /* The share kept for the shell is for what the user cannot do without. */
+    static const struct
+    {
+        unsigned layer;
+        int whole, reserved;
+    } kinds[] =
+        {{GUI_LAYER_BACKGROUND, 1, 0}, {GUI_LAYER_PANEL, 0, 1}, {GUI_LAYER_OVERLAY, 0, 0}, {GUI_LAYER_LOCK, 1, 1}};
+
+    for (int kind = 0; kind < 4; ++kind)
+    {
+        options.layer = kinds[kind].layer;
+        assert(gui_layer_open(shell, &options, &handlers, NULL));
+        const gui_window* opened = (*(gui_window**)shell)->popups; /* of the shell's first member, its connection */
+        assert(opened->whole == kinds[kind].whole && opened->reserved == kinds[kind].reserved);
+    }
     gui_shell_close(shell);
     close(channel[0]);
 }

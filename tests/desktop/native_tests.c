@@ -1102,7 +1102,7 @@ int main(void)
                     native_fit(&fixed, &width, &height);
                     CHECK(height == 240 && width == 700000 / 240);
                     fixed.shell = &fixed;
-                    fixed.essential = 1;
+                    fixed.whole = 1;
                     width = 1024;
                     height = 768;
                     native_fit(&fixed, &width, &height);

@@ -30,10 +30,10 @@ static int allocate(gui_window* window, struct picture* picture)
     struct gui_native* client = &window->client;
     struct ok_window_budget space = gui_native_space(window->fd);
     uint32_t area = client->width * client->height;
-    int service = window->essential && space.service_pixels >= area;
+    int service = window->reserved && space.service_pixels >= area;
     /* The snapshot includes all other connections opened by this PID. */
     uint32_t room = client->displayed_width ? space.available_pixels : space.pair_pixels;
-    if (!service && (!room || (window->essential && room < area)))
+    if (!service && (!room || (window->whole && room < area)))
     {
         errno = ENOSPC;
         return -1;
@@ -56,7 +56,7 @@ static int allocate(gui_window* window, struct picture* picture)
     {
         gui_window* root = window->parent ? window->parent : window;
         uint32_t pixels = request.width * request.height;
-        if (errno == EOVERFLOW && window->essential)
+        if (errno == EOVERFLOW && window->whole)
         {
             errno = ENOSPC;
         }

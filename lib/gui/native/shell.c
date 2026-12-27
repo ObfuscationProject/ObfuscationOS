@@ -241,7 +241,10 @@ gui_layer* gui_layer_open(
         return NULL;
     }
     window->parent = root;
-    window->essential = options->layer == GUI_LAYER_BACKGROUND || options->layer == GUI_LAYER_LOCK;
+    /* The background would take the whole share. It waits for ordinary storage
+     * instead, and the desktop runs without it. */
+    window->whole = options->layer == GUI_LAYER_BACKGROUND || options->layer == GUI_LAYER_LOCK;
+    window->reserved = options->layer == GUI_LAYER_PANEL || options->layer == GUI_LAYER_LOCK;
     window->fd = root->fd;
     window->client.window = layer.window = create.window;
     window->sibling = root->popups;

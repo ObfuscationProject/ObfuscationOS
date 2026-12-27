@@ -410,7 +410,7 @@ static int request(unsigned long command, void* data)
             return -1;
         }
         assert(
-            r->flags == (layers && owner(s)->essential ? OK_WINDOW_BUFFER_SERVICE : 0)
+            r->flags == (layers && owner(s)->reserved ? OK_WINDOW_BUFFER_SERVICE : 0)
             && r->format
                    == ((layers ? owner(s)->transparent : s != surfaces) ? OK_WINDOW_FORMAT_ARGB8888
                                                                         : OK_WINDOW_FORMAT_XRGB8888)

@@ -21,7 +21,8 @@ struct gui_window
 {
     int fd;
     uint32_t max_pixels, pair_pixels;
-    int essential;
+    int whole;    /* a picture that does not cover its area is worth nothing */
+    int reserved; /* its pictures may use the share kept for the shell */
     gui_window *parent, *popups, *sibling, *menu;
     uint32_t dismissed, cursor, token;
     int popup_x, popup_y, positioning, dismiss_pending;

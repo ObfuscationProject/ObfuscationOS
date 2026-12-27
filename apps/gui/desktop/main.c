@@ -74,6 +74,7 @@ struct surface
     struct desktop* desktop;
     gui_layer* layer;
     int kind, width, height;
+    int shown; /* since it was opened */
     /* Of the frame on its way: what was drawn, not what holds when it shows. */
     gui_locale locale;
     gui_name_style style;
@@ -282,6 +283,7 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    s->shown = 1;
     if (s->kind == SURFACE_PANEL)
     {
         s->desktop->visible = s->desktop->drawn;
@@ -364,6 +366,7 @@ static int open_surface(struct desktop* d, int kind, const gui_layer_options* op
     struct surface* s = &d->surfaces[kind];
     s->desktop = d;
     s->kind = kind;
+    s->shown = 0;
     s->layer = gui_layer_open(d->shell, options, &handlers, s);
     if (!s->layer)
     {
@@ -1356,7 +1359,12 @@ static void tick(void* user)
     read_settings(d);
     if (d->ticks++ % 5 == 0)
     {
+        struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         read_net(d);
+        if (background->layer && !background->shown)
+        {
+            gui_layer_redraw(background->layer); /* there may be room for it by now */
+        }
     }
     if (d->surfaces[SURFACE_NOTICE].layer && --d->notice_left <= 0)
     {

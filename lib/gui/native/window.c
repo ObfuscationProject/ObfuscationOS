@@ -36,7 +36,7 @@ void native_fit(gui_window* window, int* width, int* height)
 {
     gui_window* root = window->parent ? window->parent : window;
     uint32_t limit = root->max_pixels;
-    if (!limit || window->essential)
+    if (!limit || window->whole)
     {
         return;
     }
