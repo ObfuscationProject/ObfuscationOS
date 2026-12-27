@@ -36,7 +36,7 @@ struct gui_window
     char title[OK_WINDOW_TEXT_CAPACITY];
     struct picture pictures[OK_WINDOW_MAX_BUFFERS];
     gui_damage next;
-    int painting, quit, status, close_pending;
+    int painting, quit, status, frame_pending;
     unsigned frames;
     uint32_t digest;
 
@@ -64,7 +64,6 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
 void native_collect(gui_window* window);
 void native_menu(gui_window* window);
 int native_cursor(gui_window* window, uint32_t cursor);
-int native_maximize(gui_window* window);
 int native_request(gui_window* window, unsigned request, void* record);
 int native_reserve(gui_window* window);
 int native_trim(gui_window* window, int pressure);

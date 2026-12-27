@@ -509,7 +509,7 @@ Its popups use that connection and its poll loop.
   motion. An outside release cancels even if the leave has not arrived.
   The manager alone receives `LOCKED`. The service requires a fresh press
   for copy and checks focus for paste. Paste completes before later key, button
-  or wheel input. Close waits for the queued input and paste to drain. A failed cut retains its selection. The limit is 1 MiB.
+  or wheel input. Ordered Close follows earlier input and completes any pending paste first. A failed cut retains its selection. The limit is 1 MiB.
   An ended desktop, hangup or lost toplevel ends dispatch with an error.
   A compositor restart alone leaves the connection open.
 - [Native text input](NATIVE_IME.md) handles the editor, Files and ordinary

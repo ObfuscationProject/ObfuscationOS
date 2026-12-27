@@ -57,6 +57,10 @@ unknown even with an empty panel. When the last window closes, or after
 five seconds, a separate warning offers Force exit with Cancel selected.
 Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
+On native connections, the toolkit defers presentation callbacks and the
+next draw until reads reach EAGAIN, even across a full dispatch quota.
+This also keeps older Ctrl+Q presses from confirming an editor or
+terminal warning.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
 Sessiond accepts ordinary logout and power requests for a graphical

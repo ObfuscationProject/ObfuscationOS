@@ -50,6 +50,7 @@ enum test
     LOST_REQUEST,
     NO_WINDOW,
     HANGUP,
+    WARNING,
     DIRECT_INPUT,
     DEFAULT_CLOSE
 };
@@ -66,7 +67,7 @@ static struct
 {
     enum test test;
     gui_window* window;
-    ti_event queue[32];
+    ti_event queue[OK_WINDOW_MAX_QUEUED + 8];
     unsigned head, tail;
     struct test_picture buffers[4];
     unsigned allocated, unmapped, destroyed, opened, connected, created, closed;
@@ -89,7 +90,7 @@ static int fail(int error)
 
 static ti_event* send_event(unsigned type, int a, int b, int c, int d)
 {
-    CHECK(model.tail < 32);
+    CHECK(model.tail < OK_WINDOW_MAX_QUEUED + 8);
     ti_event* event = &model.queue[model.tail++];
     *event = (ti_event){
         .size = sizeof(*event),
@@ -633,15 +634,40 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
         fds[0].revents = POLLHUP;
         return 1;
     }
+    if (model.test == WARNING)
+    {
+        if (model.step++ == 0)
+        {
+            send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
+            send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
+            for (unsigned i = 0; i < OK_WINDOW_MAX_QUEUED - 2; ++i)
+            {
+                send_event(OK_WINDOW_EVENT_CLIPBOARD, 0, 0, 0, 0)->window = 0;
+            }
+            key_event(16, 1, 1, OK_WINDOW_MODIFIER_CONTROL);
+        }
+        else if (model.head != model.tail)
+        {
+            CHECK(!model.frames && model.draws == 1 && !timeout);
+        }
+        else
+        {
+            CHECK(model.frames == 1 && model.presses == 1);
+            key_event(16, 1, 2, OK_WINDOW_MODIFIER_CONTROL);
+            send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        }
+        return 1;
+    }
     if (model.test == DEFAULT_CLOSE)
     {
         CHECK(!model.step++);
-        send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
         send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
         for (unsigned i = 0; i < 20; ++i)
         {
             key_event(32, 1, i + 1, 0);
         }
+        send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        key_event(32, 1, 21, 0);
         return 1;
     }
     CHECK(model.test == SESSION && count == (model.ready ? 1u : 3u));
@@ -872,6 +898,10 @@ static void key(void* user, const gui_key* key)
     else
     {
         ++model.presses;
+        if (model.test == WARNING)
+        {
+            CHECK(model.frames == model.presses - 1);
+        }
         if (key->code == 30)
         {
             CHECK(key->mods == GUI_MOD_SHIFT && !strcmp(key->utf8, "A"));
@@ -1030,8 +1060,8 @@ int main(void)
     {
         memset(&model, 0, sizeof(model));
         model.test = test;
-        int closes = test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED || test == MAP_FAILED_TEST
-                     || test == PRESSURE || test == DAMAGE || test == RECYCLE;
+        int closes = test == WARNING || test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED
+                     || test == MAP_FAILED_TEST || test == PRESSURE || test == DAMAGE || test == RECYCLE;
         handlers.close = closes ? NULL : close_request;
         handlers.text_state = test == SESSION ? text_state : NULL;
         handlers.text_edit = test == SESSION ? text_edit : NULL;

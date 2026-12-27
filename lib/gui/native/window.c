@@ -114,15 +114,15 @@ static void dismiss_pending(gui_window* root, uint32_t serial)
     native_menu(root);
 }
 
-static int dispatch(gui_window* root, const ti_event* record)
+static int dispatch(gui_window* root, const ti_event* event)
 {
-    if (record->type == OK_WINDOW_EVENT_BUTTON && record->values[1])
+    if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
     {
-        dismiss_pending(root, record->serial);
+        dismiss_pending(root, event->serial);
     }
     if (root->paste.pending
-        && (record->type == OK_WINDOW_EVENT_KEY || record->type == OK_WINDOW_EVENT_BUTTON
-            || record->type == OK_WINDOW_EVENT_WHEEL))
+        && (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON
+            || event->type == OK_WINDOW_EVENT_WHEEL || event->type == OK_WINDOW_EVENT_CLOSE))
     {
         gui_paste_before_input(root, &root->paste, native_paste);
         if (root->quit || root->lost)
@@ -130,23 +130,22 @@ static int dispatch(gui_window* root, const ti_event* record)
             return 0;
         }
     }
-    if (record->type == OK_WINDOW_EVENT_REPEAT_STOP)
+    if (event->type == OK_WINDOW_EVENT_REPEAT_STOP)
     {
-        if (record->serial == root->repeat_serial)
+        if (event->serial == root->repeat_serial)
         {
             gui_repeat_stop(&root->repeat);
         }
         return 0;
     }
-    if (root->input && gui_text_input_event(root->input, record))
+    if (root->input && gui_text_input_event(root->input, event))
     {
-        if (record->type != OK_WINDOW_EVENT_KEY)
+        if (event->type != OK_WINDOW_EVENT_KEY)
         {
             gui_repeat_stop(&root->repeat);
         }
         return 0;
     }
-    const ti_event* event = record;
     if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
         errno = ENXIO;
@@ -193,11 +192,7 @@ static int dispatch(gui_window* root, const ti_event* record)
             case OK_WINDOW_EVENT_FRAME:
                 if (action == GUI_NATIVE_FRAME)
                 {
-                    ++window->frames;
-                    if (window->handlers.presented)
-                    {
-                        window->handlers.presented(window->user, window->frames, window->digest);
-                    }
+                    window->frame_pending = 1;
                 }
                 break;
             case OK_WINDOW_EVENT_DISMISSED:
@@ -219,7 +214,14 @@ static int dispatch(gui_window* root, const ti_event* record)
                 }
                 else if (window->client.window)
                 {
-                    window->close_pending = 1;
+                    if (window->handlers.close)
+                    {
+                        window->handlers.close(window->user);
+                    }
+                    else
+                    {
+                        gui_window_quit(window, 0);
+                    }
                 }
                 break;
             default:
@@ -519,21 +521,6 @@ int native_cursor(gui_window* window, uint32_t cursor)
     return 0;
 }
 
-int native_maximize(gui_window* window)
-{
-    struct ok_window_set set = {
-        .size = sizeof(set),
-        .window = window->client.window,
-        .fields = OK_WINDOW_SET_STATE,
-        .state = OK_WINDOW_STATE_MAXIMIZED
-    };
-    if (native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set) < 0)
-    {
-        return -1;
-    }
-    return native_read_events(window) > 0 ? 0 : -1;
-}
-
 void gui_window_minimize(gui_window* window)
 {
     struct ok_window_set set = {
@@ -635,7 +622,7 @@ static int timeout(gui_window* window)
             return 0;
         }
     }
-    if (window->paste.pending || window->close_pending)
+    if (window->paste.pending)
     {
         return 0;
     }
@@ -675,44 +662,65 @@ static int timeout(gui_window* window)
     return wait;
 }
 
-static int run(gui_window* window)
+static void complete_frames(gui_window* root)
 {
-    while (!window->quit && !window->lost)
+    /* FRAME can precede older input. Keep the drawn state until EAGAIN. */
+    for (gui_window* target = root; target && !root->quit; target = target == root ? root->popups : target->sibling)
     {
-        native_menu(window);
-        native_collect(window);
-        if (!(window->state & OK_WINDOW_STATE_MINIMIZED) && native_draw(window) < 0)
+        if (!target->closing && target->frame_pending)
         {
-            return 1;
-        }
-        for (gui_window* child = window->popups; child && !window->quit; child = child->sibling)
-        {
-            if (!child->closing && !child->dismiss_pending && child->client.serial && !child->stale
-                && native_draw(child) < 0)
+            target->frame_pending = 0;
+            ++target->frames;
+            if (target->handlers.presented)
             {
-                /* A dismissal may race the last paint. Its event carries the serial. */
-                if (errno == EINVAL && child->stale)
-                {
-                    continue;
-                }
-                if (errno != ENXIO)
-                {
-                    return 1;
-                }
-                child->client.retry_ms = 0;
-                child->client.pending.count = 0;
+                target->handlers.presented(target->user, target->frames, target->digest);
             }
         }
-        if (window->lost)
+    }
+}
+
+static int run(gui_window* window)
+{
+    int draining = 0;
+    while (!window->quit && !window->lost)
+    {
+        if (!draining)
         {
-            errno = ENXIO;
-            return 1;
+            native_menu(window);
+            native_collect(window);
+            if (!(window->state & OK_WINDOW_STATE_MINIMIZED) && native_draw(window) < 0)
+            {
+                return 1;
+            }
+            for (gui_window* child = window->popups; child && !window->quit; child = child->sibling)
+            {
+                if (!child->closing && !child->dismiss_pending && child->client.serial && !child->stale
+                    && native_draw(child) < 0)
+                {
+                    /* A dismissal may race the last paint. Its event carries the serial. */
+                    if (errno == EINVAL && child->stale)
+                    {
+                        continue;
+                    }
+                    if (errno != ENXIO)
+                    {
+                        return 1;
+                    }
+                    child->client.retry_ms = 0;
+                    child->client.pending.count = 0;
+                }
+            }
+            if (window->lost)
+            {
+                errno = ENXIO;
+                return 1;
+            }
+            if (window->quit)
+            {
+                break;
+            }
+            sync_input(window);
         }
-        if (window->quit)
-        {
-            break;
-        }
-        sync_input(window);
         struct pollfd fds[2 + MAX_WATCHED] = {{.fd = window->fd, .events = POLLIN}};
         int count = window->count;
         memcpy(fds + 1, window->watched, count * sizeof(*fds));
@@ -721,7 +729,7 @@ static int run(gui_window* window)
         {
             fds[1 + count] = (struct pollfd){.fd = peer, .events = POLLIN};
         }
-        if (poll(fds, 1 + count + (peer >= 0), timeout(window)) < 0)
+        if (poll(fds, 1 + count + (peer >= 0), draining ? 0 : timeout(window)) < 0)
         {
             if (errno == EINTR)
             {
@@ -731,7 +739,7 @@ static int run(gui_window* window)
         }
         /* Drain queued releases before repeating, even after a slow draw. */
         int received = 0;
-        if ((fds[0].revents & POLLIN) || window->close_pending)
+        if ((fds[0].revents & POLLIN) || draining)
         {
             while (!window->quit && !window->lost && received < (int)OK_WINDOW_MAX_QUEUED)
             {
@@ -752,9 +760,11 @@ static int run(gui_window* window)
             errno = ENXIO;
             return 1;
         }
-        if (!window->quit && received < (int)OK_WINDOW_MAX_QUEUED)
+        draining = received >= (int)OK_WINDOW_MAX_QUEUED;
+        if (!window->quit && !draining)
         {
             dismiss_pending(window, 0);
+            complete_frames(window);
             sync_input(window);
             native_collect(window);
             for (gui_window* child = window->popups; child; child = child->sibling)
@@ -785,19 +795,6 @@ static int run(gui_window* window)
             if (!window->quit && window->paste.pending)
             {
                 native_paste(window);
-            }
-            /* CLOSE can overtake an entire queue of older edits. */
-            if (window->close_pending && !window->lost && !window->quit && !window->paste.pending)
-            {
-                window->close_pending = 0;
-                if (window->handlers.close)
-                {
-                    window->handlers.close(window->user);
-                }
-                else
-                {
-                    gui_window_quit(window, 0);
-                }
             }
         }
         for (int i = 1; i <= count && !window->quit && !window->lost; ++i)
