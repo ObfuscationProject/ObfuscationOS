@@ -1,6 +1,7 @@
 /* The shell connection owns watches and the clock. Layers own their pictures. */
 #include "shell.h"
 
+#include "textinput_start.h"
 #include "window.h"
 
 #include <errno.h>
@@ -18,7 +19,7 @@ struct gui_shell
 {
     gui_window* root;
     gui_layer* overlays;
-    int width, height, listed;
+    int width, height, listed, channel;
     uint32_t tasks[OK_WINDOW_MAX_DESKTOP_WINDOWS];
     gui_shell_handlers handlers;
     void* user;
@@ -108,13 +109,22 @@ gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user)
     {
         return NULL;
     }
+    shell->channel = -1;
+    if (getenv("OK_SHELL_START_FD"))
+    {
+        shell->channel = ti_start_grant("OK_SHELL_START_FD");
+        if (shell->channel < 0)
+        {
+            free(shell);
+            return NULL;
+        }
+    }
     shell->handlers = *handlers;
     shell->user = user;
     gui_window* root = shell->root = native_connect(OK_WINDOW_ROLE_SHELL);
-    if (!root)
+    if (!root || (shell->channel >= 0 && !ti_start_byte(shell->channel, 1, 'S', ti_start_time() + TI_START_MS)))
     {
-        free(shell);
-        return NULL;
+        goto failed;
     }
     root->user = user;
     root->handlers.ready = handlers->ready;
@@ -287,7 +297,14 @@ void gui_shell_close(gui_shell* shell)
         {
             gui_layer_close(shell->overlays);
         }
-        gui_window_close(shell->root);
+        if (shell->channel >= 0)
+        {
+            close(shell->channel);
+        }
+        if (shell->root)
+        {
+            gui_window_close(shell->root);
+        }
         free(shell);
     }
 }

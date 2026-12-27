@@ -7,7 +7,7 @@
 #include <assert.h>
 #include <stdarg.h>
 
-static uint32_t designated, flags;
+static uint32_t designated, flags, shell_pid;
 static uint64_t generation;
 static int denied, retired, interrupt, revoked;
 
@@ -40,10 +40,17 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_list args;
     va_start(args, op);
     int result = 0;
-    if (op == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD)
+    if (op == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD || op == OK_WINDOW_IOC_DESIGNATE_SHELL)
     {
         struct ok_window_designate* r = va_arg(args, struct ok_window_designate*);
         assert(r->desktop == 42 && r->size == sizeof(*r));
+        assert(r->flags == (r->pid ? OK_WINDOW_DESIGNATE_NEXT_OPEN : 0));
+        if (op == OK_WINDOW_IOC_DESIGNATE_SHELL)
+        {
+            shell_pid = r->pid;
+            va_end(args);
+            return 0;
+        }
         if (!r->pid)
         {
             ++revoked;
@@ -67,9 +74,16 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         struct ok_window_desktops* list = va_arg(args, struct ok_window_desktops*);
         assert(list->size == 368);
         list->count = 2;
+        list->entries[0].size = 40;
         list->entries[0].desktop = 41;
-        list->entries[1] =
-            (struct ok_window_desktop_info){.desktop = 42, .uid = getuid(), .flags = flags, .shell = generation};
+        list->entries[1] = (struct ok_window_desktop_info){
+            .size = 40,
+            .desktop = 42,
+            .shell_pid = shell_pid,
+            .uid = getuid(),
+            .flags = flags,
+            .shell = generation
+        };
     }
     else
     {
@@ -98,6 +112,11 @@ static int child(int engine)
     if (!engine)
     {
         assert(!getenv("OK_IME_START_FD"));
+        int fd = ti_start_grant("OK_SHELL_START_FD");
+        assert(fd >= 3 && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+        assert(ti_start_byte(fd, 1, 'S', ti_start_time() + TI_START_MS));
+        struct pollfd closed = {.fd = fd, .events = POLLIN};
+        assert(poll(&closed, 1, 3000) == 1);
         return 0;
     }
     int fd = atoi(getenv("OK_IME_START_FD"));
@@ -162,6 +181,8 @@ int main(int argc, char** argv)
     assert(!observe(&s, &info) && !supervise_shell(&s, &info, 2, argv[0]) && retired == 1);
     info.shell = 0;
     assert(!supervise_shell(&s, &info, 2000, argv[0]) && s.shell > 0);
+    assert(shell_pid == (uint32_t)s.shell && s.generation == generation);
+    detach_shell(&s);
     int status;
     assert(waitpid(s.shell, &status, 0) == s.shell && WIFEXITED(status) && !WEXITSTATUS(status));
     s.shell = 0;
@@ -184,17 +205,17 @@ int main(int argc, char** argv)
             flags = 0;
         }
         int count = revoked;
-        assert(start_engine(&s, i ? argv[0] : "/nonexistent"));
+        assert(start_service(&s, i ? argv[0] : "/nonexistent", 1));
         assert(!s.engine && !designated && revoked == count + 1 && waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD);
     }
     flags = OK_WINDOW_DESKTOP_INPUT_METHOD;
     s.name = "normal";
     interrupt = 1;
-    assert(!start_engine(&s, argv[0]) && designated == (uint32_t)s.engine);
+    assert(!start_service(&s, argv[0], 1) && designated == (uint32_t)s.engine);
     pid_t first = s.engine;
-    assert(start_engine(&s, argv[0]) && s.engine == first);
+    assert(start_service(&s, argv[0], 1) && s.engine == first);
     assert(!stop_engine(&s) && !designated && !s.engine);
-    assert(!start_engine(&s, argv[0]) && s.engine != first);
+    assert(!start_service(&s, argv[0], 1) && s.engine != first);
     assert(!stop_engine(&s) && !designated && !s.engine);
     close(s.manager);
     puts("native manager exec, replacement and retirement passed");

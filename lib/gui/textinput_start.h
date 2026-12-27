@@ -1,4 +1,4 @@
-/* Manager and engine use a private, nonblocking stream until the listener is ready. */
+/* Service admission over a private stream inherited across exec. */
 #ifndef OK_GUI_TEXTINPUT_START_H
 #define OK_GUI_TEXTINPUT_START_H
 #include <errno.h>
@@ -9,8 +9,10 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifndef TI_START_MS
 #define TI_START_MS 10000
@@ -72,5 +74,28 @@ static inline int ti_start_byte(int fd, int sending, char expected, int64_t dead
         }
         return n == 1 && byte == expected;
     }
+}
+
+static inline int ti_start_grant(const char* name)
+{
+    const char* text = getenv(name);
+    char* end;
+    errno = 0;
+    unsigned long fd = text ? strtoul(text, &end, 10) : 0;
+    if (fd < 3 || fd > INT_MAX || errno || *end || *text < '0' || *text > '9')
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    int flags = fcntl((int)fd, F_GETFL);
+    int64_t deadline = ti_start_time() + TI_START_MS;
+    if (flags < 0 || fcntl((int)fd, F_SETFD, FD_CLOEXEC) || fcntl((int)fd, F_SETFL, flags | O_NONBLOCK)
+        || !ti_start_byte((int)fd, 1, 'R', deadline) || !ti_start_byte((int)fd, 0, 'G', deadline))
+    {
+        close((int)fd);
+        errno = EPERM;
+        return -1;
+    }
+    return (int)fd;
 }
 #endif

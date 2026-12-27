@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -41,7 +42,10 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     {
         struct ok_window_designate* r = va_arg(args, struct ok_window_designate*);
         va_end(args);
-        assert(fd == calls[0] && r->size == 16 && r->desktop == 42 && !r->flags && r->pid == child);
+        assert(
+            fd == calls[0] && r->size == 16 && r->desktop == 42
+            && r->flags == (child ? OK_WINDOW_DESIGNATE_NEXT_OPEN : 0) && r->pid == child
+        );
         return allow_designation ? 0 : -1;
     }
     if (op == OK_WINDOW_IOC_SET_TEXT_FIELD)
@@ -103,8 +107,10 @@ static void admission(int allow)
     close(pair[1]);
     char c;
     assert(read(pair[0], &c, 1) == 1 && c == 'R');
-    assert(read(calls[0], &c, 1) == 1 && c == 'O');
-    struct ok_window_designate designation = {.size = sizeof(designation), .desktop = 42, .pid = (uint32_t)pid};
+    struct pollfd pending = {.fd = calls[0], .events = POLLIN};
+    assert(!poll(&pending, 1, 0));
+    struct ok_window_designate designation =
+        {.size = sizeof(designation), .desktop = 42, .pid = (uint32_t)pid, .flags = OK_WINDOW_DESIGNATE_NEXT_OPEN};
     child = (uint32_t)pid;
     allow_designation = allow;
     if (!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation))
@@ -117,6 +123,7 @@ static void admission(int allow)
             assert(contender >= 0 && flock(contender, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK);
             close(contender);
             assert(write(pair[0], "G", 1) == 1);
+            assert(read(calls[0], &c, 1) == 1 && c == 'O');
             assert(read(pair[0], &c, 1) == 1 && c == 'S');
         }
         else if (allow == 2)
@@ -134,7 +141,7 @@ static void admission(int allow)
     assert(read(calls[0], &c, 1) == (allow == 1) && (allow != 1 || c == 'C'));
     if (allow)
     {
-        designation.pid = child = 0;
+        designation.flags = designation.pid = child = 0;
         assert(!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation));
     }
     close(calls[0]);

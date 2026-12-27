@@ -14,11 +14,12 @@
 
 struct session
 {
-    int manager;
+    int manager, shell_fd, greeter;
     uint32_t desktop, uid, gid;
     const char *name, *home, *runtime;
     pid_t shell, engine;
-    int64_t shell_deadline, next_shell, next_engine;
+    int64_t next_shell, next_engine;
+    uint64_t generation;
 };
 
 static volatile sig_atomic_t stopping;
@@ -49,7 +50,8 @@ static int observe(struct session* s, struct ok_window_desktop_info* info)
     for (unsigned i = 0; i < list.count; ++i)
     {
         *info = list.entries[i];
-        if (info->desktop == s->desktop && info->uid == s->uid && !(info->flags & OK_WINDOW_DESKTOP_GREETER))
+        if (info->desktop == s->desktop && info->uid == s->uid
+            && !!(info->flags & OK_WINDOW_DESKTOP_GREETER) == s->greeter)
         {
             return 0;
         }
@@ -57,10 +59,15 @@ static int observe(struct session* s, struct ok_window_desktop_info* info)
     return -1;
 }
 
-static int designate(struct session* s, pid_t pid)
+static int designate(struct session* s, int engine, pid_t pid)
 {
-    struct ok_window_designate r = {.size = sizeof(r), .desktop = s->desktop, .pid = (uint32_t)pid};
-    return request(s->manager, OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &r);
+    struct ok_window_designate r = {
+        .size = sizeof(r),
+        .desktop = s->desktop,
+        .pid = (uint32_t)pid,
+        .flags = pid ? OK_WINDOW_DESIGNATE_NEXT_OPEN : 0
+    };
+    return request(s->manager, engine ? OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD : OK_WINDOW_IOC_DESIGNATE_SHELL, &r);
 }
 
 static int reap(pid_t* pid, int flags)
@@ -100,7 +107,7 @@ static void terminate(pid_t* pid)
     reap(pid, 0);
 }
 
-static pid_t launch(struct session* s, const char* path, int channel)
+static pid_t launch(struct session* s, const char* path, int channel, int engine)
 {
     pid_t pid = fork();
     if (pid)
@@ -128,53 +135,77 @@ static pid_t launch(struct session* s, const char* path, int channel)
     if (channel >= 0)
     {
         snprintf(fd, sizeof(fd), "%d", channel);
-        if (fcntl(channel, F_SETFD, 0) || setenv("OK_IME_START_FD", fd, 1))
+        if (fcntl(channel, F_SETFD, 0) || setenv(engine ? "OK_IME_START_FD" : "OK_SHELL_START_FD", fd, 1))
         {
             _exit(126);
         }
     }
-    execl(path, channel >= 0 ? "pinyin" : "wldesktop", (char*)NULL);
+    execl(path, engine ? "pinyin" : s->greeter ? "wlgreeter" : "wldesktop", (char*)NULL);
     _exit(127);
 }
 
 static int stop_engine(struct session* s)
 {
-    int result = designate(s, 0);
+    int result = designate(s, 1, 0);
     terminate(&s->engine);
     return result;
 }
 
-static int start_engine(struct session* s, const char* path)
+static int start_service(struct session* s, const char* path, int engine)
 {
     int pair[2];
-    if (s->engine || socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
+    pid_t* child = engine ? &s->engine : &s->shell;
+    if (*child || socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair))
     {
         return -1;
     }
     int64_t deadline = ti_start_time() + TI_START_MS;
-    pid_t pid = launch(s, path, pair[1]);
+    pid_t pid = launch(s, path, pair[1], engine);
     close(pair[1]);
     struct ok_window_desktop_info info;
-    int ready = pid > 0 && ti_start_byte(pair[0], 0, 'R', deadline) && !stopping && !designate(s, pid)
-                && ti_start_byte(pair[0], 1, 'G', deadline) && ti_start_byte(pair[0], 0, 'S', deadline)
-                && !observe(s, &info) && (info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD);
-    close(pair[0]);
+    int ready =
+        pid > 0 && ti_start_byte(pair[0], 0, 'R', deadline) && !stopping && !designate(s, engine, pid)
+        && ti_start_byte(pair[0], 1, 'G', deadline) && ti_start_byte(pair[0], 0, 'S', deadline) && !observe(s, &info)
+        && (engine ? (info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) : (info.shell && info.shell_pid == (uint32_t)pid));
     if (pid > 0)
     {
-        s->engine = pid;
+        *child = pid;
     }
-    if (!ready || reap(&s->engine, WNOHANG))
+    if (!ready || reap(child, WNOHANG))
     {
-        stop_engine(s);
+        close(pair[0]);
+        designate(s, engine, 0);
+        terminate(child);
         return -1;
+    }
+    if (engine)
+    {
+        close(pair[0]);
+    }
+    else
+    {
+        s->shell_fd = pair[0];
+        s->generation = info.shell;
     }
     return 0;
 }
 
+static void detach_shell(struct session* s)
+{
+    if (s->generation)
+    {
+        close(s->shell_fd);
+        s->shell_fd = -1;
+        s->generation = 0;
+    }
+}
+
 static int supervise_shell(struct session* s, const struct ok_window_desktop_info* info, int64_t now, const char* path)
 {
-    if (s->shell && reap(&s->shell, WNOHANG))
+    if (s->shell && (reap(&s->shell, WNOHANG) || s->generation != info->shell))
     {
+        detach_shell(s);
+        terminate(&s->shell);
         s->next_shell = now + 1000;
     }
     if (info->shell)
@@ -186,28 +217,22 @@ static int supervise_shell(struct session* s, const struct ok_window_desktop_inf
             {
                 return errno == ENXIO ? 0 : -1;
             }
-            if ((uint32_t)s->shell == info->shell_pid)
+            if (s->generation == info->shell)
             {
+                detach_shell(s);
                 terminate(&s->shell);
             }
             s->next_shell = now + 1000;
         }
         return 0;
     }
-    if (s->shell && now >= s->shell_deadline)
-    {
-        terminate(&s->shell);
-        s->next_shell = now + 1000;
-    }
     if (!s->shell && now >= s->next_shell)
     {
-        pid_t pid = launch(s, path, -1);
-        if (pid > 0)
+        if (start_service(s, path, 0))
         {
-            s->shell = pid;
+            fprintf(stderr, "shell startup failed on desktop %u\n", s->desktop);
         }
-        s->shell_deadline = now + TI_START_MS;
-        s->next_shell = now + 1000;
+        s->next_shell = ti_start_time() + 1000;
     }
     return 0;
 }
@@ -275,11 +300,11 @@ static int supervise(struct session* s, int show)
             }
             if (!s->engine && now >= s->next_engine)
             {
-                if ((info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) && designate(s, 0))
+                if ((info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) && designate(s, 1, 0))
                 {
                     return 1;
                 }
-                if (start_engine(s, "/bin/pinyin"))
+                if (start_service(s, "/bin/pinyin", 1))
                 {
                     fprintf(stderr, "pinyin startup failed on desktop %u\n", s->desktop);
                     s->next_engine = ti_start_time() + 1000;
@@ -372,6 +397,7 @@ int main(int argc, char** argv)
         {
             result = 1;
         }
+        detach_shell(&s);
         terminate(&s.shell);
     }
     if (created && ioctl(s.manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)s.desktop))

@@ -41,8 +41,8 @@ GID and UID before exec. Shell programs inherit the desktop number and
 2. After exec the child takes an exclusive nonblocking flock on
    `$XDG_RUNTIME_DIR/ime.lock` before asking for designation. It keeps
    the open through process exit, so a suspended opener cannot resume
-   publication over a newer listener. The child opens `/dev/windows` with
-   `O_RDWR | O_NONBLOCK | O_CLOEXEC` and sends one ASCII `R`. Wait for
+   publication over a newer listener. Before opening the window device
+   the child sends one ASCII `R`. Wait for
    this byte on the private channel. Use the live child PID from fork.
    On the root manager's own connected `OK_WINDOW_ROLE_MANAGER` fd call
 
@@ -50,22 +50,29 @@ GID and UID before exec. Shell programs inherit the desktop number and
 struct ok_window_designate method = {
     .size = sizeof(method),
     .desktop = desktop,
+    .flags = OK_WINDOW_DESIGNATE_NEXT_OPEN,
     .pid = (uint32_t)child
 };
 int result = ioctl(manager, OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &method);
 ```
 
 3. Only on success send one ASCII `G`. Keep the channel open for readiness. Close without
-   granting on error, EOF or startup timeout. The child calls `OK_WINDOW_IOC_CONNECT` for `OK_WINDOW_ROLE_INPUT_METHOD`
-   on the same open and desktop. Only then does it load files and listen.
+   granting on error, EOF or startup timeout. The child opens `/dev/windows`
+   with `O_RDWR | O_NONBLOCK | O_CLOEXEC` and immediately calls
+   `OK_WINDOW_IOC_CONNECT` for `OK_WINDOW_ROLE_INPUT_METHOD`. Only then does it load files and listen.
    It sends `S` and closes the channel after the listener is ready. The
    grant wait is bounded by a monotonic deadline of ten seconds.
    Exit 3 means busy. A denied or unavailable engine exits 1.
-4. To clear the designation use the same manager ioctl with `pid = 0`.
+4. To clear the designation use the same manager ioctl with both `pid` and `flags` zero.
    Replacement uses a new child and the complete handshake. Stop and reap
    old children. SIGTERM requests an orderly final save. Revocation, hangup
    or desktop end ends service on that open. Lock or hiding a desktop
    retires its field. Never designate an engine on the greeter desktop.
+
+The shell uses the same serialized exchange on `OK_SHELL_START_FD` with
+DESIGNATE_SHELL, including the greeter. The shell sends S after CONNECT
+and retains the close-on-exec stream. READY is separate and concerns
+presentation of its root picture.
 
 ## Recipients and stream
 

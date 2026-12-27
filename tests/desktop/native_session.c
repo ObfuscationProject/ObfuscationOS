@@ -646,14 +646,36 @@ static void start(enum app id, program* main, char* a, char* b)
 {
     struct client* c = &seat->app[id];
     assert(!pipe2(c->ready, O_CLOEXEC) && !pipe2(c->events, O_CLOEXEC | O_NONBLOCK));
+    int pair[2];
+    int shell = id == DESKTOP || id == GREETER;
+    if (shell)
+    {
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    }
     pid_t pid = child();
     if (!pid)
     {
         self = id;
+        if (shell)
+        {
+            close(pair[0]);
+            char number[24];
+            snprintf(number, sizeof(number), "%d", pair[1]);
+            assert(!setenv("OK_SHELL_START_FD", number, 1));
+        }
         char* argv[] = {"program", "--font-dir", fonts, a, b, id == LOGS ? "log" : NULL, NULL};
         int result = main(3 + !!a + !!b + (id == LOGS), argv);
         assert(!c->root && !c->popup);
         _exit(result);
+    }
+    if (shell)
+    {
+        close(pair[1]);
+        char byte;
+        get(pair[0], &byte, 1);
+        assert(byte == 'R' && write(pair[0], "G", 1) == 1);
+        get(pair[0], &byte, 1);
+        assert(byte == 'S');
     }
     c->pid = pid;
     ready(id);

@@ -38,9 +38,7 @@ int ti_engine_open(void)
         errno = EINVAL;
         return -1;
     }
-    const char* startup = getenv("OK_IME_START_FD");
-    unsigned long channel = startup ? strtoul(startup, &end, 10) : 0;
-    if (channel < 3 || channel > INT_MAX || errno || *end || startup[0] < '0' || startup[0] > '9')
+    if (!getenv("OK_IME_START_FD"))
     {
         errno = EINVAL;
         return -1;
@@ -51,24 +49,17 @@ int ti_engine_open(void)
     {
         return -1;
     }
-    int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    int channel = ti_start_grant("OK_IME_START_FD");
+    int fd = channel < 0 ? -1 : open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
     {
+        int error = errno;
         close(lock);
-        return -1;
-    }
-    /* The manager can only designate a live, unconnected opener. */
-    int64_t deadline = ti_start_time() + TI_START_MS;
-    int flags = fcntl((int)channel, F_GETFL);
-    int granted = flags >= 0 && !fcntl((int)channel, F_SETFD, FD_CLOEXEC)
-                  && !fcntl((int)channel, F_SETFL, flags | O_NONBLOCK) && ti_start_byte((int)channel, 1, 'R', deadline)
-                  && ti_start_byte((int)channel, 0, 'G', deadline);
-    if (!granted)
-    {
-        close(lock);
-        close((int)channel);
-        close(fd);
-        errno = EPERM;
+        if (channel >= 0)
+        {
+            close(channel);
+        }
+        errno = error;
         return -1;
     }
     struct ok_window_connect role = {
@@ -86,12 +77,12 @@ int ti_engine_open(void)
     {
         int error = errno;
         close(lock);
-        close((int)channel);
+        close(channel);
         close(fd);
         errno = error;
         return -1;
     }
-    startup_fd = (int)channel;
+    startup_fd = channel;
     return fd;
 }
 
