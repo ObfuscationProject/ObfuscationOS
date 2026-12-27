@@ -422,6 +422,29 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("recover")
         self.run_pkg("remove", "greet")
 
+    def test_legacy_removal(self):
+        for cut in ("journal", "unlinked"):
+            self.root = self.work / cut
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            store = self.root / "var/pkg/store/greet"
+            txn = self.root / "var/pkg/txn"
+            record = ("OKPKGTXN 1\nop remove\nname greet\nfrom 2.0\nto -\n"
+                      "prev-before -\nprev-after -\nfresh 0\nend\n")
+            txn.write_text(record.replace("TXN 1", "TXN 2"))
+            self.run_pkg("recover", ok=False)
+            txn.write_text(record)
+            if cut == "unlinked":
+                (store / "cur").unlink()
+            (store / "prev").unlink()
+            (store / "prev").symlink_to("3.0")
+            self.run_pkg("recover", ok=False)
+            (store / "prev").unlink()
+            (store / "prev").symlink_to("1.0")
+            self.run_pkg("recover", PKG_DENY="B1")
+            self.assertEqual(self.state(), (None, None, [], []))
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

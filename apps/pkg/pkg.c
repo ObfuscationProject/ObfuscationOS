@@ -1538,6 +1538,7 @@ struct transaction
     char name[OKPKG_NAME_MAX + 1];
     char from[32], to[32], prev_before[32], prev_after[32];
     int fresh;
+    int legacy;
 };
 
 static int valid_transaction(const struct transaction* t)
@@ -1574,7 +1575,7 @@ static int write_transaction(const struct transaction* t)
     size_t n = okpkg_format(
         text,
         sizeof(text),
-        "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+        "OKPKGTXN 2\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
         t->op,
         t->name,
         t->from,
@@ -1638,7 +1639,8 @@ static int read_transaction(struct transaction* t, int* present)
     };
     char fresh[2] = "";
     fields[6] = fresh;
-    int matched = size >= 11 && !memchr(data, 0, size) && !strncmp((char*)data, "OKPKGTXN 1\n", 11);
+    t->legacy = size >= 11 && !memcmp(data, "OKPKGTXN 1\n", 11);
+    int matched = size >= 11 && !memchr(data, 0, size) && (t->legacy || !memcmp(data, "OKPKGTXN 2\n", 11));
     char* line = (char*)data + (matched ? 11 : 0);
     for (size_t k = 0; matched && k < 7; ++k)
     {
@@ -1830,6 +1832,11 @@ static int recover(int verbose)
     if (current_link(t.name, "cur", cur, sizeof(cur)) || current_link(t.name, "prev", prev, sizeof(prev)))
     {
         return -1;
+    }
+    /* Early removals omitted prev. current_link already checked its target. */
+    if (t.legacy && !strcmp(t.op, "remove") && !strcmp(t.prev_before, "-"))
+    {
+        strcpy(t.prev_before, prev);
     }
     if ((strcmp(cur, t.from) && strcmp(cur, t.to)) || (strcmp(prev, t.prev_before) && strcmp(prev, t.prev_after)))
     {

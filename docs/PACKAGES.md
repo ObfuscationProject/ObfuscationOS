@@ -286,6 +286,11 @@ recorded versions and requires both links to match recorded alternatives
 before cleanup. A pre-commit cut discards the prepared link, or removes
 the first `prev`. Neither direction needs a new inode or data block after
 an ordered cut, even when recovery itself is interrupted.
+New records use OKPKGTXN 2. A version 1 removal with an omitted previous
+version accepts an existing validated prev link. Both versions require cur
+to match the source or be absent. Complete old transactions before changing
+the system image when possible. Earlier managers could publish before
+saving a serial. Recovery cannot infer a missing replay floor from a switch.
 A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
