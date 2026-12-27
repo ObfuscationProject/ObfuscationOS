@@ -303,8 +303,21 @@ static void open_role(struct comp_surface* root)
     wl_list_insert(peer->session.stack.prev, &root->stack_link);
 }
 
+static void dismiss(struct comp_surface* root);
+
 void comp_surface_map(struct comp_surface* root)
 {
+    struct bridge_peer* peer = peer_of(root->server);
+    if (root->xdg->native.grab_serial)
+    {
+        if (root->xdg->parent != (peer->grab ? peer->grab : peer->keyboard_root))
+        {
+            dismiss(root);
+            return;
+        }
+        peer->grab = root;
+        comp_seat_focus_keyboard(root->server, root);
+    }
     if (!root->xdg->native.window)
     {
         open_role(root);
@@ -368,6 +381,19 @@ void comp_surface_unmap(struct comp_surface* surface)
     {
         return;
     }
+    if (peer->keyboard_root == surface)
+    {
+        peer->keyboard_root = NULL;
+    }
+    if (peer->grab == surface)
+    {
+        struct comp_surface* parent = surface->xdg->parent;
+        peer->grab = parent && parent->xdg && parent->xdg->native.grab_serial ? parent : NULL;
+        if (peer->keyboard_root && !surface->destroying)
+        {
+            comp_seat_focus_keyboard(surface->server, peer->grab ? peer->grab : peer->keyboard_root);
+        }
+    }
     bridge_forget(surface);
     surface->mapped = 0;
     comp_surface_map_children(surface);
@@ -429,6 +455,10 @@ static int create_window(struct bridge_window* window, int fd, gui_rect box)
             return -1;
         }
         request.kind = OK_WINDOW_KIND_POPUP;
+#ifdef OK_WINDOW_CREATE_GRABBED
+        request.serial = xdg->native.grab_serial;
+        request.flags = request.serial ? OK_WINDOW_CREATE_GRABBED : OK_WINDOW_CREATE_PASSIVE;
+#endif
         request.parent = xdg->parent->xdg->native.window->picture.native.window;
         request.x = xdg->popup_x;
         request.y = xdg->popup_y;
@@ -439,6 +469,29 @@ static int create_window(struct bridge_window* window, int fd, gui_rect box)
     }
     window->picture.native.window = request.window;
     return 0;
+}
+
+void bridge_grab(struct comp_xdg_surface* xdg, struct wl_resource* seat, uint32_t serial)
+{
+    if (xdg->native.dismissed)
+    {
+        return;
+    }
+    if (xdg->native.window || xdg->native.grab_serial)
+    {
+        wl_resource_post_error(xdg->popup, XDG_POPUP_ERROR_INVALID_GRAB, "popup already committed or grabbed");
+        return;
+    }
+#ifdef OK_WINDOW_CREATE_GRABBED
+    struct bridge_peer* peer = peer_of(xdg->surface->server);
+    if (wl_resource_get_user_data(seat) == xdg->surface->server && serial == peer->serial && peer->press
+        && xdg->parent == (peer->grab ? peer->grab : peer->keyboard_root))
+    {
+        xdg->native.grab_serial = peer->press;
+        return;
+    }
+#endif
+    dismiss(xdg->surface);
 }
 
 void bridge_popup_open(struct comp_surface* root)

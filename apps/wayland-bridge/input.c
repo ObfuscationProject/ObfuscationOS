@@ -241,7 +241,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
     const int32_t* v = event->values;
     uint32_t ms = event->milliseconds;
     if ((event->type == OK_WINDOW_EVENT_BUTTON || event->type == OK_WINDOW_EVENT_WHEEL
-         || (event->type == OK_WINDOW_EVENT_KEY && !modifier_key(v[0]) && seat->keyboard_focus == root))
+         || (event->type == OK_WINDOW_EVENT_KEY && !modifier_key(v[0]) && peer->keyboard_root == root))
         && modifiers(seat, event->modifiers))
     {
         comp_seat_sync_modifiers(server);
@@ -253,14 +253,17 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             peer->press = 0;
             comp_seat_focus_keyboard(server, NULL);
             modifiers(seat, event->modifiers);
-            comp_seat_focus_keyboard(server, root);
+            peer->keyboard_root = root;
+            comp_seat_focus_keyboard(server, root && peer->grab ? peer->grab : root);
             break;
         case OK_WINDOW_EVENT_FOCUS:
             modifiers(seat, event->modifiers);
-            comp_seat_focus_keyboard(server, v[0] ? root : NULL);
+            peer->keyboard_root = v[0] ? root : NULL;
+            comp_seat_focus_keyboard(server, v[0] ? (peer->grab ? peer->grab : root) : NULL);
             break;
         case OK_WINDOW_EVENT_KEY:
-            if (root && seat->keyboard_focus == root && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
+            if (root && peer->keyboard_root == root && seat->keyboard_focus
+                && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
                 if (!wl_list_empty(&seat->keyboards))
                 {

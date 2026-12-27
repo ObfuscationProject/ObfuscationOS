@@ -46,7 +46,7 @@ struct bridge_peer
     size_t bytes;
     int failed;
     struct clipboard clipboard;
-    struct comp_surface* pointer_root;
+    struct comp_surface *pointer_root, *keyboard_root, *grab;
     uint32_t press, serial;
     uint32_t cursor_frame;
     int cursor_started;

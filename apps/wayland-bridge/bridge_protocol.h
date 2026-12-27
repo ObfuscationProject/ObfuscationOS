@@ -32,9 +32,11 @@ struct bridge_role
     int min_width, min_height, max_width, max_height;
     unsigned count;
     int requested_maximum;
+    uint32_t grab_serial;
     int dismissed;
 };
 
+void bridge_grab(struct comp_xdg_surface* xdg, struct wl_resource* seat, uint32_t serial);
 void bridge_popup_open(struct comp_surface* surface);
 void bridge_configure(struct comp_xdg_surface* xdg);
 int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial);

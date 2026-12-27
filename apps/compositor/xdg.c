@@ -619,7 +619,15 @@ static void popup_grab(
     uint32_t serial
 )
 {
+#ifdef OK_WAYLAND_BRIDGE
+    struct comp_xdg_surface* xdg = wl_resource_get_user_data(resource);
+    if (xdg && xdg->surface)
+    {
+        bridge_grab(xdg, seat, serial);
+    }
+#else
     (void)client, (void)resource, (void)seat, (void)serial;
+#endif
 }
 
 static const struct xdg_popup_interface popup_implementation = {

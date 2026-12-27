@@ -321,6 +321,18 @@ static void popup_test(struct wl_buffer* buffer)
     assert(dismissed == 2 && bridge.windows == 1);
     xdg_popup_destroy(popup);
     xdg_surface_destroy(child);
+    wl_surface_destroy(surface);
+    surface = wl_compositor_create_surface(compositor);
+    child = xdg_wm_base_get_xdg_surface(wm, surface);
+    xdg_surface_add_listener(child, &xdg_listener, NULL);
+    popup = xdg_surface_get_popup(child, xdg, position);
+    xdg_popup_add_listener(popup, &popup_listener, NULL);
+    xdg_popup_grab(popup, seat, 0);
+    wl_surface_commit(surface);
+    exchange();
+    assert(dismissed == 3 && windows == 3 && !peer->grab);
+    xdg_popup_destroy(popup);
+    xdg_surface_destroy(child);
     xdg_positioner_destroy(position);
     wl_surface_destroy(surface);
     exchange();
@@ -1222,6 +1234,41 @@ int main(int argc, char** argv)
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(closed == 1);
+    event(OK_WINDOW_EVENT_FOCUS, 1, 0, 1, 0, 0, 0);
+    exchange();
+    struct xdg_positioner* pos = xdg_wm_base_create_positioner(wm);
+    xdg_positioner_set_size(pos, 8, 8);
+    xdg_positioner_set_anchor_rect(pos, 4, 6, 4, 6);
+    struct wl_surface* child = wl_compositor_create_surface(compositor);
+    struct xdg_surface* role = xdg_wm_base_get_xdg_surface(wm, child);
+    xdg_surface_add_listener(role, &xdg_listener, NULL);
+    struct xdg_popup* pending = xdg_surface_get_popup(role, xdg, pos);
+    xdg_popup_add_listener(pending, &popup_listener, NULL);
+#ifdef OK_WINDOW_CREATE_GRABBED
+    peer->press = 919;
+    peer->serial = 81;
+    xdg_popup_grab(pending, seat, 81);
+#endif
+    wl_surface_commit(child);
+    exchange();
+    assert(bridge.windows == 2);
+#ifdef OK_WINDOW_CREATE_GRABBED
+    assert(created.flags == OK_WINDOW_CREATE_GRABBED && created.serial == 919);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 17, 7, 6, 3, 4);
+    exchange();
+    xdg_surface_ack_configure(role, config);
+    commit(child, buffer, 0, 0);
+    exchange();
+    assert(peer->grab && peer->server.seat.keyboard_focus == peer->grab);
+#endif
+    wl_surface_attach(root, NULL, 0, 0);
+    wl_surface_commit(root);
+    exchange();
+    assert(dismissed == 4 && !peer->grab && !bridge.windows);
+    xdg_popup_destroy(pending);
+    xdg_surface_destroy(role);
+    wl_surface_destroy(child);
+    xdg_positioner_destroy(pos);
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);
     wl_surface_destroy(root);
