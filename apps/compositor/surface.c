@@ -24,25 +24,78 @@ static void destroy_resource(struct wl_client* client, struct wl_resource* resou
     wl_resource_destroy(resource);
 }
 
-/* Regions: accepted and ignored. Opaque regions are an optimization this
- * renderer does not use; input regions are not honoured yet (the whole
- * surface takes input). */
+/* Surface coordinates outside any supported buffer cannot receive input. */
+static void region_change(struct wl_resource* resource, int32_t x, int32_t y, int32_t w, int32_t h, int add)
+{
+    pixman_region32_t* region = wl_resource_get_user_data(resource);
+    int64_t right = (int64_t)x + w, bottom = (int64_t)y + h;
+    if (x < 0)
+    {
+        x = 0;
+    }
+    if (y < 0)
+    {
+        y = 0;
+    }
+    if (right > COMP_MAX_SIZE)
+    {
+        right = COMP_MAX_SIZE;
+    }
+    if (bottom > COMP_MAX_SIZE)
+    {
+        bottom = COMP_MAX_SIZE;
+    }
+    if (right <= x || bottom <= y)
+    {
+        return;
+    }
+    pixman_region32_t r;
+    pixman_region32_init_rect(&r, x, y, right - x, bottom - y);
+    int ok = add ? pixman_region32_union(region, region, &r) : pixman_region32_subtract(region, region, &r);
+    pixman_region32_fini(&r);
+    if (!ok || pixman_region32_n_rects(region) > 512)
+    {
+        wl_resource_post_no_memory(resource);
+    }
+}
+
 static void region_add(
     struct wl_client* client,
     struct wl_resource* resource,
     int32_t x,
     int32_t y,
-    int32_t width,
-    int32_t height
+    int32_t w,
+    int32_t h
 )
 {
-    (void)client, (void)resource, (void)x, (void)y, (void)width, (void)height;
+    (void)client;
+    region_change(resource, x, y, w, h, 1);
+}
+
+static void region_subtract(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    int32_t x,
+    int32_t y,
+    int32_t w,
+    int32_t h
+)
+{
+    (void)client;
+    region_change(resource, x, y, w, h, 0);
+}
+
+static void region_destroyed(struct wl_resource* resource)
+{
+    pixman_region32_t* region = wl_resource_get_user_data(resource);
+    pixman_region32_fini(region);
+    free(region);
 }
 
 static const struct wl_region_interface region_implementation = {
     .destroy = destroy_resource,
     .add = region_add,
-    .subtract = region_add,
+    .subtract = region_subtract,
 };
 
 struct comp_surface* comp_surface_from_resource(struct wl_resource* resource)
@@ -126,7 +179,8 @@ struct comp_surface* comp_surface_root(struct comp_surface* surface)
 static int contains(struct comp_surface* surface, int x, int y)
 {
     return surface->mapped && surface->image && x >= surface->x && y >= surface->y && x < surface->x + surface->width
-           && y < surface->y + surface->height;
+           && y < surface->y + surface->height
+           && pixman_region32_contains_point(&surface->input, x - surface->x, y - surface->y, NULL);
 }
 
 /* Hit test of one tree: children above, the surface, children below. */
@@ -461,6 +515,37 @@ static void surface_set_region(struct wl_client* client, struct wl_resource* res
     (void)client, (void)resource, (void)region;
 }
 
+static void surface_set_input(struct wl_client* client, struct wl_resource* resource, struct wl_resource* region)
+{
+    struct comp_surface* surface = comp_surface_from_resource(resource);
+    if (region)
+    {
+        if (!pixman_region32_copy(&surface->pending_input, wl_resource_get_user_data(region)))
+        {
+            wl_client_post_no_memory(client);
+        }
+    }
+    else
+    {
+        pixman_box32_t all = {0, 0, COMP_MAX_SIZE, COMP_MAX_SIZE};
+        pixman_region32_reset(&surface->pending_input, &all);
+    }
+    surface->input_pending = 1;
+}
+
+static void apply_input(struct comp_surface* surface, pixman_region32_t* input)
+{
+    pixman_region32_t old = surface->input;
+    surface->input = *input;
+    *input = old;
+#ifdef OK_WAYLAND_BRIDGE
+    if (surface->mapped)
+    {
+        bridge_damage(surface, surface->x, surface->y, surface->width, surface->height);
+    }
+#endif
+}
+
 static void damage_extent(struct comp_surface* surface)
 {
 #ifdef OK_WAYLAND_BRIDGE
@@ -534,6 +619,11 @@ static void apply_cache(struct comp_surface* surface)
         return;
     }
     surface->cached = 0;
+    if (surface->input_cached)
+    {
+        apply_input(surface, &surface->cached_input);
+        surface->input_cached = 0;
+    }
 #ifdef OK_WAYLAND_BRIDGE
     bridge_merge_cache(surface);
 #endif
@@ -638,6 +728,14 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
     pixman_region32_clear(&surface->pending_damage);
     if (surface->role == COMP_ROLE_SUBSURFACE && subsurface_synchronized(surface))
     {
+        if (surface->input_pending)
+        {
+            pixman_region32_t old = surface->cached_input;
+            surface->cached_input = surface->pending_input;
+            surface->pending_input = old;
+            surface->input_cached = 1;
+            surface->input_pending = 0;
+        }
         /* Cached until the parent commits. cached_image is owned unless it
          * is the current image itself (no new buffer since). */
         if (!surface->cached)
@@ -683,6 +781,11 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
      * wl_subsurface is gone) with a cache still kept: it is older than this
      * commit, and may name the image this commit replaces. */
     apply_cache(surface);
+    if (surface->input_pending)
+    {
+        apply_input(surface, &surface->pending_input);
+        surface->input_pending = 0;
+    }
     if (attached)
     {
         if (buffer)
@@ -786,7 +889,7 @@ static const struct wl_surface_interface surface_implementation = {
     .damage = surface_damage,
     .frame = surface_frame,
     .set_opaque_region = surface_set_region,
-    .set_input_region = surface_set_region,
+    .set_input_region = surface_set_input,
     .commit = surface_commit,
     .set_buffer_transform = surface_set_buffer_transform,
     .set_buffer_scale = surface_set_buffer_scale,
@@ -868,6 +971,9 @@ static void surface_resource_destroyed(struct wl_resource* resource)
     {
         pixman_image_unref(surface->image);
     }
+    pixman_region32_fini(&surface->input);
+    pixman_region32_fini(&surface->pending_input);
+    pixman_region32_fini(&surface->cached_input);
     pixman_region32_fini(&surface->pending_damage);
     pixman_region32_fini(&surface->cached_damage);
     wl_list_remove(&surface->link);
@@ -895,6 +1001,9 @@ static void compositor_create_surface(struct wl_client* client, struct wl_resour
     surface->id = ++server->next_surface_id;
     surface->pending_buffer_destroy.notify = pending_buffer_destroyed;
     wl_list_init(&surface->pending_buffer_destroy.link);
+    pixman_region32_init_rect(&surface->input, 0, 0, COMP_MAX_SIZE, COMP_MAX_SIZE);
+    pixman_region32_init(&surface->pending_input);
+    pixman_region32_init(&surface->cached_input);
     pixman_region32_init(&surface->pending_damage);
     pixman_region32_init(&surface->cached_damage);
     wl_list_init(&surface->pending_frames);
@@ -919,7 +1028,15 @@ static void compositor_create_region(struct wl_client* client, struct wl_resourc
         wl_client_post_no_memory(client);
         return;
     }
-    wl_resource_set_implementation(region, &region_implementation, NULL, NULL);
+    pixman_region32_t* rectangles = malloc(sizeof(*rectangles));
+    if (!rectangles)
+    {
+        wl_resource_destroy(region);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    pixman_region32_init(rectangles);
+    wl_resource_set_implementation(region, &region_implementation, rectangles, region_destroyed);
 }
 
 static const struct wl_compositor_interface compositor_implementation = {

@@ -91,6 +91,8 @@ struct comp_surface
     struct wl_resource* pending_buffer;
     struct wl_listener pending_buffer_destroy;
     int pending_attached;
+    pixman_region32_t input, pending_input, cached_input;
+    int input_pending, input_cached;
     pixman_region32_t pending_damage;
     struct wl_list pending_frames;
     /* A synchronized subsurface's commit is cached until its parent commits. */
