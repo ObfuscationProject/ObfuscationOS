@@ -114,6 +114,11 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
         }
         if (used == capacity)
         {
+            if (capacity > SIZE_MAX / sizeof(*entries) / 2)
+            {
+                error = ENOMEM;
+                break;
+            }
             size_t grown = capacity ? capacity * 2 : 32;
             files_entry* next = realloc(entries, grown * sizeof(*next));
             if (!next)
@@ -231,6 +236,7 @@ static void report_files(const files_request* r)
             r->operation == FILES_COPY || r->operation == FILES_RENAME ? r->to : NULL,
             r->error
         );
+        return;
     }
     const char* path = r->cwd;
     size_t used = r->count;
@@ -238,6 +244,10 @@ static void report_files(const files_request* r)
     int error = r->list_error;
     gui_operation_error("OK_FILES", "list", error);
     /* The report: one line per entry, "d|f SIZE NAME". */
+    if (used > (SIZE_MAX / 2 - 1) / (FILES_NAME_MAX + 32))
+    {
+        return;
+    }
     size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
     char* text = gui_reporting() ? malloc(text_capacity) : NULL;
     if (text)
@@ -584,6 +594,7 @@ int main(int argc, char** argv)
     }
     if (files_writing(&app.files))
     {
+        app.files.quit_after_write = 1;
         gui_file_drain(&app.job, app.files.io.queue, "OK_FILES");
     }
     gui_file_stop(&app.job);

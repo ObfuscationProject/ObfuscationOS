@@ -88,12 +88,12 @@ static void run_files(void* context)
             r->error = io->remove(io->context, r->from, r->directory);
             break;
         case FILES_LIST:
+            r->list_error = io->list(io->context, r->cwd, &r->entries, &r->count);
+            if (!r->list_error && r->count)
+            {
+                qsort(r->entries, r->count, sizeof(*r->entries), compare);
+            }
             break;
-    }
-    r->list_error = io->list(io->context, r->cwd, &r->entries, &r->count);
-    if (!r->list_error && r->count)
-    {
-        qsort(r->entries, r->count, sizeof(*r->entries), compare);
     }
 }
 
@@ -102,11 +102,6 @@ static void listed(void* context, int start_error)
     files_app* app = context;
     files_request* r = &app->request;
     app->pending = 0;
-    if (app->quit_after_write && !start_error && !r->error)
-    {
-        app->quit = 1;
-    }
-    app->quit_after_write = 0;
     char message[FILES_PATH_MAX + 64];
     if (start_error)
     {
@@ -119,7 +114,7 @@ static void listed(void* context, int start_error)
         set_message(app, message);
         return;
     }
-    if (r->operation == FILES_LIST)
+    if (!r->refresh)
     {
         strcpy(app->cwd, r->cwd);
         app->list->selected = 0;
@@ -128,7 +123,7 @@ static void listed(void* context, int start_error)
     int error = r->list_error;
     files_entry* entries = r->entries;
     size_t count = r->count;
-    const char* keep = !r->error && r->operation != FILES_REMOVE ? r->name : NULL;
+    const char* keep = r->name;
     if (app->chosen[0])
     {
         /* A refresh can move the chosen row. */
@@ -138,18 +133,7 @@ static void listed(void* context, int start_error)
     app->entries = NULL;
     app->count = 0;
     gui_list_clear(app->list);
-    if (error)
-    {
-        snprintf(
-            message,
-            sizeof(message),
-            gui_text("Cannot list %s (errno %d)", "无法列出 %s（错误 %d）"),
-            app->cwd,
-            error
-        );
-        set_message(app, message);
-    }
-    else
+    if (!error)
     {
         app->entries = entries;
         app->count = count;
@@ -164,7 +148,15 @@ static void listed(void* context, int start_error)
             {
                 snprintf(line, sizeof(line), "%s   %llu B", entries[index].name, entries[index].size);
             }
-            gui_list_add(app->list, line);
+            if (gui_list_add(app->list, line))
+            {
+                /* A partial list no longer maps row numbers to files. */
+                error = ENOMEM;
+                gui_list_clear(app->list);
+                app->entries = NULL;
+                app->count = 0;
+                break;
+            }
             if (keep && !strcmp(entries[index].name, keep))
             {
                 app->list->selected = (int)index;
@@ -200,52 +192,94 @@ static void listed(void* context, int start_error)
         gui_set_text(app->path_entry, app->cwd);
         app->path_entry->caret = app->path_entry->length;
     }
-    if (r->operation == FILES_LIST)
+    if (error)
     {
-        if (error)
+        free(entries);
+        if (r->refresh)
         {
-            return;
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Refresh failed (errno %d). %s", "刷新失败（错误 %d）。%s"),
+                error,
+                app->message
+            );
         }
+        else
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Cannot list %s (errno %d)", "无法列出 %s（错误 %d）"),
+                app->cwd,
+                error
+            );
+        }
+        set_message(app, message);
+    }
+    else if (!r->refresh)
+    {
         snprintf(
             message,
             sizeof(message),
             count == 1 ? gui_text("%lu entry", "%lu 项") : gui_text("%lu entries", "%lu 项"),
             (unsigned long)count
         );
+        set_message(app, message);
+    }
+}
+
+static void changed(void* context, int start_error)
+{
+    files_app* app = context;
+    files_request* r = &app->request;
+    int closing = app->quit_after_write;
+    app->quit_after_write = app->pending = 0;
+    char message[FILES_PATH_MAX + 64];
+    int error = start_error ? start_error : r->error;
+    const char* done;
+    const char* refused;
+    switch (r->operation)
+    {
+        case FILES_COPY:
+            done = gui_text("Copied to %s", "已复制为 %s");
+            refused = gui_text("Copy failed (errno %d)", "复制失败（错误 %d）");
+            break;
+        case FILES_RENAME:
+            done = gui_text("Renamed to %s", "已重命名为 %s");
+            refused = gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
+            break;
+        case FILES_REMOVE:
+            done = gui_text("Deleted %s", "已删除 %s");
+            refused = gui_text("Delete failed (errno %d)", "删除失败（错误 %d）");
+            break;
+        default:
+            done = gui_text("Created folder %s", "已新建文件夹 %s");
+            refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
+            break;
+    }
+    if (error)
+    {
+        snprintf(message, sizeof(message), refused, error);
     }
     else
     {
-        const char* done;
-        const char* refused;
-        switch (r->operation)
-        {
-            case FILES_COPY:
-                done = gui_text("Copied to %s", "已复制为 %s");
-                refused = gui_text("Copy failed (errno %d)", "复制失败（错误 %d）");
-                break;
-            case FILES_RENAME:
-                done = gui_text("Renamed to %s", "已重命名为 %s");
-                refused = gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
-                break;
-            case FILES_REMOVE:
-                done = gui_text("Deleted %s", "已删除 %s");
-                refused = gui_text("Delete failed (errno %d)", "删除失败（错误 %d）");
-                break;
-            default:
-                done = gui_text("Created folder %s", "已新建文件夹 %s");
-                refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
-                break;
-        }
-        if (r->error)
-        {
-            snprintf(message, sizeof(message), refused, r->error);
-        }
-        else
-        {
-            snprintf(message, sizeof(message), done, r->name);
-        }
+        snprintf(message, sizeof(message), done, r->name);
     }
     set_message(app, message);
+    if (closing)
+    {
+        app->quit = !error;
+        return;
+    }
+    if (error || r->operation == FILES_REMOVE)
+    {
+        r->name[0] = 0;
+    }
+    r->operation = FILES_LIST;
+    r->refresh = 1;
+    app->pending = 1;
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, listed, app});
 }
 
 static void start(files_app* app, enum files_operation operation, const char* directory)
@@ -263,7 +297,7 @@ static void start(files_app* app, enum files_operation operation, const char* di
     {
         set_message(app, gui_text("Working...", "正在处理…"));
     }
-    gui_io_submit(app->io.queue, (gui_io_work){run_files, listed, app});
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, operation == FILES_LIST ? listed : changed, app});
 }
 
 void files_chdir(files_app* app, const char* path)

@@ -49,7 +49,7 @@ typedef struct files_request
 {
     enum files_operation operation;
     char cwd[FILES_PATH_MAX], from[FILES_PATH_MAX], to[FILES_PATH_MAX], name[FILES_NAME_MAX];
-    int directory, error, list_error;
+    int directory, error, list_error, refresh;
     files_entry* entries;
     size_t count;
 } files_request;

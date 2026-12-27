@@ -1971,6 +1971,11 @@ static void test_pending_files(gui_fontset* fonts)
     gui_set_text(files.name_entry, "changed");
     press_mod(&files, 63, 0);
     complete_work(&pending);
+    CHECK(pending.run && files.pending && !files_writing(&files) && strstr(files.message, "Copied"));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
     CHECK(files.count == 2 && !strcmp(tree.log, "copy;") && fake_index(&tree, "/root/target") >= 0);
     CHECK(!strcmp(files.name_entry->text, "changed"));
     gui_set_text(files.name_entry, "a");
@@ -1982,12 +1987,26 @@ static void test_pending_files(gui_fontset* fonts)
     press_mod(&files, 38, GUI_MOD_CTRL);
     press_mod(&files, 21, 0);
     complete_work(&pending);
+    CHECK(pending.run && files.pending && !files_writing(&files) && strstr(files.message, "Copied"));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
     CHECK(files.list->selected == 1 && !strcmp(files.entries[1].name, "note"));
     CHECK(!strcmp(files.name_entry->text, "notex") && !strcmp(files.path_entry->text, "/rooty"));
     CHECK(files.confirm_delete == -1 && !strcmp(files.cwd, "/root"));
     press_mod(&files, 1, 0);
     press_mod(&files, 108, 0);
     CHECK(!strcmp(files.name_entry->text, "target"));
+    gui_set_text(files.name_entry, "last");
+    press_mod(&files, 63, 0);
+    complete_work(&pending);
+    files_request_quit(&files);
+    CHECK(files.quit && pending.run && !files_writing(&files));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
     files_free(&files);
 
     struct fake_logs fake = {.path = "/var/log/system.log", .data = "first"};

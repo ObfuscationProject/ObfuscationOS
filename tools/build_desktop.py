@@ -284,6 +284,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         edit_test = builder.objects("edit-client", [ROOT / "tests/desktop/editor_client_tests.c"], app_flags)
         programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit,
                                                        [*system, "-Wl,--wrap=malloc"])
+        files_test = builder.objects("files-client", [ROOT / "tests/desktop/files_client_tests.c"], app_flags)
+        programs["files_client_tests"] = builder.link("files_client_tests", files_test + files_core, toolkit,
+                                                      [*system, "-Wl,--wrap=gui_list_add"])
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
