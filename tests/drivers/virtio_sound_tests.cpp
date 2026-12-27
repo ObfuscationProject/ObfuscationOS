@@ -494,29 +494,32 @@ bool platform_irqs_started()
     return true;
 }
 
-Status bind_platform_irq(IrqLine line, IrqTrigger, IrqHandler handler, void* context)
+Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
 {
+    assert(!binding.bound() && binding.kind() == DeviceWait::audio);
     assert(line == 7 && model.published);
     if (model.fault == Fault::no_bind)
     {
         return Status::io_error();
     }
-    model.bound = true;
-    model.handler = handler;
-    model.context = context;
+    binding.line_ = line;
+    binding.bound_ = model.bound = true;
+    model.handler = binding.action_.handler;
+    model.context = binding.action_.context;
     return {};
 }
 
-Status unbind_platform_irq(IrqLine line, IrqHandler handler, void* context)
+Status unbind_device_irq(DeviceBinding& binding)
 {
-    assert(line == 7 && model.handler == handler && model.context == context && model.bound);
+    assert(binding.bound() && binding.line() == 7 && binding.kind() == DeviceWait::audio);
+    assert(model.handler == binding.action_.handler && model.context == binding.action_.context && model.bound);
     assert(model.masked || !model.status);
     if (model.fault == Fault::no_unbind)
     {
         return Status::io_error();
     }
     model.fire();
-    model.bound = false;
+    binding.bound_ = model.bound = false;
     return {};
 }
 

@@ -160,7 +160,7 @@ public:
             if (state_ == State::running && q.exhausted_before(head))
             {
                 missed_ = true;
-                if (bound_)
+                if (irq_.bound())
                 {
                     post();
                 }
@@ -203,11 +203,11 @@ public:
         {
             return Status::no_device();
         }
-        if (!bound_)
+        if (!irq_.bound())
         {
             static_cast<void>(bus_.acknowledge());
         }
-        if (bound_ && state_ == State::running)
+        if (irq_.bound() && state_ == State::running)
         {
             const auto tick = ticks_.load(std::memory_order_relaxed);
             const auto irq = queue_irq_.load(std::memory_order_relaxed);
@@ -276,7 +276,7 @@ public:
         {
             return retire();
         }
-        if (bound_ && state_ == State::running)
+        if (irq_.bound() && state_ == State::running)
         {
             report_activity(end_irq, end_tick);
         }
@@ -296,9 +296,9 @@ public:
         state_ = State::retired;
         position_.available = 0;
         cancel();
-        if (bound_ && bus_.mask_interrupts())
+        if (irq_.bound() && bus_.mask_interrupts())
         {
-            if (auto status = unbind(); !status)
+            if (auto status = ok::interrupt::unbind_device_irq(irq_); !status)
             {
                 return status;
             }
@@ -310,9 +310,9 @@ public:
                 return status;
             }
             // Without a verified mask the handler must survive a failed reset.
-            if (bound_)
+            if (irq_.bound())
             {
-                if (auto status = unbind(); !status)
+                if (auto status = ok::interrupt::unbind_device_irq(irq_); !status)
                 {
                     return status;
                 }
@@ -620,16 +620,6 @@ private:
         ok::native_module_log(owner_, report.view());
     }
 
-    Status unbind()
-    {
-        auto status = ok::interrupt::unbind_platform_irq(line_, interrupt, this);
-        if (status)
-        {
-            bound_ = false;
-        }
-        return status;
-    }
-
     void bind()
     {
         if (detail::polling_selected || !ok::interrupt::platform_irqs_started())
@@ -637,16 +627,14 @@ private:
             return;
         }
         auto line = bus_.interrupt_line();
-        if (!line || !ok::interrupt::bind_platform_irq(line.value().line, line.value().trigger, interrupt, this))
+        if (!line || !ok::interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
         {
             return;
         }
-        line_ = line.value().line;
-        bound_ = true;
         // Correlate service posts with the controller's per-line counters.
         char report[] = "irq=00000";
         usize end = sizeof(report) - 1;
-        for (u32 id = line_; id; id /= 10)
+        for (u32 id = irq_.line(); id; id /= 10)
         {
             report[--end] = static_cast<char>('0' + id % 10);
         }
@@ -664,7 +652,7 @@ private:
     // A silent device raises no line. The callback never touches DMA.
     void arm(u64 since, u64 now)
     {
-        if (bound_)
+        if (irq_.bound())
         {
             // Check within the refill budget without extending the oldest head's deadline.
             constexpr u64 interval = 30'000'000;
@@ -676,7 +664,7 @@ private:
 
     void cancel()
     {
-        if (bound_)
+        if (irq_.bound())
         {
             ok::native_module_timer_cancel(watchdog_);
         }
@@ -695,7 +683,7 @@ private:
     audio::Completion results_[audio::periods]{};
     u32 first_{}, completed_{};
     audio::Position position_{0, 0, 0, 0, ~u32{}};
-    ok::interrupt::IrqLine line_{};
+    ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::audio> irq_{*this, interrupt};
     std::atomic<u32> queue_irq_{}, ticks_{};
     u32 start_irq_{}, last_irq_{}, start_tick_{}, last_tick_{}, recovered_{};
     ok::KernelTimer watchdog_{
@@ -706,6 +694,6 @@ private:
         },
         &ticks_
     };
-    bool bound_{}, claimed_{}, underrun_{}, missed_{};
+    bool claimed_{}, underrun_{}, missed_{};
 };
 } // namespace os::drivers::sound
