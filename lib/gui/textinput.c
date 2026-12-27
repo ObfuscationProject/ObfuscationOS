@@ -41,6 +41,7 @@ struct gui_text_input
     char *commit, *preedit;
     int32_t begin, end;
     uint32_t before, after;
+    int refused;   /* a part of it was lost */
     int composing; /* the application shows a preedit */
 };
 
@@ -51,21 +52,29 @@ static void clear(struct gui_text_input* input)
     input->commit = input->preedit = NULL;
     input->begin = input->end = 0;
     input->before = input->after = 0;
+    input->refused = 0;
 }
 
 static void apply(struct gui_text_input* input)
 {
+    if (input->refused)
+    {
+        /* Not the deletion without the text that was to replace it. */
+        clear(input);
+        input->refused = 1;
+    }
     gui_text_edit edit = {
         .commit = input->commit ? input->commit : "",
         .preedit = input->preedit ? input->preedit : "",
         .begin = input->begin,
         .end = input->end,
         .before = input->before,
-        .after = input->after
+        .after = input->after,
+        .refused = input->refused
     };
     edit.commit_length = strlen(edit.commit);
     edit.preedit_length = strlen(edit.preedit);
-    if (edit.commit_length || edit.preedit_length || edit.before || edit.after || input->composing)
+    if (edit.commit_length || edit.preedit_length || edit.before || edit.after || edit.refused || input->composing)
     {
         input->composing = edit.preedit_length != 0;
         input->edit(input->user, &edit);
@@ -88,17 +97,18 @@ static void text_leave(void* data, struct zwp_text_input_v3* proxy, struct wl_su
     apply(input); /* the preedit goes with the engine */
 }
 
-static void replace(char** field, const char* text)
+static void replace(struct gui_text_input* input, char** field, const char* text)
 {
     free(*field);
     *field = text ? strdup(text) : NULL;
+    input->refused |= text && !*field;
 }
 
 static void text_preedit(void* data, struct zwp_text_input_v3* proxy, const char* text, int32_t begin, int32_t end)
 {
     (void)proxy;
     struct gui_text_input* input = data;
-    replace(&input->preedit, text);
+    replace(input, &input->preedit, text);
     input->begin = begin;
     input->end = end;
 }
@@ -106,7 +116,8 @@ static void text_preedit(void* data, struct zwp_text_input_v3* proxy, const char
 static void text_commit(void* data, struct zwp_text_input_v3* proxy, const char* text)
 {
     (void)proxy;
-    replace(&((struct gui_text_input*)data)->commit, text);
+    struct gui_text_input* input = data;
+    replace(input, &input->commit, text);
 }
 
 static void text_delete(void* data, struct zwp_text_input_v3* proxy, uint32_t before, uint32_t after)

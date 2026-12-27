@@ -460,6 +460,7 @@ extern "C"
         size_t commit_length, preedit_length;
         int begin, end;
         unsigned before, after;
+        int refused; /* text was lost for want of memory: nothing else is in this edit */
     } gui_text_edit;
 
     /* What it may know of the field: the text (NULL: not told) with the caret
@@ -731,7 +732,8 @@ extern "C"
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
     void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
-    /* File clients must keep dispatching completions even with a full console pipe. */
+    /* From now on a message never waits for the console: file clients must keep
+     * dispatching completions, and the input method keys. */
     void gui_best_effort_messages(void);
     /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
     int gui_reporting(void);
@@ -801,17 +803,21 @@ extern "C"
     /* A new path returns ENOENT and a target. Other errors leave *out alone. */
     typedef struct gui_document gui_document;
     int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    /* Refuses a link, and is saved with mode 0600 even when the old file was shared. */
+    int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
     int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
     void gui_document_close(gui_document* doc);
     /* Refuse a final symbolic link. */
     int gui_read_regular(const char* path, size_t limit, char** data, size_t* length);
-    /* Publish only into a vacant name. Moves are within one directory. */
+    /* Publish only into a vacant name. Moves are within one directory; a folder
+     * needs a kernel that refuses an occupied name while it renames (EOPNOTSUPP). */
     int gui_durable_create(const char* path, const void* data, size_t length);
     int gui_move_file(const char* from, const char* to);
+    /* One name made or taken away, on the disk when they return. */
+    int gui_make_directory(const char* path);
+    int gui_remove(const char* path, int directory);
     /* Sync the temporary, publish and sync the parent. ESTALE signals a conflict. */
     int gui_durable_write(const char* path, const void* data, size_t length);
-    /* Replace with mode 0600 even when the old file was shared. */
-    int gui_durable_write_private(const char* path, const void* data, size_t length);
     /* Also reports whether publication succeeded, even on a later sync error. */
     int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */

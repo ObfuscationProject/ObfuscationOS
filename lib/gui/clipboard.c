@@ -580,7 +580,8 @@ void gui_clip_dispatch(struct gui_clip* clip, const struct pollfd* fds, int coun
     {
         return;
     }
-    int error = clip->error;
+    /* A program that ended before it wrote its text looks like one that wrote none. */
+    int error = clip->error ? clip->error : clip->length ? 0 : ENOENT;
     char* data = clip->data;
     size_t length = error ? 0 : clip->length;
     clip->data = NULL;

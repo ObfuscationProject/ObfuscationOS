@@ -801,7 +801,8 @@ static void focus_step(gui_ui* ui, int step)
 
 /* Replaces an entry's selection (or nothing at the caret) with text, cut at
  * the entry's limit on a cluster boundary. */
-static void entry_replace(gui_widget* widget, const char* text, size_t length)
+/* -1: no memory, and nothing changed. */
+static int entry_replace(gui_widget* widget, const char* text, size_t length)
 {
     size_t from, to;
     gui_entry_selection(widget, &from, &to);
@@ -816,7 +817,7 @@ static void entry_replace(gui_widget* widget, const char* text, size_t length)
         char* next = realloc(widget->text, grown);
         if (!next)
         {
-            return;
+            return -1;
         }
         widget->text = next;
         widget->capacity = grown;
@@ -826,6 +827,7 @@ static void entry_replace(gui_widget* widget, const char* text, size_t length)
     widget->length = kept + length;
     widget->caret = from + length;
     widget->marked = 0;
+    return 0;
 }
 
 /* Moves the caret; with `extend` the selection follows it from where it
@@ -1032,21 +1034,24 @@ int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit)
     }
     if (widget->kind == GUI_ENTRY)
     {
-        if (edit->before || edit->after)
+        size_t used;
+        char* clean = gui_clean_text(edit->commit, edit->commit_length, 1, &used);
+        const size_t mark = widget->mark, caret = widget->caret;
+        const int marked = widget->marked, around = clean && (edit->before || edit->after);
+        if (around)
         {
             size_t from = edit->before < widget->caret ? widget->caret - edit->before : 0;
             size_t to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
             widget->mark = gui_cluster_floor(widget->text, widget->length, from);
             widget->caret = gui_cluster_floor(widget->text, widget->length, to);
             widget->marked = 1;
-            entry_replace(widget, "", 0);
         }
-        size_t used;
-        char* clean = gui_clean_text(edit->commit, edit->commit_length, 1, &used);
-        /* Composing replaces the selection, as the text it becomes would. */
-        if (clean && (used || (edit->preedit_length && widget->marked)))
+        /* Composing alone leaves the selection until there is text for its place. */
+        if (clean && (used || around) && entry_replace(widget, clean, used))
         {
-            entry_replace(widget, clean, used);
+            widget->mark = mark; /* nor the deletion without the insertion */
+            widget->caret = caret;
+            widget->marked = marked;
         }
         free(clean);
     }
@@ -1078,8 +1083,9 @@ int gui_ui_paste(gui_ui* ui, const char* text, size_t length)
     {
         size_t used;
         char* clean = gui_clean_text(text, length, 1, &used);
-        if (!clean)
+        if (!clean || !used)
         {
+            free(clean);
             return 0;
         }
         entry_replace(widget, clean, used);
