@@ -1,6 +1,9 @@
 """The seat0 guest harness's QEMU command and screendump checks (no guest runs here)."""
 
+import argparse
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +16,33 @@ harness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(harness)
 
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+
+
+class BurstTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "needs OK_TEST_KERNEL_SDK")
+    def test_seatprobe_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "burst"
+            sdk = Path(os.environ["OK_TEST_KERNEL_SDK"])
+            subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror", "-Wno-sign-compare",
+                            "-I", sdk / "include", scripts.parent / "tests/seatprobe_burst_tests.c",
+                            "-Wl,--wrap=open,--wrap=ioctl,--wrap=poll,--wrap=read", "-o", binary], check=True)
+            output = subprocess.check_output([binary], text=True, timeout=10)
+            self.assertIn("keys=1638 device=keyboard sequence=" + ",".join(["30:1", "30:0"] * 819) + " dropped=", output)
+            self.assertIn("fail=burst-truncated", output)
+            self.assertRegex(output, r"keys=2 device=keyboard sequence=30:1,30:0 dropped=3 driver_dropped=9 .*recovery=4")
+
+    def test_sequence_limit_and_truncation(self):
+        import test_input_burst as burst
+        events = burst.expected(burst.event_count("1638"))
+        encoded = ",".join(f"{key}:{state}" for key, state in events)
+        self.assertLess(len(encoded), 8192)
+        self.assertEqual(burst.sequence(1638, encoded), events)
+        with self.assertRaisesRegex(RuntimeError, "truncated"):
+            burst.sequence(1700, encoded)
+        for value in ("0", "1639", "1700"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                burst.event_count(value)
 
 
 class CommandTests(unittest.TestCase):

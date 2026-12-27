@@ -53,16 +53,21 @@ static void comp_seat_input(
     ++delivered;
 }
 
+struct input_losses
+{
+    uint32_t seat;
+};
+
 static ssize_t read_input_batch(
     struct comp_server* server,
     unsigned device,
     int fd,
-    uint32_t* dropped,
+    struct input_losses* dropped,
     struct ok_input_event* events,
     size_t size
 )
 {
-    assert(server && device == 2 && !*dropped);
+    assert(server && device == 2 && !dropped->seat);
     ssize_t bytes = packed(fd, events, size);
     return bytes ? bytes / (ssize_t)sizeof(*events) : -1;
 }
@@ -72,7 +77,7 @@ static ssize_t read_input_batch(
 int main(void)
 {
     struct comp_server server = {0};
-    uint32_t dropped = 0;
+    struct input_losses dropped = {0};
     limit = 200;
     dispatch_input(&server, 2, 3, &dropped);
     assert(delivered == 200 && reads == 5 && clocks == 4);

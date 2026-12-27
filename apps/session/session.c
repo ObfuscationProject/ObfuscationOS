@@ -471,10 +471,6 @@ struct ss_session* ss_create_graphical(
 int ss_remove(struct ss_table* table, struct ss_session* session)
 {
     uint32_t uid = session->uid;
-    if (table->active == session->id)
-    {
-        table->active = 0;
-    }
     memset(session, 0, sizeof(*session));
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {

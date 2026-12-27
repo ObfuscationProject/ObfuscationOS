@@ -56,11 +56,11 @@ canonical decimals:
 | Direction | Message | Meaning |
 | --- | --- | --- |
 | client to seatd | `OKSEAT1 OPEN` | register as a seat client (root or `display`; keeps the connection) |
-| | `OKSEAT1 ACQUIRED grant=G generation=N` | the kernel lease it took for grant G |
-| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | its ACQUIRE failed |
+| | `OKSEAT1 ACQUIRED grant=G generation=N` | first presentation completed for grant G |
+| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | acquisition or first presentation failed, or the lease was revoked |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
 | | `OKSEAT1 STATUS` | one-shot status (anyone) |
-| | `OKSEAT1 SWITCH id=N` | one-shot: give the seat to client N (root peer) |
+| | `OKSEAT1 SWITCH id=N` | root only, answered after the matching grant reports a nonzero lease generation |
 | | `OKSEAT1 REVOKE` | one-shot: take the seat and keep it free until a SWITCH (root peer) |
 | seatd to client | `OKSEAT1 OPENED id=N` | registration reply |
 | | `OKSEAT1 ENABLE grant=G` | acquire the lease now |
@@ -76,18 +76,41 @@ whose connection closes while it is enabled is treated as unresponsive and
 killed if its process still exists. At most four clients; a fifth gets
 `ERROR code=busy`.
 
-`seatctl status | switch ID | revoke` is the control client.
+`seatctl status | switch ID | revoke` is the control client. STATUS reports
+an outstanding grant as `enabled` and only a confirmed lease as active.
+SWITCH waits up to six seconds, including the old holder's disable and exit
+deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
+cannot confirm a switch. Every ENABLE has a deadline, including automatic
+grants. On failure or expiry seatd sends DISABLE and waits for retirement
+before trying the last confirmed client, then the oldest eligible waiter.
+Failed clients need an explicit SWITCH to retry. A newer SWITCH or REVOKE
+takes precedence. The rescue chord keeps the seat free.
+
+A busy first PRESENT differs from a refused ACQUIRE. The compositor
+holds the lease during a bounded retry and reports ACQUIRED only after
+vblank. If activation remains busy for one second it releases the lease
+before reporting `ACQUIRE-FAILED errno=16`. DISABLE cancels the retry.
+
+Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
+snapshot for both active and seat fields. It reports zero during
+activation or without a confirmed owner.
+Automatic grants and handbacks need no ACTIVATE. A compositor grant counts
+for its mapped, running desktop only. STATE still names the login session.
+
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
-present, on DISABLE release and acknowledge); `--ignore-disable` makes it the
-misbehaving client the forced revocation is tested with. Like `seatprobe`,
+present, on DISABLE release and acknowledge). It reports ACQUIRED only
+after PRESENT succeeds. On failure it releases the lease before reporting
+ACQUIRE-FAILED, or exits if release fails. Option `--ignore-disable` makes it the
+misbehaving client the forced revocation is tested with.
+Like `seatprobe`,
 it retries a display still retiring from a previous lease. On `EAGAIN` the
 tools wait 25, 50, 100, 200 and 400 ms before successive attempts, leaving
 time for the seatd reply. Only a successful present can supply a vblank.
 
-The broker waits for socket traffic or the next registration or disable
+The broker waits for socket traffic or the next registration, grant, switch, disable or exit
 deadline. It checks the clock after waking and again after each receive.
-Expiry wins over OPEN or DISABLED even if only the final byte arrives at
+Expiry wins over OPEN, ACQUIRED or DISABLED even if only the final byte arrives at
 the deadline. Each connection gets one receive per pass. When a socket
 reports both input and a terminal error, the broker reads a buffered
 DISABLED before disconnecting. A departing client cannot register or
@@ -148,7 +171,7 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | --- | --- | --- |
 | `CREATE tty=NAME` | a session leader | `CREATED id=N` or `ERROR code=not-session-leader\|exists\|busy\|runtime-directory` |
 | `LIST` | any | `LIST sessions=N active=ID`, `SESSION id= uid= leader= sid= tty= seat=0\|1` lines, `END` |
-| `ACTIVATE id=N` | root | switches seatd to the client in kernel session N; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
+| `ACTIVATE id=N` | root | waits for the client in kernel session N to acquire the lease; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
 | `TERMINATE id=N` | root | a console session: SIGTERM to its process group; the graphical one: as `LOGOUT` |
 | `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
@@ -169,7 +192,17 @@ PBKDF2 with 600000 rounds takes seconds on real hardware and many under
 emulation, so a child does it (one at a time; a second request is `busy`).
 It closes every inherited descriptor, opens the console login's stores under
 their writer lock (`apps/login/lock.h`), releases the lock, derives, and
-writes one result into a pipe. A check that ends without a result is
+checks the identity, salt and verifier again under the lock before granting
+access, and writes one result into a pipe. A separate child handles one
+uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
+The greeter retries only after a failure. `sessionctl state` allows six
+seconds. Password checks and enrollment have three minutes. Expiry or
+shutdown cancels the client and kills a worker still reading, waiting or
+deriving. Before enrollment or authenticated recovery writes anything, the
+child requests permission over its result pipe. After granting it, sessiond
+drains the transaction even on expiry or shutdown, ignores a cancelled
+verdict and waits for completion before contacting PID1. The normal child
+reap collects it. A check that ends without a result is
 `failed`, never granted. A denial is reported a second after the check, and an
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
@@ -184,7 +217,9 @@ in the child after use; no record or error contains one.
 
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
-   only if directory, socket and peer belong to `display`.
+   only if directory, socket and peer belong to `display`. The compositor
+   signals PID1 after its first frame on the acquired lease. PID1 waits for
+   retiring dependents to be reaped before relaunching a provider.
 2. While nobody uses the screen it asks for the greeter's socket and starts
    `/bin/wlgreeter` as 72.
 3. After `AUTHENTICATE` it asks for the session's socket (`START`) and starts
@@ -201,7 +236,10 @@ in the child after use; no record or error contains one.
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
-6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
+6. `SHUTDOWN` and `REBOOT` cancel a pending login. A late successful `START`
+   gets `END` without launching the desktop. While connected, sessiond waits
+   for the outstanding `START` or its timeout. It ends any existing graphical
+   session before asking PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
    refuses five times the login screen comes back. Where the kernel cannot switch
    the machine off, `SHUTDOWN` halts it instead.
@@ -237,8 +275,10 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
-`OK_SEAT_IOC_ACQUIRE` and report `ACQUIRED grant=G generation=N`; present
-only while enabled. On `OKSEAT1 DISABLE grant=G` stop presenting, call
+`OK_SEAT_IOC_ACQUIRE` and present only while enabled. Report
+`ACQUIRED grant=G generation=N` after the first completed presentation.
+A failed grant cannot be retried until a fresh ENABLE.
+On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
 it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means

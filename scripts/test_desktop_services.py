@@ -306,8 +306,8 @@ def main() -> int:
             start = guest.send('session-stand-in as 1000 SHUTDOWN')
             ended(session, start)
             guest.wait(r'OK_SESSIOND event=power operation=poweroff result=accepted', "PID1's answer", start)
-            verdict = guest.wait(r'OK_SHUTDOWN (clean=1 action=poweroff|failed=[^\r\n]*)', 'the shutdown verdict', start, 180)
-            if verdict[1].startswith('failed') or SEALED not in guest.view(start):
+            verdict = guest.wait(r'OK_SHUTDOWN (clean=1 action=poweroff|clean=0 failed=[^\r\n]*)', 'the shutdown verdict', start, 180)
+            if verdict[1].startswith('clean=0') or SEALED not in guest.view(start):
                 raise RuntimeError(f'the root was not sealed clean: {verdict[0]}')
             guest.process.wait(timeout=60)
             step('shutdown', verdict=verdict[1], qemu_exit=guest.process.returncode)

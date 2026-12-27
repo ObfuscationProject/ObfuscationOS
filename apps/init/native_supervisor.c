@@ -500,7 +500,7 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
     {
         return -1;
     }
-    runtime->graph.services[index].launched_ms = runtime->now;
+    runtime->graph.services[index].progress_ms = runtime->graph.services[index].launched_ms = runtime->now;
     runtime->lifecycle.children = NC_CHILDREN_UNKNOWN;
     struct sg_token token = sg_token(&runtime->graph, index);
     if (ns_event(runtime, token, "launch", 0, 0) < 0)
@@ -573,9 +573,22 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
         return -1;
     }
     sg_settle(&runtime->graph, runtime->now);
-    if (runtime->graph.services[index].phase == SG_RETIRING)
+    struct sg_service* service = &runtime->graph.services[index];
+    if (service->phase != SG_STARTING && service->phase != SG_READY)
     {
-        return 0;
+        return ns_close(&channel->ready_fd);
+    }
+    /* A registered compositor can wait indefinitely for an administrative SWITCH. */
+    if (count > 0 && message[0] == 'W' && service->phase == SG_STARTING && !channel->notified
+        && !strcmp(runtime->graph.specs[index].executable, "/bin/compositor"))
+    {
+        service->progress_ms = runtime->now;
+        if (count == 1 || message[1] == 'W')
+        {
+            return 0;
+        }
+        message[0] = message[1];
+        --count;
     }
     if (count == 1 && message[0] == 'R' && !channel->notified)
     {
@@ -1197,7 +1210,7 @@ static void ns_prepare_wait(const struct ns_runtime* runtime, struct ns_wait* wa
         }
         if (service->phase == SG_STARTING)
         {
-            ns_due(wait, pid1_saturating_add(service->launched_ms, SG_READY_MS));
+            ns_due(wait, pid1_saturating_add(service->progress_ms, SG_READY_MS));
         }
         else if (service->phase == SG_WAIT && !graph->stopping && sg_dependencies_ready(graph, i))
         {

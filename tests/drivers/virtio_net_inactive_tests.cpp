@@ -1,6 +1,8 @@
 #include <ok/arch/clock.hpp>
+#include <ok/arch/pci_config.hpp>
 #include <ok/interrupt/platform.hpp>
-#include "drivers/virtio/net.hpp"
+#include "drivers/virtio/net_module.cpp"
+#include "module_shutdown_model.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +25,21 @@ void check(bool passed)
 
 namespace ok::arch
 {
+u32 pci_config_read(PciFunction, u16)
+{
+    std::abort();
+}
+
+void pci_config_write(PciFunction, u16, u32)
+{
+    std::abort();
+}
+
+void pci_config_update(PciFunction, u16, u32, u32)
+{
+    std::abort();
+}
+
 Result<u64> monotonic_nanoseconds()
 {
     ++clock_calls;
@@ -42,7 +59,13 @@ bool platform_irqs_started()
     return false;
 }
 
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void*)
+Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+
+Status unbind_device_irq(DeviceBinding&)
 {
     ++irq_calls;
     return Status::unsupported();
@@ -70,7 +93,7 @@ void post_event(EventSource)
     ++irq_calls;
 }
 
-void count_device_wait(DeviceWait, bool)
+void count_device_wait(DeviceCompletion&)
 {
     ++irq_calls;
 }
@@ -88,8 +111,39 @@ Result<PlatformLine> pci_intx_line(u8, u8, u8)
 }
 } // namespace ok::interrupt
 
+ok::Status ok::native_module_publish_device(
+    const NativeModuleContext&,
+    ModuleDeviceClass kind,
+    std::string_view name,
+    std::string_view interface,
+    void* object
+)
+{
+    check(
+        kind == ModuleDeviceClass::network && name == "virtio-net0" && interface == "os.driver.ethernet.v4"
+        && object == &ethernet
+    );
+    return {};
+}
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    std::abort();
+}
+
 int main()
 {
+    ok::NativeModuleContext context{};
+    ok::refuse_registration = true;
+    check(!init(context));
+    ok::refuse_registration = false;
+    check(init(context).ok() && ok::registered_shutdown);
+    for (auto phase :
+         {ok::ModuleShutdownPhase::capability, ok::ModuleShutdownPhase::preflight, ok::ModuleShutdownPhase::stop})
+    {
+        check(ok::registered_shutdown(phase).ok());
+    }
+
     static_assert(!std::is_default_constructible_v<os::drivers::VirtioNetDevice>);
     static_assert(!std::is_copy_constructible_v<os::drivers::VirtioNetDevice>);
     static_assert(!std::is_move_constructible_v<os::drivers::VirtioNetDevice>);
@@ -111,6 +165,9 @@ int main()
         check(device.poll_receive(0).status().code() == ok::StatusCode::invalid_argument);
         check(device.poll_receive(9).status().code() == ok::StatusCode::invalid_argument);
         check(device.receive_pending() == 0 && device.receive_credit() == 0);
+        check(device.shutdown_capability().ok());
+        ok::usize pending = 9;
+        check(device.shutdown_transmit_idle(pending).ok() && !pending);
         check(device.shutdown_preflight().ok());
         check(device.stop().code() == ok::StatusCode::not_initialized);
         check(!device.active() && device.transmit_credit() == 0 && !clock_calls && !ok::interrupt::irq_calls);

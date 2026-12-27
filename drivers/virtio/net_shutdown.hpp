@@ -1,35 +1,15 @@
 #pragma once
 
-// Shutdown admission of the Virtio NIC (drivers/virtio/net.cpp). A link that
-// was never started, or was stopped cleanly, has nothing to retire. A started,
-// healthy link is admitted: the distribution stops it once during producer
-// retirement (SystemGuiRuntime::shutdown_stop_producers), and the device reset
-// acknowledges DMA quiescence. A failed or quarantined link refuses.
-// Transmit descriptors the device still owns are in-flight work (busy) until
-// the device has made no transmit progress for net_shutdown_stall_ns: a link
-// whose backend never takes frames (no peer, no carrier) is then stalled, and
-// the reset retires those descriptors with their frames, as an interface
-// going down drops its queue.
-
-#include <ok/core/types.hpp>
+#include "net_queue.hpp"
 
 namespace os::drivers
 {
-// How long the device may hold transmit descriptors without completing any
-// before the link counts as stalled for shutdown.
-inline constexpr ok::u64 net_shutdown_stall_ns = 5'000'000'000;
-
 struct NetShutdownState
 {
-    bool owned{}, active{}, retired{};
-    // The device reports DRIVER_OK without NEEDS_RESET (status 15).
-    bool device_ready{};
-    ok::usize transmit_outstanding{};
-    // The outstanding descriptors saw no completion for net_shutdown_stall_ns.
-    bool transmit_stalled{};
+    bool owned{}, active{}, retired{}, device_ready{};
 };
 
-[[nodiscard]] constexpr ok::Status net_shutdown_admission(const NetShutdownState& state)
+[[nodiscard]] constexpr ok::Status net_shutdown_capability(const NetShutdownState& state)
 {
     if (!state.owned && !state.active && !state.retired)
     {
@@ -39,10 +19,38 @@ struct NetShutdownState
     {
         return ok::Status::unsupported("Virtio net link failed or is quarantined");
     }
-    if (state.transmit_outstanding && !state.transmit_stalled)
-    {
-        return ok::Status::busy("Virtio net transmit descriptors are still owned by the device");
-    }
     return {};
+}
+
+// Sample once. Keep credits from the valid prefix even if a later ID is corrupt.
+template <class Entry>
+[[nodiscard]] ok::Result<ok::usize> reap_transmit(
+    net_detail::Ownership& ledger,
+    ok::u16 used,
+    ok::usize budget,
+    Entry entry
+)
+{
+    if (static_cast<ok::u16>(used - ledger.consumed()) > ledger.count())
+    {
+        return ok::Status::fault("Virtio net TX used index exceeds published work");
+    }
+    ok::usize reaped{};
+    while (reaped < budget && ledger.consumed() != used)
+    {
+        const auto item = entry(ledger.consumed());
+        if (auto result = ledger.complete_transmit(used, item.id, item.length); !result)
+        {
+            return result.status();
+        }
+        ++reaped;
+    }
+    return reaped;
+}
+
+inline ok::Status transmit_sample(const net_detail::Ownership& ledger, ok::Status status, ok::usize& pending)
+{
+    pending = ledger.count();
+    return status && pending ? ok::Status::would_block("Virtio net TX drain pending") : status;
 }
 } // namespace os::drivers

@@ -288,6 +288,9 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
     /* Never over a request that is on its way: its answer may take longer than a tick. */
     if (app->mode == GR_STARTING && app->retry && app->wanted < 0)
     {
+        /* Consume the retry once, through STATE and the following USERS. */
+        app->message = GR_NOTHING;
+        changed = 1;
         ask(app, SC_STATE);
     }
     return changed;

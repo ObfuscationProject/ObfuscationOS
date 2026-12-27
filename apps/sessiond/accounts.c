@@ -47,7 +47,7 @@ static int open_stores(void)
     return 0;
 }
 
-int ac_state(void)
+static int ac_state(void)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0)
@@ -64,7 +64,13 @@ int ac_state(void)
     return result;
 }
 
-int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void* context)
+static void add_user(struct ac_result* snapshot, uint32_t uid, const char* name)
+{
+    snapshot->users[snapshot->count].uid = uid;
+    memcpy(snapshot->users[snapshot->count++].name, name, strlen(name) + 1);
+}
+
+static int ac_users(struct ac_result* snapshot)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0)
@@ -74,11 +80,11 @@ int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void
     int result = open_stores();
     if (!result && store.account.state != OK_ACCOUNT_UNCONFIGURED)
     {
-        report(context, 0, store.account.name);
+        add_user(snapshot, 0, store.account.name);
         /* A staged addition is not a user yet. */
         for (uint32_t i = 0; i < users.observed.count; ++i)
         {
-            report(context, users.observed.entries[i].uid, users.observed.entries[i].name);
+            add_user(snapshot, users.observed.entries[i].uid, users.observed.entries[i].name);
         }
     }
     close_stores();
@@ -129,17 +135,31 @@ static int select_account(const char* name, struct candidate* c)
     return AC_GRANTED;
 }
 
+/* The parent may kill this child until it grants the whole transaction. */
+static int output, permission;
+
+static int may_commit(void)
+{
+    char answer;
+    return write(output, "C", 1) == 1 && read(permission, &answer, 1) == 1 && answer == 'C';
+}
+
 /* Finish what an interrupted console login left staged, now that its owner is
  * authenticated: the order of apps/login/main.c. */
 static int publish(const char* name, const struct candidate* checked)
 {
     struct candidate c;
     int result = -1;
-    if (select_account(name, &c) == AC_GRANTED && c.known && c.index == checked->index
-        && !memcmp(c.verifier, checked->verifier, sizeof(c.verifier)) && !memcmp(c.salt, checked->salt, sizeof(c.salt)))
+    if (select_account(name, &c) == AC_GRANTED && c.known && c.index == checked->index && c.uid == checked->uid
+        && c.gid == checked->gid && !memcmp(c.verifier, checked->verifier, sizeof(c.verifier))
+        && !memcmp(c.salt, checked->salt, sizeof(c.salt)))
     {
         result = 0;
-        if (c.publish && !c.administrator)
+        if (c.publish && !may_commit())
+        {
+            result = -1;
+        }
+        else if (c.publish && !c.administrator)
         {
             result = ok_users_store_recover(&users);
         }
@@ -187,7 +207,8 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
     }
     int verified = ok_password_verify(secret, size, c.salt, c.verifier);
     verdict = verified < 0 ? AC_FAILED : verified == 1 && c.known ? AC_GRANTED : AC_DENIED;
-    if (verdict == AC_GRANTED && c.publish)
+    /* A console password change during derivation takes precedence. */
+    if (verdict == AC_GRANTED)
     {
         if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0 || publish(name, &c) < 0)
         {
@@ -239,7 +260,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size)
         {
             verdict = AC_CONFIGURED;
         }
-        else if (ok_account_store_commit(&store, &next) == 0)
+        else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
             next.state = OK_ACCOUNT_ACTIVE;
             if (ok_account_store_commit(&store, &next) == 0)
@@ -254,11 +275,25 @@ static int enroll(const char* name, const unsigned char* secret, size_t size)
     return verdict;
 }
 
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* descriptor)
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    int* descriptor,
+    int* permit
+)
 {
     int channel[2];
     if (pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0)
     {
+        return -1;
+    }
+    int gate[2];
+    if (pipe2(gate, O_CLOEXEC) < 0)
+    {
+        close(channel[0]);
+        close(channel[1]);
         return -1;
     }
     pid_t pid = fork();
@@ -266,25 +301,42 @@ pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret,
     {
         int error = errno;
         close(channel[1]);
+        close(gate[0]);
         if (pid < 0)
         {
             close(channel[0]);
+            close(gate[1]);
         }
         else
         {
             *descriptor = channel[0];
+            *permit = gate[1];
         }
         errno = error;
         return pid;
     }
     /* No connection, no guard pipe: nothing of sessiond stays open in here. */
-    pr_close_from(channel[1]);
+    output = channel[1];
+    permission = gate[0];
+    pr_close_from(output, permission);
     unsigned char copy[SS_SECRET];
     char account[SS_NAME] = {0};
     struct ac_result result = {0};
     memcpy(copy, secret, size);
     memcpy(account, name, strlen(name));
-    result.verdict = kind == SS_ENROLL ? enroll(account, copy, size) : authenticate(account, copy, size, &result);
+    if (kind == SS_STATE)
+    {
+        int state = ac_state();
+        result.verdict = state < 0 ? AC_FAILED : state ? AC_CONFIGURED : AC_UNCONFIGURED;
+    }
+    else if (kind == SS_USERS)
+    {
+        result.verdict = ac_users(&result) < 0 ? AC_FAILED : AC_GRANTED;
+    }
+    else
+    {
+        result.verdict = kind == SS_ENROLL ? enroll(account, copy, size) : authenticate(account, copy, size, &result);
+    }
     ok_password_clear(copy, sizeof(copy));
     if (result.verdict == AC_DENIED)
     {

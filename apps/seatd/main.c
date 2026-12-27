@@ -44,7 +44,9 @@ struct connection
     struct ok_ucred peer;
     int slot;          /* broker slot once OPENed, else -1 */
     int closing;       /* close once the output drained */
-    uint64_t deadline; /* unregistered connections: first request deadline */
+    uint64_t deadline; /* first request or pending switch */
+    uint32_t target;
+    uint64_t grant;
     char input[2 * SP_LINE];
     size_t used;
     char output[OUTPUT];
@@ -185,7 +187,7 @@ static void status_reply(struct connection* c)
     const struct sb_client* active = broker.active >= 0 ? &broker.clients[broker.active] : 0;
     text_reset(&t);
     text_add(&t, "OKSEAT1 STATUS");
-    text_kv(&t, "active", active ? active->id : 0);
+    text_kv(&t, "active", active && sb_switch_result(&broker, active->id, active->grant) == 1 ? active->id : 0);
     text_kv(&t, "enables", broker.enables);
     text_kv(&t, "switches", broker.switches);
     text_kv(&t, "revocations", broker.revocations);
@@ -205,7 +207,11 @@ static void status_reply(struct connection* c)
         text_add(&t, " pid=");
         text_i64(&t, client->pid);
         text_kv(&t, "uid", client->uid);
-        text_ks(&t, "state", sb_state_name(client->state));
+        text_ks(
+            &t,
+            "state",
+            client->state == SB_ACTIVE && !client->generation ? "enabled" : sb_state_name(client->state)
+        );
         text_kv(&t, "grant", client->grant);
         text_kv(&t, "generation", client->generation);
         text_kv(&t, "error", (uint64_t)client->acquire_error);
@@ -270,6 +276,10 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
 {
     struct sb_actions actions = {0};
     int error = 0;
+    if (c->closing || c->target)
+    {
+        return;
+    }
     if (c->slot < 0)
     {
         /* The first request decides what the connection is. */
@@ -314,7 +324,15 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 }
                 else if (m->kind == SP_SWITCH)
                 {
-                    sb_switch(&broker, (uint32_t)m->id, now, &actions, &error);
+                    uint32_t id = (uint32_t)m->id;
+                    if (!sb_switch(&broker, id, now, &actions, &error) || error == EALREADY)
+                    {
+                        c->target = id;
+                        c->grant = broker.target >= 0 ? broker.next_grant + 1 : broker.clients[broker.active].grant;
+                        c->deadline = now + SB_SWITCH_MS;
+                        apply(&actions);
+                        return;
+                    }
                 }
                 else
                 {
@@ -370,6 +388,44 @@ static void drop(struct connection* c, uint64_t now)
     }
 }
 
+static void expire_connection(struct connection* c, uint64_t now)
+{
+    if (c->fd < 0 || c->slot >= 0 || !c->deadline || now < c->deadline)
+    {
+        return;
+    }
+    if (!c->target)
+    {
+        drop(c, now);
+        return;
+    }
+    control_result(c, "SWITCH", ETIMEDOUT);
+    c->target = 0;
+    c->deadline = 0;
+    c->closing = 1;
+}
+
+static void finish_switch(struct connection* c, uint64_t now)
+{
+    /* A later client's read can advance the clock past this request. */
+    if (c->fd < 0 || !c->target)
+    {
+        return;
+    }
+    expire_connection(c, now);
+    if (c->target)
+    {
+        int result = sb_switch_result(&broker, c->target, c->grant);
+        if (result)
+        {
+            control_result(c, "SWITCH", result < 0 ? EBUSY : 0);
+            c->deadline = 0;
+            c->target = 0;
+            c->closing = 1;
+        }
+    }
+}
+
 static int check_deadlines(uint64_t* now)
 {
     if (st_clock(now) < 0)
@@ -397,12 +453,12 @@ static int service_input(struct connection* c, uint64_t* now, int terminal)
     {
         return -1;
     }
-    if (c->fd < 0)
+    expire_connection(c, *now);
+    if (c->fd < 0 || c->closing)
     {
         return 0;
     }
-    if ((c->deadline && *now >= c->deadline) || !count
-        || (count < 0 && error != EINTR && (terminal || error != EAGAIN)))
+    if (!count || (count < 0 && error != EINTR && (terminal || error != EAGAIN)))
     {
         drop(c, *now);
         return 0;
@@ -613,8 +669,12 @@ int main(int argc, char** argv, char** environment)
             }
             short events = wait[1 + i].revents;
             int terminal = events & (POLLERR | POLLHUP);
-            if ((events & POLLNVAL) || (c->deadline && now >= c->deadline)
-                || (terminal && (c->slot < 0 || c->closing || !(events & POLLIN))))
+            expire_connection(c, now);
+            if (c->fd < 0)
+            {
+                continue;
+            }
+            if ((events & POLLNVAL) || (terminal && (c->slot < 0 || c->closing || !(events & POLLIN))))
             {
                 drop(c, now);
                 continue;
@@ -646,6 +706,8 @@ int main(int argc, char** argv, char** environment)
         /* Flush events queued by actions this pass. */
         for (int i = 0; i < CONNECTIONS; ++i)
         {
+            struct connection* c = &connections[i];
+            finish_switch(c, now);
             if (connections[i].fd >= 0 && connections[i].queued)
             {
                 service_output(&connections[i], now);

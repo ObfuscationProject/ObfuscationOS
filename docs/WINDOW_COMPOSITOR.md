@@ -59,6 +59,9 @@ The compositor keeps every rectangle it overwrote and repaints their union
 with the new damage. The first frame and desktop switches cover the entire
 display. A refusal advances no frame or trace, waits for no vblank and sends
 no `FRAME_DONE`. Acceptance clears the accumulated damage and the delay.
+Activation `EBUSY` uses the same damage tracking and backoff. The first
+busy response starts a one-second deadline. Acceptance clears it. On
+expiry the compositor releases its direct seat lease and ends.
 Revocation ends the wait, and `EACCES` on display present ends the lease
 immediately.
 

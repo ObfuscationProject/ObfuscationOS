@@ -111,6 +111,7 @@ static void handover(void)
     assert(one >= 0 && has(&a, SB_SEND_ENABLE, one) && b.active == one);
     uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
     a.count = 0;
+    assert(sb_timeout(&b, 0) == SB_SWITCH_MS);
     assert(sb_acquired(&b, one, g1, 5, 0) == 0 && b.clients[one].generation == 5);
     assert(sb_acquired(&b, one, g1 + 1, 5, 0) < 0 && errno == ESTALE); /* stale grant */
     int two = sb_open(&b, 200, 1001, 1001, 1, &a);
@@ -120,12 +121,18 @@ static void handover(void)
     assert(sb_switch(&b, b.clients[two].id, 10, &a, &error) == 0);
     assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
     assert(b.clients[one].state == SB_DISABLING && b.target == two);
+    assert(!sb_switch_result(&b, b.clients[two].id, g1 + 1));
+    assert(sb_switch_result(&b, b.clients[one].id, g1) < 0);
     a.count = 0;
     assert(sb_disabled(&b, one, g1 + 7, 20, &a) < 0 && errno == ESTALE && a.count == 0);
     assert(sb_disabled(&b, one, g1, 20, &a) == 0 && has(&a, SB_SEND_ENABLE, two));
     uint64_t g2 = grant_of(&a, SB_SEND_ENABLE, two);
     assert(g2 > g1 && b.active == two && b.clients[one].state == SB_IDLE && b.target == -1);
     a.count = 0;
+    assert(!sb_switch_result(&b, b.clients[two].id, g2));
+    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, b.clients[two].id, g2));
+    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, b.clients[two].id, g2) == 1);
+    assert(sb_switch_result(&b, b.clients[two].id, g1) < 0);
     /* Switching to the active client is refused; to an unknown one too. */
     assert(sb_switch(&b, b.clients[two].id, 30, &a, &error) < 0 && error == EALREADY && a.count == 0);
     assert(sb_switch(&b, 999, 30, &a, &error) < 0 && error == ENOENT);
@@ -147,7 +154,7 @@ static void handover(void)
     assert(a.count == 0 && b.clients[two].state == SB_KILLING);
     assert(sb_timeout(&b, 2200) == 50 && sb_timeout(&b, 100 + SB_DISABLE_MS + SB_EXIT_MS - 1) == 1);
     sb_gone(&b, two, 2300, &a);
-    assert(sb_timeout(&b, 2300) == -1);
+    assert(sb_timeout(&b, 2300) == 100 + SB_SWITCH_MS - 2300);
     assert(has(&a, SB_SEND_ENABLE, one) && b.active == one && b.clients[two].state == SB_FREE);
     a.count = 0;
     /* REVOKE leaves the seat free, and no auto-enable until a SWITCH. */
@@ -195,6 +202,15 @@ static void departures(void)
     assert(sb_disabled(&b, three, g, 30, &a) == 0);
     /* No target and the only idle client is the one that just released: it gets it back. */
     assert(has(&a, SB_SEND_ENABLE, three));
+    /* A confirmed client reporting rescue stays suspended until REVOKE. */
+    g = b.clients[three].grant;
+    assert(!sb_acquired(&b, three, g, 7, 0));
+    assert(!sb_acquired(&b, three, g, 0, EACCES));
+    a.count = 0;
+    sb_tick(&b, 10000, &a);
+    assert(!a.count && b.hold && sb_switch_result(&b, b.clients[three].id, g) < 0);
+    assert(!sb_revoke(&b, 10001, &a, &error) && has(&a, SB_SEND_DISABLE, three));
+    assert(!sb_disabled(&b, three, g, 10002, &a) && b.active < 0);
     /* Table limit. */
     sb_init(&b);
     for (int i = 0; i < SB_CLIENTS; ++i)
@@ -209,11 +225,68 @@ static void departures(void)
     one = sb_open(&b, 7, 0, 0, 0, &a);
     uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
     assert(sb_acquired(&b, one, g1, 0, 16) == 0 && b.clients[one].acquire_error == 16 && !b.clients[one].generation);
+    assert(!sb_timeout(&b, 1));
     assert(sb_acquired(&b, one, g1, 0, 0) < 0);
+}
+
+static void handback(void)
+{
+    for (int path = 0; path < 5; ++path)
+    {
+        struct sb_broker b;
+        struct sb_actions a = {0};
+        int error = 0;
+        sb_init(&b);
+        int oldest = sb_open(&b, 10, 0, 0, 0, &a);
+        int owner = sb_open(&b, 20, 0, 0, 0, &a);
+        int target = sb_open(&b, 30, 0, 0, 0, &a);
+        assert(!sb_switch(&b, b.clients[owner].id, 1, &a, &error));
+        assert(!sb_disabled(&b, oldest, 1, 2, &a));
+        assert(!sb_acquired(&b, owner, 2, 9, 0));
+        assert(!sb_switch(&b, b.clients[target].id, 3, &a, &error));
+        a.count = 0;
+        if (path == 4)
+        {
+            sb_closed(&b, target, 0, 4, &a);
+        }
+        assert(!sb_disabled(&b, owner, 2, 5, &a));
+        if (path == 4)
+        {
+            assert(b.active == owner);
+            continue;
+        }
+        uint64_t now = 3 + SB_SWITCH_MS;
+        if (path != 1)
+        {
+            assert(!sb_acquired(&b, target, 3, 0, EBUSY));
+            now = 6;
+        }
+        a.count = 0;
+        sb_tick(&b, now, &a);
+        assert(has(&a, SB_SEND_DISABLE, target) && !has(&a, SB_SEND_ENABLE, owner));
+        assert(sb_acquired(&b, target, 3, 10, 0) < 0);
+        if (path == 2)
+        {
+            assert(!sb_switch(&b, b.clients[oldest].id, now, &a, &error));
+        }
+        if (path == 3)
+        {
+            assert(!sb_revoke(&b, now, &a, &error));
+        }
+        assert(!sb_disabled(&b, target, 3, now + 1, &a));
+        assert(b.active == (path == 3 ? -1 : path == 2 ? oldest : owner));
+        if (path == 3)
+        {
+            continue;
+        }
+        assert(b.clients[b.active].grant == 4 && !b.clients[b.active].generation);
+        assert(sb_switch_result(&b, b.clients[target].id, 3) < 0);
+    }
 }
 
 int main(void)
 {
+    handback();
     protocol();
     handover();
     departures();

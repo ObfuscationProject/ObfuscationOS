@@ -74,6 +74,13 @@ This builds the kernel and the image if they changed and opens the machine in a
 window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
 follows yours without being captured.
 
+The default is one CPU on all ten profiles. On x86_64, aarch64 and rv64,
+use `xmake qemu-desktop --smp=2` or `--smp=4`. The Python launcher,
+`scripts/test_desktop_workflow.py` and `scripts/test_input_burst.py` accept
+`--smp N`. Above one CPU the tests require the kernel to report all N CPUs
+online and a successful IPI check on each boot, including the workflow's
+second boot. The result JSON records the requested count and the reports.
+
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86
 and aarch64 and 256 MiB on arm32, mips, mips64 and ppc; it says at the start

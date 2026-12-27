@@ -31,6 +31,9 @@ ok::Result<drivers::BlockDriver*> acquire_block_driver();
 ok::Result<drivers::EntropyDriver*> acquire_entropy_driver();
 ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver();
 
+// Under the BKL, without changing the loader or the retained references.
+ok::Status shutdown_driver_inventory();
+
 // The drivers acquired so far (nullptr until then, or when absent).
 drivers::BlockDriver* block_driver();
 drivers::EntropyDriver* entropy_driver();

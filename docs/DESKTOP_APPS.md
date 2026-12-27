@@ -52,7 +52,8 @@ C11, one header (`gui.h`), no global state:
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank.
+most one frame per compositor vblank. On pointer leave, windows and shell
+layers cancel presses and drags without invoking a release action.
 
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor

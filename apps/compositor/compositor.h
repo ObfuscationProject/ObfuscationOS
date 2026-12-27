@@ -285,22 +285,37 @@ enum comp_grab
     COMP_GRAB_RESIZE
 };
 
+struct comp_input_frame
+{
+    struct comp_pointer_frame pointer;
+    unsigned keys;
+
+    struct
+    {
+        uint32_t code;
+        int32_t value;
+    } key[64];
+};
+
 struct comp_seat
 {
     struct wl_list keyboards; /* wl_keyboard resources */
     struct wl_list pointers;  /* wl_pointer resources */
     struct comp_surface* keyboard_focus;
     struct comp_surface* pointer_focus;
-    wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
-    struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
-    struct comp_pressed pressed;
+    wl_fixed_t pointer_x, pointer_y;                   /* output coordinates */
+    struct comp_input_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
     uint32_t buttons_down;
-    int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
+    unsigned button_grab; /* presses delivered to this focus and held */
+    uint8_t buttons_sent[0x160u - COMP_BTN_MISC];
     uint32_t last_button_serial;
     unsigned press_device; /* whose button that was, */
     uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
+    struct comp_pressed pressed;
+    uint8_t partial, unsynced, keyboards_seen;
+    uint64_t input_after;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
     struct xkb_context* xkb_context;
     struct xkb_keymap* xkb_keymap;
@@ -362,14 +377,16 @@ struct comp_server
     int32_t cursor_rect[4];
     int cursor_changed;
     int repaint_needed;
-    int present_pending;
+    int present_pending, present_failed;
+    uint32_t activation_start, retry_after; /* ms since the first EBUSY */
+    uint32_t frame_serial, picture_frame;
     int retry_waiting, retry_ms;
-    uint32_t frame_serial;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
     struct wl_event_source* present_watchdog;
     /* The seat: composing and input need the lease (seat_client.c). */
-    int lease_held;
+    int ready_fd;
+    int lease_held, lease_presented;
     /* The graphical session's options (main.c). */
     const char* session_dir; /* the sockets' directory */
     const char* seatd_path;  /* NULL: take the lease without seatd */
@@ -453,8 +470,9 @@ void comp_seat_resume(struct comp_server* server);
 void comp_seat_suspend(struct comp_server* server);
 int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
-/* The kernel revoked the lease (the rescue chord). */
-void comp_seat_client_revoked(struct comp_server* server);
+/* Report the first vblank, activation timeout or revocation to seatd. */
+void comp_seat_client_presented(struct comp_server* server);
+void comp_seat_client_failed(struct comp_server* server, int error);
 
 /* output.c */
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
@@ -484,6 +502,7 @@ void comp_surface_reposition(struct comp_surface* surface);
 void comp_surface_map_children(struct comp_surface* surface);
 /* Damage helpers, in output coordinates: a rectangle; the whole output; a
  * surface and its subsurfaces (nothing while it is not visible). */
+void comp_new_picture(struct comp_server* server);
 void comp_damage_all(struct comp_server* server);
 void comp_damage_rect(struct comp_server* server, int x, int y, int width, int height);
 void comp_surface_damage_tree(struct comp_surface* surface);
@@ -556,7 +575,7 @@ void comp_shell_toplevel_changed(struct comp_surface* surface);
 void comp_shell_toplevel_unmapped(struct comp_surface* surface);
 
 /* render.c */
-void comp_repaint(struct comp_server* server);
+int comp_repaint(struct comp_server* server); /* dispatch timeout until retry, or -1 */
 /* Backend callbacks: a presented frame's vblank `sequence` started at
  * `time_ms`; the kernel revoked the seat lease. */
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms);
@@ -600,7 +619,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
-void comp_seat_input_lost(struct comp_server* server, unsigned device);
+void comp_seat_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,
@@ -615,6 +634,7 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms);
 /* Takes the pointer focus away from its client (a grab, a hidden session). */
 void comp_seat_release_pointer(struct comp_server* server);
 /* Forgets held keys and buttons: their releases go to nobody (a lost lease). */
+void comp_seat_discard_reports(struct comp_server* server);
 void comp_seat_reset_input(struct comp_server* server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server* server);
@@ -622,7 +642,7 @@ void comp_seat_keymap_fini(struct comp_server* server);
 /* A new memfd with the keymap's text, for a client; -1 when it cannot be made. */
 int comp_seat_keymap_fd(struct comp_server* server);
 /* An evdev key event of the seat (value 0, 1 or 2). */
-void comp_seat_key(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value);
+void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value);
 /* The input method's virtual keyboard: a key and the masks for the focused client. */
 void comp_seat_virtual_key(struct comp_server* server, uint32_t time_ms, uint32_t code, uint32_t state);
 void comp_seat_virtual_modifiers(

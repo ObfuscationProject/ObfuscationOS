@@ -58,6 +58,16 @@ public:
         return device().active();
     }
 
+    Status shutdown_capability() const override
+    {
+        return device().shutdown_capability();
+    }
+
+    Status shutdown_transmit_idle(usize& pending) override
+    {
+        return device().shutdown_transmit_idle(pending);
+    }
+
     Status shutdown_preflight() const override
     {
         return device().shutdown_preflight();
@@ -72,8 +82,27 @@ private:
 
 Ethernet ethernet;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    // COMMIT has counted any frames still held by the NIC.
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+            return ethernet.shutdown_capability();
+        case ModuleShutdownPhase::preflight:
+            return ethernet.shutdown_preflight();
+        case ModuleShutdownPhase::stop:
+            return ethernet.active() ? Status::busy("virtio-net still active") : ethernet.shutdown_capability();
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     return native_module_publish_device(
         context,
         ModuleDeviceClass::network,

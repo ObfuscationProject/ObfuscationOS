@@ -6,7 +6,7 @@
  *
  * Allocates a dumb buffer on /dev/display0 filled with the colour, registers
  * with seatd and then follows its events: on ENABLE it acquires the kernel
- * seat0 lease, reports the generation to seatd and presents the buffer; on
+ * seat0 lease, presents the buffer and then reports the generation; on
  * DISABLE it releases the lease and acknowledges. --ignore-disable makes it a
  * misbehaving client that keeps the lease (seatd must kill it). It exits when
  * seatd closes the connection.
@@ -93,6 +93,49 @@ static int colour(const char* text, uint32_t* value)
     }
     *value = result;
     return 0;
+}
+
+/* This client has no redraw loop. A blank scanout cannot confirm a grant. */
+static int enable(int seat, int display, uint32_t handle, uint64_t grant, struct sp_message* report)
+{
+    struct ok_seat_lease lease = {sizeof(lease), OK_SEAT_UAPI_VERSION, 0, 0, 0};
+    *report = (struct sp_message){.grant = grant};
+    if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
+    {
+        report->kind = SP_ACQUIRE_FAILED;
+        report->error = (uint64_t)errno;
+        record("enabled", "grant", grant, " lease=fail");
+    }
+    else
+    {
+        struct ok_display_present present = {sizeof(present), handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
+        int presented = display_present(display, &present) == 0;
+        if (!presented)
+        {
+            report->kind = SP_ACQUIRE_FAILED;
+            report->error = (uint64_t)errno;
+            if (ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
+            {
+                return -1;
+            }
+        }
+        else
+        {
+            report->kind = SP_ACQUIRED;
+            report->generation = lease.generation;
+        }
+        struct text_line t;
+        text_reset(&t);
+        text_add(&t, " lease=pass");
+        text_kv(&t, "generation", lease.generation);
+        text_add(&t, presented ? " present=pass" : " present=fail");
+        text_add(&t, "\0");
+        char tail[96];
+        memcpy(tail, t.bytes, t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1);
+        tail[t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1] = 0;
+        record("enabled", "grant", grant, tail);
+    }
+    return report->kind == SP_ACQUIRED;
 }
 
 int main(int argc, char** argv)
@@ -187,34 +230,13 @@ int main(int argc, char** argv)
         }
         else if (event.kind == SP_ENABLE)
         {
-            struct ok_seat_lease lease = {sizeof(lease), OK_SEAT_UAPI_VERSION, 0, 0, 0};
-            struct sp_message report = {.grant = event.grant};
-            if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
+            struct sp_message report;
+            holding = enable(seat, display, buffer.handle, event.grant, &report);
+            if (holding < 0)
             {
-                report.kind = SP_ACQUIRE_FAILED;
-                report.error = (uint64_t)errno;
-                record("enabled", "grant", event.grant, " lease=fail");
+                return fail("release");
             }
-            else
-            {
-                holding = 1;
-                report.kind = SP_ACQUIRED;
-                report.generation = lease.generation;
-                struct ok_display_present present =
-                    {sizeof(present), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
-                int presented = display_present(display, &present) == 0;
-                struct text_line t;
-                text_reset(&t);
-                text_add(&t, " lease=pass");
-                text_kv(&t, "generation", lease.generation);
-                text_add(&t, presented ? " present=pass" : " present=fail");
-                text_add(&t, "\0");
-                char tail[96];
-                memcpy(tail, t.bytes, t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1);
-                tail[t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1] = 0;
-                record("enabled", "grant", event.grant, tail);
-            }
-            if (st_send_message(fd, &report, now + 2000) < 0)
+            if (st_clock(&now) < 0 || st_send_message(fd, &report, now + 2000) < 0)
             {
                 return fail("report");
             }
@@ -233,7 +255,7 @@ int main(int argc, char** argv)
             holding = 0;
             record("released", "grant", event.grant, 0);
             struct sp_message ack = {.kind = SP_DISABLED, .grant = event.grant};
-            if (st_send_message(fd, &ack, now + 2000) < 0)
+            if (st_clock(&now) < 0 || st_send_message(fd, &ack, now + 2000) < 0)
             {
                 return fail("acknowledge");
             }

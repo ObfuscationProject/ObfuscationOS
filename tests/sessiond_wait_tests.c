@@ -9,7 +9,7 @@ int main(void)
     assert(PR_MEMBERS == OK_SDK_MAX_PROCESSES);
     int last = OK_SDK_MAX_PROCESS_FDS - 1;
     assert(dup2(1, last) == last);
-    pr_close_from(-1);
+    pr_close_from(-1, -1);
     assert(fcntl(last, F_GETFD) == -1 && errno == EBADF);
 
     ss_init(&table);
@@ -23,6 +23,21 @@ int main(void)
     control.fd = 8;
     greeter.pid = 42;
     assert(wait_timeout() == -1);
+
+    worker.fd = 9;
+    worker.deadline = now + 35;
+    query.fd = 10;
+    query.deadline = now + 25;
+    activation.fd = 11;
+    activation.deadline = now + 15;
+    assert(wait_timeout() == 15);
+    activation.fd = -1;
+    assert(wait_timeout() == 25);
+    query.fd = -1;
+    assert(wait_timeout() == 35);
+    worker.detached = 1;
+    assert(wait_timeout() == -1);
+    worker.fd = -1;
 
     control.count = 1;
     control.queue[0].deadline = now + 350;
@@ -52,6 +67,8 @@ int main(void)
     power.operation = NC_HALT;
     power.next = now + 1000;
     assert(wait_timeout() == 1000);
+    login.id = 1;
+    assert(wait_timeout() == -1);
 
     int children = child_events_open();
     assert(children >= 0);

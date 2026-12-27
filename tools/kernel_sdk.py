@@ -1613,7 +1613,8 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_module_abi(sdk / "include/ok/core/module.hpp")
     limits = scheduler_limits(sdk / "include", files)
     validate_module_profile(manifest)
-    module_exports(sdk)
+    module_exports(sdk, arch)
+    validate_driver_interfaces(sdk / "include")
     validate_common_profile(sdk)
     validate_udp_profile(sdk / "include")
     validate_tcp_profile(sdk / "include")
@@ -1674,7 +1675,19 @@ def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcop
 
 
 NATIVE_MODULE_PROFILE = "okmod-elf-rel-v1"
-NATIVE_MODULE_HEADERS = ("include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp")
+NATIVE_MODULE_HEADERS = ("include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
+                         "include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp",
+                         "include/ok/interrupt/platform.hpp", "include/ok/core/extension.hpp")
+DRIVER_SERVICES = ("ok::arch::pci_config_read", "ok::arch::pci_config_write",
+                   "ok::arch::pci_config_update", "ok::display::settle_rescue_console",
+                   "ok::native_module_register_shutdown", "ok::interrupt::bind_device_irq",
+                   "ok::interrupt::unbind_device_irq", "ok::interrupt::bind_input_irq",
+                   "ok::interrupt::unbind_input_irq")
+X86_DRIVER_SERVICES = ("ok::interrupt::bind_ps2_irqs", "ok::interrupt::unbind_ps2_irqs",
+                       "ok::interrupt::isa_irq_line")
+# Both names existed before the driver owned its binding and framing state.
+DRIVER_SIGNATURES = {"ok::interrupt::count_device_wait": "_ZN2ok9interrupt17count_device_waitERNS0_16DeviceCompletionE",
+                     "ok::display::lend_rescue_input": "_ZN2ok7display17lend_rescue_inputEbRNS0_10Ps2FramingE"}
 NATIVE_MODULE_MAGIC = 0x4F4B4D44  # "OKMD"
 NATIVE_MODULE_MAX_SYMBOLS = 16384  # The kernel loader's bound (src/core/module_elf.hpp, max_symbols).
 ELF_MACHINES = {"i386": (3, 1, 1), "x86_64": (62, 2, 1), "aarch64": (183, 2, 1), "arm32": (40, 1, 1),
@@ -1694,10 +1707,35 @@ def validate_module_profile(manifest: dict) -> None:
         raise ValueError("kernel SDK native module export list must be module/exports.txt")
 
 
-def module_exports(sdk: Path) -> set[str]:
+def validate_driver_interfaces(headers: Path) -> None:
+    device = shared_file_contract_code((headers / "ok/display/device.hpp").read_text())
+    device = " ".join(device.split())
+    for marker in ('constexpr std::string_view input_interface{"ok.input.device.v2"};',
+                   "enum class InputOrigin : u8 { poll, interrupt };",
+                   "struct InputSample { InputRecord record{}; InputOrigin origin{};",
+                   "virtual usize poll(std::span<InputSample> events) = 0;", "void report_loss()"):
+        if marker not in device:
+            raise ValueError(f"SDK103 input interface mismatch: {marker}")
+    extension = shared_file_contract_code((headers / "ok/core/extension.hpp").read_text())
+    for name in ("shutdown_storage_capability", "shutdown_storage_preflight", "shutdown_storage_seal",
+                 "shutdown_capability", "shutdown_transmit_idle", "shutdown_preflight", "shutdown_stop_producers"):
+        if not re.search(rf"^\s*virtual Status {name}\([^;]*\) = 0;", extension, re.M):
+            raise ValueError(f"SDK103 shutdown interface mismatch: {name}")
+
+
+def module_exports(sdk: Path, arch: str) -> set[str]:
     names = (sdk / "module/exports.txt").read_text().splitlines()
     if not names or any(not name or name != name.strip() for name in names) or len(names) != len(set(names)):
         raise ValueError("kernel SDK module export list is empty, blank or repeats a name")
+    # Check qualified names here. package_module checks the compiler's exact
+    # imports, including the profile-specific argument types.
+    for service, symbol in DRIVER_SIGNATURES.items():
+        if symbol not in names:
+            raise ValueError(f"kernel SDK module export list is missing {service}")
+    for service in DRIVER_SERVICES + (X86_DRIVER_SERVICES if arch in ("i386", "x86_64") else ()):
+        prefix = "_ZN" + "".join(f"{len(part)}{part}" for part in service.split("::")) + "E"
+        if not any(name.startswith(prefix) for name in names):
+            raise ValueError(f"kernel SDK module export list is missing {service}")
     return set(names)
 
 
@@ -1774,7 +1812,7 @@ def package_module(sdk: Path, manifest: dict, compiler: Path, name: str, objects
     listing = subprocess.run([str(tools / f"{triple}-nm"), "-u", str(staged)], check=True, capture_output=True,
                              text=True).stdout
     imports = {line.split()[-1] for line in listing.splitlines() if line.strip()}
-    exports = module_exports(sdk)
+    exports = module_exports(sdk, manifest["arch"])
     missing = sorted(imports - exports)
     if missing:
         raise ValueError(f"module {name} imports symbols the kernel does not export: {', '.join(missing)}")

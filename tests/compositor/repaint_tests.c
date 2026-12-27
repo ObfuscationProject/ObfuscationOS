@@ -152,7 +152,7 @@ static void start(void)
 
 static void button(int down)
 {
-    comp_seat_input(&server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, 0);
+    comp_seat_input(&server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, UINT64_MAX);
 }
 
 static void move_pointer(char* what, size_t size)
@@ -163,13 +163,13 @@ static void move_pointer(char* what, size_t size)
     {
         if (below(4) && tablet)
         {
-            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, below(32768), 0);
-            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_Y, below(32768), 0);
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, below(32768), UINT64_MAX);
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_Y, below(32768), UINT64_MAX);
         }
         else if (!tablet)
         {
-            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, below(81) - 40, 0);
-            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, below(81) - 40, 0);
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, below(81) - 40, UINT64_MAX);
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, below(81) - 40, UINT64_MAX);
         }
         if (!below(3))
         {
@@ -178,7 +178,7 @@ static void move_pointer(char* what, size_t size)
         }
         for (unsigned device = 0; device < 2; ++device)
         {
-            comp_seat_input(&server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+            comp_seat_input(&server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
         }
     }
     snprintf(

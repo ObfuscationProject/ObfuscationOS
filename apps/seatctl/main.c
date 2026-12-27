@@ -56,7 +56,7 @@ int main(int argc, char** argv)
         perror("seatctl");
         return 3;
     }
-    const uint64_t deadline = now + DEADLINE_MS;
+    const uint64_t deadline = now + (request.kind == SP_SWITCH ? 7000 : DEADLINE_MS);
     int fd = st_connect();
     if (fd < 0 || st_send_message(fd, &request, deadline) < 0)
     {

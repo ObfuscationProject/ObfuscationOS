@@ -75,7 +75,7 @@ class Guest:
             self.data.extend(chunk)
             require(len(self.data) <= 4 * 1024 * 1024, "guest serial capacity exceeded")
             self.save()
-            for bad in (b"OK_TEST_FAIL", b"event=fatal-hold", b"OK_SHUTDOWN failed=", b"Kernel panic", b"boot=failed"):
+            for bad in (b"OK_TEST_FAIL", b"event=fatal-hold", b"OK_SHUTDOWN clean=0 failed=", b"Kernel panic", b"boot=failed"):
                 require(bad not in self.data, self.label + ": guest failure " + bad.decode())
         return self.data.index(marker, start) + len(marker)
 

@@ -33,6 +33,8 @@ unsigned long end_at;
 int end_error;
 bool ended, retiring, refused;
 unsigned offered, retries;
+unsigned busy;
+bool revoke_busy, released;
 
 int device_open(const char* path, int)
 {
@@ -82,6 +84,10 @@ int device_request(int, unsigned long number, void* record)
     }
     switch (number)
     {
+        case OK_SEAT_IOC_RELEASE:
+            assert(!pending && !revoke_busy && elapsed == 1000 && !released);
+            released = true;
+            return 0;
         case OK_SEAT_IOC_ACQUIRE:
         case OK_WINDOW_IOC_CONNECT:
         case OK_WINDOW_IOC_SET_SCREEN:
@@ -168,9 +174,9 @@ int device_request(int, unsigned long number, void* record)
             assert(!pending);
             if (retiring)
             {
-                if (++offered <= std::size(waits))
+                if (++offered <= (busy ? busy : std::size(waits)))
                 {
-                    errno = EAGAIN;
+                    errno = busy ? EBUSY : EAGAIN;
                     return -1;
                 }
                 assert(offered == retries + 1);
@@ -245,7 +251,14 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     if (retiring && !pending)
     {
         assert(!(input.events & POLLIN) && retries < std::size(waits));
-        assert(timeout == waits[retries++]);
+        const auto delay = waits[retries++];
+        assert(timeout == (busy && elapsed + delay > 1000 ? 1000 - elapsed : delay));
+        if (revoke_busy)
+        {
+            display_event = OK_DISPLAY_EVENT_LEASE_REVOKED;
+            output.revents = POLLIN;
+            return 1;
+        }
         elapsed += timeout;
         return 0;
     }
@@ -392,6 +405,19 @@ void service_tests()
     char* traced[]{name, trace, nullptr};
     assert(compositor_main(2, traced) == 0 && ended && retries == std::size(waits) && !pending);
     ended = false;
+    for (unsigned attempt = 0; attempt < 3; ++attempt)
+    {
+        retiring = true;
+        offered = retries = elapsed = 0;
+        busy = attempt ? 8 : 2;
+        revoke_busy = attempt == 2;
+        assert(compositor_main(1, args) == 0 && !pending);
+        assert(ended == (attempt == 0) && released == (attempt == 1));
+        assert(offered == (attempt == 0 ? 3u : revoke_busy ? 1u : 6u));
+        ended = released = false;
+    }
+    retiring = revoke_busy = false;
+    busy = 0;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
     assert(refused && backoffs == 8 && failures == 9);

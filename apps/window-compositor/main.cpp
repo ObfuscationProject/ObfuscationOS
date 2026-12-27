@@ -163,7 +163,8 @@ public:
             if (!presenting_ && scene_retry_.due)
             {
                 // Neither a queued SCENE nor an overdue picture may defeat the backoff.
-                timeout = scene_retry_.timeout(milliseconds());
+                const auto now = milliseconds();
+                timeout = scene_retry_.timeout(now, activation_.timeout(now));
             }
             else if (!presenting_)
             {
@@ -191,6 +192,14 @@ public:
             if (presenting_)
             {
                 continue;
+            }
+            if (activation_.due && milliseconds() >= activation_.due)
+            {
+                if (ioctl(seat_, OK_SEAT_IOC_RELEASE, nullptr) != 0 && errno != EACCES)
+                {
+                    fail("release");
+                }
+                return;
             }
             bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
@@ -341,9 +350,15 @@ private:
         present.flags = OK_DISPLAY_PRESENT_EVENT;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
-            if (errno == EAGAIN)
+            if (errno == EAGAIN || errno == EBUSY)
             {
-                scene_retry_.schedule(milliseconds());
+                const bool busy = errno == EBUSY;
+                const auto now = milliseconds();
+                if (busy && !activation_.due)
+                {
+                    activation_.due = now + 1000;
+                }
+                scene_retry_.schedule(now);
                 return true;
             }
             if (errno != EACCES)
@@ -352,7 +367,7 @@ private:
             }
             return false; // The display lease is gone.
         }
-        scene_retry_ = {};
+        activation_ = scene_retry_ = {};
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
@@ -478,7 +493,7 @@ private:
     Titles titles_{};
     static constexpr std::uint32_t initial_capacity = 8;
     std::uint32_t capacity_{initial_capacity};
-    Retry scene_retry_{}, title_retry_{};
+    Retry scene_retry_{}, title_retry_{}, activation_{};
     std::array<Scene, 2> scenes_{};
     std::size_t newest_{};
     bool presenting_{};

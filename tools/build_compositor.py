@@ -104,6 +104,7 @@ SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 # Hosted tests only: a raw wl_data_device client.
 CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
+LOSS_TESTS = ROOT / "tests/compositor/input_loss_tests.c"
 # Hosted tests only: a raw text-input application and input-method engine.
 TEXT_CLIENT = ROOT / "tests/compositor/text_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
@@ -454,6 +455,11 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
         programs["repaint_tests"] = builder.link("repaint_tests", repaint, [
             libraries[name] for name in ("libwayland-server.a", "libwayland-client.a", "libpixman-1.a",
                                          "libxkbcommon.a", "libfreetype.a")], system)
+
+        loss = builder.objects("loss", [LOSS_TESTS], app_flags)
+        loss += [obj for obj in compositor if obj.stem not in ("main", "output", "seat_client", "input_method")]
+        programs["input_loss_tests"] = builder.link("input_loss_tests", loss, [libraries["libwayland-server.a"],
+            libraries["libpixman-1.a"], libraries["libxkbcommon.a"], libraries["libfreetype.a"]], system)
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
@@ -468,7 +474,7 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
     return ports.source_hashes(files, PORT_NAMES)

@@ -81,6 +81,23 @@ public:
         drained_ = quiet_ = 0;
     }
 
+    bool matches(const usb::Host* host) const
+    {
+        // A published hotplug node may be vacant between devices.
+        if (!host_)
+        {
+            return true;
+        }
+        const auto* info = host_->device(index_);
+        return host_ == host && info && info->generation == generation_;
+    }
+
+    void stop()
+    {
+        host_ = nullptr;
+        stopped_ = true;
+    }
+
     bool attached() const
     {
         return host_ != nullptr;
@@ -174,8 +191,12 @@ public:
         return Status::success();
     }
 
-    usize poll(std::span<display::InputRecord> out) override
+    usize poll(std::span<display::InputSample> out) override
     {
+        if (stopped_)
+        {
+            return 0;
+        }
         service_host();
         // Leave room for eight modifier changes, six releases, six presses and SYN.
         constexpr usize max_records = 8 + 6 + 6 + 1;
@@ -229,7 +250,7 @@ public:
         while (queue_.count && moved < out.size())
         {
             const auto record = queue_.records[queue_.head];
-            out[moved++] = record;
+            out[moved++] = {record, display::InputOrigin::poll};
             if (record.type == OK_INPUT_TYPE_KEY)
             {
                 down_[record.code] = record.value != 0;
@@ -496,6 +517,7 @@ private:
     usize index_{0};
     u64 generation_{0}, reset_after_{0};
     u8 port_{0}, returning_{0};
+    bool stopped_{};
     bool loss_pending_{false}, draining_{false};
     u32 losses_{0}, drained_{0}, quiet_{0}; // quiet_ counts polls.
     u64 quiet_since_{0};
@@ -524,7 +546,7 @@ class Hid final : public usb::ClassDriver
 public:
     Status bind(usb::Host& host, usize available_inputs) override
     {
-        if (host_)
+        if (host_ || stopped_)
         {
             return Status::busy("usb-hid is already bound");
         }
@@ -604,7 +626,38 @@ public:
                 --available_inputs;
             }
         }
+        bound_ = true;
         return Status::success();
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+        // The class module can be loaded on a board without a host.
+        if (!context_ || stopped_ || bound_ != (host_ != nullptr))
+        {
+            return Status::unsupported("USB HID bind did not complete");
+        }
+        for (usize i = 0; i < kinds; ++i)
+        {
+            if (!devices[i].matches(published_[i] ? host_ : nullptr))
+            {
+                return Status::unsupported("USB HID host changed");
+            }
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return {};
+            case ModuleShutdownPhase::stop:
+                stopped_ = true;
+                for (auto& device : devices)
+                {
+                    device.stop();
+                }
+                return {};
+        }
+        return Status::unsupported();
     }
 
     u64 generation() const
@@ -783,6 +836,7 @@ private:
     usb::hid::PointerReport layout_{};
     usb::Host* host_{nullptr};
     u64 seen_[usb::max_devices]{};
+    bool stopped_{}, bound_{};
     bool published_[kinds]{};
 };
 
@@ -800,8 +854,17 @@ void service_host()
 
 NativeModuleContext module_context{};
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    return hid.shutdown(phase);
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     module_context = context;
     hid.context_ = &module_context;
     return native_module_publish_device(

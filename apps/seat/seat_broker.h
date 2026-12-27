@@ -28,6 +28,7 @@ enum
     SB_CLIENTS = 4,
     SB_DISABLE_MS = 2000, /* a DISABLEd client must acknowledge within this */
     SB_EXIT_MS = 3000,    /* a killed holder must be gone within this */
+    SB_SWITCH_MS = SB_DISABLE_MS + SB_EXIT_MS + 1000,
     SB_ACTIONS = 8,
 };
 
@@ -74,15 +75,17 @@ struct sb_client
     uint64_t grant;      /* the ENABLE this client holds or held last */
     uint64_t generation; /* kernel lease generation it reported, 0 if none */
     int acquire_error;   /* errno it reported for a failed ACQUIRE */
-    uint64_t deadline;   /* DISABLING / KILLING deadline, milliseconds */
+    uint64_t deadline;   /* grant, disable or exit deadline in milliseconds */
 };
 
 struct sb_broker
 {
     struct sb_client clients[SB_CLIENTS];
-    int active; /* slot holding the seat (ACTIVE, DISABLING or KILLING), -1 if none */
-    int target; /* slot to enable once the active one is gone, -1 if none */
-    int hold;   /* after REVOKE: do not enable anyone until a SWITCH */
+    int active;        /* slot holding the seat (ACTIVE, DISABLING or KILLING), -1 if none */
+    int target;        /* slot to enable once the active one is gone, -1 if none */
+    int hold;          /* after REVOKE: do not enable anyone until a SWITCH */
+    uint32_t previous; /* last confirmed client, independent of slot reuse */
+    uint64_t target_deadline;
     uint32_t next_id;
     uint64_t next_grant;
     uint64_t enables, switches, revocations, forced;
@@ -109,6 +112,8 @@ void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, stru
 void sb_gone(struct sb_broker* broker, int slot, uint64_t now, struct sb_actions* actions);
 /* Control: give the seat to client `id`. Returns 0, or -1 with *error (ENOENT, EALREADY). */
 int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions, int* error);
+/* 1 after ACQUIRED for this grant, 0 while pending, -1 on failure or supersession. */
+int sb_switch_result(const struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error);
 /* Deadlines. */

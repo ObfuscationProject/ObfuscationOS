@@ -11,8 +11,8 @@
  * The first form, the default without arguments, is the graphical session's
  * display server (docs/plans/DESKTOP_CONTRACT.md): a PID1 notify service of
  * the unprivileged `display` user. It opens the control socket DIR/control
- * (default /run/wayland) for sessiond, writes one byte to
- * OK_SERVICE_READY_FD, asks seatd (default /run/seatd.sock) for the seat, and
+ * (default /run/wayland) for sessiond, asks seatd for the seat, writes one
+ * byte to OK_SERVICE_READY_FD after the first presented frame and
  * opens the greeter's and the sessions' sockets when sessiond says so. It
  * starts no client. The hosted tests run it as their own user (--control-uid)
  * and may take the seat without a broker (--seatd none).
@@ -140,7 +140,7 @@ void comp_revoked(struct comp_server* server)
     comp_log("OK_COMPOSITOR revoked=pass\n");
     if (server->seatd_path)
     {
-        comp_seat_client_revoked(server); /* the sessions stay, the rescue console has the screen */
+        comp_seat_client_failed(server, EACCES); /* the sessions stay, the rescue console has the screen */
         return;
     }
     server->revoked = 1;
@@ -382,6 +382,7 @@ int main(int argc, char** argv)
         }
     }
     comp_tracing = comp_reports && (options.local || options.trace);
+    server.ready_fd = ready;
     server.background = options.background;
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;
@@ -486,28 +487,32 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    else
-    {
-        comp_log(
-            "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
-            server.session_dir,
-            server.output_name,
-            server.width,
-            server.height,
-            server.device_count
-        );
-        if (notify_ready(ready) != 0)
-        {
-            return fail("ready-notify", errno);
-        }
-    }
+    int announced = options.local;
     while (!server.quit)
     {
+        if (!announced && server.lease_held && server.lease_generation && server.lease_presented)
+        {
+            if (notify_ready(ready) != 0)
+            {
+                return fail("ready-notify", errno);
+            }
+            server.ready_fd = -1;
+            announced = 1;
+            comp_log(
+                "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
+                server.session_dir,
+                server.output_name,
+                server.width,
+                server.height,
+                server.device_count
+            );
+        }
+        int timeout = -1;
         /* Let clients handle input while the synchronous present runs. */
         wl_display_flush_clients(server.display);
         if (server.lease_held && server.repaint_needed && !server.present_pending && !server.retry_waiting)
         {
-            comp_repaint(&server);
+            timeout = comp_repaint(&server);
             if (server.present_pending)
             {
                 wl_event_source_timer_update(server.present_watchdog, 1000);
@@ -517,7 +522,7 @@ int main(int argc, char** argv)
         {
             break;
         }
-        if (wl_event_loop_dispatch(server.loop, -1) < 0 && errno != EINTR)
+        if (wl_event_loop_dispatch(server.loop, timeout) < 0 && errno != EINTR)
         {
             fail("dispatch", errno);
             break;
@@ -543,7 +548,7 @@ int main(int argc, char** argv)
     comp_seat_keymap_fini(&server);
     backend_close(&server);
     wl_display_destroy(server.display);
-    int exit_code = server.revoked ? 3 : client_exit > 0 ? client_exit : 0;
+    int exit_code = server.revoked ? 3 : server.present_failed ? 1 : client_exit > 0 ? client_exit : 0;
     comp_log("OK_COMPOSITOR exit=%d client_exit=%d frames=%u\n", exit_code, client_exit, server.frame_serial);
     return exit_code;
 }

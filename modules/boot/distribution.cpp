@@ -3,6 +3,7 @@
 #include "modules/boot/driver_modules.hpp"
 #include "ok/net/native_tcp_sdk_profile.hpp"
 #include "ok/net/native_udp_sdk_profile.hpp"
+#include "ok/net/service_gate.hpp"
 #include "ok/user/native_futex_wake_operation_sdk_profile.hpp"
 
 extern "C" void ok_platform_console_write_char(char value) __attribute__((weak));
@@ -12,6 +13,7 @@ extern "C" void ok_platform_display_write_char(char value) __attribute__((weak))
 namespace os::boot
 {
 using namespace ok;
+static_assert(ShutdownExtension<DistributionRuntime>);
 static_assert(net::NativeUdpSdkExtension<DistributionRuntime>);
 
 namespace
@@ -24,7 +26,7 @@ os::drivers::EthernetDriver* ethernet()
 
 // The published entropy driver must own exactly the source POSIX holds: a
 // missing driver admits only a missing source.
-Status preflight_entropy_shutdown(const driver::EntropySource* source)
+Status preflight_entropy_shutdown(const driver::EntropySource* source, bool final)
 {
     auto* driver = os::boot::entropy_driver();
     if (driver == nullptr)
@@ -36,7 +38,7 @@ Status preflight_entropy_shutdown(const driver::EntropySource* source)
     {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
     }
-    return driver->preflight_shutdown();
+    return final ? driver->preflight_shutdown() : driver->shutdown_capability();
 }
 
 Status stop_entropy_shutdown(const driver::EntropySource* source)
@@ -44,7 +46,7 @@ Status stop_entropy_shutdown(const driver::EntropySource* source)
     auto* driver = os::boot::entropy_driver();
     if (driver == nullptr)
     {
-        return preflight_entropy_shutdown(source);
+        return preflight_entropy_shutdown(source, true);
     }
     if (source != &driver->source())
     {
@@ -138,6 +140,7 @@ Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel&)
         {
             return status;
         }
+        network_owner_ = &device;
         network_started_ = true;
     }
 #if defined(OK_PRIVATE_NATIVE_TCP_SLIRP_FIXTURE)
@@ -227,7 +230,12 @@ Status DistributionRuntime::network_try_transmit(Kernel&, std::span<const std::b
     {
         return Status::not_initialized("native UDP link is inactive");
     }
-    return ethernet()->try_transmit(frame);
+    auto* link = ethernet();
+    if (!link || link != network_owner_)
+    {
+        return Status::unsupported("TX submission lost its started link");
+    }
+    return link->try_transmit(frame);
 }
 
 Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(Kernel&, usize budget)
@@ -249,7 +257,28 @@ Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(K
     return net::NativeUdpTransmitState{completed.value(), device->transmit_credit()};
 }
 
+Status DistributionRuntime::shutdown_capability(Kernel& kernel)
+{
+    return check_inventory(kernel, false);
+}
+
+Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel, usize& pending)
+{
+    auto* link = ethernet();
+    if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_)
+    {
+        return Status::unsupported("TX drain lost its started link");
+    }
+    auto status = link->shutdown_transmit_idle(pending);
+    return status && !link->active() ? Status::unsupported("TX drain lost its started link") : status;
+}
+
 Status DistributionRuntime::shutdown_preflight(Kernel& kernel)
+{
+    return check_inventory(kernel, true);
+}
+
+Status DistributionRuntime::check_inventory(Kernel& kernel, bool final)
 {
     if (shutdown_started_)
     {
@@ -260,16 +289,18 @@ Status DistributionRuntime::shutdown_preflight(Kernel& kernel)
     {
         return Status::unsupported("distribution shutdown has an unknown kernel");
     }
-    // A started link is admitted while its published driver reports it
-    // healthy and idle; shutdown_stop_producers stops it once.
-    auto* ethernet = os::boot::ethernet_driver();
-    if (network_started_ && ethernet == nullptr)
+    if (auto status = shutdown_driver_inventory(); !status)
     {
-        return Status::unsupported("distribution shutdown lost its started network driver");
+        return status;
     }
-    if (ethernet != nullptr)
+    auto* link = ethernet();
+    if (network_started_ != (link && link->active()) || (network_started_ && link != network_owner_))
     {
-        if (auto status = ethernet->shutdown_preflight(); !status)
+        return Status::unsupported("distribution network owner differs from boot");
+    }
+    if (link)
+    {
+        if (auto status = final ? link->shutdown_preflight() : link->shutdown_capability(); !status)
         {
             return status;
         }
@@ -278,7 +309,7 @@ Status DistributionRuntime::shutdown_preflight(Kernel& kernel)
     {
         return Status::unsupported("distribution shutdown has an undeclared GUI shared-buffer owner");
     }
-    if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status)
+    if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source(), final); !status)
     {
         return status;
     }
@@ -315,6 +346,7 @@ Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
     // retires the NIC's DMA before storage is sealed.
     if (network_started_)
     {
+        const net::ServiceScope service;
         if (auto status = ethernet()->stop(); !status)
         {
             return fail(status);

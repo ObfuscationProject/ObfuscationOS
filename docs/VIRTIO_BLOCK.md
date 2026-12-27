@@ -10,8 +10,9 @@ The transport is selected at compile time. ARM32/AArch64 and RV32/RV64 scan thei
 QEMU virt Virtio MMIO apertures and support legacy version 1 and modern version
 2. x86/i386, LoongArch, MIPS/MIPS64 Malta and PPC ppce500 use the modern PCI
 capabilities of transitional or modern Virtio block devices. PCI discovery
-currently scans bus 0. Every PCI driver of the distribution places its BARs in
-the window the kernel names in `ok/arch/pci_window.hpp`, one MiB per slot. On
+scans bus 0 through `ok/arch/pci_config.hpp`. The kernel handles the
+configuration register byte order on every board. All drivers place BARs
+in the window defined by `ok/arch/pci_window.hpp`, one MiB per slot. On
 x86 that is `0xe0000000..0xe2000000`: no RAM lies there at any `-m` size, and
 the kernel maps it uncached in every address space. Until kernel 85fac89 the
 drivers used `0x30000000`, which is RAM on a machine with more than 771 MiB:
@@ -25,10 +26,26 @@ configuration space of a q35 board. On x86 SeaBIOS puts a 256 MiB BAR, such as
 slot's MiB in a second window, `0xf8000000..0xfa000000`. Only when that is
 covered as well does it refuse to load
 (`OK_DRIVER_MODULE name=virtio-blk state=failed reason=pci-window-covered`), and
-a refused disk driver stops the boot. A BAR in the
-MiB of its own device's slot counts as placed by these drivers and is not
-probed, because the device may be running. `tests/tools/test_pci_window.py` runs
-the check on a model of a bus.
+a refused disk driver stops the boot. The scan never writes another
+function's registers. Even in a device's own slot the scan reserves the
+largest BAR extent allowed by alignment and the PC's fixed mappings.
+Drivers pack BARs down from the top of each MiB so small allocations
+usually lie inside the slot, where alignment proves they cannot extend
+into the next one. A BAR at a highly aligned boundary can still make
+a usable window appear occupied.
+
+Before disabling decoding, each driver saves the command and all six BAR
+dwords. If placement or Virtio capability validation fails, it restores
+both halves of wide BARs with decoding disabled, restores the changed
+command bits last and discards tentative mappings. Virtio keeps the
+snapshot through queue setup until DRIVER_OK. A failed probe after device
+access must confirm reset before restoring PCI configuration. An
+unconfirmed reset leaves the claim and any queue memory quarantined.
+xHCI keeps rollback available through controller preparation, before
+enabling DMA. If halt or reset cannot be confirmed, rollback leaves bus
+mastering disabled. Once attached, device reset and DMA retirement govern teardown.
+
+`tests/tools/test_pci_window.py` runs the check on a model of a bus.
 `scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and
 requires the disk, entropy and network drivers, the mounted root and a shell
 that writes and reads a file.
@@ -77,15 +94,25 @@ this driver, retires its single static queue when a request outlives it. A
 device is writable only when it also supports FLUSH. The driver does not
 format a disk.
 
-The driver runs one queue on the boot CPU. The kernel starts its interrupt
-service before it mounts the root, so the first request, which reads the
-superblock, binds the device's line, and every request sleeps in the kernel's
-idle wait. The bottom half reads the ISR and, when the device had raised its
-interrupt (a PCI INTx line is shared), signals the request, which rechecks
-the used ring only after its own line fired, not on ticks or other lines.
-Without the service or a line, or with the `virtio_polling` build option,
-requests are polled; the kernel counts every wait by how it waited
-(`OK_IRQ_COMPLETIONS`). It relies on the coherent DMA model and identity/direct mappings of
+One typed block IRQ binding owns the request gate. Requests on any CPU
+serialize the shared queue and bounce buffer with the shutdown health
+snapshot. PREPARE returns busy immediately if a block or entropy request
+owns its gate. Otherwise it checks the original writable disk, FLUSH support, status,
+capacity and errors. Only drained preflight requires idle queue indices.
+
+Block and RNG requests use a fresh completion per descriptor. The bottom
+half owns the ISR while bound. A refused sleep falls back to polling with
+the original deadline, leaving the binding intact. An immediately ready
+bound request counts as interrupt driven. Retired IRQs, a missing binding
+and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
+late storage operations during seal. A bound waiter checks the used ring
+after 16 unsignalled wakes to recover a missed interrupt. Polling stops
+after 1,048,576 consecutive unchanged clock readings, including during
+the final FLUSH and reset. A refused attachment is retried on
+the next ordinary request. A failed removal keeps the IRQ bound and
+prevents reset while the handler may still be running.
+
+It relies on the coherent DMA model and identity/direct mappings of
 these QEMU profiles. Physical board discovery, IOMMU mappings, noncoherent
 cache maintenance, hardware SMP synchronization and multiple disks are not
 claimed.

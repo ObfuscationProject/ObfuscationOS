@@ -42,9 +42,9 @@ with debugfs so libext2fs rewrites the inode checksums, then `e2fsck -fn`
 checks the image. No Linux kernel is involved.
 
 The Linux-activated 1 KiB journalled image (`rootfs-ext4-journalled`, pinned
-Linux image) and its bounded mounted-metadata provider with the clean-seal
-shutdown remain a separate retained lane: build the distribution with
-`--journal_root=mounted-metadata` to route journalled disks to it.
+Linux image) uses the separate `--journal_root=mounted-metadata` lane.
+PREPARE refuses this layout because the borrowed `/dev`, `/sys` and
+`/proc` children prevent clean retirement of the owned root.
 
 Real Virtio disk transports cover all ten profiles: i386, x86_64, ARM32,
 AArch64, RV32, RV64, LoongArch, MIPS, MIPS64 and PPC. Malta uses its PCI host
@@ -93,11 +93,16 @@ new blocks before the commit, overwrites after it). `sync` also empties the
 journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
 clean.
 
-`service-ctl halt`, `reboot` and `poweroff` run the storage preflight and
-clean seal: detach `/run`, then freeze the durable root in place (commit,
-write back, empty the journal, clear needs_recovery; later writes fail) and
-report `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0
-writer=durable`.
+For `service-ctl halt`, `reboot` and `poweroff`, PREPARE checks the selected
+action, original mount and device identity, saved geometry and gated
+transport health. It returns busy if the request gate is held and performs
+no flush or detach. The live durable writer report waits until preflight.
+Drained preflight checks live geometry, ownership and queue idleness.
+A dirty raw recovery disk must complete FLUSH here, before IRQ closure.
+Seal rejects subsequent dirt. For a durable writer, seal detaches `/run`,
+freezes the volume in place, clears needs_recovery and stops the disk.
+Success reports `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed
+platform=0 writer=durable`.
 
 The legacy non-journalled filesystem marks itself unclean before mutation and
 clean after successful synchronization when no unlinked open inode remains.

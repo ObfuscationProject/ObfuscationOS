@@ -20,7 +20,8 @@ class DisplayDriverTests(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=30)
 
     def test_input_poll(self):
-        self.model("drivers/input_poll_tests.cpp", "g++", "-std=c++23", "-fno-access-control")
+        self.model("drivers/input_poll_tests.cpp", "g++", "-std=c++23", "-fno-access-control",
+                   "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections")
 
     def test_display_retry(self):
         self.model("display_retry_tests.c", "cc", "-std=c11")

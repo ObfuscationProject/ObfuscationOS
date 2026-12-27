@@ -3,7 +3,7 @@
 // Modern (version 1) Virtio transports for the display and input driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
-// Every queue is polled; these drivers bind no interrupt line.
+// Display queues are polled; input can also bind an interrupt line.
 //
 // Claiming: the kernel rescue console drives the first Virtio keyboard and
 // mouse of a virt board itself (docs/modules/display-input.md in the kernel).
@@ -13,7 +13,9 @@
 #include <ok/arch/clock.hpp>
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
-#include "../pci/window.hpp"
+#include "../pci/config.hpp"
+#include "io.hpp"
+#include "poll.hpp"
 
 #include <array>
 #include <cstddef>
@@ -26,57 +28,6 @@ using ok::u64;
 using ok::u8;
 using ok::uptr;
 using ok::usize;
-
-inline void barrier()
-{
-#if defined(__aarch64__) || defined(__arm__)
-    asm volatile("dmb sy" ::: "memory");
-#elif defined(__riscv)
-    asm volatile("fence iorw, iorw" ::: "memory");
-#elif defined(__loongarch__)
-    asm volatile("dbar 0" ::: "memory");
-#elif defined(__mips__) || defined(__powerpc__) || defined(__PPC__)
-    asm volatile("sync" ::: "memory");
-#else
-    asm volatile("mfence" ::: "memory");
-#endif
-}
-
-template <typename T>
-constexpr T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return static_cast<T>(__builtin_bswap16(static_cast<u16>(value)));
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return static_cast<T>(__builtin_bswap32(static_cast<u32>(value)));
-    }
-    if constexpr (sizeof(T) == 8)
-    {
-        return static_cast<T>(__builtin_bswap64(static_cast<u64>(value)));
-    }
-#endif
-    return value;
-}
-
-template <typename T>
-T read(uptr address)
-{
-    const auto value = *reinterpret_cast<volatile T*>(address);
-    barrier();
-    return little(value);
-}
-
-template <typename T>
-void write(uptr address, T value)
-{
-    barrier();
-    *reinterpret_cast<volatile T*>(address) = little(value);
-    barrier();
-}
 
 inline u64 physical(const void* pointer)
 {
@@ -261,13 +212,17 @@ private:
     usize slot_{};
 };
 
-class PciTransport
+class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::commit_window;
+    using Configuration::restore_window;
+
     // The `instance`-th unclaimed function with this modern Virtio PCI device
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
+        *this = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -296,7 +251,10 @@ public:
                 // The kernel's rescue console drives Virtio PCI input here
                 // and leaves its BARs in the kernel window: a function with
                 // memory decoding on and a nonzero status is claimed.
-                if ((config32(4) & 2) && adopt_bars() && load_caps() && status() != 0)
+                PciTransport existing;
+                existing.slot_ = slot;
+                existing.function_ = function;
+                if ((config32(4) & 2) && existing.adopt_bars() && existing.load_caps() && existing.status() != 0)
                 {
                     continue;
                 }
@@ -305,16 +263,14 @@ public:
                 {
                     continue;
                 }
-                if (auto status = configure_bars(); !status)
+                const auto attached = configure_window([this](pci::BarWindow space) { return configure(space); });
+                if (!attached)
                 {
-                    return status;
-                }
-                if (auto status = load_caps(); !status)
-                {
-                    return status;
+                    *this = {};
+                    return attached;
                 }
                 // Polled transport: memory decoding and bus mastering, INTx masked.
-                config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
+                update_command(0, 0x406);
                 return ok::Status::success();
             }
         }
@@ -389,7 +345,7 @@ public:
     // Clears the command register's INTx mask set at discovery.
     void enable_interrupts()
     {
-        config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+        update_command(0x400, 0);
     }
 
     [[nodiscard]] u8 config8(u32 offset) const
@@ -405,83 +361,6 @@ public:
     }
 
 private:
-    u32 config32(u16 offset) const
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        u32 result;
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("inl %1, %0" : "=a"(result) : "Nd"(u16{0xcfc}));
-        return result;
-#elif defined(__loongarch__)
-        return read<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc));
-#elif defined(__mips__)
-        // Malta firmware configures native-endian GT data, with an LE index.
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        const u32 value = *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc);
-        barrier();
-        return value;
-#elif defined(__powerpc__) || defined(__PPC__)
-        // ppce500 reverses that arrangement: BE index, LE configuration data.
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        return read<u32>(0xe0008004);
-#else
-        static_cast<void>(offset);
-        return 0xffffffff;
-#endif
-    }
-
-    void config32(u16 offset, u32 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outl %0, %1" ::"a"(value), "Nd"(u16{0xcfc}));
-#elif defined(__loongarch__)
-        write<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc), value);
-#elif defined(__mips__)
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc) = value;
-        barrier();
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u32>(0xe0008004, value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
-    [[nodiscard]] u8 config_byte(u16 offset) const
-    {
-        return static_cast<u8>(config32(offset) >> ((offset & 3) * 8));
-    }
-
-    void config16(u16 offset, u16 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outw %0, %1" ::"a"(value), "Nd"(static_cast<u16>(0xcfc + (offset & 2))));
-#elif defined(__loongarch__)
-        write<u16>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + offset, value);
-#elif defined(__mips__)
-        // Do not echo write-one-to-clear status bits.
-        const u32 prior = offset == 4 ? 0 : config32(offset);
-        const auto shift = (offset & 2) * 8;
-        config32(offset, (prior & ~(0xffffu << shift)) | (u32{value} << shift));
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u16>(0xe0008004 + (offset & 2), value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
     // The BARs as someone else programmed them (32-bit memory BARs only).
     bool adopt_bars()
     {
@@ -514,23 +393,8 @@ private:
         return true;
     }
 
-    ok::Status configure_bars()
+    ok::Status configure(pci::BarWindow space)
     {
-        bars_ = {};
-        bar_sizes_ = {};
-        const auto window = os::drivers::pci::slot_window(
-            slot_,
-            function_,
-            [this](u16 offset) { return config32(offset); },
-            [this](u16 offset, u32 value) { config32(offset, value); }
-        );
-        if (!window)
-        {
-            return window.status();
-        }
-        config16(4, static_cast<u16>(config32(4)) & ~u16(7));
-        uptr next = window.value();
-        const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -572,25 +436,20 @@ private:
                 continue;
             }
             const u32 size = ~mask + 1;
-            if (!size || (size & (size - 1)) || size > 0x100000)
-            {
-                return ok::Status::unsupported("virtio-pci BAR exceeds the platform window");
-            }
-            next = (next + size - 1) & ~uptr(size - 1);
-            if (next > end || size > end - next)
+            const auto address = space.place(size);
+            if (!address)
             {
                 return ok::Status::unsupported("virtio-pci BARs exceed the platform window");
             }
-            bars_[bar] = map_bar(next);
+            bars_[bar] = map_bar(address);
             bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(next) | (original & 15));
+            config32(offset, static_cast<u32>(address) | (original & 15));
             if (wide)
             {
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
-            next += size;
         }
-        return ok::Status::success();
+        return load_caps();
     }
 
     ok::Status load_caps()
@@ -661,16 +520,6 @@ private:
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
 
-    [[nodiscard]] u32 config_address(u16 offset) const
-    {
-        return 0x80000000 | (u32{slot_} << 11) | (u32{function_} << 8) | (offset & 0xfc);
-    }
-
-    static uptr malta_bridge()
-    {
-        return static_cast<uptr>(static_cast<ok::i32>(0xbbe00000u));
-    }
-
     static uptr map_bar(uptr address)
     {
 #if defined(__mips__)
@@ -680,7 +529,6 @@ private:
 #endif
     }
 
-    u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
     uptr common_{}, notify_{}, isr_{}, device_{};
@@ -704,10 +552,27 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
 }
 #endif
 
-// Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
-inline ok::Status negotiate(Transport& transport)
+template <class Device>
+ok::Status reset(Device& transport)
 {
     transport.status(0);
+    auto start = ok::arch::monotonic_nanoseconds();
+    detail::PollLimit limit{start ? start.value() : 0};
+    while (transport.status())
+    {
+        auto now = ok::arch::monotonic_nanoseconds();
+        if (!start || !now || limit.expired(now.value()) || now.value() - start.value() >= 2'000'000'000)
+        {
+            return ok::Status::io_error("Virtio reset did not complete");
+        }
+    }
+    barrier();
+    return ok::Status::success();
+}
+
+// Negotiate only after observing status zero.
+inline ok::Status negotiate(Transport& transport)
+{
     transport.status(status_acknowledge | status_driver);
     transport.features(0, 0);
     if (!(transport.features(1) & 1))

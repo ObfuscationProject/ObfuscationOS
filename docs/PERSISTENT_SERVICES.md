@@ -59,7 +59,7 @@ socket or a first published state:
 | `devd` | `/bin/devd` | first inventory published in `/run/devd/devices` | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `sessiond` | `/bin/sessiond` | `/run/wayland` made, `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
-| `compositor` | `/bin/compositor` (static musl) | control socket listening | [COMPOSITOR](COMPOSITOR.md) |
+| `compositor` | `/bin/compositor` (static musl) | lease acquired and first frame presented | [COMPOSITOR](COMPOSITOR.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
 | `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
@@ -97,9 +97,11 @@ sleeps until termination.
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
 byte (`SG_READY_MS`). A byte observed at the deadline times out and PID1
-stops and restarts the service. This allows the compositor time to map its
+stops and restarts the service. PID1 discards late readiness during
+retirement. Only the registered compositor waiting for ENABLE can renew
+its deadline with `W`. Only `R` releases dependents. This allows the compositor time to map its
 buffers and probe its seat on an emulated CPU. An orderly shutdown has
-34 s for the whole graph and all adopted processes (`NC_QUIESCE_MS`).
+34 s after PREPARE for the whole graph and all adopted processes (`NC_QUIESCE_MS`).
 Each service gets 1.5 s after TERM. PID1 retries KILL every 500 ms until
 reap within that overall budget.
 

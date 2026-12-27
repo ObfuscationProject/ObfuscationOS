@@ -17,7 +17,7 @@ class VirtioGpuTests(unittest.TestCase):
             binary = Path(directory) / "virtio-gpu"
             subprocess.run(["g++", "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                            "-I", str(Path(SDK) / "include"), str(ROOT / "tests/drivers/virtio_gpu_tests.cpp"),
+                            "-I", str(ROOT), "-I", str(Path(SDK) / "include"), str(ROOT / "tests/drivers/virtio_gpu_tests.cpp"),
                             "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=30)
 
