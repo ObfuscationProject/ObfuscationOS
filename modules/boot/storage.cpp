@@ -35,7 +35,7 @@ void report_unsigned(ok::usize value)
     {
         digits[length++] = static_cast<char>('0' + value % 10);
         value /= 10;
-    } while (value && length < 10);
+    } while (value && length < sizeof(digits));
     while (length)
     {
         ok_platform_console_write_char(digits[--length]);

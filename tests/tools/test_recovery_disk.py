@@ -24,6 +24,17 @@ class RecoveryDisk(unittest.TestCase):
                             ROOT / "tests/packages/recovery_transfer.cpp", "-o", binary], check=True)
             subprocess.run([binary], timeout=15, check=True)
 
+    def test_full_sector_count(self):
+        storage = (ROOT / "modules/boot/storage.cpp").read_text()
+        report = storage[storage.index("void report_unsigned("):storage.index("ok::fs::Ext4FileSystem root_filesystem")]
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work) / "digits"
+            source = ("#include <cstdio>\nnamespace ok { using usize = unsigned long long; }\n"
+                      "void ok_platform_console_write_char(char c) { putchar(c); }\n" + report +
+                      "int main() { report_unsigned(10000000000ULL); putchar(' '); report_unsigned(~0ULL); }")
+            subprocess.run(["c++", "-std=c++23", "-x", "c++", "-", "-o", binary], input=source, text=True, check=True)
+            self.assertEqual(subprocess.check_output([binary]), b"10000000000 18446744073709551615")
+
     def test_geometry_and_rounding(self):
         subprocess.run(["c++", "-std=c++23", "-ffreestanding", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",
                         "-I", ROOT, ROOT / "tests/packages/recovery_geometry.cpp"], check=True)
