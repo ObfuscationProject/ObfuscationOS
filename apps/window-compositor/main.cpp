@@ -326,12 +326,29 @@ private:
         scanout next{};
         if (scanout_map(display_, &info, index, &next) != 0)
         {
-            if (scanout_set(display_, frame_.index) != 0)
+            if (scanout_set(display_, frame_.index) == 0)
             {
-                return false;
+                damage_.add_everything();
+                return true;
             }
-            damage_.add_everything();
-            return true;
+            for (;;)
+            {
+                if (errno == EACCES)
+                {
+                    return false;
+                }
+                if (!index)
+                {
+                    fail("display-buffer");
+                }
+                --index;
+                if (index != frame_.index && scanout_set(display_, index) == 0
+                    && scanout_map(display_, &info, index, &next) == 0)
+                {
+                    printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", next.buffer.width, next.buffer.height);
+                    break;
+                }
+            }
         }
         scanout_drop(display_, &frame_);
         frame_ = next;

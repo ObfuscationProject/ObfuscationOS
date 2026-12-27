@@ -45,8 +45,14 @@ int device_request(int, unsigned long number, unsigned long arg)
     }
     else
     {
-        assert(number == OK_DISPLAY_IOC_SET_MODE && switches == 1 && arg == 0);
-        mode = 0;
+        assert(number == OK_DISPLAY_IOC_SET_MODE && (switches == 1 || switches == 2));
+        if (switches == 2 && arg == 0)
+        {
+            errno = ENOMEM;
+            return -1;
+        }
+        assert(arg == switches - 1);
+        mode = arg;
     }
     return 0;
 }
@@ -67,7 +73,7 @@ void* device_map(void*, std::size_t length, int protection, int flags, int fd, o
 {
     if (fd == display)
     {
-        if (resizing && switches == 1)
+        if (resizing && (switches == 1 || mode == 2))
         {
             return MAP_FAILED;
         }
@@ -121,7 +127,9 @@ int device_request(int, unsigned long number, void* record)
         {
             auto& info = *static_cast<ok_display_info*>(record);
             info.version = OK_DISPLAY_UAPI_VERSION;
-            info.mode_count = 2;
+            info.mode_count = 3;
+            info.modes[2].width = width;
+            info.modes[2].height = 40;
             info.active_mode = mode;
             info.modes[1].width = width;
             info.modes[1].height = 80;
@@ -321,7 +329,7 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         if (switches < 50)
         {
             ++switches;
-            mode ^= 1;
+            mode = switches == 2 ? 2 : mode ^ 1;
             pending = false;
             std::fill_n(screen, width * 120, 0xff999999);
             display_event = OK_DISPLAY_EVENT_MODE_CHANGED;
@@ -490,7 +498,7 @@ void service_tests()
     assert(compositor_main(2, traced) == 0 && ended && retries == std::size(waits) && !pending);
     ended = false;
     resizing = true;
-    assert(compositor_main(1, args) == 0 && ended && frames == 52 && screens == 51 && drops == 51);
+    assert(compositor_main(1, args) == 0 && ended && frames == 52 && screens == 51 && drops == 52);
     resizing = false;
     ended = false;
     mode = 0;

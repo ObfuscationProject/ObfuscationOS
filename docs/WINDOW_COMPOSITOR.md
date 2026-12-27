@@ -26,7 +26,8 @@ event, it checks the actual active mode, maps a replacement before dropping
 the old buffer, and calls `SET_SCREEN` again. This lets the window service
 clamp the pointer, scale tablets, move windows back into reach and resize
 maximized windows across desktops. If mapping fails it requests the old
-mode again. The next scene repaints the entire new canvas. An interrupted
+mode again. If that too is refused, it walks down the list of smaller
+modes just as at startup. The next scene repaints the entire new canvas. An interrupted
 present gets no frame acknowledgement from a stale vblank.
 
 ## A frame
