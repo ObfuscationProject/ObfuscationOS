@@ -21,6 +21,27 @@ static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t
     return pixman_image_set_clip_region32(image, clip);
 }
 
+int comp_tracing;
+static int reports, hashes, presents, acknowledgements;
+
+void comp_log(const char* format, ...)
+{
+    ++reports;
+}
+
+int backend_present(struct comp_server* server)
+{
+    ++presents;
+    return 0;
+}
+
+void comp_control_presented(struct comp_server* server, uint32_t serial)
+{
+    ++acknowledgements;
+}
+
+#define wl_event_source_timer_update(source, delay) ((void)0)
+#define frame_digest_rect(...) (++hashes, frame_digest_rect(__VA_ARGS__))
 #define pixman_image_set_clip_region32 counted_clip
 #include "../../apps/compositor/render.c"
 
@@ -153,6 +174,23 @@ int main(void)
     pixels = 0;
     draw_scanout(&server);
     assert(pixels == 4 && !memcmp(frame, scene, 80 * 4));
+    wl_list_init(&server.surfaces);
+    wl_list_init(&server.presenting);
+    wl_list_init(&base.frames);
+    wl_list_insert(&server.surfaces, &base.link);
+    server.scene_pixels = scene;
+    comp_tracing = 1;
+    for (int secret = 1; secret >= 0; --secret)
+    {
+        session.kind = secret ? COMP_SESSION_GREETER : COMP_SESSION_USER;
+        base.content_changed = 1;
+        damage(&server, 0, 0, 10, 8);
+        comp_repaint(&server);
+        session.kind = secret ? COMP_SESSION_USER : COMP_SESSION_GREETER;
+        comp_frame_presented(&server, 1, 0);
+        assert(hashes == (secret ? 0 : 3) && reports == (secret ? 0 : 2));
+    }
+    assert(presents == 2 && acknowledgements == 2);
     pixman_region32_fini(&server.damage);
     pixman_image_unref(server.default_cursor);
     pixman_image_unref(server.scene);

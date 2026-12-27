@@ -63,7 +63,9 @@ come in through `gr_reply` and `gr_event`.
 Passwords: the bytes live in `gui_secret` buffers, go to `sessiond` as the
 contract's lowercase hex and are wiped with the request buffer after the send.
 Markers never carry them. A frame that shows dots reports `secret=filled
-digest=-`, because its digest would tell the length.
+digest=-`, because its digest would tell the length. The compositor skips
+surface, damage and scene digests for the entire greeter session, including
+frames presented after a session switch.
 
 ## wldesktop (apps/gui/desktop)
 

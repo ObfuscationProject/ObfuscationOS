@@ -514,6 +514,7 @@ static void report_contents(struct comp_server* server)
 
 static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_digest, pending_frame_digest;
 static int32_t pending_pointer[2];
+static int pending_trace;
 
 void comp_repaint(struct comp_server* server)
 {
@@ -569,20 +570,21 @@ void comp_repaint(struct comp_server* server)
     pending_damage_box[1] = scene_damaged ? (uint32_t)extents->y1 : 0;
     pending_damage_box[2] = scene_damaged ? (uint32_t)(extents->x2 - extents->x1) : 0;
     pending_damage_box[3] = scene_damaged ? (uint32_t)(extents->y2 - extents->y1) : 0;
-    /* Digests cost a pass over the frame: only for the records. */
-    pending_damage_digest = scene_damaged && comp_tracing ? frame_digest_rect(
-                                                                server->scene_pixels,
-                                                                server->width,
-                                                                pending_damage_box[0],
-                                                                pending_damage_box[1],
-                                                                pending_damage_box[2],
-                                                                pending_damage_box[3]
-                                                            )
-                                                          : 0;
+    /* The greeter can show password dots. The session may change before vblank. */
+    pending_trace = comp_tracing && (!server->shown || server->shown->kind != COMP_SESSION_GREETER);
+    pending_damage_digest = scene_damaged && pending_trace ? frame_digest_rect(
+                                                                 server->scene_pixels,
+                                                                 server->width,
+                                                                 pending_damage_box[0],
+                                                                 pending_damage_box[1],
+                                                                 pending_damage_box[2],
+                                                                 pending_damage_box[3]
+                                                             )
+                                                           : 0;
     pending_frame_digest =
-        comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
+        pending_trace ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
     ++server->frame_serial;
-    if (comp_tracing)
+    if (pending_trace)
     {
         report_contents(server);
     }
@@ -603,7 +605,7 @@ void comp_repaint(struct comp_server* server)
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)
 {
     ++server->presents;
-    if (server->frame_serial <= 400 || server->frame_serial % 600 == 0)
+    if (pending_trace && (server->frame_serial <= 400 || server->frame_serial % 600 == 0))
     {
         comp_trace(
             "OK_COMPOSITOR frame=%u sequence=%llu damage=%u,%u,%ux%u rects=%u damage_digest=0x%08x "
