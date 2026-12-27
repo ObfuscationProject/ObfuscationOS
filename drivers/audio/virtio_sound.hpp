@@ -235,10 +235,14 @@ public:
         {
             return retire();
         }
-        // STOP fences consumption. RELEASE returns the remaining buffers unused.
+        // RELEASE returns every head, but cannot tell which ones played.
         if (!harvest(false))
         {
             return retire();
+        }
+        if (discard && state_ == State::running && queue_[tx].pending())
+        {
+            position_.flags |= audio::position_uncertain;
         }
         state_ = State::idle;
         cancel();

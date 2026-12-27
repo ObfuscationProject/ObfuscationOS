@@ -94,7 +94,7 @@ static int play(int fd, struct ok_audio_lease* lease)
             .generation = lease->generation
         };
         if (control(fd, OK_AUDIO_IOC_GET_STATUS, &status) || status.error || status.underruns || status.missed_refills
-            || status.discarded_frames || status.submitted_frames != sent * OK_AUDIO_PERIOD_FRAMES)
+            || status.flags || status.discarded_frames || status.submitted_frames != sent * OK_AUDIO_PERIOD_FRAMES)
         {
             return 1;
         }

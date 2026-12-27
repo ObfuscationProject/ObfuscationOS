@@ -55,6 +55,7 @@ struct Model
     bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
     bool outstanding[6]{};
+    bool delayed_consumption{};
     std::vector<u32> commands;
     irq::IrqHandler handler{};
     void* context{};
@@ -123,6 +124,11 @@ struct Model
         }
         if (command == 0x103 && fault != Fault::incomplete)
         {
+            if (delayed_consumption)
+            {
+                // The device consumed this before STOP but only now publishes it.
+                finish(3);
+            }
             for (unsigned i = 0; i < 6; ++i)
             {
                 if (outstanding[i])
@@ -611,7 +617,7 @@ void playback(bool no_line)
     assert((model.commands == std::vector<u32>{0x100, 0x101, 0x102, 0x104, 0x105, 0x103}));
     assert(device.configure(audio::playback_format));
     assert(device.submit({20, 8}, pcm));
-    assert(device.stop(true) && model.commands.back() == 0x103);
+    assert(device.stop(true) && model.commands.back() == 0x103 && !device.position().flags);
     assert(device.unload() && !model.published && !model.charged);
 }
 
@@ -682,10 +688,14 @@ void stop_fence()
     assert(service.service() && service.queued() == 4);
     model.finish(0);
     model.stop_race = true;
+    model.delayed_consumption = true;
     assert(service.drop(owner));
-    assert(service.progress().completed == 3 * 960 && service.progress().discarded == 2 * 960);
+    assert(device.position().flags == audio::position_uncertain);
+    assert(service.progress().completed == 3 * 960 && !service.progress().discarded);
     assert(device.position().completed == 3 * 960 && device.position().available == 0);
-    assert(service.prepare(owner) && !device.position().completed);
+    model.delayed_consumption = false;
+    assert(service.prepare(owner) && !device.position().completed && !device.position().flags);
+    assert(!service.progress().completed && !service.progress().discarded);
     assert(service.write(owner, service.epoch(), pcm));
     model.finish(0);
     assert(!service.drop(owner) && service.state() == audio::State::lost);

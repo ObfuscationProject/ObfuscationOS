@@ -25,6 +25,7 @@ enum failure
     backwards,
     disconnected,
     xrun,
+    uncertain,
     incomplete
 };
 static enum failure fault;
@@ -116,6 +117,10 @@ long ok_syscall3(long number, long fd, long request, long address)
         if (fault == xrun && completed)
         {
             status->missed_refills = 1;
+        }
+        if (fault == uncertain && state == OK_AUDIO_CONFIGURED)
+        {
+            status->flags = OK_AUDIO_POSITION_UNCERTAIN;
         }
         if (fault == incomplete && state == OK_AUDIO_CONFIGURED)
         {
