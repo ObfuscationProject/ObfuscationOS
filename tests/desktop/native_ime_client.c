@@ -502,6 +502,115 @@ static void model(ime_learn* learn)
     puts("native IME random model passed (16 seeds, 32000 steps)");
 }
 
+/* Only the popup draws in this test. */
+void gui_icon_draw(gui_canvas* c, int icon, int x, int y, int size, uint32_t ink, uint32_t mark)
+{
+    (void)c, (void)icon, (void)x, (void)y, (void)size, (void)ink, (void)mark;
+    abort();
+}
+
+void gui_disc(gui_canvas* c, int x, int y, int radius, uint32_t rgb)
+{
+    (void)c, (void)x, (void)y, (void)radius, (void)rgb;
+    abort();
+}
+
+size_t gui_text_offset_at(gui_fontset* fonts, const char* text, size_t length, int x)
+{
+    (void)fonts, (void)text, (void)length, (void)x;
+    abort();
+}
+
+void gui_draw_selected_text(
+    gui_canvas* c,
+    gui_fontset* fonts,
+    int x,
+    int baseline,
+    int top,
+    int height,
+    const char* text,
+    size_t length,
+    size_t from,
+    size_t to,
+    int focused,
+    int newline
+)
+{
+    (void)c, (void)fonts, (void)x, (void)baseline, (void)top, (void)height, (void)text;
+    (void)length, (void)from, (void)to, (void)focused, (void)newline;
+    abort();
+}
+
+int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)
+{
+    (void)fonts, (void)text;
+    assert(offset <= length);
+    return (int)offset * 8;
+}
+
+static int widget_state(void* user, gui_text_state* s)
+{
+    return gui_ui_text_state(user, s);
+}
+
+static void widget_edit(void* user, const gui_text_edit* e)
+{
+    assert(gui_focused(user)->kind == GUI_ENTRY);
+    assert(gui_ui_text_edit(user, e));
+}
+
+static void widget_key(gui_ui* ui, uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    int taken = gui_text_input_key(input, &key);
+    if (!taken)
+    {
+        gui_ui_key(ui, &key);
+    }
+    key.pressed = 0;
+    assert(gui_text_input_key(input, &key) == taken);
+    gui_text_input_sync(input);
+}
+
+static void password(void)
+{
+    gui_ui ui;
+    gui_secret data = {0};
+    gui_ui_init(&ui, (gui_fontset*)&popup);
+    gui_widget* entry = gui_entry(&ui, 0, 0, 200, 30, "", NULL, NULL);
+    gui_widget* hidden = gui_secret_field(&ui, 0, 30, 200, 30, &data, NULL, NULL);
+    assert(entry && hidden);
+    gui_focus(&ui, entry);
+    input = gui_text_input_new(widget_state, widget_edit, &ui);
+    gui_text_input_attach(input, program, 5, 640, 480);
+    focus(1);
+    if (!service.engine.chinese)
+    {
+        widget_key(&ui, 57, GUI_MOD_CTRL);
+    }
+    widget_key(&ui, 49, 0);
+    assert(ui.preedit.length && popup.window);
+    widget_key(&ui, 15, 0);
+    assert(gui_focused(&ui) == hidden && !strcmp(entry->text, "n") && !popup.window && !field);
+    unsigned before = requests;
+    unsigned opened = connects;
+    widget_key(&ui, 49, 0);
+    widget_key(&ui, 23, 0);
+    widget_key(&ui, 57, GUI_MOD_CTRL);
+    assert(requests == before && connects == opened && !field && !ui.preedit.length);
+    assert(data.length == 2 && !memcmp(data.bytes, "ni", 2));
+    widget_key(&ui, 15, GUI_MOD_SHIFT);
+    assert(gui_focused(&ui) == entry);
+    widget_key(&ui, 49, 0);
+    widget_key(&ui, 23, 0);
+    widget_key(&ui, 57, 0);
+    assert(!strcmp(entry->text, "n你") && data.length == 2);
+    gui_secret_clear(&data);
+    gui_text_input_free(input);
+    gui_ui_free(&ui);
+}
+
 int main(void)
 {
     ime_learn learn;
@@ -518,6 +627,7 @@ int main(void)
     candidates();
     model(&learn);
     gui_text_input_free(input);
+    password();
     assert(!popup.window);
     close(program);
     if (engine >= 0)

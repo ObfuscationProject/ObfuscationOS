@@ -78,7 +78,8 @@ def main():
         if result.returncode != 1 or b"unavailable" not in result.stderr:
             raise AssertionError("an engine without a window role must fail closed")
 
-        client = ["tests/desktop/native_ime_client.c", "lib/gui/canvas.c", *engine, archive]
+        widgets = ["lib/gui/" + name + ".c" for name in ("widget", "preedit", "secret", "canvas")]
+        client = ["tests/desktop/native_ime_client.c", *widgets, *engine, archive]
         wraps = ["-Wl,--wrap=ti_" + name for name in ("socket", "peer", "now", "exchange")]
         run(build("client", client, "-DOK_GUI_NATIVE", "-Wl,--wrap=ioctl", *wraps))
 

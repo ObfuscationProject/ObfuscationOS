@@ -129,7 +129,8 @@ application's field counter can start at zero. Never send it over the wire.
    to their presses, including across focus changes. Stop repeat on focus
    loss, a change of widget and SYNC_LOST.
 3. The event hook finishes pending letters before focus loss, a parent
-   button press or loss of sync. Call `gui_text_input_finish` **before**
+   button press, Tab or loss of sync. Tab and Shift+Tab go on to the
+   application to move focus. Call `gui_text_input_finish` **before**
    other operations that can replace a field or move the caret (e.g.
    paste). A callback can edit only the currently named widget. If an
    application has already reset the field, the old preedit is cancelled
@@ -155,6 +156,9 @@ explicit conversions after each of 32,000 actions, including focus changes,
 passwords, lock, engine restarts and missing requests and replies. This
 checks keys delivered to lib/gui. The kernel can drop input before delivery
 on queue overflow. SYNC_LOST ends the composition and press history.
+A separate test drives Tab from a composing GUI_ENTRY to GUI_SECRET,
+types keys there including Ctrl+Space, and checks that no new connection
+or request reaches the engine until focus returns.
 
 ## Candidate popup
 

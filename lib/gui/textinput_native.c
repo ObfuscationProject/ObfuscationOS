@@ -248,6 +248,13 @@ int gui_text_input_key(struct gui_text_input* input, const gui_key* key)
         *byte &= (uint8_t)~mask;
         return taken;
     }
+    if (key->sym == GUI_KEY_TAB)
+    {
+        /* The next widget may be a password field. */
+        gui_text_input_finish(input);
+        *byte &= (uint8_t)~mask;
+        return 0;
+    }
     gui_text_input_sync(input);
     int taken = offer(input, key);
     if (key->pressed == 1)
