@@ -261,7 +261,10 @@ offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
 decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
-rereads it when it changed, keeping the newest line in view.
+rereads it when it changed, keeping the newest line in view. A source without
+a file, or one that cannot be read, is said once in the status bar and once in
+the program's log; follow mode looks for it after one interval, two, four and
+so on up to sixteen, and Ctrl+R or choosing it at once.
 
 ## wltasks (apps/gui/taskmgr)
 

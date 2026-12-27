@@ -74,7 +74,6 @@ static int real_size(void* context, const char* path, unsigned long long* size)
     int error = stat(path, &status) ? errno : 0;
     *size = error ? 0 : (unsigned long long)status.st_size;
     char* path_hex = hex_of(path, strlen(path));
-    gui_operation_error("OK_LOGS", "size", error);
     gui_report("OK_LOGS io=size path=%s result=%d size=%llu\n", path_hex ? path_hex : "", error, *size);
     free(path_hex);
     return error;
@@ -127,7 +126,6 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
         close(fd);
     }
     char *path_hex = hex_of(path, strlen(path)), *hex = error ? NULL : hex_of(buffer, used);
-    gui_operation_error("OK_LOGS", "read", error);
     gui_report(
         "OK_LOGS io=read path=%s result=%d bytes=%lu data=%s\n",
         path_hex ? path_hex : "",
@@ -146,6 +144,12 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
     *data = buffer;
     *length = used;
     return 0;
+}
+
+static void real_failed(void* context, const char* step, int error)
+{
+    (void)context;
+    gui_operation_error("OK_LOGS", step, error);
 }
 
 static void after_event(struct app* app)
@@ -308,7 +312,7 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    logs_io io = {.size = real_size, .read = real_read, .context = &app};
+    logs_io io = {.size = real_size, .read = real_read, .failed = real_failed, .context = &app};
     if (logs_init(&app.logs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;

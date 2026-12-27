@@ -282,6 +282,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit, system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core, toolkit, system)
+        log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
+        programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core, toolkit, system)
         save_test = builder.objects("ime-save", [ROOT / "tests/desktop/ime_save_tests.c"], app_flags)
         programs["ime_save_tests"] = builder.link("ime_save_tests", save_test + ime_core, toolkit, system)
         # The C++ runtime of the host is linked only where the host compiler

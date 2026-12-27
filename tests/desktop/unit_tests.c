@@ -1437,7 +1437,8 @@ struct fake_logs
 {
     const char* path;
     char data[512];
-    int reads, sizes;
+    int reads, sizes, failures, error;
+    char step[8];
 };
 
 static int fake_size(void* context, const char* path, unsigned long long* size)
@@ -1464,6 +1465,60 @@ static int fake_read(void* context, const char* path, char** data, size_t* lengt
     *data = malloc(*length + 1);
     memcpy(*data, logs->data, *length + 1);
     return 0;
+}
+
+static void fake_failed(void* context, const char* step, int error)
+{
+    struct fake_logs* logs = context;
+    ++logs->failures;
+    logs->error = error;
+    snprintf(logs->step, sizeof(logs->step), "%s", step);
+}
+
+/* A log that is not there is said once and looked for slowly. */
+static void test_missing_log(gui_fontset* fonts)
+{
+    static struct fake_logs fake = {.path = "/later", .data = "here\n"};
+    logs_io io = {.size = fake_size, .read = fake_read, .failed = fake_failed, .context = &fake};
+    static logs_app app;
+    CHECK(logs_init(&app, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y) == 0);
+    logs_select(&app, 1);
+    CHECK(fake.sizes == 1 && fake.failures == 1 && fake.error == ENOENT && !strcmp(fake.step, "size"));
+    CHECK(strstr(app.status->text, "not present"));
+    app.ui.dirty = 0;
+    for (int tick = 0; tick < 1 + 2 + 4 + 8 + 3 * LOGS_RETRY_TICKS; ++tick)
+    {
+        logs_tick(&app);
+    }
+    CHECK(fake.sizes == 8 && fake.failures == 1 && !app.ui.dirty);
+    gui_key reload;
+    gui_key_translate(19, GUI_MOD_CTRL, 1, &reload); /* asked for: at once */
+    logs_key(&app, &reload);
+    CHECK(fake.sizes == 9 && fake.failures == 1);
+    fake.path = "/var/log/system.log";
+    for (int tick = 0; tick < LOGS_RETRY_TICKS; ++tick)
+    {
+        CHECK(app.line_count == 0);
+        logs_tick(&app);
+    }
+    CHECK(app.line_count == 1 && fake.failures == 1);
+    logs_tick(&app); /* found: every tick again */
+    CHECK(fake.sizes == 11);
+    fake.path = "/later"; /* rotated */
+    logs_tick(&app);
+    CHECK(app.line_count == 0 && fake.failures == 2);
+    fake.path = "/var/log/system.log";
+    logs_tick(&app);
+    CHECK(app.line_count == 1);
+    fake.path = "/later";
+    /* A new choice says it again; one of several paths is no news while another works. */
+    logs_select(&app, 1);
+    CHECK(fake.failures == 3);
+    fake.path = "/tmp/kernel.log";
+    logs_select(&app, 0);
+    logs_tick(&app);
+    CHECK(app.line_count == 1 && fake.failures == 3);
+    logs_free(&app);
 }
 
 static void test_logs(gui_fontset* fonts)
@@ -2370,6 +2425,7 @@ int main(int argc, char** argv)
     test_text_input(ui);
     test_files(ui);
     test_logs(ui);
+    test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);
     test_samples(ui, argv[1]);
