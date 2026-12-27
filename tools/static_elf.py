@@ -49,6 +49,8 @@ def inspect_static_elf(payload: bytes, arch: str) -> dict:
         if kind != 1:
             continue
         load_count += 1
+        if not flags & 4 or flags & 3 == 3:
+            raise ValueError("static ELF load segment is unreadable or both writable and executable")
         if (file_size > mem_size or file_offset + file_size > len(payload) or
                 mem_size > ((1 << (32 if elf_class == 1 else 64)) - 1) - vaddr or
                 (alignment not in (0, 1) and

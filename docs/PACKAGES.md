@@ -365,7 +365,8 @@ the hosted tests and the guest gate.
 
 Recovery staging requires the configured mode and architecture for both
 pkg and guest e2fsprogs. Package admission rechecks the actual manager's
-ELF class, byte order, machine, static segment bounds and alignment,
+ELF class, byte order, machine, static segment bounds, alignment and
+permissions (the kernel refuses writable code),
 file-backed executable entry and Linux OSABI (ABI version 1 for mips and
 mips64, 0 elsewhere)
 against the image profile and recorded ELF description. Rebuild configure
