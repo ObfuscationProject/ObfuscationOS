@@ -114,8 +114,12 @@ struct comp_surface
     struct comp_layer* layer;     /* an ok_layer_surface_v1 */
     struct comp_subsurface* sub;  /* this surface as a subsurface */
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
-    struct wl_list stack_link;    /* session->stack or session->layers[] while mapped, bottom to top */
-    int destroying;               /* its wl_surface is being destroyed: no events may name it */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_order, parent_plane;
+    int order_pending;
+#endif
+    struct wl_list stack_link; /* session->stack or session->layers[] while mapped, bottom to top */
+    int destroying;            /* its wl_surface is being destroyed: no events may name it */
 };
 
 struct comp_subsurface
@@ -124,6 +128,10 @@ struct comp_subsurface
     struct comp_surface* parent; /* NULL once the parent is gone */
     struct wl_resource* resource;
     struct wl_list link; /* parent->children */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_link;
+    int order_pending;
+#endif
     int32_t x, y, pending_x, pending_y;
     int position_pending;
     int sync;

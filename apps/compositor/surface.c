@@ -542,6 +542,9 @@ static void apply_cached_children(struct comp_surface* surface);
  * parent's commit (wl_subsurface.set_position, synchronized mode). */
 static void commit_children(struct comp_surface* surface)
 {
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_apply_order(surface);
+#endif
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
@@ -581,6 +584,12 @@ static void apply_cached_children(struct comp_surface* surface)
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        if (!subsurface_synchronized(sub->surface))
+        {
+            continue;
+        }
+#endif
         apply_cache(sub->surface);
         commit_children(sub->surface);
     }
@@ -824,6 +833,9 @@ static void surface_resource_destroyed(struct wl_resource* resource)
             comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
         }
+#ifdef OK_WAYLAND_BRIDGE
+        wl_list_remove(&sub->pending_link);
+#endif
         wl_list_remove(&sub->link);
         wl_list_init(&sub->link);
         sub->parent = NULL;
@@ -875,6 +887,10 @@ static void compositor_create_surface(struct wl_client* client, struct wl_resour
     wl_list_init(&surface->cached_frames);
     wl_list_init(&surface->frames);
     wl_list_init(&surface->children);
+#ifdef OK_WAYLAND_BRIDGE
+    wl_list_init(&surface->pending_order);
+    wl_list_insert(&surface->pending_order, &surface->parent_plane);
+#endif
     wl_list_init(&surface->stack_link);
     wl_list_insert(&server->surfaces, &surface->link);
     wl_resource_set_implementation(surface->resource, &surface_implementation, surface, surface_resource_destroyed);
@@ -932,6 +948,9 @@ static void subsurface_detach(struct comp_subsurface* sub)
     }
     if (sub->parent)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        wl_list_remove(&sub->pending_link);
+#endif
         wl_list_remove(&sub->link);
         wl_list_init(&sub->link);
     }
@@ -1004,6 +1023,9 @@ static void subsurface_restack(struct wl_resource* resource, struct wl_resource*
         wl_resource_post_error(resource, WL_SUBSURFACE_ERROR_BAD_SURFACE, "not a sibling or the parent");
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_restack(sub, other, above);
+#else
     wl_list_remove(&sub->link);
     if (!other)
     {
@@ -1042,6 +1064,7 @@ static void subsurface_restack(struct wl_resource* resource, struct wl_resource*
     {
         comp_surface_damage_tree(sub->surface);
     }
+#endif
 }
 
 static void subsurface_place_above(
@@ -1074,6 +1097,26 @@ static void subsurface_set_sync(struct wl_client* client, struct wl_resource* re
     }
 }
 
+#ifdef OK_WAYLAND_BRIDGE
+/* Only the subtree losing inherited synchronization can become current. */
+static void desync_branch(struct comp_surface* surface)
+{
+    if (surface->cached)
+    {
+        apply_cache(surface);
+        commit_children(surface);
+    }
+    struct comp_subsurface* sub;
+    wl_list_for_each(sub, &surface->children, link)
+    {
+        if (!sub->sync)
+        {
+            desync_branch(sub->surface);
+        }
+    }
+}
+#endif
+
 static void subsurface_set_desync(struct wl_client* client, struct wl_resource* resource)
 {
     (void)client;
@@ -1083,11 +1126,19 @@ static void subsurface_set_desync(struct wl_client* client, struct wl_resource* 
         return;
     }
     sub->sync = 0;
+#ifdef OK_WAYLAND_BRIDGE
+    if (!subsurface_synchronized(sub->surface) && sub->parent)
+    {
+        desync_branch(sub->surface);
+        comp_surface_map_children(sub->parent);
+    }
+#else
     if (!subsurface_synchronized(sub->surface) && sub->surface->cached && sub->parent)
     {
         /* A cached state applies when the surface becomes effectively desynchronized. */
         apply_cached_children(sub->parent);
     }
+#endif
 }
 
 static const struct wl_subsurface_interface subsurface_implementation = {
@@ -1154,6 +1205,9 @@ static void subcompositor_get_subsurface(
     sub->above = 1;
     surface->sub = sub;
     wl_list_insert(parent->children.prev, &sub->link); /* topmost */
+#ifdef OK_WAYLAND_BRIDGE
+    wl_list_insert(parent->pending_order.prev, &sub->pending_link);
+#endif
     wl_resource_set_implementation(sub->resource, &subsurface_implementation, sub, subsurface_resource_destroyed);
 }
 

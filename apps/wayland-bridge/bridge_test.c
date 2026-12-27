@@ -334,6 +334,73 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     assert(frames == 3);
 }
 
+static void child_frame(unsigned* previous)
+{
+    assert(present.window == 1 && present.buffer != *previous);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, *previous, 0, 0, 0);
+    *previous = present.buffer;
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+}
+
+static void child_order(struct wl_shm_pool* pool, uint32_t* memory)
+{
+    struct wl_buffer* first = wl_shm_pool_create_buffer(pool, 512, 1, 1, 4, WL_SHM_FORMAT_XRGB8888);
+    struct wl_buffer* second = wl_shm_pool_create_buffer(pool, 516, 1, 1, 4, WL_SHM_FORMAT_XRGB8888);
+    struct wl_surface* a = wl_compositor_create_surface(compositor);
+    struct wl_surface* b = wl_compositor_create_surface(compositor);
+    struct wl_subsurface* one = wl_subcompositor_get_subsurface(subs, a, root);
+    struct wl_subsurface* two = wl_subcompositor_get_subsurface(subs, b, root);
+    wl_subsurface_set_position(one, 1, 2);
+    wl_subsurface_set_position(two, 1, 2);
+    unsigned last = present.buffer;
+    memory[128] = 1;
+    memory[129] = 2;
+    commit(a, first, 0, 0);
+    commit(b, second, 0, 0);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000002);
+    unsigned before = presents;
+    wl_subsurface_place_above(one, b);
+    exchange();
+    assert(presents == before);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000001);
+    memory[128] = 3;
+    memory[129] = 4;
+    commit(a, first, 0, 0);
+    commit(b, second, 0, 0);
+    wl_subsurface_set_desync(two);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000001);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000003);
+    wl_subsurface_place_below(one, root);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000004);
+    wl_subsurface_place_above(one, root);
+    wl_subsurface_destroy(two);
+    wl_surface_destroy(b);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000003);
+    wl_subsurface_destroy(one);
+    wl_surface_destroy(a);
+    wl_buffer_destroy(first);
+    wl_buffer_destroy(second);
+    exchange();
+    child_frame(&last);
+}
+
 static void random_commits(struct wl_shm_pool* pool, struct wl_buffer* buffer, uint32_t* memory)
 {
     struct wl_buffer* small = wl_shm_pool_create_buffer(pool, 256, 3, 3, 12, WL_SHM_FORMAT_XRGB8888);
@@ -948,6 +1015,7 @@ int main(int argc, char** argv)
     top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     surfaces(buffer, memory);
+    child_order(pool, memory);
     random_commits(pool, buffer, memory);
     input_test();
     popup_test(buffer);

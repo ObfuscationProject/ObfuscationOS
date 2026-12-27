@@ -152,6 +152,44 @@ int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial)
     return 0;
 }
 
+/* Keep the pending list in request order, even if a reference disappears. */
+void bridge_restack(struct comp_subsurface* sub, struct comp_subsurface* other, int above)
+{
+    struct wl_list* plane = other ? &other->pending_link : &sub->parent->parent_plane;
+    wl_list_remove(&sub->pending_link);
+    wl_list_insert(above ? plane : plane->prev, &sub->pending_link);
+    sub->order_pending = 1;
+    sub->parent->order_pending = 1;
+}
+
+void bridge_apply_order(struct comp_surface* surface)
+{
+    if (!surface->order_pending)
+    {
+        return;
+    }
+    surface->order_pending = 0;
+    int above = 0;
+    struct wl_list* head = &surface->pending_order;
+    for (struct wl_list* link = head->next; link != head; link = link->next)
+    {
+        if (link == &surface->parent_plane)
+        {
+            above = 1;
+            continue;
+        }
+        struct comp_subsurface* child = wl_container_of(link, child, pending_link);
+        wl_list_remove(&child->link);
+        wl_list_insert(surface->children.prev, &child->link);
+        child->above = above;
+        if (child->order_pending && child->surface->mapped)
+        {
+            comp_surface_damage_tree(child->surface);
+        }
+        child->order_pending = 0;
+    }
+}
+
 void bridge_commit(struct comp_surface* surface)
 {
     if (!surface->xdg)

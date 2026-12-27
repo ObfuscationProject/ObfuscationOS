@@ -35,7 +35,10 @@ Coordinates are relative to the root surface. A picture can start to the
 left of it or above it. The painter visits mapped children below their
 parent first, then the parent, then the children above it. It clears and
 rebuilds just the changed parts in premultiplied ARGB, including exposed
-pixels when something moves or disappears.
+pixels when something moves or disappears. Child positions and stacking
+changes wait for the parent's commit. Switching to desynchronized mode
+can release cached content in that branch only. The hosted client tests
+overlapping siblings, a change of mode and destruction during restacking.
 
 As in [the native probe](../../docs/WINDOW_COMPOSITOR.md), each of at most
 three buffers remembers its missed damage. The first use or a size change

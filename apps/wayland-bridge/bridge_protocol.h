@@ -9,6 +9,7 @@ void bridge_receive(struct wl_client* client, const char* type, int fd);
 void bridge_clipboard_focus(struct wl_client* client, int focused);
 
 struct comp_surface;
+struct comp_subsurface;
 struct comp_positioner;
 struct comp_xdg_surface;
 
@@ -35,6 +36,8 @@ struct bridge_role
 void bridge_configure(struct comp_xdg_surface* xdg);
 int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial);
 int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positioner* p);
+void bridge_restack(struct comp_subsurface* sub, struct comp_subsurface* other, int above);
+void bridge_apply_order(struct comp_surface* surface);
 void bridge_commit(struct comp_surface* surface);
 void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height);
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
