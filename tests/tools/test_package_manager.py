@@ -545,6 +545,14 @@ class HostedPackages(unittest.TestCase):
             self.assertFalse(self.pending())
             self.assertEqual(self.state(), (None, None, [], []))
 
+    def test_users_can_read_package_state(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        state = self.root / "var/pkg"
+        for path in state.rglob("*"):
+            if not path.is_symlink() and path != state / ".commit":
+                self.assertTrue(path.stat().st_mode & 0o004, path)
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

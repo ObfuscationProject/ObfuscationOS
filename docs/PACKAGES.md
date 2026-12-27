@@ -309,7 +309,8 @@ the first `prev`. Neither direction needs a new inode or data block after
 an ordered cut, even when recovery itself is interrupted.
 New records use a permanent 256-byte OKPKGTXN 2 slot. The first switch
 allocates and publishes it by rename. Subsequent transactions reuse that
-inode and block. The byte after the header is either idle (-) or active (+).
+inode and block. The slot is readable by all, since list, search, info and
+verify check it. The byte after the header is either idle (-) or active (+).
 Flush the idle state before overwriting the body, flush the padded body
 before setting +, and flush + before any dependent mutation. Flush all
 cleanup before writing - and flush again before success. Thus removal

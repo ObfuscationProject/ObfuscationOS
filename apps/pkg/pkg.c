@@ -1626,7 +1626,8 @@ static int write_transaction(const struct transaction* t)
     {
         return update_slot(path, text);
     }
-    if (errno != ENOENT || write_atomic(path, text, sizeof(text), 0600))
+    /* Readers check the slot, and any user may read package state. */
+    if (errno != ENOENT || write_atomic(path, text, sizeof(text), 0644))
     {
         return -1;
     }
