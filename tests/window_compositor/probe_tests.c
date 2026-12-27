@@ -124,6 +124,14 @@ static void check_client(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60);
     assert(!show());
 
+    struct gui_native resizing = *client;
+    struct ok_window_event edge = {.values = {OK_INPUT_BTN_LEFT, 0, 80, 59}};
+    gui_native_configure(&resizing, 90, 70, 13);
+    assert(gui_native_cancelled_release(&resizing, &edge));
+    gui_native_configure(&resizing, 51, 35, 14);
+    edge.values[2] = 79;
+    assert(!gui_native_cancelled_release(&resizing, &edge));
+
     // Loss, blur and leave all cancel a click, even with a late release.
     const uint32_t cancel[] = {OK_WINDOW_EVENT_SYNC_LOST, OK_WINDOW_EVENT_FOCUS, OK_WINDOW_EVENT_POINTER};
     for (unsigned i = 0; i < 3; ++i)
