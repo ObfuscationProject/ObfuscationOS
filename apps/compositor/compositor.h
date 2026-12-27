@@ -117,7 +117,9 @@ struct comp_surface
     struct comp_subsurface* sub;  /* this surface as a subsurface */
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
 #ifdef OK_WAYLAND_BRIDGE
-    struct wl_list pending_order, parent_plane;
+    struct wl_list pending_order, parent_plane, commits;
+    uint64_t generation;
+    unsigned queued;
     int order_pending;
 #endif
     struct wl_list stack_link; /* session->stack or session->layers[] while mapped, bottom to top */
