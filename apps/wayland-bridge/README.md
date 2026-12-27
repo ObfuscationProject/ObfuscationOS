@@ -30,6 +30,11 @@ client library or drawing daemon is installed.
 
 ## Pictures
 
+A dispatch reads up to 64 native events per peer in batches of 16.
+It keeps the previous hit map and defers painting and final dismissal
+until the read reaches EAGAIN. A press racing PRESENT still has no
+picture identifier.
+
 One native picture contains the committed tree of a toplevel or popup.
 Coordinates are relative to the root surface. A picture can start to the
 left of it or above it. The painter visits mapped children below their

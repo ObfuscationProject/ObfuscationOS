@@ -1493,6 +1493,27 @@ int main(int argc, char** argv)
     assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 3 && window->picture.x == 2);
     event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
     event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, window->picture.native.busy[0], 0, 0, 0);
+    int queued[2];
+    assert(!pipe2(queued, O_NONBLOCK | O_CLOEXEC));
+    struct ok_window_event old[65] = {0};
+    for (unsigned i = 0; i < 65; ++i)
+    {
+        old[i].size = sizeof(*old);
+        old[i].type = OK_WINDOW_EVENT_POINTER;
+        old[i].window = 1;
+        old[i].values[0] = 2;
+        old[i].values[1] = 2;
+        old[i].values[2] = 1;
+    }
+    assert(write(queued[1], old, sizeof(old)) == sizeof(old));
+    unsigned before = presents;
+    bridge_read(queued[0], WL_EVENT_READABLE, peer);
+    exchange();
+    assert(presents == before && wl_fixed_to_int(peer->server.seat.pointer_x) == 3);
+    bridge_read(queued[0], WL_EVENT_READABLE, peer);
+    assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 3);
+    close(queued[0]);
+    close(queued[1]);
     exchange();
     assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 4);
     xdg_surface_set_window_geometry(xdg, 0, 0, 12, 10);

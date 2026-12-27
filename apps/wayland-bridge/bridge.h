@@ -40,6 +40,7 @@ struct bridge_peer
     struct wl_list link;
     int fd;
     struct wl_event_source* events;
+    int reading, backlog;
     struct wl_listener created;
     unsigned resources, surfaces;
     size_t copied;

@@ -76,32 +76,42 @@ static void resource_created(struct wl_listener* listener, void* data)
 int bridge_read(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
-    struct ok_window_event events[64];
-    ssize_t bytes = read(fd, events, sizeof(events));
-    if (bytes < 0 && (errno == EINTR || errno == EAGAIN) && !(mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)))
+    struct ok_window_event events[16];
+    peer->reading = peer->backlog = 1;
+    for (unsigned left = 64; left && !peer->failed && !peer->bridge->globals.quit;)
     {
-        return 0;
-    }
-    if (bytes <= 0 || bytes % (ssize_t)sizeof(*events))
-    {
-        if (bytes < 0 && errno == ENXIO)
+        ssize_t bytes = read(fd, events, (left < 16 ? left : 16) * sizeof(*events));
+        if (bytes < 0 && errno == EINTR)
         {
-            peer->bridge->globals.quit = 1;
+            break;
         }
-        bridge_fail(peer);
-        return 0;
-    }
-    for (size_t i = 0; i < (size_t)bytes / sizeof(*events); ++i)
-    {
-        if (events[i].size != sizeof(*events))
+        if (bytes < 0 && errno == EAGAIN && !(mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)))
         {
+            peer->backlog = 0;
+            break;
+        }
+        if (bytes <= 0 || bytes % (ssize_t)sizeof(*events))
+        {
+            if (bytes < 0 && errno == ENXIO)
+            {
+                peer->bridge->globals.quit = 1;
+            }
             bridge_fail(peer);
             break;
         }
-        bridge_event(peer, &events[i]);
-        if (peer->failed || peer->bridge->globals.quit)
+        for (size_t i = 0; i < (size_t)bytes / sizeof(*events); ++i)
         {
-            break;
+            if (events[i].size != sizeof(*events))
+            {
+                bridge_fail(peer);
+                break;
+            }
+            --left;
+            bridge_event(peer, &events[i]);
+            if (peer->failed || peer->bridge->globals.quit)
+            {
+                break;
+            }
         }
     }
     return 0;
@@ -207,7 +217,7 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
 {
     struct comp_server* globals = &bridge->globals;
     struct bridge_peer *peer, *next;
-    wl_list_for_each(peer, &bridge->peers, link) peer->copied = 0;
+    wl_list_for_each(peer, &bridge->peers, link) peer->reading = peer->copied = 0;
     if (wl_event_loop_dispatch(globals->loop, timeout) < 0 && errno != EINTR)
     {
         return -2;
@@ -220,14 +230,23 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
     wl_list_for_each_safe(peer, next, &bridge->peers, link)
     {
         uint32_t now = comp_now_ms();
+        /* Keep the accepted hit map until this peer has reached EAGAIN. */
+        if (peer->events && !peer->reading && !peer->failed)
+        {
+            bridge_read(peer->fd, 0, peer);
+        }
+        if (globals->quit)
+        {
+            return -1;
+        }
+        if (peer->backlog && !peer->failed)
+        {
+            wait = 0;
+            continue;
+        }
         if (peer->dismissal && !peer->failed)
         {
-            /* The outside press may belong to another connection. */
-            struct pollfd input = {.fd = peer->fd, .events = POLLIN};
-            if (poll(&input, 1, 0) == 0)
-            {
-                bridge_dismiss_pending(peer);
-            }
+            bridge_dismiss_pending(peer);
         }
         int delay = peer->failed ? -1 : bridge_paint(peer, now);
         if (peer->failed)
