@@ -1327,18 +1327,33 @@ static int check_command(const char* command)
     return 0;
 }
 
-static int check_export_conflicts(const struct okpkg_manifest* manifest)
+static int check_export_directory(void)
 {
+    char path[PATH_CAPACITY];
     /* Relative export links depend on this directory depth. */
     static const char* const parents[] = {"/usr", "/usr/pkg", "/usr/pkg/bin"};
-    for (size_t i = 0; manifest->exports && i < sizeof(parents) / sizeof(parents[0]); ++i)
+    for (size_t i = 0; i < sizeof(parents) / sizeof(parents[0]); ++i)
     {
-        char path[PATH_CAPACITY];
         struct stat st;
         if (rpath(path, "%s", parents[i]) || (lstat(path, &st) ? errno != ENOENT : !S_ISDIR(st.st_mode)))
         {
             return error("invalid export directory %s", parents[i]);
         }
+    }
+    struct names entries;
+    if (snapshot(path, &entries))
+    {
+        return -1;
+    }
+    free_names(&entries);
+    return 0;
+}
+
+static int check_export_conflicts(const struct okpkg_manifest* manifest)
+{
+    if (check_export_directory())
+    {
+        return -1;
     }
     for (size_t i = 0; i < manifest->count; ++i)
     {
@@ -2291,7 +2306,7 @@ static int command_remove(const char* name)
     okpkg_format(t.to, sizeof(t.to), "-");
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
-    if (write_transaction(&t))
+    if (check_export_directory() || write_transaction(&t))
     {
         return -1;
     }

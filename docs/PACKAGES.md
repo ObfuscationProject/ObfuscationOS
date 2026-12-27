@@ -237,7 +237,9 @@ a batch is its own transaction.
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.
-2. Refuse an export that a foreign file or another package owns.
+2. Check the export directory chain and enumerate an existing bin directory
+   before every switch and removal, even with zero exports. Missing directories
+   are allowed. Refuse an export that a foreign file or another package owns.
 3. Check free blocks and inodes for the new tree, exports and overhead.
    Read and validate the live manifest before any switch, including
    rollback. If it is unreadable, removal still works without it.

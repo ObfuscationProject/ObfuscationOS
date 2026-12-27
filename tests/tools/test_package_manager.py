@@ -391,6 +391,26 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("remove", "greet", PKG_NO_BLOCKS="/files/large/")
         self.assertFalse(large.exists())
 
+    def test_export_preflight_for_every_transaction(self):
+        repo = build_repo(self.work / "data", self.secret, 2, {"1": {"files": {"data": "one"}}}, name="data")
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        for path in (directory, directory.parent, directory.parent.parent):
+            saved = path.with_suffix(".saved")
+            path.rename(saved)
+            path.touch()
+            for command in (("install", "data"), ("remove", "greet")):
+                result = self.run_pkg("--fault", "journal", *command, repo=repo, ok=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse((self.root / "var/pkg/txn").exists())
+            path.unlink()
+            saved.rename(path)
+        self.assert_consistent()
+        self.run_pkg("remove", "greet")
+        directory.rmdir()
+        self.run_pkg("install", "data", repo=repo)
+        self.run_pkg("remove", "data")
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 
