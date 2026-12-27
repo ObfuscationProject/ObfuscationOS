@@ -300,7 +300,9 @@ the copies again.
 - `recovery_image` is the distribution kernel with that tree as its boot
   archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts a
   Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`
-  and reports `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
+  and reports `OK_ROOT_TIMESTAMPS policy=maintained` like the package-enabled
+  distribution. It requires realtime or the provisional last-write clock
+  before reporting `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
 - The installer is `pkg -R /target -r /srv/recovery bootstrap` (lays down
   every system package on a fresh root). Before writing, it requires an
   empty target except for an optional empty ext4 `lost+found` directory

@@ -618,6 +618,12 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
 #else
     constexpr bool maintained = false;
 #endif
+#ifdef OS_RECOVERY_TARGET
+    if (!maintained)
+    {
+        return ok::Status::unsupported("the recovery target needs a metadata clock");
+    }
+#endif
     ok::fs::Ext4MountOptions options{
         true,
         maintained ? ok::fs::Ext4TimestampPolicy::maintained : ok::fs::Ext4TimestampPolicy::unqualified

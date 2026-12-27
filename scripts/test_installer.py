@@ -130,7 +130,8 @@ def main() -> int:
                 raise RuntimeError(f"the guest-formatted volume differs from the product root: {summary['formatted']}")
 
         def install(g: Guest) -> None:
-            if RECOVERY not in g.serial.decode(errors="replace"):
+            text = g.serial.decode(errors="replace")
+            if RECOVERY not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text:
                 raise RuntimeError("the recovery image did not mount the target with the durable writer")
             g.run("pkg -R /target list", refused=["OK_PKG_LIST"])
             g.run("pkg -R /target -r /srv/recovery bootstrap", ["OK_PKG op=bootstrap name=base version=0.1.0"])
@@ -142,7 +143,7 @@ def main() -> int:
 
         def installed(g: Guest) -> None:
             text = g.serial.decode(errors="replace")
-            if "writer=durable" not in text or RECOVERY in text:
+            if "writer=durable" not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text or RECOVERY in text:
                 raise RuntimeError("the installed disk was not mounted as the durable root")
             g.run("pkg list", ["OK_PKG_LIST name=base version=0.1.0 previous=- layout=system",
                                "OK_PKG_LIST name=greet version=2.0 previous=- layout=store"])

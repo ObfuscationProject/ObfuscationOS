@@ -105,6 +105,7 @@ target("recovery_image")
     add_deps("recovery-archive", {inherit = false})
     add_ok_user_toolchain()
     add_ok_distribution_sources(recovery_project)
+    add_ok_root_timestamps(true)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. recovery_archive .. '.inc"', "OS_RECOVERY_TARGET=1")
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     add_includedirs(recovery_project)
