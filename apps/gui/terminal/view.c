@@ -118,6 +118,78 @@ static void draw_preedit(const term_view* view, const vt* term, gui_canvas* canv
     }
 }
 
+void term_view_damage(
+    const term_view* view,
+    const vt* term,
+    int back,
+    const term_select* select,
+    term_picture* before,
+    gui_damage* damage
+)
+{
+    const int w = view->width, h = view->height, height = view->cell_height;
+    const int cursor = !back && term->cursor_visible;
+    const long long first = (long long)term->history_total - back;
+    const gui_preedit empty = {0};
+    const gui_preedit* preedit = !back && view->preedit ? view->preedit : &empty;
+    int moved = before->x != term->x || before->y != term->y;
+    int cursor_changed = cursor != before->cursor || (cursor && moved);
+    int composing =
+        (preedit->length || before->preedit.length) && (moved || memcmp(preedit, &before->preedit, sizeof(*preedit)));
+    if (!before->valid || !before->cells)
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, 0, w, h});
+        if (!before->cells)
+        {
+            return;
+        }
+    }
+    if (strcmp(before->title, term->title))
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, 0, w, TERM_HEADER});
+        strcpy(before->title, term->title);
+    }
+    size_t bytes = (size_t)term->cols * sizeof(vt_cell);
+    for (int row = 0; row < term->rows; ++row)
+    {
+        const vt_cell* cells = vt_view_cell(term, back, row, 0);
+        vt_cell* old = before->cells + (size_t)row * (size_t)term->cols;
+        int changed = !before->valid || memcmp(old, cells, bytes);
+        if (changed)
+        {
+            memcpy(old, cells, bytes);
+        }
+        if ((cursor_changed || composing) && (row == before->y || row == term->y))
+        {
+            changed = 1;
+        }
+        if (!changed && (!term_select_empty(select) || !term_select_empty(&before->selection)))
+        {
+            for (int col = 0; col < term->cols; ++col)
+            {
+                if (term_selected(select, first + row, col)
+                    != term_selected(&before->selection, before->first + row, col))
+                {
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+        if (changed)
+        {
+            int y = TERM_HEADER + TERM_PAD + row * height;
+            gui_damage_add(damage, w, h, (gui_rect){0, y - 2, w, height + 4});
+        }
+    }
+    before->valid = 1;
+    before->first = first;
+    before->selection = *select;
+    before->cursor = cursor;
+    before->x = term->x;
+    before->y = term->y;
+    before->preedit = *preedit;
+}
+
 void term_view_draw(
     const term_view* view,
     const vt* term,
@@ -135,6 +207,10 @@ void term_view_draw(
     for (int row = 0; row < view->rows && row < term->rows; ++row)
     {
         int y = origin_y + row * view->cell_height;
+        if (y + view->cell_height + 2 <= canvas->clip_y0 || y >= canvas->clip_y1 + 2)
+        {
+            continue;
+        }
         for (int col = 0; col < view->cols && col < term->cols; ++col)
         {
             const vt_cell* cell = vt_view_cell(term, scrollback, row, col);

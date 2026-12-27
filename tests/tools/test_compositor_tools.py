@@ -36,6 +36,13 @@ ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "
 class PointerFrameTests(unittest.TestCase):
     """Absolute axis scaling and the per-frame button queue (scope=model)."""
 
+    def test_input_batch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "burst"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT),
+                            str(ROOT / "tests/compositor/input_batch_tests.c"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_scaling_and_buttons(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "pointer-frame"

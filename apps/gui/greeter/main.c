@@ -53,7 +53,7 @@ static int signal_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
-    gui_report("OK_GREETER fail=%s errno=%d\n", step, errno);
+    gui_message("OK_GREETER fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -68,24 +68,11 @@ static void on_signal(int number)
     errno = saved;
 }
 
-/* Everything, or only the card when nothing around it changed. */
-static void refresh(struct greeter* g)
+static void damage(struct greeter* g, gui_rect rect)
 {
-    char state[sizeof(g->drawn)];
-    gr_describe(&g->app, state, sizeof(state));
-    if (strcmp(state, g->drawn))
+    if (rect.height > 0)
     {
-        gui_layer_redraw(g->layer);
-    }
-    else
-    {
-        gui_layer_damage(
-            g->layer,
-            (g->app.width - OK_THEME_CARD_WIDTH) / 2,
-            g->app.card_y,
-            OK_THEME_CARD_WIDTH,
-            g->app.card_height
-        );
+        gui_layer_damage(g->layer, rect.x, rect.y, rect.width, rect.height);
     }
 }
 
@@ -122,7 +109,7 @@ static void pump(struct greeter* g)
         g->busy_since = gui_now_ms();
         if (error)
         {
-            gui_report("OK_GREETER request=%d result=errno=%d\n", (int)next.request, error);
+            gui_message("OK_GREETER request=%d result=errno=%d\n", (int)next.request, error);
         }
         else
         {
@@ -156,11 +143,28 @@ static void tick(void* user)
     struct tm local;
     localtime_r(&now, &local);
     start_watch(g);
+    struct tm old = g->app.now;
+    int clock_changed = old.tm_min != local.tm_min || old.tm_hour != local.tm_hour || old.tm_mday != local.tm_mday
+                        || old.tm_mon != local.tm_mon;
+    gui_rect previous = clock_changed ? gr_clock_area(&g->app) : (gui_rect){0};
+    int elapsed = g->app.elapsed;
     int changed = gr_tick(&g->app, &local, (int)((gui_now_ms() - g->busy_since) / 1000));
     pump(g);
-    if (changed || g->app.ui.dirty)
+    if (g->app.ui.dirty)
     {
-        refresh(g);
+        gui_layer_redraw(g->layer);
+    }
+    else if (changed)
+    {
+        if (clock_changed)
+        {
+            damage(g, previous);
+            damage(g, gr_clock_area(&g->app));
+        }
+        if (elapsed != g->app.elapsed)
+        {
+            damage(g, gr_card_area(&g->app));
+        }
     }
 }
 
@@ -196,13 +200,16 @@ static void ready(void* user, int fd, short revents)
             int last = sc_final(&g->call, &reply);
             if (last)
             {
-                gui_report(
-                    "OK_GREETER reply=%s\n",
-                    reply.kind == SC_ERROR                            ? "error"
-                    : reply.kind == SC_CREATED                        ? "created"
-                    : reply.kind == SC_CLOSED || reply.kind == SC_BAD ? "closed"
-                                                                      : "ok"
-                );
+                if (reply.kind == SC_ERROR || reply.kind == SC_CLOSED || reply.kind == SC_BAD || gui_reporting())
+                {
+                    gui_message(
+                        "OK_GREETER reply=%s\n",
+                        reply.kind == SC_ERROR                            ? "error"
+                        : reply.kind == SC_CREATED                        ? "created"
+                        : reply.kind == SC_CLOSED || reply.kind == SC_BAD ? "closed"
+                                                                          : "ok"
+                    );
+                }
                 gui_shell_unwatch(g->shell, fd);
                 sc_stop(&g->call);
             }
@@ -217,17 +224,27 @@ static void ready(void* user, int fd, short revents)
         }
     }
     pump(g);
-    refresh(g);
+    gui_layer_redraw(g->layer);
 }
 
 static void key(void* user, const gui_key* event)
 {
     struct greeter* g = user;
+    gui_widget* field = gui_focused(&g->app.ui);
+    int editing = field && (field->kind == GUI_ENTRY || field->kind == GUI_SECRET) && event->sym != GUI_KEY_TAB
+                  && event->sym != GUI_KEY_ENTER && event->sym != GUI_KEY_ESCAPE;
     gr_key(&g->app, event);
     pump(g);
     if (g->app.ui.dirty)
     {
-        refresh(g);
+        if (editing && field == gui_focused(&g->app.ui))
+        {
+            damage(g, gr_card_area(&g->app));
+        }
+        else
+        {
+            gui_layer_redraw(g->layer);
+        }
     }
 }
 
@@ -235,7 +252,10 @@ static void pointer_cancel(void* user)
 {
     struct greeter* g = user;
     gui_ui_pointer_cancel(&g->app.ui);
-    refresh(g);
+    if (g->app.ui.dirty)
+    {
+        gui_layer_redraw(g->layer);
+    }
 }
 
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -243,7 +263,10 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     struct greeter* g = user;
     gr_pointer_button(&g->app, x, y, button, pressed);
     pump(g);
-    refresh(g);
+    if (g->app.ui.dirty)
+    {
+        gui_layer_redraw(g->layer);
+    }
 }
 
 static void wheel(void* user, int x, int y, int steps)
@@ -252,7 +275,7 @@ static void wheel(void* user, int x, int y, int steps)
     gr_wheel(&g->app, x, y, steps);
     if (g->app.ui.dirty)
     {
-        refresh(g);
+        gui_layer_redraw(g->layer);
     }
 }
 
@@ -267,8 +290,16 @@ static void draw(void* user, gui_canvas* canvas)
     }
     gr_draw(&g->app, canvas);
     g->app.ui.dirty = 0;
-    gr_describe(&g->app, g->drawn, sizeof(g->drawn));
+    if (gui_reporting())
+    {
+        gr_describe(&g->app, g->drawn, sizeof(g->drawn));
+    }
     g->drawn_filled = gr_filled(&g->app);
+}
+
+static int secret(void* user)
+{
+    return ((struct greeter*)user)->drawn_filled;
 }
 
 static void presented(void* user, unsigned frame, uint32_t digest)
@@ -359,6 +390,7 @@ int main(int argc, char** argv)
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
         .wheel = wheel,
+        .secret = secret,
         .presented = presented,
         .closed = closed
     };
@@ -376,6 +408,9 @@ int main(int argc, char** argv)
     sc_stop(&g.watch);
     gui_shell_close(g.shell);
     gui_font_data_free(fonts);
-    gui_report("OK_GREETER exit=%d\n", status);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_GREETER exit=%d\n", status);
+    }
     return status;
 }

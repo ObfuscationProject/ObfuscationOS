@@ -18,6 +18,7 @@
 #define LOGS_MAX_SOURCES 8
 #define LOGS_MAX_LINES 400
 #define LOGS_TAIL_BYTES 8192u
+#define LOGS_RETRY_TICKS 16 /* between looks for a log that is not there, in the end: 8 s */
 
 typedef struct logs_io
 {
@@ -25,6 +26,8 @@ typedef struct logs_io
     int (*size)(void* context, const char* path, unsigned long long* size);
     /* The last LOGS_TAIL_BYTES bytes (or all of a shorter file), malloc'd. */
     int (*read)(void* context, const char* path, char** data, size_t* length);
+    /* The source cannot be shown: told once, not at every look (may be NULL). */
+    void (*failed)(void* context, const char* step, int error);
     void* context;
 } logs_io;
 
@@ -50,6 +53,7 @@ typedef struct logs_app
     int line_count;
     unsigned long long size;
     int known_size;
+    int error, pause, waited; /* a source that cannot be shown: why, the ticks to the next look and those gone */
     char path[128];
     int quit;
     int last_selected;

@@ -41,6 +41,7 @@
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_retry.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -92,7 +93,7 @@ struct display
 static int present(struct display* display, uint32_t flags, uint64_t* sequence)
 {
     struct ok_display_present request = {sizeof(request), display->buffer.handle, flags, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+    if (display_present(display->fd, &request) != 0)
     {
         return -1;
     }
@@ -205,9 +206,13 @@ static int switch_mode(int index, struct display* display)
     {
         return 0;
     }
-    if (ioctl(display->fd, OK_DISPLAY_IOC_SET_MODE, 1UL) != 0)
+    int delay = 25;
+    while (ioctl(display->fd, OK_DISPLAY_IOC_SET_MODE, 1UL) != 0)
     {
-        return fail("set-mode");
+        if (!display_retry(&delay))
+        {
+            return fail("set-mode");
+        }
     }
     struct ok_display_event event;
     memset(&event, 0, sizeof(event));
@@ -248,7 +253,7 @@ static int switch_mode(int index, struct display* display)
         }
     }
     struct ok_display_present request = {sizeof(request), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+    if (display_present(display->fd, &request) != 0)
     {
         return fail("mode-present");
     }

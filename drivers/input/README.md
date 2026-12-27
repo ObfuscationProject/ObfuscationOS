@@ -7,6 +7,10 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
 (512 events, drops counted) during seat service and reads.
 
+A zero poll confirms an empty backlog and ends the discard of input from
+before the lease. Virtio checks the used ring even with an interrupt pending.
+The PS/2 controller looks past batches of bytes for the other port.
+
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
 | `virtio-input` | `virtio_input.cpp` | up to four unclaimed Virtio input devices, absolute axes included (`virtio-tablet`) | all ten |
@@ -15,8 +19,9 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 
 On xHCI, HID reserves persistent input nodes within the remaining seat
 capacity, even for initially absent devices. While a lease is held, polling
-detects root-port replacement and releases held keys and buttons. An open
-node can receive another device of the same kind. The current SDK cannot
+detects root-port replacement. A loss marker lets the compositor release
+keys and cancel presses that have no remaining owner. An open node can
+receive another device of the same kind. The current SDK cannot
 detach a seat node. See [USB input hotplug](../../docs/DRIVER_MODULES.md#usb-input-hotplug)
 for the limits and required kernel interface.
 

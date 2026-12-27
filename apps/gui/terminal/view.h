@@ -25,6 +25,26 @@ typedef struct term_view
     const gui_preedit* preedit; /* shown at the cursor, or NULL */
 } term_view;
 
+/* The visible rows at the last invalidation, independent of buffer ownership. */
+typedef struct term_picture
+{
+    vt_cell* cells;
+    int valid, x, y, cursor;
+    long long first;
+    term_select selection;
+    gui_preedit preedit;
+    char title[128];
+} term_picture;
+
+void term_view_damage(
+    const term_view* view,
+    const vt* term,
+    int back,
+    const term_select* select,
+    term_picture* before,
+    gui_damage* damage
+);
+
 void term_view_init(term_view* view, gui_chrome* chrome, gui_fontset* mono, int cols, int rows);
 /* `title` is the program's (OSC) title or NULL: the title bar shows
  * "<display name> — <title>". Selected cells are inverted (`select` may be

@@ -40,7 +40,13 @@ routed in the kernel's native personality (ENOSYS). The harness
    a root manager and a program with another uid make a desktop, a window and
    buffers, draw into them from two processes, present them, read their
    events, wake a blocked reader when the desktop ends, and leave without
-   cleaning up, 70 times nine megabytes.
+   cleaning up, 70 times nine megabytes;
+6. window_input: the harness presses keys on the seat's virtio keyboard when a
+   probe asks (OK_MODULE_FILES_INPUT). As the holder of the seat's lease the
+   probe is the compositor, and the keys reach the window with the focus and
+   not /dev/input. It copies and pastes, locks the desktop, whose window then
+   hears nothing while the login screen's gets the next key, and gives the
+   seat back, which ends the compositor's connection.
 
 With --smp N (N > 1; x86_64, aarch64 and rv64 start secondary CPUs) the guest
 has N CPUs, the module code must reach all of them and every counter of the
@@ -62,21 +68,21 @@ import subprocess
 import tempfile
 import time
 
-from qemu_distro import command_for
-from test_display_input import client_view
+from test_display_input import Qmp, client_view, guest_command
 from test_smp_stress import CHECK_NAMES, CHECKS, MAX_LOCK_DEPTH, kernel_checks
 
 PROMPT = b"oksh> "
 LOADED = b"OK_DRIVER_MODULE name=files-fixture state=loaded"
 GATE = re.compile(rb"OK_MODULE_FILES_GATE probe=(native|musl)((?: [a-z_]+=[a-z/]+)+) result=(pass|fail)\r?\n")
 DETAIL = re.compile(rb"OK_MODULE_FILES_DETAIL [^\r\n]*")
+INPUT = re.compile(rb"OK_MODULE_FILES_INPUT probe=(native|musl) key=([ab])\r?\n")
 COUNTS = re.compile(rb"OK_MODULE_FILES_COUNTS [^\r\n]*")
 # Fields each probe must report as pass; the others may read n/a.
 REQUIRED = {
     "native": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "anon", "scm_rights", "pio",
-               "anon_stat", "windows", "close"),
+               "anon_stat", "windows", "window_input", "close"),
     "musl": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-             "threads", "pio", "anon_stat", "windows", "close"),
+             "threads", "pio", "anon_stat", "windows", "window_input", "close"),
 }
 NOT_APPLICABLE = {"native": {"epoll": "n/a", "threads": "n/a"}, "musl": {}}
 SIGNAL_FIELDS = ("signal_read", "signal_wait")
@@ -154,8 +160,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-module-files-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
-        command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, "none",
-                              native_profile=args.native_profile, cpus=args.smp)
+        qmp_path = Path(directory) / "qmp.sock"
+        command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
+                                args.native_profile, args.smp)
         result["command"] = command
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert process.stdin is not None and process.stdout is not None
@@ -179,13 +186,25 @@ def main() -> int:
         def run(line: bytes, done, what: str) -> bytes:
             """Types one shell command and waits for `done` and the next prompt."""
             start = len(serial)
+            pressed = 0
             process.stdin.write(line + b"\n")
             process.stdin.flush()
-            receive_until(lambda: done(client_view(bytes(serial[start:]))) and
-                          client_view(bytes(serial[start:])).rstrip().endswith(PROMPT.rstrip()), what)
+
+            def finished() -> bool:
+                nonlocal pressed
+                text = client_view(bytes(serial[start:]))
+                for wanted in INPUT.findall(text)[pressed:]:
+                    pressed += 1
+                    for down in (True, False):
+                        qmp.command("input-send-event", device="gpu0", events=[
+                            {"type": "key", "data": {"down": down, "key": {"type": "qcode",
+                                                                            "data": wanted[1].decode()}}}])
+                return done(text) and text.rstrip().endswith(PROMPT.rstrip())
+            receive_until(finished, what)
             return client_view(bytes(serial[start:]))
 
         try:
+            qmp = Qmp(qmp_path, deadline, process)
             receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and PROMPT in serial, "the shell")
             if LOADED not in serial:
                 raise RuntimeError("the fixture image did not load the files-fixture module at boot")

@@ -2,13 +2,19 @@
 """Hosted model test of the WT3.2 Wayland stack (scope=model).
 
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
-                    [--fonts DIR] [--musl-x86_64 BUILD_DIR]
+                    [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
 
 Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
 (linked with the in-memory seat backend, tests/compositor/backend_fake.c),
 wlprobe and wlgrow with the host C compiler, from the pinned archives, stages
 the xkeyboard-config subset, then runs:
 
+  repaint     tests/compositor/repaint_tests.c: random clients, input, locks
+              and task list actions on the compositor in one process; the
+              repaint of the damage must equal a repaint of everything. The
+              seeds are fixed; --seeds N runs N of them (40), and a failed one
+              alone with `repaint_tests XKB_ROOT FONT_DIR --first SEED --seeds 1
+              --trace`;
   session     compositor -> wlprobe with scripted input (KEY_A, motion,
               BTN_LEFT, wheel): the digest chain and the dumped frames for
               patterns A, B and C, then the feature sequence the guest gate
@@ -76,7 +82,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
+from compositor_features import (KNOWN_REPORT, Driver, Image, check_window_image, frame_checks,  # noqa: E402
                                  MAPPED, run_features)
 import hosted_lock_input
 import hosted_session  # noqa: E402
@@ -219,7 +225,9 @@ def scenario_session(work: Path, compositor: Path, client: Path) -> dict:
         session.send("key 30 1", "key 30 0")
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=B size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         frames["B"] = frame_checks(session.text(), "B", window)
-        session.send("rel 6 4")
+        # The next command releases present only once wlprobe has the motion.
+        session.send("block-present", "rel 6 4")
+        session.until(r"OK_FAKE presenting")
         session.until(r"OK_WL_CLIENT pointer=motion x=166 y=124")
         session.send("button 272 1", "button 272 0")
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=C size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
@@ -265,6 +273,7 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
         if mapped.group(7) != "client":
             raise AssertionError("wlgrow asked for no decorations")
         frames["D"] = frame_checks(session.text(), "D", window)
+        session.send("retire")
         for pattern in ("E", "F"):
             session.send("key 57 1", "key 57 0")
             session.until(line.format(pattern))
@@ -274,6 +283,10 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
     finally:
         code = session.finish()
     text = session.text()
+    refused = re.findall(r"OK_FAKE refused frame=(\d+) pending=(\d+)", text)
+    if (len(refused) != 2 or refused[0] != refused[1] or refused[0][1] != "0" or
+            "present=watchdog" in text or "fail=present" in text):
+        raise AssertionError(f"refused presents must leave the frame idle: {refused}")
     sizes = [int(size) for size in re.findall(r"OK_WL_GROW pool=(?:created|grown) size=(\d+)", text)]
     if "sealed=no" not in text or len(sizes) != 3 or sizes[2] % 4096 == 0:
         raise AssertionError(f"pool did not grow unsealed in three steps: {sizes}")
@@ -667,6 +680,12 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         third.expect("deactivate")
         third.send("quit")
         third.expect("exit")
+        # One popup for a surface: the second would outlive it.
+        twice = start("twice", "engine")
+        twice.send("popup 20 20")
+        twice.send("popup-again")
+        twice.expect("error=zwp_input_method_v2:0")
+        twice.end()
         b.send("quit")
         b.expect("exit")
         a.expect("ti-enter")
@@ -895,9 +914,14 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
     return counts
 
 
-# Upstream pixman's colour conversion shifts an 8-bit value into the sign bit
-# of an int (every fill does); gcc defines that. Anything else fails the run.
-KNOWN_REPORT = re.compile(r"pixman/pixman\.c:\d+:\d+: runtime error: left shift of \d+ by 24 places")
+def scenario_repaint(work: Path, program: Path, fonts: Path | None, seeds: int) -> dict:
+    work.mkdir()
+    done = subprocess.run([str(program), str(XKB_ROOT), str(fonts or "-"), "--seeds", str(seeds)],
+                          capture_output=True, text=True, errors="replace")
+    (work / "output.txt").write_text(done.stdout + done.stderr)
+    if done.returncode:
+        raise AssertionError(f"a partial repaint differs from a full one:\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
+    return {"seeds": seeds}
 
 
 def check_sanitizers(out: Path) -> int:
@@ -919,6 +943,7 @@ def main() -> int:
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
     parser.add_argument("--fonts", type=Path, help="tools/build_desktop.py fonts output, for the titles in frames")
+    parser.add_argument("--seeds", type=int, default=40, help="random scenarios of the repaint comparison")
     parser.add_argument("--musl-x86_64", type=Path, help="tools/build_compositor.py build output for x86_64 (its clients)")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -936,13 +961,17 @@ def main() -> int:
         bin_dir = out / "build/stage/bin"
         global XKB_ROOT
         XKB_ROOT = out / "build/stage/share/X11/xkb"
+        run([str(bin_dir / "state_tests")], log)
+        run([str(bin_dir / "render_tests")], log)
+        fonts = args.fonts.resolve() / "share/fonts/okgui" if args.fonts else None
+        result["results"]["repaint"] = scenario_repaint(out / "repaint", bin_dir / "repaint_tests", fonts, args.seeds)
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
         result["results"]["tablet"] = scenario_tablet(out / "tablet", compositor, bin_dir / "wlprobe")
         if args.fonts:
             result["results"]["title"] = scenario_title(out / "title", compositor, bin_dir / "wlprobe",
-                                                        args.fonts.resolve() / "share/fonts/okgui")
+                                                        fonts)
         result["results"]["lost"] = scenario_lost_vblank(out / "lost", compositor, bin_dir / "wlgrow")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",

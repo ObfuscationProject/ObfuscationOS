@@ -205,7 +205,8 @@ static void set_pending_buffer(struct comp_surface* surface, struct wl_resource*
 
 /* Copies the damaged part of an shm buffer into `*image` (all of it when the
  * image is new or changes size or format) and narrows `damage` to what was
- * copied. Returns 0, or -1 after posting an error. */
+ * copied. Returns 0, or -1 after posting an error; `*image` is then as it was,
+ * for the surface may still name it. */
 static int copy_buffer(
     struct comp_surface* surface,
     struct wl_resource* buffer,
@@ -235,27 +236,34 @@ static int copy_buffer(
         return -1;
     }
     int width = wl_shm_buffer_get_width(shm), height = wl_shm_buffer_get_height(shm);
-    int stride = wl_shm_buffer_get_stride(shm);
-    int whole = 0;
-    if (*image
-        && (pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
-            || pixman_image_get_format(*image) != code))
+    /* Pixman may accept a bits image too large to composite. */
+    if (width <= 0 || height <= 0 || width > COMP_MAX_SIZE || height > COMP_MAX_SIZE)
     {
-        pixman_image_unref(*image);
-        *image = NULL;
+        wl_resource_post_error(buffer, WL_SHM_ERROR_INVALID_STRIDE, "unsupported shm dimensions");
+        return -1;
     }
-    if (!*image)
+    int stride = wl_shm_buffer_get_stride(shm);
+    const int whole = !*image || pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
+                      || pixman_image_get_format(*image) != code;
+    pixman_image_t* target = whole ? pixman_image_create_bits(code, width, height, NULL, 0) : *image;
+    pixman_image_t* source =
+        target ? pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride) : NULL;
+    if (!source)
     {
-        *image = pixman_image_create_bits(code, width, height, NULL, 0);
-        if (!*image)
+        if (whole && target)
         {
-            wl_client_post_no_memory(wl_resource_get_client(surface->resource));
-            return -1;
+            pixman_image_unref(target);
         }
-        whole = 1;
+        wl_client_post_no_memory(wl_resource_get_client(surface->resource));
+        return -1;
     }
     if (whole)
     {
+        if (*image)
+        {
+            pixman_image_unref(*image);
+        }
+        *image = target;
         pixman_box32_t all = {0, 0, width, height};
         pixman_region32_reset(damage, &all);
     }
@@ -264,17 +272,41 @@ static int copy_buffer(
         pixman_region32_intersect_rect(damage, damage, 0, 0, (unsigned)width, (unsigned)height);
     }
     wl_shm_buffer_begin_access(shm);
-    pixman_image_t* source = pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride);
-    if (source)
+    if (pixman_image_set_clip_region32(target, damage))
     {
-        pixman_image_set_clip_region32(*image, damage);
-        pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, *image, 0, 0, 0, 0, 0, 0, width, height);
-        pixman_image_set_clip_region32(*image, NULL);
-        pixman_image_unref(source);
+        pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, target, 0, 0, 0, 0, 0, 0, width, height);
+        pixman_image_set_clip_region32(target, NULL);
     }
+    else
+    {
+        /* Copy the rectangles separately without allocating another clip. */
+        comp_log("OK_COMPOSITOR copy=retry-clip\n");
+        pixman_image_set_clip_region32(target, NULL);
+        int count;
+        const pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
+        for (int i = 0; i < count; ++i)
+        {
+            int x = boxes[i].x1, y = boxes[i].y1;
+            pixman_image_composite32(
+                PIXMAN_OP_SRC,
+                source,
+                NULL,
+                target,
+                x,
+                y,
+                0,
+                0,
+                x,
+                y,
+                boxes[i].x2 - x,
+                boxes[i].y2 - y
+            );
+        }
+    }
+    pixman_image_unref(source);
     wl_shm_buffer_end_access(shm);
     wl_buffer_send_release(buffer);
-    return source ? 0 : -1;
+    return 0;
 }
 
 /* wl_surface */
@@ -350,7 +382,15 @@ static void surface_set_region(struct wl_client* client, struct wl_resource* res
 /* Makes `image` with `damage` (surface coordinates) the surface's current content. */
 static void apply_content(struct comp_surface* surface, pixman_image_t* image, pixman_region32_t* damage, int replaced)
 {
-    if (surface->mapped)
+    int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
+    /* A fixed origin still leaves the old frame and shadow behind. */
+    int outer = surface->mapped && surface->role == COMP_ROLE_TOPLEVEL
+                && (replaced || width != surface->width || height != surface->height);
+    if (outer)
+    {
+        comp_damage_window(surface);
+    }
+    else if (surface->mapped)
     {
         /* The old extent (a shrink exposes what was below) and the new damage. */
         if (replaced)
@@ -379,17 +419,36 @@ static void apply_content(struct comp_surface* surface, pixman_image_t* image, p
         }
         surface->image = image;
     }
-    int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
-    if (surface->mapped && (width != surface->width || height != surface->height))
+    if (!outer && surface->mapped && (width != surface->width || height != surface->height))
     {
         surface_damage_output(surface, surface->x, surface->y, width, height);
     }
     surface->width = width;
     surface->height = height;
+    if (outer)
+    {
+        comp_damage_window(surface);
+    }
     if (pixman_region32_not_empty(damage))
     {
         surface->content_changed = 1;
     }
+}
+
+/* The state a synchronized subsurface kept takes effect. */
+static void apply_cache(struct comp_surface* surface)
+{
+    if (!surface->cached)
+    {
+        return;
+    }
+    surface->cached = 0;
+    /* apply_content takes the cached image's reference (none when it is the current one). */
+    apply_content(surface, surface->cached_image, &surface->cached_damage, surface->cached_image != surface->image);
+    surface->cached_image = NULL;
+    pixman_region32_clear(&surface->cached_damage);
+    wl_list_insert_list(surface->frames.prev, &surface->cached_frames);
+    wl_list_init(&surface->cached_frames);
 }
 
 static void apply_cached_children(struct comp_surface* surface);
@@ -428,18 +487,8 @@ static void apply_cached_children(struct comp_surface* surface)
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
-        struct comp_surface* child = sub->surface;
-        if (child->cached)
-        {
-            child->cached = 0;
-            /* apply_content takes the cached image's reference (none when it is the current one). */
-            apply_content(child, child->cached_image, &child->cached_damage, child->cached_image != child->image);
-            child->cached_image = NULL;
-            pixman_region32_clear(&child->cached_damage);
-            wl_list_insert_list(child->frames.prev, &child->cached_frames);
-            wl_list_init(&child->cached_frames);
-        }
-        commit_children(child);
+        apply_cache(sub->surface);
+        commit_children(sub->surface);
     }
     comp_surface_map_children(surface);
 }
@@ -508,6 +557,10 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         pixman_region32_fini(&damage);
         return;
     }
+    /* No longer synchronized (an ancestor became desynchronized, or the
+     * wl_subsurface is gone) with a cache still kept: it is older than this
+     * commit, and may name the image this commit replaces. */
+    apply_cache(surface);
     if (attached)
     {
         if (buffer)

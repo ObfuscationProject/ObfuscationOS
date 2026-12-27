@@ -99,7 +99,9 @@ struct comp_surface
     pixman_image_t* image;
     int width, height;
     struct wl_list frames; /* committed callbacks, done at the next vblank */
-    int content_changed;   /* report its content digest after the repaint */
+    /* Scratch clips between the two passes of a repaint. */
+    pixman_region32_t visible_pixels, visible_frame;
+    int content_changed; /* report its content digest after the repaint */
     /* Placement: absolute output position of the surface's origin. */
     int mapped;
     int x, y;
@@ -358,6 +360,7 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending;
+    int retry_waiting, retry_ms;
     uint32_t frame_serial;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
@@ -560,7 +563,8 @@ void comp_cursor_changed(struct comp_server* server);
 int comp_cursor_init(struct comp_server* server);
 
 /* title.c */
-void comp_title_draw(
+/* 0 when there was no memory for the title. */
+int comp_title_draw(
     struct comp_server* server,
     pixman_image_t* target,
     struct comp_xdg_surface* xdg,

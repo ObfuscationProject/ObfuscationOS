@@ -10,6 +10,8 @@ import json
 import re
 from pathlib import Path
 import sys
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -153,7 +155,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_cxx_shim_headers(self):
         names = sorted(p.name for p in build_desktop.CXX_SHIM.iterdir())
-        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdio", "cstdlib", "cstring"])
+        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdint", "cstdio", "cstdlib", "cstring"])
         self.assertIn("-fno-exceptions", build_desktop.HB_CXXFLAGS)
         self.assertIn("-fno-rtti", build_desktop.HB_CXXFLAGS)
         self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])
@@ -266,7 +268,32 @@ TERMINAL = (
 )
 
 
+@unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
+class ReadTests(unittest.TestCase):
+    def run_model(self, *sources):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "read-tests"
+            subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra",
+                            "-Werror", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections",
+                            "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_proc_reads(self):
+        self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
+
+    def test_terminal_read(self):
+        self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
+                       "apps/gui/terminal/view.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
+
+
 class MarkerTests(unittest.TestCase):
+    def test_unchanged_event_waits_for_its_picture(self):
+        text = "OK_EDIT unchanged=8 drawn=7\n"
+        self.assertFalse(ds.caught_up(text, "OK_EDIT", 6, 8))
+        self.assertTrue(ds.caught_up(text, "OK_EDIT", 7, 8))
+        self.assertFalse(ds.caught_up(text, "OK_EDIT", 7, 9))
+        self.assertFalse(ds.caught_up(text, "OK_TERM", 7, 8))
+
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
         self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
@@ -322,6 +349,20 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "open 2f61", "open 2f62", "language 1"])
         text = "OK_LOGS ready window=600x452 font=14 files=- language=1 title=41\n"
         self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "language 1"])
+
+    def test_sample_parts(self):
+        ready = "OK_TASKS ready window=600x452 font=14 interval=2000 title=41\n"
+        a = "OK_TASKS part=1 index=1 bytes=2 data=5420\n"
+        b = "OK_TASKS part=1 index=2 bytes=2 data=310a\n"
+        done = "OK_TASKS ev=1 sample-parts=2\n"
+        script, summary = ds.app_script(ready + a + b + done, "OK_TASKS")
+        self.assertEqual(script[-1], "sample 5420310a")
+        self.assertEqual(summary["events"], 1)
+        self.assertEqual(list(ds.task_records(a, live=True)), [])
+        for broken in (a, b + done, done, a + a + done, a + done, a.replace("5420", "54") + b + done,
+                       a + b.replace("part=1", "part=2") + done, "OK_TASKS fail=sample event=1\n"):
+            with self.assertRaises(RuntimeError):
+                ds.app_script(ready + broken, "OK_TASKS")
 
     def test_tasks_script(self):
         text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"

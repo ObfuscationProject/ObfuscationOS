@@ -7,6 +7,13 @@
 #include <string.h>
 
 static const char* marker;
+static unsigned hashes;
+
+uint32_t gui_canvas_digest(const gui_canvas* canvas)
+{
+    (void)canvas;
+    return ++hashes;
+}
 
 int report_stat(const char* path, struct stat* st)
 {
@@ -42,9 +49,12 @@ int main(int argc, char** argv)
         return 2;
     }
     marker = argv[1];
+    int expected = !strcmp(marker, "root");
+    unsigned key = 41;
     errno = EIO;
-    gui_report("OK_TERM key=%u\n", 42u);
-    if (errno != EIO)
+    gui_report("OK_TERM key=%u\n", ++key);
+    if (errno != EIO || key != 41u + expected || gui_frame_digest(NULL, 1)
+        || gui_frame_digest(NULL, 0) != (unsigned)expected || hashes != (unsigned)expected)
     {
         return 1;
     }

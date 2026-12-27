@@ -86,6 +86,19 @@ of `ProcessResources` (stack and open-file limits, a main stack that grows).
 `native_module_user_range` now brings in pages the caller has not written yet,
 so a module must hold no spin lock across it. Modules need only the rebuild.
 
+Module ABI 101, with public UAPI 0.21.0 (ObfuscationKernel
+`feat/window-input`), hands the seat's input to the window service while a
+compositor is connected, and adds the focus, frame, clipboard and lock requests
+to `ok/uapi/window.h`. The layout of the display seat changes. Modules need only
+the rebuild.
+
+Module ABI 102, with public UAPI 0.22.0 (ObfuscationKernel
+`feat/window-compositor`), adds the compositor's scene, frame and title
+requests, pointer shapes and the LOCKED event to `ok/uapi/window.h`. A module
+file can refuse writable mappings (`ModuleMapping::read_only`), and the display
+seat asks its input taker whether to blank the screens; both layouts change.
+Modules need only the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
@@ -165,14 +178,21 @@ The attach order numbers `/dev/displayN` and `/dev/input/eventN`. User space
 reaches the devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
 kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
 present, vblank, poll and blocking reads, input events, the rescue chord.
-`apps/seatprobe` is the minimal client.
+`apps/seatprobe` is the minimal client. While a scanout retires, the seat
+retries its blank flush and then its deactivation until each succeeds.
+`PRESENT` and `SET_MODE` on that display return `EAGAIN` during retirement.
+The probe retries both with the bounded delays used by
+[`seatclient`](SEAT_SESSION.md). A refused present produces no vblank event.
 
 - `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
   1024x768 over module memory (a host resource per mode, switched in place);
   it starts in the largest that fits the host's display (QEMU `xres=`,
   `yres=`), or in the first when the host names none;
   `set_scanout` on activate, transfer and flush per present, scanout
-  disabled on deactivate. No hardware vblank.
+  disabled on deactivate. No hardware vblank. If a command times out or the
+  clock fails after submission, new commands fail until the device returns
+  the descriptor chain. The driver consumes the late completion before
+  reusing the command buffers. Each retry needs its own completion.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
@@ -185,7 +205,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reposted as soon as their events arrive: the interrupt handler moves every
   completed event into a 256-event staging ring and gives the buffer back
   (without a line, poll() does), and seat0's service pass reads the staging
-  ring through poll(). An event that finds the staging ring full is dropped
+  ring through poll(). Before returning zero, poll() also checks for completed
+  buffers whose interrupt has yet to run. It serializes that harvest with
+  the interrupt handler. An event that finds the staging ring full is dropped
   and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
   test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration
@@ -558,7 +580,7 @@ booted guest, in both personalities, before any DRM code exists.
   (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
   of generic numbers to the syscall table).
 - The gate requires the module loaded at boot, both probes' lines with
-  `result=pass` (`pio`, `anon_stat` and `windows` included), the native probe's
+  `result=pass` (`pio`, `anon_stat`, `windows` and `window_input` included), the native probe's
   `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that

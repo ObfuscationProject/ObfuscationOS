@@ -231,22 +231,22 @@ public:
         }
     }
 
-    // Moves every pending byte to its device's ring.
-    void pump()
-    {
 #if !defined(OS_PS2_ABSENT)
+    void pump(const Ring& target, auto read_status, auto read_data)
+    {
         if (!users_)
         {
             return;
         }
-        for (usize guard = 0; guard < 128; ++guard)
+        // A batch from the other port cannot confirm an empty poll.
+        for (usize guard = 0; guard < 128 || !target.count; ++guard)
         {
-            const auto flags = status();
-            if (!(flags & output_full))
+            const auto flags = read_status();
+            if (!(flags & output_full) || flags == 0xff)
             {
                 break;
             }
-            const auto byte = data();
+            const auto byte = read_data();
             if (flags & aux_output)
             {
                 mouse_byte(byte);
@@ -256,8 +256,8 @@ public:
                 keyboard_byte(byte);
             }
         }
-#endif
     }
+#endif
 
     Ring keyboard{};
     Ring pointer{};
@@ -464,8 +464,11 @@ public:
         {
             return 0;
         }
-        controller.pump();
-        return (mouse_ ? controller.pointer : controller.keyboard).pop(out);
+        auto& ring = mouse_ ? controller.pointer : controller.keyboard;
+#if !defined(OS_PS2_ABSENT)
+        controller.pump(ring, status, data);
+#endif
+        return ring.pop(out);
     }
 
 private:

@@ -97,7 +97,7 @@ static int stop_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
-    gui_report("OK_IME fail=%s errno=%d\n", step, errno);
+    gui_message("OK_IME fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -135,7 +135,7 @@ static void learned_open(struct ime* ime, const char* option)
         char aside[sizeof(ime->learned_path) + 4];
         snprintf(aside, sizeof(aside), "%s.bad", ime->learned_path);
         int moved = rename(ime->learned_path, aside) ? errno : gui_sync_parent(aside);
-        gui_report("OK_IME learned=damaged errno=%d aside=%d\n", error, moved);
+        gui_message("OK_IME learned=damaged errno=%d aside=%d\n", error, moved);
         if (moved)
         {
             ime->learned_path[0] = 0; /* never written over */
@@ -176,7 +176,10 @@ static void learned_save(struct ime* ime)
         error = gui_durable_write(ime->learned_path, data, size);
     }
     free(data);
-    gui_report("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+    if (error || gui_reporting())
+    {
+        gui_message("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+    }
 }
 
 /* ---- the panel's indicator: OKPANEL1 ------------------------------------------------------ */
@@ -956,7 +959,7 @@ int main(int argc, char** argv)
         }
         else if (!strcmp(argv[index], "--trace"))
         {
-            ime.trace = 1;
+            ime.trace = gui_reporting();
         }
         else
         {
@@ -1030,6 +1033,9 @@ int main(int argc, char** argv)
     ime_engine_free(&ime.engine);
     ime_learn_free(&ime.learn);
     free(data);
-    gui_report("OK_IME exit=%d\n", status);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_IME exit=%d\n", status);
+    }
     return status;
 }

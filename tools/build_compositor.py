@@ -110,7 +110,7 @@ WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
-                                                              "pointer_frame.h", "input_dispatch.h", "text_input.h")] + \
+                                                              "pointer_frame.h", "input_dispatch.h", "input_batch.h", "text_input.h")] + \
     [ROOT / "drivers/input/loss.h", ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
@@ -437,6 +437,23 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
     programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     if builder.host:
+        state = builder.objects("state-tests", [ROOT / "tests/compositor/state_tests.c",
+                                                ROOT / "tests/compositor/surface_tests.c"], app_flags)
+        state += [obj for obj in compositor if obj.name not in ("main.o", "surface.o")]
+        programs["state_tests"] = builder.link("state_tests", state, [libraries["libwayland-server.a"],
+                                               libraries["libpixman-1.a"], libraries["libxkbcommon.a"],
+                                               libraries["libfreetype.a"]], system)
+        render = builder.objects("render-tests", [ROOT / "tests/compositor/render_tests.c"],
+                                 app_flags + ["-ffunction-sections"])
+        programs["render_tests"] = builder.link("render_tests", render, [libraries["libwayland-server.a"],
+                                                libraries["libpixman-1.a"]], ["-Wl,--gc-sections", *system])
+        # The compositor and random clients in one process, with a display of its own.
+        repaint = builder.objects("repaint-tests", [ROOT / "tests/compositor/repaint_tests.c",
+                                                    ROOT / "tests/compositor/random_client.c"], app_flags)
+        repaint += [obj for obj in compositor if obj.name not in ("main.o", backend.stem + ".o")]
+        programs["repaint_tests"] = builder.link("repaint_tests", repaint, [
+            libraries[name] for name in ("libwayland-server.a", "libwayland-client.a", "libpixman-1.a",
+                                         "libxkbcommon.a", "libfreetype.a")], system)
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}

@@ -411,6 +411,21 @@ void comp_session_update_shown(struct comp_server* server)
     }
     comp_seat_focus_keyboard(server, NULL);
     comp_seat_release_pointer(server);
+    /* Discard both halves of a report split by the switch. */
+    for (unsigned i = 0; i < COMP_MAX_DEVICES; ++i)
+    {
+        struct comp_pointer_frame* frame = &server->seat.pending[i];
+        if (frame->started)
+        {
+            *frame = (struct comp_pointer_frame){.discard = 1};
+        }
+    }
+    /* Nor does a press of the other session hold a grab in this one: its
+     * release may be what was discarded. A key stays down, for the modifiers;
+     * its release goes to nobody, as no press was sent here. */
+    memset(server->seat.pressed.owners + COMP_BTN_MISC, 0, 0x160u - COMP_BTN_MISC);
+    server->seat.last_button_serial = 0;
+    server->seat.buttons_down = 0;
     server->shown = next;
     server->last_input_ms = comp_now_ms();
     comp_damage_all(server);

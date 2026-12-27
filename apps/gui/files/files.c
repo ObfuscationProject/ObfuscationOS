@@ -82,7 +82,10 @@ static int reload(files_app* app, const char* keep)
     }
     else
     {
-        qsort(entries, count, sizeof(*entries), compare);
+        if (count) /* an empty directory has no array */
+        {
+            qsort(entries, count, sizeof(*entries), compare);
+        }
         app->entries = entries;
         app->count = count;
         for (size_t index = 0; index < count; ++index)

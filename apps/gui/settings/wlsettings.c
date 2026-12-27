@@ -43,7 +43,7 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_PREFS fail=%s errno=%d\n", step, errno);
+    gui_message("OK_PREFS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -71,6 +71,7 @@ static int real_save(void* context, int plain, int locale_mode, int wallpaper)
     int error = gui_settings_set(keys, values, 3);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
+    gui_operation_error("OK_PREFS", "save", error);
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
 }
@@ -89,7 +90,14 @@ static void after_event(struct app* app)
     {
         gui_window_quit(app->window, 0);
     }
-    gui_window_redraw(app->window);
+    else if (app->prefs.ui.dirty)
+    {
+        gui_window_redraw(app->window);
+    }
+    else
+    {
+        gui_report("OK_PREFS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -111,7 +119,7 @@ static void pointer_cancel(void* user)
     struct app* app = user;
     gui_report("OK_PREFS ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->prefs.ui);
-    gui_window_redraw(app->window);
+    after_event(app);
 }
 
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -136,6 +144,10 @@ static void wheel(void* user, int x, int y, int steps)
 static void focus(void* user, int focused)
 {
     struct app* app = user;
+    if (focused == app->chrome.focused)
+    {
+        return;
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }

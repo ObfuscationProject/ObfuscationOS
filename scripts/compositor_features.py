@@ -33,6 +33,10 @@ KEY = {"esc": 1, "w": 17, "p": 25, "a": 30, "s": 31, "d": 32, "shift": 42}
 BTN_LEFT = 272
 REPEAT_RATE, REPEAT_DELAY = 25, 400  # the compositor's defaults
 
+# Upstream pixman's colour conversion shifts an 8-bit value into the sign bit
+# of an int (every fill does); gcc defines that. Anything else fails the run.
+KNOWN_REPORT = re.compile(r"pixman/pixman\.c:\d+:\d+: runtime error: left shift of \d+ by 24 places")
+
 
 def pattern_pixel(pattern: str, x: int, y: int, width: int, height: int) -> int:
     if x < 4 or y < 4 or x + 4 >= width or y + 4 >= height:

@@ -20,8 +20,13 @@ struct comp_server
 {
     comp_pressed pressed;
     comp_pointer_frame frame;
-    unsigned presses, clicks, cancels;
+    unsigned presses, clicks, cancels, last_input_ms;
 };
+
+static u32 comp_now_ms()
+{
+    return 1;
+}
 
 static int node_info(int node, unsigned long request, ok_input_device_info* info);
 static ssize_t node_read(int node, ok_input_event* events, size_t bytes);

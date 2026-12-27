@@ -519,6 +519,12 @@ static void method_get_input_popup_surface(
 {
     struct comp_input_method* method = method_of(resource);
     struct comp_surface* surface = comp_surface_from_resource(surface_resource);
+    if (popup_of(surface))
+    {
+        /* The end of a surface is told to one popup. */
+        wl_resource_post_error(resource, ZWP_INPUT_METHOD_V2_ERROR_ROLE, "the surface already has a popup");
+        return;
+    }
     if (comp_surface_set_role(surface, COMP_ROLE_INPUT_POPUP, resource, ZWP_INPUT_METHOD_V2_ERROR_ROLE) != 0)
     {
         return;

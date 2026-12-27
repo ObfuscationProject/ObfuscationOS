@@ -121,6 +121,7 @@ int dk_panel_task_gone(dk_panel* panel, uint32_t id);
 enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, int y, int* task);
 /* Show the next tasks (step 1) or the ones before (-1). */
 void dk_panel_scroll(dk_panel* panel, const dk_fonts* fonts, int step);
+gui_rect dk_panel_clock(dk_panel* panel, const dk_fonts* fonts, const struct tm* now);
 void dk_panel_draw(
     const dk_panel* panel,
     const dk_fonts* fonts,
