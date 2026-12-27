@@ -347,7 +347,11 @@ static void commit(struct wl_surface* surface, struct wl_buffer* buffer, int x, 
 
 static void decoration_mode(void* data, struct zxdg_toplevel_decoration_v1* object, uint32_t mode)
 {
+#ifdef OK_WINDOW_CREATE_UNDECORATED
+    assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+#else
     assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+#endif
 }
 
 static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
@@ -368,6 +372,9 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     frame(root);
     commit(root, buffer, 0, 0);
     exchange();
+#ifdef OK_WINDOW_CREATE_UNDECORATED
+    assert(created.flags == OK_WINDOW_CREATE_UNDECORATED);
+#endif
     assert(windows == 1 && created.width == 6 && created.height == 5 && presents == 1 && !present.serial);
     assert(
         !strcmp(attributes.title, "one") && !strcmp(attributes.application, "app") && attributes.minimum_height == 3

@@ -101,6 +101,9 @@ focus loss or sync loss, clients cannot distinguish the two.
 
 ## Drawing
 
+The compositor omits the frame and title for a toplevel marked
+`OK_WINDOW_SCENE_UNDECORATED`. Layers and popups have no frame.
+
 Frames, shadows and colours come from `lib/gui/theme.h`. The frame's parts are
 told to the kernel with `SET_SCREEN`, because it finds the title bar, the three
 buttons (minimize, maximize, close) and the edges when the pointer is over them.

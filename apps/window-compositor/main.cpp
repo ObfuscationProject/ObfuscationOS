@@ -371,6 +371,9 @@ private:
         item.window = window.window;
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
         item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
+#ifdef OK_WINDOW_SCENE_UNDECORATED
+        item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
+#endif
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;

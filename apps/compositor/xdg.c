@@ -15,6 +15,9 @@
  */
 #define _GNU_SOURCE
 #include "compositor.h"
+#ifdef OK_WAYLAND_BRIDGE
+#include <ok/uapi/window.h>
+#endif
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -1122,10 +1125,16 @@ static void decoration_set_mode(struct wl_client* client, struct wl_resource* re
         wl_resource_post_error(resource, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "unknown decoration mode");
         return;
     }
-#ifdef OK_WAYLAND_BRIDGE
-    int ssd = 1; /* Native toplevels always have frames. */
+#if defined(OK_WAYLAND_BRIDGE) && !defined(OK_WINDOW_CREATE_UNDECORATED)
+    int ssd = 1;
 #else
     int ssd = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+#endif
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg->native.window)
+    {
+        ssd = xdg->ssd; /* Decoration belongs to the native mapping. */
+    }
 #endif
     if (xdg->surface && xdg->surface->mapped && ssd != xdg->ssd)
     {

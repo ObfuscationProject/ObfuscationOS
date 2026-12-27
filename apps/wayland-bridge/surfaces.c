@@ -470,6 +470,12 @@ static int create_window(struct bridge_window* window, int fd, gui_rect box)
         request.x = xdg->popup_x;
         request.y = xdg->popup_y;
     }
+#ifdef OK_WINDOW_CREATE_UNDECORATED
+    else if (!xdg->ssd)
+    {
+        request.flags = OK_WINDOW_CREATE_UNDECORATED;
+    }
+#endif
     if (ioctl(fd, OK_WINDOW_IOC_CREATE_WINDOW, &request))
     {
         return -1;
