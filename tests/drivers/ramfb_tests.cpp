@@ -147,6 +147,7 @@ int main()
     assert(ramfb.activate() && visible == reinterpret_cast<uptr>(backing));
     assert(ramfb.deactivate());
     platform = Status::busy();
+    assert(ramfb.activate().code() == StatusCode::busy && submissions == 1 && finishes == 3);
     assert(exit(context).code() == StatusCode::busy && !withdrawals && submissions == 1);
     platform = {};
     assert(exit(context).code() == StatusCode::busy && withdrawals == 1 && visible == 0x8000);
@@ -158,7 +159,7 @@ int main()
     assert(registered_shutdown(stop).code() == StatusCode::busy && submissions == 3);
     platform = Status::io_error();
     assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 4);
-    assert(inspections == 7 && finishes == 7 && submitted_at_finish == 3);
+    assert(inspections == 10 && finishes == 7 && submitted_at_finish == 3);
     platform = {};
     assert(ramfb.framebuffer() == backing && !ramfb.activate());
     assert(exit(context) && withdrawals == 2 && finishes == 8 && submissions == 4);

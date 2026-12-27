@@ -189,9 +189,12 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked. Capability refuses a busy platform
-  descriptor. After the kernel has excluded remaining leases, final preflight
-  defers platform busy to the bounded wait in stop. Both checks still refuse
+  back when the lease ends or is revoked. Before activation, the driver
+  calls `settle_rescue_console(false)` under the kernel lock. A busy platform
+  descriptor blocks the new write until a later present can retry.
+  Capability also refuses a busy platform descriptor. After the kernel
+  has excluded remaining leases, final preflight defers platform busy to
+  the bounded wait in stop. Both checks still refuse
   the module's own outstanding DMA. Stop and unload ask the kernel to finish
   or retry the platform transfer, even after a GPU-only lease. A descriptor
   still busy at the bound blocks retirement. A firmware refusal releases

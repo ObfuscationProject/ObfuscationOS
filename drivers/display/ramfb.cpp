@@ -321,6 +321,11 @@ public:
         {
             return Status::no_device("ramfb shut down");
         }
+        // A late platform reclaim would overwrite the new scanout.
+        if (auto status = display::settle_rescue_console(false); !status)
+        {
+            return status;
+        }
         auto status = activation_.activate(config_, write_dma_address);
         if (status)
         {
