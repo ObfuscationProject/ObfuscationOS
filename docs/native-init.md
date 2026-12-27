@@ -415,7 +415,9 @@ under the network gate on the committing CPU. CPU 0 checks the final
 inventory, retires interrupts and producers and seals storage. Failed
 stages and their dependents count as abandoned. On failure the kernel
 reports `OK_SHUTDOWN clean=0 failed=...` and dispatches the requested
-action once. Software frame losses alone can coexist with a clean seal.
+action once. Dropped software frames and transmissions still held by
+a healthy NIC at the drain bound count as abandoned frames. Storage can
+still seal once the NIC acknowledges reset.
 
 Storage qualifies the original durable root or recovery `/target`, or the
 published raw recovery disk. PREPARE refuses the mounted-metadata root

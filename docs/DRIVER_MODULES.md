@@ -468,10 +468,12 @@ The network service gate covers the link on the calling CPU.
 with outstanding TX. COMMIT on any CPU samples the used index up to
 65536 times. Each sample restores credits for validated completions and
 reports the remaining owners even on error. The kernel can submit queued
-frames between samples. The last sample accounts for outstanding DMA.
-A timeout or corrupt completion prevents a clean seal. CPU 0 checks
-for idle TX again during final module and distribution preflight. The distribution
-resets a started NIC once and the module verifies it stopped.
+frames between samples. At the bound the kernel counts unconfirmed TX
+as abandoned. CPU 0 validates late completions on a copy of the ledger
+during final module and distribution preflight. A healthy NIC may still
+hold descriptors. The distribution resets it once and the module verifies
+it stopped. A corrupt completion, unhealthy device or missing reset
+acknowledgement prevents a clean storage seal.
 
 Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`
 for a draining backend and `--nic stalled --workload send-close --expect

@@ -84,7 +84,7 @@ Ethernet ethernet;
 
 Status shutdown(ModuleShutdownPhase phase)
 {
-    // COMMIT has already drained the accepted frames at final inspection.
+    // COMMIT has counted any frames still held by the NIC.
     switch (phase)
     {
         case ModuleShutdownPhase::capability:

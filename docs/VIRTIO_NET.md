@@ -38,9 +38,11 @@ PREPARE checks ownership and health with TX in flight. COMMIT reaps
 validated TX completions under the device lock, at most one ring per
 sample. Between samples the kernel can use the returned credits to
 submit previously accepted frames in order. The last of at most 65536
-samples is reserved for accounting. Dropped software frames count as
-abandoned. A fault or timeout leaves the unconfirmed descriptors owned
-and prevents seal. Final preflight checks the idle ledger without reaping.
+samples is reserved for accounting. Dropped software frames and
+unconfirmed submissions count as abandoned. Final preflight validates
+late completions on a copy of the ledger. A healthy NIC may still own
+descriptors until reset. A device fault, invalid completion or missing
+reset acknowledgement prevents a clean storage seal.
 
 A synchronous `transmit()` waits up to 120 s (`detail::request_deadline_ns`)
 for its completion; resets keep a 2 s register poll. QEMU completes a transmit

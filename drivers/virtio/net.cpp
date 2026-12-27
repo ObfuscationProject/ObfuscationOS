@@ -711,11 +711,10 @@ Status VirtioNetDevice::shutdown_preflight() const
     {
         return status;
     }
-    if (tx.ownership.count() || used_index(tx) != tx.ownership.consumed())
-    {
-        return Status::busy("Virtio net TX is not idle");
-    }
-    return {};
+    // COMMIT counted the remaining owners. Validate late completions without releasing DMA before reset.
+    auto snapshot = tx.ownership;
+    return reap_transmit(snapshot, used_index(tx), queue_size, [](u16 index) { return used_element(tx, index); })
+        .status();
 }
 
 Status VirtioNetDevice::start()

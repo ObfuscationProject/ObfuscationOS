@@ -50,6 +50,9 @@ class DesktopDrivers(unittest.TestCase):
     def test_rng_shutdown(self):
         self.run_driver("virtio_rng_shutdown")
 
+    def test_network_preflight(self):
+        self.run_driver("virtio_net_preflight", "-fno-access-control")
+
     def test_network_events(self):
         self.run_driver("virtio_net_events")
 
