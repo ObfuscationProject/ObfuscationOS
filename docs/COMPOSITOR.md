@@ -125,7 +125,8 @@ If that clip or the scanout clip fails, the compositor retains damage and
 callbacks for a timed retry. No presentation or lock acknowledgement is
 issued for the incomplete frame. The compositor copies damaged scene
 pixels to the leased dumb buffer. It restores the cursor's old and new
-rectangles and blends the cursor when its shape, position or visibility
+rectangles clipped to the output, even for extreme client hotspots.
+It blends the cursor when its shape, position or visibility
 changes or when scene damage touches it:
 a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame

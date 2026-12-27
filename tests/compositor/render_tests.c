@@ -180,6 +180,25 @@ int main(void)
     pixels = 0;
     draw_scanout(&server);
     assert(pixels == 4 && !memcmp(frame, scene, 80 * 4));
+    struct comp_surface pointer = {.image = picture(2, 2, PIXMAN_a8r8g8b8, 0)};
+    pixman_image_get_data(pointer.image)[3] = 0xffffffff;
+    server.seat.cursor_surface = &pointer;
+    server.seat.cursor_hidden = 0;
+    server.seat.cursor_hotspot_x = 3;
+    server.seat.cursor_hotspot_y = 2;
+    draw_scanout(&server);
+    assert(frame[0] == 0xffffffff && server.cursor_rect[2] == 1 && server.cursor_rect[3] == 1);
+    const int limits[] = {INT32_MIN, INT32_MAX, 3 - INT32_MAX};
+    for (int i = 0; i < 3; ++i)
+    {
+        server.seat.cursor_hotspot_x = limits[i];
+        server.seat.cursor_hotspot_y = limits[i];
+        draw_scanout(&server);
+        assert(!server.cursor_drawn && !memcmp(frame, scene, 80 * 4));
+    }
+    server.seat.cursor_surface = NULL;
+    server.seat.cursor_hidden = 1;
+    pixman_image_unref(pointer.image);
     wl_list_init(&server.surfaces);
     wl_list_init(&server.presenting);
     wl_list_init(&base.frames);

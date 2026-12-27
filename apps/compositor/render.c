@@ -438,10 +438,21 @@ static int draw_scanout(struct comp_server* server)
     int hx = 0, hy = 0;
     cursor_image(server, &cursor, &hx, &hy);
     int px = wl_fixed_to_int(server->seat.pointer_x), py = wl_fixed_to_int(server->seat.pointer_y);
-    int show = cursor && !server->seat.cursor_hidden;
-    int32_t rect[4] =
-        {px - hx, py - hy, cursor ? pixman_image_get_width(cursor) : 0, cursor ? pixman_image_get_height(cursor) : 0};
-    pixman_box32_t box = {rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]};
+    /* Hotspots have the full signed protocol range. Clip before narrowing. */
+    int64_t x = (int64_t)px - hx, y = (int64_t)py - hy;
+    int64_t right = x + (cursor ? pixman_image_get_width(cursor) : 0);
+    int64_t bottom = y + (cursor ? pixman_image_get_height(cursor) : 0);
+    int show =
+        cursor && !server->seat.cursor_hidden && x < server->width && y < server->height && right > 0 && bottom > 0;
+    pixman_box32_t box = {0};
+    if (show)
+    {
+        box.x1 = x < 0 ? 0 : (int32_t)x;
+        box.y1 = y < 0 ? 0 : (int32_t)y;
+        box.x2 = (int32_t)(right > server->width ? server->width : right);
+        box.y2 = (int32_t)(bottom > server->height ? server->height : bottom);
+    }
+    int32_t rect[4] = {box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1};
     int update = server->cursor_changed || show != server->cursor_drawn
                  || (show
                      && (memcmp(rect, server->cursor_rect, sizeof(rect))
@@ -491,8 +502,8 @@ static int draw_scanout(struct comp_server* server)
             cursor,
             NULL,
             server->frame,
-            0,
-            0,
+            (int32_t)(box.x1 - x),
+            (int32_t)(box.y1 - y),
             0,
             0,
             rect[0],
