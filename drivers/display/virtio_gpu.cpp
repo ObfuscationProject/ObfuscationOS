@@ -233,6 +233,7 @@ private:
         {
             return status;
         }
+        rebuilding_ = true;
         return start(false);
     }
 
@@ -244,7 +245,15 @@ public:
 
     usize mode_count() const override
     {
-        // Let the next lease try another display while reset is stuck.
+        // Give other scanouts a turn after a failed rebuild.
+        if (!ready_ && rebuilding_)
+        {
+            auto now = arch::monotonic_nanoseconds();
+            if (!now || now.value() < retry_at_)
+            {
+                return 0;
+            }
+        }
         return resetting_ && transport_.status() ? 0 : mode_total;
     }
 
@@ -359,7 +368,12 @@ public:
             return status;
         }
         Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_), 0};
-        return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        auto status = submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        if (status)
+        {
+            rebuilding_ = false;
+        }
+        return status;
     }
 
     Status reset()
@@ -368,6 +382,7 @@ public:
         {
             return status;
         }
+        rebuilding_ = false;
         claimed_ = false;
         return memory_.release();
     }
@@ -541,10 +556,17 @@ private:
     Status fail(Status status)
     {
         ready_ = false;
+        if (rebuilding_)
+        {
+            auto now = arch::monotonic_nanoseconds();
+            retry_at_ = now ? now.value() + 30'000'000'000ULL : 0;
+        }
         transport_.status(transport_.status() | vio::status_failed);
         return status;
     }
 
+    bool rebuilding_{};
+    u64 retry_at_{};
     vio::Transport transport_{};
     u16 available_{0}, used_{0};
     u32 resource_{0};

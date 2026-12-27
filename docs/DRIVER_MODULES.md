@@ -175,7 +175,10 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   initialization or unload releases it only after observing status zero.
   A stuck reset leaves the charge in place so the loader retains the image.
   A GPU awaiting reset completion advertises no modes, allowing another
-  display to be selected until the device reports status zero.
+  display to be selected until the device reports status zero. If a rebuild
+  fails before its first successful flush, ordinary selection skips the GPU
+  for 30 monotonic seconds so ramfb can take over. A retained handle can
+  retry activation directly. A successful flush restores normal selection.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it

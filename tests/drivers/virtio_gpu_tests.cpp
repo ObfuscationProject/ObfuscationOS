@@ -63,6 +63,7 @@ ok::Status negotiate(TestGpu&)
 namespace ok::arch
 {
 bool fail_clock{};
+u64 ticks{};
 
 Status initialize_clock()
 {
@@ -71,7 +72,6 @@ Status initialize_clock()
 
 Result<u64> monotonic_nanoseconds()
 {
-    static u64 ticks{};
     if (fail_clock)
     {
         return Status::io_error("clock");
@@ -114,6 +114,14 @@ int main()
     arch::fail_clock = true;
     assert(!gpu.flush(0, 0, 1, 1) && !gpu.framebuffer());
     arch::fail_clock = false;
+    assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
+    Device::stall = true;
+    assert(!gpu.flush(0, 0, 1, 1) && gpu.mode_count() == mode_total);
+    assert(!gpu.activate() && !gpu.mode_count() && !gpu.framebuffer());
+    assert(charges == 1);
+    arch::ticks += 30'000'000'000ULL;
+    assert(gpu.mode_count() == mode_total);
+    Device::stall = false;
     assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
     assert(gpu.reset() && !charges);
 }
