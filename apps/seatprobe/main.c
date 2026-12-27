@@ -573,17 +573,22 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
                 {
                     continue;
                 }
-                if (used + 16 < sizeof(sequence))
+                char record[20];
+                size_t length = 0;
+                if (keys)
                 {
-                    if (keys)
-                    {
-                        sequence[used++] = ',';
-                    }
-                    used = append_number(sequence, used, events[item].code);
-                    sequence[used++] = ':';
-                    used = append_number(sequence, used, (unsigned)events[item].value);
-                    sequence[used] = '\0';
+                    record[length++] = ',';
                 }
+                length = append_number(record, length, events[item].code);
+                record[length++] = ':';
+                length = append_number(record, length, (unsigned)events[item].value);
+                if (length >= sizeof(sequence) - used)
+                {
+                    return fail("burst-truncated");
+                }
+                memcpy(sequence + used, record, length);
+                used += length;
+                sequence[used] = '\0';
                 ++keys;
             }
             if (got > 0 && busy_us > 0)

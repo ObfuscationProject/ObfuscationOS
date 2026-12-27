@@ -46,6 +46,21 @@ def expected(count: int) -> list[tuple[int, int]]:
     return [(EVDEV[LETTERS[(n // 2) % 26]], 1 - n % 2) for n in range(count)]
 
 
+def event_count(value: str) -> int:
+    count = int(value)
+    # Two-digit letter codes use five bytes each, including the separator.
+    if not 1 <= count <= 8192 // 5:
+        raise argparse.ArgumentTypeError("expected 1 to 1638 events for seatprobe's sequence buffer")
+    return count
+
+
+def sequence(keys: int, encoded: str) -> list[tuple[int, int]]:
+    events = [] if encoded == "-" else [tuple(map(int, item.split(":"))) for item in encoded.split(",")]
+    if len(events) != keys:
+        raise RuntimeError(f"truncated seatprobe sequence: reported {keys} keys but encoded {len(events)}")
+    return events
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -56,7 +71,7 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path, help="New directory for the log and result")
     parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
-    parser.add_argument("--events", type=int, default=100)
+    parser.add_argument("--events", type=event_count, default=100, help="Key events (1-1638)")
     parser.add_argument("--busy-us", type=int, default=20000)
     parser.add_argument("--read-events", type=int, default=16, help="Records the client asks for per read (1-512)")
     parser.add_argument("--timeout", type=float, default=300)
@@ -115,8 +130,9 @@ def main() -> int:
             text = client_view(bytes(serial[start:])).decode(errors="replace")
             report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) driver_dropped=(\d+) queued=(\d+) "
                                r"elapsed_ms=(\d+) max_read=(\d+)", text)
-            got = [] if report.group(3) == "-" else \
-                [tuple(int(part) for part in item.split(":")) for item in report.group(3).split(",")]
+            if not report:
+                raise RuntimeError("malformed seatprobe burst report")
+            got = sequence(int(report.group(1)), report.group(3))
             result["report"] = {"keys": int(report.group(1)), "device": report.group(2), "dropped": int(report.group(4)),
                                 "driver_dropped": int(report.group(5)), "queued": int(report.group(6)), "elapsed_ms": int(report.group(7)),
                                 "max_read": int(report.group(8))}

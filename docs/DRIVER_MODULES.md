@@ -203,7 +203,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   `OK_INPUT_IOC_GET_AXIS`.
 
   `scripts/test_input_burst.py` (guest) sends 100 key events to a seat0
-  client that spins between reads (`seatprobe --input-burst`). The current
+  client that spins between reads (`seatprobe --input-burst`). The harness
+  accepts 1 to 1638 letter events and checks the sequence length against
+  the guest's key count before comparing delivery. The current
   seat queue holds 512 records per device, enough for 100 keys with their
   SYN reports. See `docs/qualification/VIRTIO_INPUT_QUEUE.md` for the earlier
   64-record queue and the ten-profile burst results.
