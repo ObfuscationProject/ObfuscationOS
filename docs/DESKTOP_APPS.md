@@ -319,7 +319,9 @@ on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses a durable write (`gui_durable_write`); rename, delete
 and mkdir sync their directory. Until the listing refreshes, Files ignores
 further file commands. Each operation uses the names selected when it
-started. Copies of folders, recursive deletes,
+started. A refresh keeps later edits to the name and path fields and
+follows a newly selected entry by name if it still exists. Delete still
+requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir and open calls.
 

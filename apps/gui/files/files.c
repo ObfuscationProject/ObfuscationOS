@@ -60,6 +60,10 @@ static void sync_name(files_app* app)
     app->last_selected = app->list->selected;
     app->confirm_delete = -1;
     files_entry* entry = selected(app);
+    if (app->pending && entry)
+    {
+        strcpy(app->chosen, entry->name);
+    }
     gui_set_text(app->name_entry, entry ? entry->name : "");
     app->name_entry->caret = app->name_entry->length;
 }
@@ -125,6 +129,11 @@ static void listed(void* context, int start_error)
     files_entry* entries = r->entries;
     size_t count = r->count;
     const char* keep = !r->error && r->operation != FILES_REMOVE ? r->name : NULL;
+    if (app->chosen[0])
+    {
+        /* A refresh can move the chosen row. */
+        keep = app->chosen;
+    }
     free(app->entries);
     app->entries = NULL;
     app->count = 0;
@@ -179,10 +188,18 @@ static void listed(void* context, int start_error)
     {
         app->list->top = app->list->selected - rows + 1;
     }
-    app->last_selected = -2;
-    sync_name(app);
-    gui_set_text(app->path_entry, app->cwd);
-    app->path_entry->caret = app->path_entry->length;
+    app->confirm_delete = -1;
+    app->last_selected = app->list->selected;
+    if (!app->chosen[0] && !strcmp(app->name_before, app->name_entry->text))
+    {
+        app->last_selected = -2;
+        sync_name(app);
+    }
+    if (!strcmp(app->path_before, app->path_entry->text))
+    {
+        gui_set_text(app->path_entry, app->cwd);
+        app->path_entry->caret = app->path_entry->length;
+    }
     if (r->operation == FILES_LIST)
     {
         if (error)
@@ -236,6 +253,10 @@ static void start(files_app* app, enum files_operation operation, const char* di
     files_request* r = &app->request;
     r->operation = operation;
     snprintf(r->cwd, sizeof(r->cwd), "%s", directory);
+    snprintf(app->name_before, sizeof(app->name_before), "%s", app->name_entry->text);
+    snprintf(app->path_before, sizeof(app->path_before), "%s", app->path_entry->text);
+    app->chosen[0] = 0;
+    app->last_selected = app->list->selected;
     app->pending = 1;
     app->confirm_delete = -1;
     if (app->io.queue.submit)

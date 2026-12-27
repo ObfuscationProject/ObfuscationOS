@@ -62,6 +62,7 @@ typedef struct files_app
     files_io io;
     files_request request;
     int pending;
+    char name_before[FILES_NAME_MAX], path_before[FILES_PATH_MAX], chosen[FILES_NAME_MAX];
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;
     gui_widget *open_button, *copy_button, *rename_button, *delete_button, *folder_button;
