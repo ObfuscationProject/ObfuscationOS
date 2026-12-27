@@ -148,9 +148,16 @@ and last release reach the merged seat. Suspension clears ownership, so a
 release from a device whose press was discarded during lease acquisition
 cannot release another keyboard's modifier or end another pointer's drag.
 The seat0 backend checks each node's `OK_INPUT_IOC_GET_INFO` dropped-record
-counter on input. A change discards that node's partial frame and releases
-only codes that have no other owner. A batch that races an overflow is
-discarded because the loss could have happened before or after the read.
+counter, first at every lease acquisition and then on input
+(`apps/compositor/input_dispatch.h`). A change, or a driver's
+`SYN/OS_INPUT_SYN_DROPPED` (`drivers/input/loss.h`) in the records, is a loss.
+It discards that node's partial frame and gives up its codes that have no other
+owner: a key is released, and a button's press is cancelled. The client gets
+`wl_pointer.leave` and then an enter without a button, never a release, so that
+a lost release cannot act as a click; a window drag ends where it is.
+A batch read while the counter changed is discarded, because the loss could have
+happened before or after the read, unless it holds the marker: then the
+records behind the marker are whole, if the queue is not full.
 The compositor ignores further pointer events from that node through the
 next SYN_REPORT. A surviving button could otherwise land at the position
 from an earlier frame. Keyboard events and other pointers continue normally.
@@ -162,8 +169,8 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. The USB tablet reports both coordinates again after
-lease acquisition, even if the first click involves no motion. At SYN_REPORT
+events are ignored. The USB tablet reports both coordinates with every change,
+even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
 finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.

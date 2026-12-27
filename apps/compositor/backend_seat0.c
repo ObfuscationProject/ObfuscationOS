@@ -10,6 +10,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "compositor.h"
+#include "input_dispatch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -84,23 +85,6 @@ static int display_event(int fd, uint32_t mask, void* data)
     }
 }
 
-static int check_drops(struct comp_server* server, unsigned device, int fd)
-{
-    struct ok_input_device_info info = {.size = sizeof(info)};
-    if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
-    {
-        comp_seat_input_lost(server, device);
-        return -1;
-    }
-    if (seat0.dropped[device] == info.dropped)
-    {
-        return 0;
-    }
-    seat0.dropped[device] = info.dropped;
-    comp_seat_input_lost(server, device);
-    return 1;
-}
-
 static int input_event(int fd, uint32_t mask, void* data)
 {
     struct comp_server* server = data;
@@ -110,40 +94,11 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
-    if (device == seat0.inputs || check_drops(server, device, fd) < 0)
+    if (device < seat0.inputs)
     {
-        return 0;
+        dispatch_input(server, device, fd, &seat0.dropped[device]);
     }
-    for (;;)
-    {
-        struct ok_input_event events[16];
-        ssize_t count = read(fd, events, sizeof(events));
-        if (count <= 0)
-        {
-            return 0;
-        }
-        /* A loss racing read can fall on either side of this batch. */
-        int lost = check_drops(server, device, fd);
-        if (lost < 0)
-        {
-            return 0;
-        }
-        if (lost)
-        {
-            continue;
-        }
-        for (size_t index = 0; index < (size_t)count / sizeof(events[0]); ++index)
-        {
-            comp_seat_input(
-                server,
-                device,
-                events[index].type,
-                events[index].code,
-                events[index].value,
-                events[index].timestamp_ns
-            );
-        }
-    }
+    return 0;
 }
 
 /* The X and Y ranges of an absolute device; an axis without one is ignored. */
@@ -275,7 +230,6 @@ int backend_open(struct comp_server* server)
         }
         memcpy(seat0.nodes[seat0.inputs], node, sizeof(node));
         seat0.capabilities[seat0.inputs] = info.capabilities;
-        seat0.dropped[seat0.inputs] = info.dropped;
         seat0.input_fds[seat0.inputs++] = fd;
     }
     server->device_count = seat0.inputs;
@@ -312,6 +266,7 @@ int backend_acquire(struct comp_server* server)
     }
     for (unsigned index = 0; source && index < seat0.inputs; ++index)
     {
+        input_baseline(seat0.input_fds[index], &seat0.dropped[index]);
         source = wl_event_loop_add_fd(server->loop, seat0.input_fds[index], WL_EVENT_READABLE, input_event, server);
         if (source)
         {

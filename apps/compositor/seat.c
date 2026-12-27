@@ -727,19 +727,31 @@ static int keyboard_code(uint32_t code)
 
 static void release_code(void* data, uint32_t code)
 {
+    struct comp_server* server = data;
     if (keyboard_code(code))
     {
-        comp_seat_key(data, comp_now_ms(), code, 0);
+        comp_seat_key(server, comp_now_ms(), code, 0);
+        return;
     }
-    else
+    /* A release would be a click. The press ends as when the pointer is taken
+     * away: a leave, by which clients cancel it. */
+    if (server->seat.buttons_down)
     {
-        pointer_button(data, comp_now_ms(), code, 0);
+        --server->seat.buttons_down;
     }
+    server->seat.last_button_serial = 0;
+    comp_seat_release_pointer(server);
 }
 
 void comp_seat_input_lost(struct comp_server* server, unsigned device)
 {
+    comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
+    const uint32_t held = server->seat.buttons_down;
     comp_input_lost(&server->seat.pressed, &server->seat.pending[device], device, release_code, server);
+    if (server->seat.buttons_down != held)
+    {
+        comp_window_grab_end(server, comp_now_ms()); /* also finds what is under the pointer */
+    }
 }
 
 void comp_seat_input(
