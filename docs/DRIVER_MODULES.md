@@ -246,7 +246,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
   `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper. Bus mastering starts only after the module charges coherent
+  helper. All Virtio PCI transports and xHCI access configuration space
+  through `drivers/pci/config.hpp`. Serialization across modules requires
+  kernel support. Bus mastering starts only after the module charges coherent
   memory for the controller rings and contexts. Startup and publication
   failures require halt and reset before release. An unconfirmed reset
   retains the allocation and pins the image. Boot remembers the first

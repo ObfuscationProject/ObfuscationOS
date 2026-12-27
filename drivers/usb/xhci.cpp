@@ -14,6 +14,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_services.hpp>
 #include "../pci/pci.hpp"
+#include "../virtio/poll.hpp"
 #include "usb.hpp"
 
 #include <new>
