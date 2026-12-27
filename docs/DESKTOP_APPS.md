@@ -64,6 +64,9 @@ clipped drawing functions as a full render. Each buffer starts with a full
 paint and accumulates the damage it missed while idle or in use by the
 server. Only changes since the last commit go to the compositor. The list
 holds 16 rectangles and falls back to full damage on overflow.
+The [native window probe](WINDOW_COMPOSITOR.md#native-client) shares the
+canvas repair code through `lib/gui/native.h`. Desktop applications still
+use the Wayland client.
 
 Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw

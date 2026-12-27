@@ -77,12 +77,12 @@ void difference(const Scene& before, const Scene& now, Damage& damage);
 // receives the number of windows below and including that picture, or zero
 // where it must start with the background.
 template <class Paint>
-void visible_parts(const Scene& scene, Rect dirty, Paint paint)
+void visible_parts(const Scene& scene, Rect dirty, Paint paint, std::size_t below = 0)
 {
     std::array<Rect, Damage::capacity> left;
     left[0] = dirty;
     std::size_t count = 1;
-    for (std::size_t i = scene.count; i && count; --i)
+    for (std::size_t i = scene.count; i > below && count; --i)
     {
         const auto& item = scene.items[i - 1];
         if (!item.pixels || item.alpha)

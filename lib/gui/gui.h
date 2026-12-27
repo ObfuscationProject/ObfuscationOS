@@ -75,6 +75,9 @@ extern "C"
         gui_damage missed;
     } gui_buffer_age;
 
+    /* Repair one buffer after recording changes for all its peers. */
+    void gui_paint_buffer(gui_canvas* canvas, gui_buffer_age* buffer, void (*draw)(void*, gui_canvas*), void* user);
+
     void gui_paint(
         gui_canvas* canvas,
         gui_buffer_age age[2],

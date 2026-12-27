@@ -477,7 +477,10 @@ struct Controller
             }
             CHECK(slot.interrupt.next && bytes.size() <= 8);
             auto* entry = slot.interrupt.take(trb_normal);
-            std::memcpy(reinterpret_cast<void*>(little(entry->parameter)), bytes.begin(), bytes.size());
+            if (bytes.size())
+            {
+                std::memcpy(reinterpret_cast<void*>(little(entry->parameter)), bytes.begin(), bytes.size());
+            }
             event(
                 dma(entry),
                 ((bytes.size() == 8 ? code_success : code_short_packet) << 24) | (8 - bytes.size()),
@@ -573,6 +576,13 @@ void reconnect()
     CHECK(poll() == 0);
     CHECK(controller.device_count() == 1 && controller.device(0)->product == keyboard);
     const auto generation = controller.device(0)->generation;
+    // A zero-byte short packet cannot hide the next completed report.
+    Model::report(1, {});
+    Model::report(1, {0, 0, 42, 0, 0, 0, 0, 0});
+    controller.service();
+    u8 report[8]{};
+    CHECK(controller.interrupt(0, report).value() == 8 && report[2] == 42);
+    CHECK(controller.interrupt(0, report).value() == 0);
     Model::report(1, {1, 0, 4, 5, 0, 0, 0, 0});
     CHECK(poll(0, 2) == 2);
     expect(0, 1, 29, 1);
@@ -585,6 +595,14 @@ void reconnect()
     Model::change(1, empty);
     Model::change(1, keyboard);
     Model::state[1] |= enabled;
+    auto& device = memory_.devices[0];
+    CHECK(device.ready_count == 1);
+    CHECK(controller.interrupt(0, report).status().code() == StatusCode::no_device);
+    controller.service();
+    CHECK(!controller.device(0) && !device.ready_count && !device.interrupt_running);
+    const auto posted = device.interrupt.index;
+    controller.service(); // Late completion while Disable Slot was in flight.
+    CHECK(!device.ready_count && device.interrupt.index == posted);
     CHECK(poll() == 3);
     expect(0, 1, 29, 0);
     expect(1, 1, 30, 0);

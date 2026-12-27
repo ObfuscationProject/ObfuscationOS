@@ -37,6 +37,8 @@ APP = ROOT / "apps/window-compositor"
 SOURCES = [APP / name for name in ("main.cpp", "scene.cpp", "pictures.cpp", "title_cache.cpp", "titles.cpp")]
 HEADERS = [APP / name for name in ("canvas.hpp", "cursors.hpp", "pictures.hpp", "scene.hpp", "titles.hpp", "utf8.hpp")]
 PROBE = ROOT / "tests/window_compositor/probe.c"
+PROBE_SOURCES = [PROBE, ROOT / "lib/gui/canvas.c"]
+PROBE_HEADERS = [PROBE.with_name("limits.h"), ROOT / "lib/gui/native.h", ROOT / "lib/gui/gui.h"]
 THEME = ROOT / "lib/gui/theme.h"
 PROGRAMS = ("window-compositor", "window-probe")
 FONTS = tuple(build_desktop.FONT_FILES.values())
@@ -46,10 +48,9 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 
 
 def source_hashes() -> dict[str, str]:
-    files = [*SOURCES, *HEADERS, PROBE, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+    files = [*SOURCES, *HEADERS, *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             Path(kernel_sdk.__file__).resolve(),
-             *ports.tree_files(build_desktop.CXX_SHIM)]
+             Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
     return ports.source_hashes(files, ("freetype",))
 
 
@@ -117,7 +118,7 @@ def build(args) -> int:
                 "freetype", [tree / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + includes))
             program = builder.objects("window-compositor", SOURCES, CXXFLAGS + build_desktop.cxx_include_dirs(
                 toolchain, frontend, abi) + includes + kernel)
-            probe = builder.objects("window-probe", [PROBE], ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"] + kernel)
+            probe = builder.objects("window-probe", PROBE_SOURCES, ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"] + kernel)
             programs = {"window-compositor": builder.link("window-compositor", program, [freetype], []),
                         "window-probe": builder.link("window-probe", probe, [], [])}
             manifest["commands"] = builder.commands
@@ -157,7 +158,6 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
     wanted = {*(f"stage/bin/{name}" for name in PROGRAMS), *(f"stage/share/fonts/okgui/{name}" for name in FONTS)}
     if set(manifest.get("files", {})) != wanted:
         raise ValueError("window compositor build lacks a file or has another")
-    ports.check_inputs(manifest, build_inputs())
     ports.check_inventory(directory, manifest["files"])
     for name, expected in manifest["files"].items():
         target = directory / name
@@ -165,6 +165,7 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
             raise ValueError(f"window compositor artifact mismatch: {name}")
         if name.startswith("stage/bin/") and (target.read_bytes()[:4] != b"\x7fELF" or target.read_bytes()[7] != 3):
             raise ValueError(f"window compositor program is not marked Linux: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

@@ -191,11 +191,24 @@ void client_damage()
     }
     Damage changes(screen);
     difference(*before, *scene, changes);
+    long long pixels = 0;
+    for (const auto& part : changes)
+    {
+        pixels += part.area();
+    }
+    CHECK(pixels == 2 * 80 * 26);
     compose(*scene, partial.canvas(), changes);
     full.draw_all(*scene);
     CHECK(partial.memory == full.memory);
     CHECK(partial.at(30, 70) == 0x55aa33 && partial.at(100, 70) == 0xabcdef);
-    scene->items[1].alpha = true;
+    base.damage_count = 1;
+    base.damage[0] = {90, 24, 10, 10};
+    Damage covered(screen);
+    difference(*before, *scene, covered);
+    CHECK(covered.empty());
+    scene->items[1].alpha = before->items[1].alpha = true;
+    difference(*before, *scene, covered);
+    CHECK(!covered.empty() && covered.begin()->area() == 100);
     long long behind = 0;
     visible_parts(
         *scene,

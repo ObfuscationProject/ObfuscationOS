@@ -85,7 +85,11 @@ void gui_paint(
             }
         }
     }
-    gui_buffer_age* buffer = &age[slot];
+    gui_paint_buffer(canvas, &age[slot], draw, user);
+}
+
+void gui_paint_buffer(gui_canvas* canvas, gui_buffer_age* buffer, void (*draw)(void*, gui_canvas*), void* user)
+{
     if (!buffer->valid)
     {
         buffer->valid = 1;

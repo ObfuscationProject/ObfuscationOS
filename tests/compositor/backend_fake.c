@@ -12,6 +12,7 @@
  *                              abs X Y | absbutton X Y CODE VALUE (one frame, the button first) | abswheel N
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
+ *                              block-present (wait for input during the next present) |
  *                              retire (refuse the next two presents) |
  *                              lose (the next present's vblank never comes) |
  *                              unplug (the tablet is lost: marker, SYN)

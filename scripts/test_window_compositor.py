@@ -18,6 +18,13 @@ display's pace; a compositor that is killed and started again shows the same
 pixels; a lock shows the greeter before LOCKED is told; with the compositor
 stopped the kernel blanks the screen after a second and says so.
 
+Then `window-probe limits` (tests/window_compositor/limits.h) runs under a new
+compositor: 300 windows one after the other, one descriptor per window up to the
+process's last, and programs that take all the windows and picture memory a
+process may have. A refusal is ENOSPC and takes nothing, a second program is
+still shown with 256 windows on the desktop, and a program that ends or is
+killed gives everything back.
+
 scope=hardware here means emulated QEMU devices driven by the guest; no physical
 machine is involved.
 """
@@ -212,10 +219,12 @@ class Guest:
         raise RuntimeError(f"timeout waiting for {what}; the newest frame is {frame}")
 
     def click_redraw(self, before: dict) -> dict:
-        """A release can give us another unchanged scene after B draws."""
+        """The release changes the mark once. Unchanged scenes may surround it."""
         self.click()
-        self.wait(lambda text: "program=B button=272 state=1 at=100,80\n" in text, "B's button")
-        self.wait(lambda text: re.search(r"program=B presented=\d+x\d+ mark=1\n", text), "B's first mark")
+        mark = self.wait(lambda text: re.search(r"program=B presented=\d+x\d+ mark=1\n", text), "B's first mark")
+        buttons = re.findall(r"program=B button=272 state=([01]) at=100,80\n", mark.string[:mark.start()])
+        if buttons != ["1", "0"]:
+            raise RuntimeError(f"B changed its mark after button states {buttons}")
         area = MARK[2] * MARK[3]
         self.wait(lambda text: any(int(m[1]) > before["frame"] and int(m[6]) == area
                                    for m in FRAME.finditer(text)), "B's mark damage")
@@ -312,6 +321,7 @@ def run_checks(guest: Guest) -> dict:
     a = item(frame, "A")
     guest.move_to(a["x"] + 20, a["y"] + 150)
     guest.click()
+    guest.wait(lambda text: re.search(r"program=A presented=\d+x\d+ mark=1\n", text), "A's first mark")
     frame = guest.settled(lambda f: order(f) == "BA*", "A above B")
     check_title(check("raise", frame), item(frame, "A"))
     frame = guest.move_to(a["x"] + a["width"] + 3, a["y"] + a["height"] + 3)
@@ -398,6 +408,17 @@ def run_checks(guest: Guest) -> dict:
     return result
 
 
+def run_limits(guest: Guest) -> dict:
+    """The programs check themselves; a failure is OK_TEST_FAIL with its step."""
+    guest.start = len(guest.serial)
+    assert guest.process.stdin is not None
+    guest.process.stdin.write(b"/bin/window-probe limits\n")
+    guest.process.stdin.flush()
+    found = guest.wait(lambda text: re.search(r"OK_WINDOW_PROBE limits ((?:\w+=\w+ )+)exit=0\n[^\0]*oksh> ", text),
+                       "the limits", 600)
+    return dict(field.split("=") for field in found.group(1).split())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -432,12 +453,14 @@ def main() -> int:
             process.stdin.write(b"/bin/window-probe\n")
             process.stdin.flush()
             result.update(run_checks(guest))
+            result["limits"] = run_limits(guest)
             result["status"] = "passed"
             smallest = min(screen["pixels"] for screen in result["screens"].values())
             print(f"PASS scope=hardware arch={args.arch} smp={args.smp} display=virtio-gpu0 "
                   f"screens={len(result['screens'])} pixels>={smallest} frames={result['frames']} "
                   f"thirty_frames_ms={result['thirty_frames_ms']} restart=same lock=greeter "
-                  f"blanked_ms={result['blanked_ms']}", flush=True)
+                  f"blanked_ms={result['blanked_ms']} windows={result['limits']['process']}/"
+                  f"{result['limits']['desktop']} memory={result['limits']['memory']}", flush=True)
             return 0
         except BaseException as error:
             result["status"] = "failed"

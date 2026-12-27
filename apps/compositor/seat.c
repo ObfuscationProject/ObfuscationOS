@@ -550,7 +550,7 @@ void comp_seat_sync_modifiers(struct comp_server* server)
     comp_seat_virtual_modifiers(server, seat->depressed, seat->latched, seat->locked, seat->group);
 }
 
-static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+static void pointer_button(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (value == 2)
@@ -589,6 +589,8 @@ static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_
     if (state == WL_POINTER_BUTTON_STATE_PRESSED)
     {
         seat->last_button_serial = serial;
+        seat->press_device = device;
+        seat->press_code = code;
         int sx = 0, sy = 0;
         struct comp_surface* hit = comp_surface_at(server, px, py, &sx, &sy);
         struct comp_surface* root = comp_surface_root(hit);
@@ -722,7 +724,7 @@ static void pointer_frame(struct comp_server* server, unsigned device, uint32_t 
     {
         if (comp_pressed_change(&seat->pressed, device, frame.button[index].code, frame.button[index].value))
         {
-            pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+            pointer_button(server, device, time_ms, frame.button[index].code, frame.button[index].value);
         }
     }
     if (frame.wheel)
@@ -757,9 +759,18 @@ static void release_code(void* data, uint32_t code)
 void comp_seat_input_lost(struct comp_server* server, unsigned device)
 {
     comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
-    const uint32_t held = server->seat.buttons_down;
-    comp_input_lost(&server->seat.pressed, &server->seat.pending[device], device, release_code, server);
-    if (server->seat.buttons_down != held)
+    struct comp_seat* seat = &server->seat;
+    const uint32_t held = seat->buttons_down;
+    /* Another device can hold the same button: the seat then sees no change,
+     * but what this device's press started must not go on, or start late. */
+    const int started = seat->grab != COMP_GRAB_NONE && comp_pressed_by(&seat->pressed, device, seat->grab_code)
+                        && seat->grab_device == device;
+    if (seat->press_device == device && comp_pressed_by(&seat->pressed, device, seat->press_code))
+    {
+        seat->last_button_serial = 0;
+    }
+    comp_input_lost(&seat->pressed, &seat->pending[device], device, release_code, server);
+    if (started || (seat->buttons_down != held && (!seat->buttons_down || seat->grab == COMP_GRAB_NONE)))
     {
         comp_window_grab_end(server, comp_now_ms()); /* also finds what is under the pointer */
     }

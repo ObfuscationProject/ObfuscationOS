@@ -215,7 +215,7 @@ static void step_windows(void)
     expect(F_WINDOWS, waitpid(child, &status, 0) == child && status == 0, "windows-program", status);
     close(ready[0]);
 
-    /* If anything leaked, a desktop's 64 connections or its quarter of the memory would run out. */
+    /* If anything leaked, the desktop's quarter of the memory would run out. */
     desktop = window_desktop(manager);
     for (int i = 0; i < WINDOW_LEAVERS && status == 0; ++i)
     {

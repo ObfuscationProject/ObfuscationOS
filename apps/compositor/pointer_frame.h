@@ -37,6 +37,11 @@ static inline int comp_pressed_change(struct comp_pressed* pressed, unsigned dev
     return (before == 0) != (pressed->owners[code] == 0);
 }
 
+static inline int comp_pressed_by(const struct comp_pressed* pressed, unsigned device, uint32_t code)
+{
+    return device < 8 && code < sizeof(pressed->owners) && (pressed->owners[code] >> device & 1);
+}
+
 /* An absolute axis (OK_INPUT_IOC_GET_AXIS); minimum >= maximum: none. */
 struct comp_abs_axis
 {

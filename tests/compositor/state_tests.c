@@ -62,6 +62,30 @@ static void test_held(struct comp_server* server, struct comp_session* user)
     press(server, 1);
     comp_window_grab_begin(server, &window, COMP_GRAB_MOVE, 0);
     assert(server->seat.grab == COMP_GRAB_MOVE);
+    /* Losing another button cannot end this device's drag. */
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT + 1, 1, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(server->seat.buttons_down == 2);
+    comp_seat_input_lost(server, 1);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(server->seat.grab == COMP_GRAB_MOVE && server->seat.buttons_down == 1);
+
+    /* A shared button stays down, but cannot restart the lost owner's drag. */
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT, 1, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    comp_seat_input_lost(server, 0);
+    comp_seat_input(server, 0, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(server->seat.grab == COMP_GRAB_NONE && !server->seat.last_button_serial);
+    assert(server->seat.buttons_down == 1);
+    comp_window_grab_begin(server, &window, COMP_GRAB_MOVE, 0);
+    assert(server->seat.grab == COMP_GRAB_NONE);
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT, 0, 0);
+    comp_seat_input(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    assert(!server->seat.buttons_down);
+
+    press(server, 1);
+    comp_window_grab_begin(server, &window, COMP_GRAB_MOVE, 0);
+    assert(server->seat.grab == COMP_GRAB_MOVE);
     user->locked = 1;
     comp_session_update_shown(server);
     assert(!server->seat.buttons_down && server->seat.grab == COMP_GRAB_NONE && !server->seat.grab_surface);

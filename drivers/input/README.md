@@ -9,7 +9,11 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 
 A zero poll confirms an empty backlog and ends the discard of input from
 before the lease. Virtio checks the used ring even with an interrupt pending.
-The PS/2 controller looks past batches of bytes for the other port.
+The PS/2 controller looks past batches of bytes for the other port. On USB
+disconnect, HID drops undelivered records. With ABI 102 it reports the loss
+to the seat first, so native windows can cancel the device's grabs. The next
+poll delivers the loss marker and releases of that device's held codes
+before input from a replacement.
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |

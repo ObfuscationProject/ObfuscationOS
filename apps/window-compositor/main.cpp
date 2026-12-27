@@ -103,6 +103,8 @@ public:
             fail("seat");
         }
         open_display();
+        damage_ = Damage(canvas_.clip);
+        damage_.add_everything();
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ok_window_connect connect{};
         connect.version = OK_WINDOW_UAPI_VERSION;
@@ -329,17 +331,10 @@ private:
         {
             title_retry_ = {};
         }
-        Damage damage(canvas_.clip);
-        // A refused frame may have overwritten any part of the shared canvas.
-        if (presents_ && !scene_retry_.due)
-        {
-            difference(before, now, damage);
-        }
-        else
-        {
-            damage.add_everything();
-        }
-        compose(now, canvas_, damage);
+        // GET_SCENE consumes damage even when the display refuses the result.
+        // Keep every overwritten area until the display accepts a frame.
+        difference(before, now, damage_);
+        compose(now, canvas_, damage_);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
         present.handle = handle_;
@@ -355,18 +350,18 @@ private:
             {
                 fail("present");
             }
-            return true; // The lease is gone; the event that says so is queued.
+            return false; // The display lease is gone.
         }
         scene_retry_ = {};
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
         serial_ = record.serial;
-        ++presents_;
         if (options_.trace)
         {
-            trace(now, damage);
+            trace(now, damage_);
         }
+        damage_ = Damage(canvas_.clip);
         return true;
     }
 
@@ -489,7 +484,7 @@ private:
     bool presenting_{};
     std::uint64_t sequence_{};
     std::uint32_t serial_{};
-    std::uint32_t presents_{};
+    Damage damage_{Rect{}};
 };
 
 int run(int argc, char** argv)

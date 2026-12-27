@@ -28,8 +28,9 @@ the xkeyboard-config subset, then runs:
               hits the pixel its value scales to (the marker's pointer and
               the arrow in the dumped frame), a button reported before the
               position of its frame lands at that position, a press that
-              an unplugged tablet leaves is cancelled, the wheel, and
-              relative motion continuing from the tablet's position;
+              an unplugged tablet leaves is cancelled, the wheel,
+              relative motion continuing from the tablet's position, and a
+              window drag that ends with the device that started it;
   title       (with --fonts, a tools/build_desktop.py fonts output) the title
               in the server-side frame, in the space between its border and its
               boxes; a frame without fonts has none;
@@ -365,6 +366,14 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
         session.until(rf"(?s)(?:OK_WL_CLIENT button=272 state=1.*){{{presses + 1}}}OK_WL_CLIENT button=272 state=0")
         if "button=325" in session.text() or "button=330" in session.text():
             raise AssertionError("a digitizer tool code reached the client")
+        # A window drag is its first press': the mouse holds the same button,
+        # and still the drag ends with the tablet, but not one of the mouse's.
+        x, y = left + 41, top - 10
+        press = f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272"
+        session.send(f"{press} 1", "button 272 1", "rel 8 4", "unplug", "rel 8 4", "button 272 0")
+        session.until(rf"OK_COMPOSITOR toplevel=moved surface=\d+ x={left + 8} y={top + 4}\n")
+        session.send(f"{press} 0", "button 272 1", f"{press} 1", "unplug", "rel 5 6", "button 272 0")
+        session.until(rf"OK_COMPOSITOR toplevel=moved surface=\d+ x={left + 13} y={top + 10}\n")
         session.send("revoke")  # wlprobe leaves on KEY_ESC only after its features
         session.until(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n")
     finally:

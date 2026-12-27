@@ -4,7 +4,7 @@ with the host compiler. scope=model: no kernel, no guest.
 
   test_window_compositor_model.py --include DIR [--cxx CXX] [--sanitize]
 
---include is the include directory of a Kernel SDK or of a kernel checkout; the
+--include is the include directory of the matching Kernel SDK; the
 models take the window, display and input UAPI headers from it.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
     # Only the ninth attempt was accepted. Earlier scenes have no frame record.
     if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:
         raise ValueError("unexpected frame trace during presentation retry")
-    if output.count("OK_WINDOW_COMPOSITOR end=lease\n") != 6:
+    if output.count("OK_WINDOW_COMPOSITOR end=lease\n") != 7:
         raise ValueError("a lease did not end cleanly")
     found = MARKER.search(output)
     if not found:
