@@ -228,7 +228,12 @@ The probe retries both with the bounded delays used by
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked.
+  back when the lease ends or is revoked. The module saves the original
+  firmware mapping before activation. After a timeout a timer waits for
+  ownership to return and restores that mapping on late success, retrying
+  failed rescue writes. Activation and unload stay busy during recovery.
+  On SDKs exposing `settle_rescue_console` they also check the platform
+  descriptor. Older SDKs expose only the module's own transfer.
 - `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered
