@@ -707,6 +707,7 @@ def main() -> int:
         args.shots = args.shots.resolve()
     scratch = args.output / "scratch"
     scratch.mkdir()
+    subprocess.run([str(args.desktop / "stage/bin/desktop_client_tests"), str(args.fonts)], check=True, cwd=scratch)
     unit = subprocess.run([str(args.desktop / "stage/bin/shell_tests"), str(args.fonts),
                            str(ROOT / "apps/gui/names/names.tsv"), str(ROOT / "apps/gui/entries"), str(scratch)],
                           capture_output=True, text=True)

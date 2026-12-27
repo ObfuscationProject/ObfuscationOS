@@ -93,7 +93,8 @@ frames presented after a session switch.
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
 It follows its settings files (one-second poll) and the network state
-(five seconds) without a restart.
+(five seconds) without a restart. New names and a new language reach the
+panel and every open popup; an open notice keeps what it said.
 
 ## Settings
 

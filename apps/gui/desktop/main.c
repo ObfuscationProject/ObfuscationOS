@@ -1083,7 +1083,14 @@ static void read_settings(struct desktop* d)
             gui_layer_redraw(d->surfaces[SURFACE_BACKGROUND].layer);
         }
     }
-    panel_changed(d);
+    /* Names and language are in everything else that is open. */
+    for (int kind = SURFACE_PANEL; kind < SURFACES; ++kind)
+    {
+        if (d->surfaces[kind].layer)
+        {
+            gui_layer_redraw(d->surfaces[kind].layer);
+        }
+    }
 }
 
 static void tick(void* user)
