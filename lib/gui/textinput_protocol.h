@@ -2,9 +2,18 @@
 #ifndef OK_GUI_TEXTINPUT_PROTOCOL_H
 #define OK_GUI_TEXTINPUT_PROTOCOL_H
 
+#include <ok/uapi/window.h>
 #include "gui.h"
 
 #include <sys/types.h>
+
+#if defined(OK_WINDOW_INPUT_METHOD_VERSION) && OK_WINDOW_INPUT_METHOD_VERSION == 1
+#define TI_ENABLED 1
+_Static_assert(sizeof(struct ok_window_event) == 48 && sizeof(struct ok_window_create) == 48, "window records");
+_Static_assert(sizeof(struct ok_window_text_field) == 40 && sizeof(struct ok_window_return_key) == 24, "field records");
+#else
+#define TI_ENABLED 0
+#endif
 
 #define TI_VERSION 1u
 #define TI_CONTEXT 1536

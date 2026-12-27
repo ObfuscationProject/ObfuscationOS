@@ -64,6 +64,7 @@ def main():
                                    "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/preedit.c"],
                       "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", *backend))
         field = ["lib/gui/textinput_field.c"]
+        run(build("admission", ["tests/desktop/native_ime_admission.c", *field], "-Wl,--wrap=open,--wrap=ioctl"))
         run(build("protocol", ["tests/desktop/native_ime_protocol.c", *protocol, *field], "-Wl,--wrap=getsockopt"))
 
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]

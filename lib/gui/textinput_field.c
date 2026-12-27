@@ -5,13 +5,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
+#include <limits.h>
 #include <stdlib.h>
 
 int ti_engine_open(void)
 {
-#ifdef OK_WINDOW_ROLE_INPUT_METHOD
+#if TI_ENABLED
     const char* desktop = getenv("OK_DESKTOP");
     char* end;
     errno = 0;
@@ -21,14 +23,34 @@ int ti_engine_open(void)
         errno = EINVAL;
         return -1;
     }
+    const char* startup = getenv("OK_IME_START_FD");
+    unsigned long channel = startup ? strtoul(startup, &end, 10) : 0;
+    if (channel < 3 || channel > INT_MAX || errno || *end || startup[0] < '0' || startup[0] > '9')
+    {
+        errno = EINVAL;
+        return -1;
+    }
     int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    /* The manager can only designate a live, unconnected opener. */
+    char grant;
+    if (send((int)channel, "R", 1, MSG_NOSIGNAL) != 1 || read((int)channel, &grant, 1) != 1 || grant != 'G')
+    {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    close((int)channel);
     struct ok_window_connect role = {
         .size = sizeof(role),
         .version = OK_WINDOW_UAPI_VERSION,
         .role = OK_WINDOW_ROLE_INPUT_METHOD,
         .desktop = (uint32_t)number
     };
-    if (fd >= 0 && ioctl(fd, OK_WINDOW_IOC_CONNECT, &role))
+    if (ioctl(fd, OK_WINDOW_IOC_CONNECT, &role))
     {
         int error = errno;
         close(fd);
@@ -44,7 +66,7 @@ int ti_engine_open(void)
 
 uint64_t ti_begin(int windows, uint32_t window)
 {
-#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+#if TI_ENABLED
     struct ok_window_text_field record = {.size = sizeof(record), .window = window, .action = OK_WINDOW_FIELD_BEGIN};
     return ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record) ? 0 : record.field;
 #else
@@ -55,7 +77,7 @@ uint64_t ti_begin(int windows, uint32_t window)
 
 void ti_end(int windows, uint32_t window, uint64_t field)
 {
-#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+#if TI_ENABLED
     struct ok_window_text_field record =
         {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_END};
     ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
@@ -66,7 +88,7 @@ void ti_end(int windows, uint32_t window, uint64_t field)
 
 int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
 {
-#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+#if TI_ENABLED
     struct ok_window_text_field record = {
         .size = sizeof(record),
         .window = window,
