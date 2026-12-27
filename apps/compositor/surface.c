@@ -727,15 +727,16 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
     {
         return;
     }
-#ifdef OK_WAYLAND_BRIDGE
-    bridge_commit(surface);
-#else
+#ifndef OK_WAYLAND_BRIDGE
     if (surface->layer && comp_layer_commit(surface, attached))
     {
         return;
     }
 #endif
     commit_children(surface);
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_commit(surface);
+#endif
     if (surface->role == COMP_ROLE_SUBSURFACE && surface->sub && surface->sub->parent)
     {
         comp_surface_map_children(surface->sub->parent);

@@ -217,6 +217,8 @@ void bridge_apply_order(struct comp_surface* surface)
     }
 }
 
+static int clamp_geometry(struct comp_surface* root, gui_rect* r);
+
 void bridge_commit(struct comp_surface* surface)
 {
     if (!surface->xdg)
@@ -238,9 +240,15 @@ void bridge_commit(struct comp_surface* surface)
         xdg->max_width = role->max_width > (int)OK_WINDOW_MAX_EDGE ? 0 : role->max_width;
         xdg->max_height = role->max_height > (int)OK_WINDOW_MAX_EDGE ? 0 : role->max_height;
     }
-    if (role->pending.width)
+    if (role->pending.width && surface->mapped)
     {
-        role->geometry = role->pending;
+        gui_rect r;
+        if (clamp_geometry(surface, &r))
+        {
+            bridge_fail(peer_of(surface->server));
+            return;
+        }
+        role->geometry = (struct bridge_box){r.x, r.y, r.width, r.height};
         role->pending.width = 0;
     }
     if (role->window)
@@ -358,10 +366,10 @@ void comp_surface_unmap(struct comp_surface* surface)
     free(window);
 }
 
-static int geometry(struct comp_surface* root, gui_rect* r)
+static int clamp_geometry(struct comp_surface* root, gui_rect* r)
 {
     *r = picture_bounds(root);
-    struct bridge_box box = root->xdg->native.geometry;
+    struct bridge_box box = root->xdg->native.pending;
     if (box.width)
     {
         int64_t right = (int64_t)box.x + box.width, bottom = (int64_t)box.y + box.height;
@@ -380,6 +388,13 @@ static int geometry(struct comp_surface* root, gui_rect* r)
         }
         *r = (gui_rect){x, y, (int)right - x, (int)bottom - y};
     }
+    return r->width > (int)OK_WINDOW_MAX_EDGE || r->height > (int)OK_WINDOW_MAX_EDGE ? -1 : 0;
+}
+
+static int geometry(struct comp_surface* root, gui_rect* r)
+{
+    struct bridge_box box = root->xdg->native.geometry;
+    *r = box.width ? (gui_rect){box.x, box.y, box.width, box.height} : picture_bounds(root);
     return r->width > (int)OK_WINDOW_MAX_EDGE || r->height > (int)OK_WINDOW_MAX_EDGE ? -1 : 0;
 }
 

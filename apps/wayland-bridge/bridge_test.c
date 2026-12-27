@@ -1169,6 +1169,16 @@ int main(int argc, char** argv)
     random_commits(pool, buffer, memory);
     input_test(buffer);
     popup_test(buffer);
+    xdg_surface_set_window_geometry(xdg, 0, 0, 12, 10);
+    wl_surface_commit(root);
+    exchange();
+    struct comp_surface* mapped = wl_container_of(peer->session.stack.next, mapped, stack_link);
+    assert(mapped->xdg->native.geometry.width == 8);
+    struct wl_buffer* wider = wl_shm_pool_create_buffer(pool, 0, 12, 10, 48, WL_SHM_FORMAT_XRGB8888);
+    commit(root, wider, 0, 0);
+    exchange();
+    assert(mapped->xdg->native.window->picture.native.width == 8);
+    wl_buffer_destroy(wider);
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(closed == 1);
