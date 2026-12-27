@@ -1843,7 +1843,12 @@ int main(int argc, char** argv, char** environment)
                 perror("sessiond: backoff");
                 return 1;
             }
-            events = 0;
+            /* Try each nonblocking input once. Only waitpid handles exits. */
+            for (unsigned i = 0; i < used; ++i)
+            {
+                wait[i].revents = i == 1 ? 0 : POLLIN;
+            }
+            events = 1;
         }
         if (events < 0 && errno != EINTR)
         {
@@ -1869,7 +1874,7 @@ int main(int argc, char** argv, char** environment)
                     client_readable(owner[i]);
                 }
             }
-            if (worker_at && wait[worker_at].revents && worker.fd >= 0)
+            if (worker_at && wait[worker_at].revents && worker.fd == wait[worker_at].fd)
             {
                 worker_readable();
             }

@@ -135,6 +135,14 @@ class SessiondTests(unittest.TestCase):
                         *(str(ROOT / source) for source in SOURCES[5:]), str(out / 'host.o'),
                         '-o', str(cls.process_model)], check=True)
 
+        cls.dispatch_model = out / 'dispatch-model'
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_dispatch_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
+                        '-o', str(cls.dispatch_model)], check=True)
+
+    def test_dispatch_model(self):
+        subprocess.run([str(self.dispatch_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
     def test_process_model(self):
         subprocess.run([str(self.process_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
 

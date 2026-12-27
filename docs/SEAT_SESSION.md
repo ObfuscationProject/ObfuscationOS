@@ -120,7 +120,8 @@ wakes at most 100 ms later. Five seconds after SIGKILL, surviving
 members still keep the session registered. The guard continues its own
 cleanup on sessiond exit. A replacement greeter waits for the old greeter's
 entire session to disappear. Poll allocation pressure backs off for up to
-50 ms within the next deadline.
+50 ms within the next deadline, then tries one nonblocking pass over
+the listener, clients, account pipe and compositor before timer work.
 
 | Source | Holds |
 | --- | --- |
