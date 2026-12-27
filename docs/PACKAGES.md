@@ -117,11 +117,13 @@ Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.
 2. Refuse an export that a foreign file or another package owns.
-3. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V` (an
-   existing `NAME/V` with byte-identical `info`, the previous version, is
-   reused).
-4. Write `/var/pkg/txn` (op, name, from C, to V, prev before/after, whether
-   `V` is new) through a temporary file, fsync and rename; sync.
+3. Check free blocks and inodes for the new tree, exports and overhead.
+   Record the switch in `/var/pkg/txn` before extraction, including whether
+   the destination exists. Sync the record before creating staging.
+4. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V`, sync.
+   Reuse an existing generation only with byte-identical `info`. Roll back
+   failed extractions. Recovery drops private temporary files and any
+   incomplete new tree even on a first install.
 5. Create missing exports directly with symlink. Keep exact matches and
    refuse collisions. No command name is scratch space, including names
    ending in `.tmp` and names beginning with a dot.
@@ -136,8 +138,8 @@ Install or upgrade of NAME to V (from cur C, prev P):
    and `prev`, remove `/var/pkg/txn`, sync.
 
 Rollback is the same switch with V = P and the new prev = C; nothing is
-unpacked. Remove records `op remove` and then deletes exports, links and the
-store directory.
+unpacked. Remove records `op remove` and then unlinks and syncs `cur` before
+removing exports and reclaiming the store directory.
 
 `pkg recover` (also the first step of every mutating command) reads
 `/var/pkg/txn`: if `cur` already names `to`, it completes steps 6–8 (roll
@@ -148,7 +150,7 @@ and requires both links to match recorded alternatives before cleanup.
 A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
-(extracted, journal, exports, prev, serial, flip, cleanup) stops `pkg` at a step, for
+(journal, staging, extracted, exports, prev, serial, flip, cleanup) stops `pkg` at a step, for
 the hosted tests and the guest gate.
 
 ## Recovery image and installer

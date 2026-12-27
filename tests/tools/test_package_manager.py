@@ -158,7 +158,7 @@ class HostedPackages(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
-                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync,--wrap=readdir", "-o", str(cls.pkg)], check=True)
+                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -429,6 +429,15 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("list", ok=False)
         self.run_pkg("remove", "greet", ok=False)
 
+    def test_preflight_and_short_write(self):
+        for limit in ("PKG_BLOCKS", "PKG_INODES", "PKG_FULL"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, **{limit: "1"})
+            self.assertIn("write" if limit == "PKG_FULL" else "free blocks", result.stderr)
+            self.assert_consistent()
+            self.assertEqual(self.state(), (None, None, [], []))
+            self.run_pkg("recover")
+            self.assert_consistent()
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):
@@ -510,8 +519,8 @@ class HostedPackages(unittest.TestCase):
                          ("rollback", "greet"), None, ("2.0", "1.0"), ("1.0", "2.0")),
         }
         for label, (setup, args, repo, before, after) in operations.items():
-            for step in ("extracted", "journal", "exports", "prev", "flip", "cleanup"):
-                if label == "rollback" and step == "extracted":
+            for step in ("staging", "extracted", "journal", "exports", "prev", "flip", "cleanup"):
+                if label == "rollback" and step in ("staging", "extracted"):
                     continue  # rollback unpacks nothing
                 with self.subTest(operation=label, step=step):
                     shutil.rmtree(self.root)
@@ -521,12 +530,13 @@ class HostedPackages(unittest.TestCase):
                     self.assertEqual(self.state()[:2], before)
                     result = self.run_pkg("--fault", step, *args, repo=repo, ok=False)
                     self.assertIn(f"OK_PKG_FAULT step={step}", result.stdout)
-                    self.assertTrue((self.root / "var/pkg/txn").exists() or step == "extracted")
+                    self.assertTrue((self.root / "var/pkg/txn").exists())
                     recovered = self.run_pkg("recover").stdout
                     committed = step in ("flip", "cleanup")
-                    expected = "action=forward" if committed else "state=clean" if step == "extracted" else "action=back"
+                    expected = "action=forward" if committed else "action=back"
                     self.assertIn(expected, recovered)
                     self.assertEqual(self.state()[:2], after if committed else before)
+                    self.assert_consistent()
                     if not committed:
                         self.run_pkg(*args, repo=repo)
                     self.assertEqual(self.state()[:2], after)

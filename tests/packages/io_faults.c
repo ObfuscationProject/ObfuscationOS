@@ -29,7 +29,7 @@ int __wrap_fsync(int fd)
             return -1;
         }
     }
-    return __real_fsync(fd);
+    return getenv("PKG_MODEL_FAST") ? 0 : __real_fsync(fd);
 }
 
 #include <dirent.h>
@@ -71,4 +71,38 @@ struct dirent* __wrap_readdir(DIR* dir)
         current = NULL;
     }
     return item;
+}
+
+#include <sys/statvfs.h>
+int __real_statvfs(const char* path, struct statvfs* info);
+
+int __wrap_statvfs(const char* path, struct statvfs* info)
+{
+    int result = __real_statvfs(path, info);
+    if (!result && getenv("PKG_BLOCKS"))
+    {
+        info->f_bavail = 0;
+    }
+    if (!result && getenv("PKG_INODES"))
+    {
+        info->f_favail = info->f_ffree = 0;
+    }
+    return result;
+}
+
+ssize_t __real_write(int fd, const void* data, size_t size);
+
+ssize_t __wrap_write(int fd, const void* data, size_t size)
+{
+    static int partial;
+    if (getenv("PKG_FULL") && fd > 2 && (partial || (size > 2 && !memcmp(data, "#!", 2))))
+    {
+        if (!partial++)
+        {
+            return __real_write(fd, data, 1);
+        }
+        errno = ENOSPC;
+        return -1;
+    }
+    return __real_write(fd, data, size);
 }

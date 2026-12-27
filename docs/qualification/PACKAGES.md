@@ -97,11 +97,11 @@ compiler) — 19 tests:
   key, another architecture, a missing package, a replayed older index, a
   downgrade through install, rollback without a previous version, and export
   conflicts with a foreign file and another package; a fault at each of the
-  six transaction steps of install, upgrade and rollback (17 cases), then
+  transaction steps of install, upgrade and rollback, then
   `recover` must roll back before the commit point and forward after it, the
   store invariants must hold (no record, no staging tree, unpacked versions
   equal to cur and prev, exports equal to cur's, `pkg verify` clean) and the
-  operation must complete when repeated; `bootstrap` of a system package
+  invariants are checked before retry and the operation must complete when repeated; `bootstrap` of a system package
   (refused on a non-fresh root and on an existing file); the installer path
   from a staged recovery tree (base system with exact modes, then a store
   package).

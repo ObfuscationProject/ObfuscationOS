@@ -34,6 +34,7 @@
 #include <sys/file.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1124,6 +1125,16 @@ static int point(const char* name, const char* which, const char* version)
     {
         return -1;
     }
+    char current[32], temporary[PATH_CAPACITY];
+    if (current_link(name, which, current, sizeof(current)) || rpath(temporary, "/var/pkg/store/%s/%s.tmp", name, which)
+        || clear_link(temporary))
+    {
+        return -1;
+    }
+    if (!strcmp(current, version))
+    {
+        return 0;
+    }
     return strcmp(version, "-") ? set_link(path, version) : clear_link(path);
 }
 
@@ -1183,7 +1194,7 @@ static int undo_switch(const struct transaction* t)
 static int finish_remove(const char* name)
 {
     char path[PATH_CAPACITY];
-    if (prune_exports(name, NULL) || point(name, "cur", "-") || point(name, "prev", "-"))
+    if (point(name, "cur", "-") || commit() || prune_exports(name, NULL) || point(name, "prev", "-"))
     {
         return -1;
     }
@@ -1199,6 +1210,11 @@ static int recover(int verbose)
     struct transaction t;
     int present;
     if (read_transaction(&t, &present))
+    {
+        return -1;
+    }
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/txn.tmp") || clear_link(path) || rpath(path, "/var/pkg/serial.tmp") || clear_link(path))
     {
         return -1;
     }
@@ -1249,11 +1265,6 @@ static int recover(int verbose)
 
 static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
 {
-    if (write_transaction(t))
-    {
-        return -1;
-    }
-    fault("journal");
     if (add_exports(target))
     {
         return -1;
@@ -1264,7 +1275,7 @@ static int run_switch(const struct transaction* t, const struct okpkg_manifest* 
         return -1;
     }
     fault("prev");
-    if (serial && store_serial(serial))
+    if (commit() || (serial && store_serial(serial)))
     {
         return -1;
     }
@@ -1331,12 +1342,13 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
 
 /* Unpack a store package to NAME/VERSION.new, then rename it into place.
  * An existing NAME/VERSION (the previous version) is reused when its
- * manifest is byte-identical. Returns 1 when the tree is new. */
+ * manifest is byte-identical. The transaction already owns staging. */
 static int unpack_store(
     const struct okpkg_manifest* manifest,
     const uint8_t* payload,
     const uint8_t* text,
-    size_t text_size
+    size_t text_size,
+    int fresh
 )
 {
     char final[PATH_CAPACITY], staging[PATH_CAPACITY], files[PATH_CAPACITY], info[PATH_CAPACITY];
@@ -1345,7 +1357,7 @@ static int unpack_store(
     {
         return -1;
     }
-    if (is_directory(final))
+    if (!fresh)
     {
         size_t size;
         if (join(info, final, "info"))
@@ -1375,6 +1387,7 @@ static int unpack_store(
     {
         return error("mkdir %s: %s", staging, strerror(errno));
     }
+    fault("staging");
     if (lay_down(manifest, payload, files, 0))
     {
         return -1;
@@ -1396,10 +1409,25 @@ static int unpack_store(
         return -1;
     }
     fault("extracted");
-    return 1;
+    return 0;
 }
 
 /* ---- commands ---------------------------------------------------------------- */
+
+/* Include metadata, publication links and a margin for directory growth. */
+static int check_space(uint64_t bytes, size_t nodes)
+{
+    struct statvfs fs;
+    if (statvfs(*root ? root : "/", &fs) || !fs.f_frsize)
+    {
+        return error("cannot check package space");
+    }
+    if (fs.f_bavail < bytes / fs.f_frsize + nodes + 16 || fs.f_favail < nodes + 16)
+    {
+        return error("insufficient free blocks or inodes");
+    }
+    return 0;
+}
 
 static int install(const char* name, const char* version, int upgrade_only)
 {
@@ -1446,11 +1474,18 @@ static int install(const char* name, const char* version, int upgrade_only)
         free(blob);
         return -1;
     }
-    int fresh = unpack_store(&manifest_new, payload, blob + text_offset, text_size);
-    free(blob);
-    if (fresh < 0)
+    char final[PATH_CAPACITY];
+    struct stat st;
+    if (rpath(final, "/var/pkg/store/%s/%s", name, row->version))
     {
+        free(blob);
         return -1;
+    }
+    int fresh = lstat(final, &st) != 0;
+    if ((fresh && (errno != ENOENT || !strcmp(prev, row->version))) || (!fresh && !S_ISDIR(st.st_mode)))
+    {
+        free(blob);
+        return error("invalid generation %s", final);
     }
     struct transaction t = {.op = "switch", .fresh = fresh};
     okpkg_format(t.name, sizeof(t.name), "%s", name);
@@ -1458,6 +1493,26 @@ static int install(const char* name, const char* version, int upgrade_only)
     okpkg_format(t.to, sizeof(t.to), "%s", row->version);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
+    if (check_space(
+            fresh ? manifest_new.payload + text_size : 0,
+            (fresh ? manifest_new.count : 0) + manifest_new.exports
+        )
+        || write_transaction(&t))
+    {
+        free(blob);
+        return -1;
+    }
+    fault("journal");
+    int status = unpack_store(&manifest_new, payload, blob + text_offset, text_size, fresh);
+    free(blob);
+    if (status)
+    {
+        if (undo_switch(&t))
+        {
+            error("incomplete cleanup, run pkg recover");
+        }
+        return -1;
+    }
     if (run_switch(&t, &manifest_new, index_loaded.serial))
     {
         return -1;
@@ -1579,6 +1634,11 @@ static int command_rollback(const char* name)
     okpkg_format(t.to, sizeof(t.to), "%s", prev);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
+    if (write_transaction(&t))
+    {
+        return -1;
+    }
+    fault("journal");
     if (run_switch(&t, &manifest_new, 0))
     {
         return -1;
