@@ -1858,7 +1858,7 @@ static void paint_tasks(void* user, gui_canvas* canvas)
     tasks_draw(user, canvas);
 }
 
-static void test_samples(gui_fontset* fonts)
+static void test_samples(gui_fontset* fonts, const char* directory)
 {
     CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1"));
     CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1\n"));
@@ -1880,7 +1880,9 @@ static void test_samples(gui_fontset* fonts)
     static uint32_t pixels[3][W * H];
     gui_buffer_age age[2] = {0};
     tasks_io io = {0};
-    CHECK(tasks_init(&app, fonts, NULL, &io, W, H) == 0);
+    gui_chrome chrome;
+    CHECK(!gui_chrome_open(&chrome, directory, "Tasks"));
+    CHECK(tasks_init(&app, fonts, &chrome, &io, W, H) == 0);
     const int sizes[] = {10, 34, 100};
     for (int size = 0; size < 3; ++size)
     {
@@ -1927,12 +1929,31 @@ static void test_samples(gui_fontset* fonts)
             gui_canvas canvas;
             gui_canvas_init(&canvas, pixels[frame % 2], W, H, W);
             gui_paint(&canvas, age, frame % 2, &damage, paint_tasks, &app);
+            if (frame == 1 || frame == 3)
+            {
+                const int top = H - OK_THEME_BORDER_WINDOW - OK_THEME_STATUS_HEIGHT;
+                const gui_rect r = damage.rects[0];
+                int changed = 0, missed = 0;
+                for (int y = top; y < H - OK_THEME_BORDER_WINDOW; ++y)
+                {
+                    for (int x = 0; x < W; ++x)
+                    {
+                        if (pixels[2][y * W + x] != pixels[frame % 2][y * W + x])
+                        {
+                            ++changed;
+                            missed |= x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height;
+                        }
+                    }
+                }
+                CHECK(changed && !missed);
+            }
             gui_canvas_init(&canvas, pixels[2], W, H, W);
             tasks_draw(&app, &canvas);
             CHECK(!memcmp(pixels[2], pixels[frame % 2], sizeof(pixels[2])));
         }
     }
     tasks_free(&app);
+    gui_chrome_close(&chrome);
 }
 
 static void test_tasks(gui_fontset* fonts)
@@ -2306,7 +2327,7 @@ int main(int argc, char** argv)
     test_logs(ui);
     test_tasks_text();
     test_tasks(ui);
-    test_samples(ui);
+    test_samples(ui, argv[1]);
     test_names(argv[2]);
     test_theme(ui, argv[1]);
     test_languages(ui, argv[1]);
