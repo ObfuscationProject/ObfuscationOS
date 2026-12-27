@@ -542,6 +542,56 @@ static int ns_publish_exec(struct ns_runtime* runtime, unsigned index, uint64_t 
     return success ? 0 : ns_event_at(runtime, token, "exec-failed", channel->exec.error, 0, observed);
 }
 
+static int ns_reap_service(struct ns_runtime* runtime, unsigned index, int status, uint64_t observed)
+{
+    pid_t pid = runtime->graph.services[index].pid;
+    struct ns_channel* channel = &runtime->channels[index];
+    struct sg_token token = sg_token(&runtime->graph, index);
+    if (ns_drain_exec(runtime, channel) < 0)
+    {
+        return -1;
+    }
+    if (channel->exec.state == NS_PENDING)
+    {
+        errno = EIO;
+        return -1;
+    }
+    if (ns_publish_exec(runtime, index, observed) < 0)
+    {
+        return -1;
+    }
+    int error = channel->exec.state == NS_EXEC_ERROR ? channel->exec.error : 0;
+    int clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (sg_reaped(&runtime->graph, pid, clean, observed) != (int)index)
+    {
+        errno = EIO;
+        return -1;
+    }
+    if (ns_close_channel(channel) < 0)
+    {
+        return -1;
+    }
+#ifdef OK_NATIVE_CONSOLE_LEASE
+    channel->console_epoch = 0; /* The kernel revokes before publishing death. */
+#endif
+    if (ns_event_at(runtime, token, "reap", error, WIFEXITED(status) ? WEXITSTATUS(status) : 128, observed) < 0)
+    {
+        return -1;
+    }
+    if (runtime->graph.services[index].phase == SG_READY)
+    {
+        if (ns_event(runtime, token, "oneshot-ready", 0, 0) < 0)
+        {
+            return -1;
+        }
+    }
+    else if (!runtime->graph.stopping && ns_event(runtime, sg_token(&runtime->graph, index), "restart", error, 0) < 0)
+    {
+        return -1;
+    }
+    return 0;
+}
+
 static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
 {
     struct ns_channel* channel = &runtime->channels[index];
@@ -579,7 +629,34 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
     }
     if (count == 1 && message[0] == 'R' && !channel->notified)
     {
-        if (sg_ack(&runtime->graph, sg_token(&runtime->graph, index), runtime->now))
+        /* The writer can exit between collection and the read. */
+        struct sg_token token = sg_token(&runtime->graph, index);
+        int status;
+        pid_t pid;
+        do
+        {
+            if (ns_quiesce_budget(runtime) < 0)
+            {
+                return -1;
+            }
+            pid = waitpid(token.pid, &status, WNOHANG);
+        } while (pid < 0 && errno == EINTR);
+        if (pid < 0 || ns_quiesce_budget(runtime) < 0)
+        {
+            return -1;
+        }
+        if (pid)
+        {
+            runtime->lifecycle.children = NC_CHILDREN_UNKNOWN;
+            runtime->reap_pending = 1;
+            return ns_reap_service(runtime, index, status, runtime->now);
+        }
+        sg_settle(&runtime->graph, runtime->now);
+        if (runtime->graph.services[index].phase == SG_RETIRING)
+        {
+            return 0;
+        }
+        if (sg_ack(&runtime->graph, token, runtime->now))
         {
             errno = EIO;
             return -1;
@@ -707,49 +784,7 @@ static int ns_collect(struct ns_runtime* runtime)
             }
             continue;
         }
-        struct ns_channel* channel = &runtime->channels[index];
-        struct sg_token token = sg_token(&runtime->graph, index);
-        if (ns_drain_exec(runtime, channel) < 0)
-        {
-            return -1;
-        }
-        if (channel->exec.state == NS_PENDING)
-        {
-            errno = EIO;
-            return -1;
-        }
-        if (ns_publish_exec(runtime, index, observed) < 0)
-        {
-            return -1;
-        }
-        int error = channel->exec.state == NS_EXEC_ERROR ? channel->exec.error : 0;
-        int clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-        if (sg_reaped(&runtime->graph, pid, clean, observed) != (int)index)
-        {
-            errno = EIO;
-            return -1;
-        }
-        if (ns_close_channel(channel) < 0)
-        {
-            return -1;
-        }
-#ifdef OK_NATIVE_CONSOLE_LEASE
-        channel->console_epoch = 0; /* The kernel revokes before publishing death. */
-#endif
-        if (ns_event_at(runtime, token, "reap", error, WIFEXITED(status) ? WEXITSTATUS(status) : 128, observed) < 0)
-        {
-            return -1;
-        }
-        if (runtime->graph.services[index].phase == SG_READY)
-        {
-            if (ns_event(runtime, token, "oneshot-ready", 0, 0) < 0)
-            {
-                return -1;
-            }
-        }
-        else if (
-            !runtime->graph.stopping && ns_event(runtime, sg_token(&runtime->graph, index), "restart", error, 0) < 0
-        )
+        if (ns_reap_service(runtime, index, status, observed) < 0)
         {
             return -1;
         }

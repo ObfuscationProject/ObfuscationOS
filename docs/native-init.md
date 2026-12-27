@@ -197,8 +197,10 @@ the `direct-child-v1` event profile; other graphs use `dependency-graph-v1`.
 The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`. The fork child moves a
 writer above descriptor 31 into the range 3 through 31 and closes the original.
-PID1 checks the clock after reading. A byte observed at or beyond 30 seconds
-counts as a startup timeout. A oneshot becomes ready only after a successful
+After reading `R`, PID1 rechecks that generation with a nonblocking
+`waitpid` before acknowledging readiness, including after a full reap batch.
+A waitable exit consumes the status and discards the byte. The 30-second
+startup deadline applies through the liveness check. A oneshot becomes ready only after a successful
 exit. Dependents launch after their dependencies are ready.
 
 Startup failure, timeout and dependency loss retire the affected generation.
