@@ -1256,7 +1256,7 @@ def minimal_exec(osabi: int = 3, arch: str = ARCH) -> bytes:
     wide = arch in ("x86_64", "aarch64", "rv64", "loongarch64", "mips64")
     big = arch in ("mips", "mips64", "ppc")
     endian = ">" if big else "<"
-    header = b"\x7fELF" + bytes((2 if wide else 1, 2 if big else 1, 1, osabi)) + bytes(8)
+    header = b"\x7fELF" + bytes((2 if wide else 1, 2 if big else 1, 1, osabi, int(arch in ("mips", "mips64")))) + bytes(7)
     if wide:
         header += struct.pack(endian + "HHIQQQIHHHHHH", 2, machine, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
         return header + struct.pack(endian + "IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)

@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import okpkg  # noqa: E402
 import ports  # noqa: E402
 import package_seed  # noqa: E402
+from static_elf import inspect_static_elf  # noqa: E402
 
 HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/okpkg_cli.c", ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
@@ -103,7 +104,7 @@ def library_sources() -> list[Path]:
 
 
 def build_inputs(library=None) -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", *(library or library_sources()), *HEADERS, PKG, GREET]
+    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET]
     return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
@@ -187,7 +188,7 @@ def build(args) -> dict:
             run([*driver, *CFLAGS, *debug, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
             run([*driver, *objects, str(pkg_obj), "-o", str(out / "stage/bin/pkg")])
             (out / "stage/bin/pkg").chmod(0o755)
-            manifest["elf"]["pkg"] = inspect_elf(out / "stage/bin/pkg", args.arch)
+            manifest["elf"]["pkg"] = inspect_static_elf((out / "stage/bin/pkg").read_bytes(), args.arch)
             packages: dict[str, Path] = {}
             (out / "packages").mkdir()
             for version in (GREET_VERSIONS if secret else ()):
@@ -268,12 +269,9 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         required.update(p.relative_to(build_dir).as_posix() for p in repo.iterdir())
         if set(files) != required or manifest.get("repositories") or (build_dir / "key").exists():
             raise ValueError("unexpected product package inventory")
-    from musl_source import inspect_elf
     program = build_dir / "stage/bin/pkg"
-    if inspect_elf(program, arch) != manifest.get("elf", {}).get("pkg"):
+    if inspect_static_elf(program.read_bytes(), arch) != manifest.get("elf", {}).get("pkg"):
         raise ValueError("pkg ELF description differs from its manifest")
-    if program.read_bytes()[7] != 3:
-        raise ValueError("pkg is not marked Linux")
     ports.check_inputs(manifest, build_inputs())
     return manifest
 

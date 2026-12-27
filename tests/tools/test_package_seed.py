@@ -60,6 +60,27 @@ class PackageSeed(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ELF description"):
                     admit()
                 program = build / "stage/bin/pkg"
+                original = program.read_bytes()
+                wide = original[4] == 2
+                for defect in ("abi", "entry", "flags", "bounds"):
+                    data = bytearray(original)
+                    if defect == "abi":
+                        data[8] ^= 1
+                    elif defect == "entry":
+                        data[24:28] = bytes(4)
+                        if wide:
+                            data[28:32] = bytes(4)
+                    elif defect == "flags":
+                        offset = 68 if wide else 76
+                        data[offset:offset + 4] = bytes(4)
+                    else:
+                        offset = 96 if wide else 68
+                        data[offset:offset + 4] = bytes([255]) * 4
+                    program.write_bytes(data)
+                    manifest["files"]["stage/bin/pkg"] = ports.digest(program)
+                    manifest["elf"]["pkg"] = inspect_elf(program, arch)
+                    with self.subTest(defect=defect), self.assertRaisesRegex(ValueError, "ELF"):
+                        admit()
                 wrong = "arm32" if arch == ARCH else ARCH
                 program.write_bytes(minimal_exec(arch=wrong))
                 manifest["files"]["stage/bin/pkg"] = ports.digest(program)
