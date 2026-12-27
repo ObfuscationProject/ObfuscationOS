@@ -103,7 +103,7 @@ before it grants the seat again. The rescue chord keeps the seat free. A
 matching REVOKED sets the hold even at generation zero or during retirement.
 It cancels any pending handoff. An EACCES from ACQUIRE is an ordinary
 failure. Retire a still outstanding suspended grant with REVOKE before
-switching back to that client.
+switching back to that client; the SWITCH may follow at once.
 
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during

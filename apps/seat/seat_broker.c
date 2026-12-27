@@ -273,7 +273,7 @@ void sb_gone(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_acti
 uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions)
 {
     struct sb_client* client = sb_find(broker, id);
-    if (!client || client->state > SB_ACTIVE)
+    if (!client || client->state == SB_KILLING)
     {
         errno = ENOENT;
         return 0;

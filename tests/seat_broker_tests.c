@@ -381,7 +381,8 @@ static void after_hold(void)
     assert(!sb_revoked(&b, one, 1) && b.hold);
     assert(sb_switch(&b, two, 1, &a) == 2 && !b.hold);
     assert(!sb_revoked(&b, one, 1) && b.hold && sb_switch_result(&b, two, 2) < 0);
-    assert(!sb_disabled(&b, one, 1, 2, &a) && !b.active && sb_switch(&b, one, 3, &a) == 2);
+    /* The recovery the documents name: the client may still be releasing. */
+    assert(sb_switch(&b, one, 2, &a) == 2 && !sb_disabled(&b, one, 1, 3, &a));
     assert(b.active == one && sb_switch(&b, two, 4, &a) == 3 && !sb_disabled(&b, one, 2, 5, &a));
     sb_closed(&b, two, 0, 6, &a);
     assert(b.active == one);
