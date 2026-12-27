@@ -46,7 +46,7 @@ end
 
 - The manifest is ASCII, one entry per line, sorted by path, every parent
   directory before its children. Paths are relative, without `.`, `..` or
-  empty components; components are at most 31 bytes (the kernel VFS limit),
+  empty components. Components are at most 31 bytes in OKPKG 1,
   paths at most 200.
 - Symlinks are relative and must resolve inside the package tree.
 - File modes are 0755, 0644, 0700, 0600, 0555 or 0444; directory modes 0755,
@@ -56,6 +56,12 @@ end
   SHA-256 is checked before anything is written.
 - `layout store` packages live in the store (below). `layout system` packages
   (the base system) are laid down at their own paths by `pkg bootstrap` only.
+
+The host writer enforces the same 256 entries, 16 MiB total payload, 64 KiB
+manifest, 23-byte version, 24-byte export and 31-byte archive filename
+limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
+require a host C compiler and run the existing C parsers on every archive
+and index before signing or admitting a snapshot.
 
 ## Repository and trust
 

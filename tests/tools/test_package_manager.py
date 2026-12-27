@@ -120,6 +120,33 @@ class PythonFormat(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "component"):
                 okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
 
+    def test_guest_bounds_before_signing(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            cmd = "bin/" + "x" * 25
+            tree = make_tree(repo / "tree", {cmd: "x"})
+            for name, version, exports in (("a" * 24, "1", []), ("a", "1", [cmd]),
+                                            ("a", "12345.12345.12345.12345-1", [])):
+                with self.assertRaises(ValueError):
+                    okpkg.pack(name, version, ARCH, "store", tree, exports)
+            path = repo / "a-1.okpkg"
+            path.write_bytes(okpkg.pack("a", "1", ARCH, "store", tree, []))
+            with patch.object(okpkg, "admit_bytes", side_effect=ValueError("guest rejection")), \
+                    patch.object(okpkg, "sign") as sign:
+                with self.assertRaisesRegex(ValueError, "guest rejection"):
+                    okpkg.write_index(repo, ARCH, 1, bytes(32))
+                sign.assert_not_called()
+            with (tree / cmd).open("wb") as f:
+                f.truncate(17 * 1024 * 1024)
+            with self.assertRaisesRegex(ValueError, "payload"):
+                okpkg.pack("a", "1", ARCH, "store", tree, [])
+            for i in range(128):
+                (repo / f"p{i}-1.okpkg").touch()
+            with self.assertRaisesRegex(ValueError, "rows"):
+                okpkg.write_index(repo, ARCH, 1, bytes(32))
+            self.assertFalse((repo / "INDEX.sig").exists())
+
     def test_version_order(self):
         ordered = ["0.9", "1.0", "1.0-1", "1.0.1", "1.2", "1.10", "2", "2.0.0.1", "10.0"]
         for a, b in zip(ordered, ordered[1:]):
