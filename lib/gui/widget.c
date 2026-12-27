@@ -64,6 +64,10 @@ int gui_set_text(gui_widget* widget, const char* text)
         widget->text = next;
         widget->capacity = length + 1;
     }
+    if (widget->ui && widget->kind == GUI_ENTRY && gui_focused(widget->ui) == widget)
+    {
+        gui_ui_text_reset(widget->ui);
+    }
     memcpy(widget->text, text, length + 1);
     widget->length = length;
     if (widget->caret > length)

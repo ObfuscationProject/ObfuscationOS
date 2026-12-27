@@ -335,6 +335,15 @@ static void ordering(void)
     gui_text_input_sync(input);
     dispatch(e);
     assert(!field && !strcmp(entry->text, "你ina") && !ui.preedit.length);
+    start();
+    press(49, 0);
+    e = offer(23, 0);
+    stage();
+    assert(!gui_set_text(entry, "other"));
+    gui_text_input_dispatched(input);
+    assert(!field && !ui.preedit.length && gui_text_input_event(input, &e));
+    decision = 0;
+    assert(!strcmp(entry->text, "other"));
 }
 
 static uint32_t random_state;
