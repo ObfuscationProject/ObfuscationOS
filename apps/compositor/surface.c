@@ -205,7 +205,8 @@ static void set_pending_buffer(struct comp_surface* surface, struct wl_resource*
 
 /* Copies the damaged part of an shm buffer into `*image` (all of it when the
  * image is new or changes size or format) and narrows `damage` to what was
- * copied. Returns 0, or -1 after posting an error. */
+ * copied. Returns 0, or -1 after posting an error; `*image` is then as it was,
+ * for the surface may still name it. */
 static int copy_buffer(
     struct comp_surface* surface,
     struct wl_resource* buffer,
@@ -242,26 +243,27 @@ static int copy_buffer(
         return -1;
     }
     int stride = wl_shm_buffer_get_stride(shm);
-    int whole = 0;
-    if (*image
-        && (pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
-            || pixman_image_get_format(*image) != code))
+    const int whole = !*image || pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
+                      || pixman_image_get_format(*image) != code;
+    pixman_image_t* target = whole ? pixman_image_create_bits(code, width, height, NULL, 0) : *image;
+    pixman_image_t* source =
+        target ? pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride) : NULL;
+    if (!source)
     {
-        pixman_image_unref(*image);
-        *image = NULL;
-    }
-    if (!*image)
-    {
-        *image = pixman_image_create_bits(code, width, height, NULL, 0);
-        if (!*image)
+        if (whole && target)
         {
-            wl_client_post_no_memory(wl_resource_get_client(surface->resource));
-            return -1;
+            pixman_image_unref(target);
         }
-        whole = 1;
+        wl_client_post_no_memory(wl_resource_get_client(surface->resource));
+        return -1;
     }
     if (whole)
     {
+        if (*image)
+        {
+            pixman_image_unref(*image);
+        }
+        *image = target;
         pixman_box32_t all = {0, 0, width, height};
         pixman_region32_reset(damage, &all);
     }
@@ -270,45 +272,41 @@ static int copy_buffer(
         pixman_region32_intersect_rect(damage, damage, 0, 0, (unsigned)width, (unsigned)height);
     }
     wl_shm_buffer_begin_access(shm);
-    pixman_image_t* source = pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride);
-    if (source)
+    if (pixman_image_set_clip_region32(target, damage))
     {
-        if (pixman_image_set_clip_region32(*image, damage))
-        {
-            pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, *image, 0, 0, 0, 0, 0, 0, width, height);
-            pixman_image_set_clip_region32(*image, NULL);
-        }
-        else
-        {
-            /* Copy the rectangles separately without allocating another clip. */
-            comp_log("OK_COMPOSITOR copy=retry-clip\n");
-            pixman_image_set_clip_region32(*image, NULL);
-            int count;
-            const pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
-            for (int i = 0; i < count; ++i)
-            {
-                int x = boxes[i].x1, y = boxes[i].y1;
-                pixman_image_composite32(
-                    PIXMAN_OP_SRC,
-                    source,
-                    NULL,
-                    *image,
-                    x,
-                    y,
-                    0,
-                    0,
-                    x,
-                    y,
-                    boxes[i].x2 - x,
-                    boxes[i].y2 - y
-                );
-            }
-        }
-        pixman_image_unref(source);
+        pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, target, 0, 0, 0, 0, 0, 0, width, height);
+        pixman_image_set_clip_region32(target, NULL);
     }
+    else
+    {
+        /* Copy the rectangles separately without allocating another clip. */
+        comp_log("OK_COMPOSITOR copy=retry-clip\n");
+        pixman_image_set_clip_region32(target, NULL);
+        int count;
+        const pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
+        for (int i = 0; i < count; ++i)
+        {
+            int x = boxes[i].x1, y = boxes[i].y1;
+            pixman_image_composite32(
+                PIXMAN_OP_SRC,
+                source,
+                NULL,
+                target,
+                x,
+                y,
+                0,
+                0,
+                x,
+                y,
+                boxes[i].x2 - x,
+                boxes[i].y2 - y
+            );
+        }
+    }
+    pixman_image_unref(source);
     wl_shm_buffer_end_access(shm);
     wl_buffer_send_release(buffer);
-    return source ? 0 : -1;
+    return 0;
 }
 
 /* wl_surface */

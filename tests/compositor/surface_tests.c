@@ -4,7 +4,7 @@
 
 #include <assert.h>
 
-static int buffer_width, buffer_height, errors, releases;
+static int buffer_width, buffer_height, errors, releases, refused;
 static uint32_t data[32767];
 
 static void buffer_error(struct wl_resource* resource, uint32_t code, const char* message, ...)
@@ -13,7 +13,12 @@ static void buffer_error(struct wl_resource* resource, uint32_t code, const char
     ++errors;
 }
 
-static int reject_clip;
+static int reject_clip, reject_image; /* the image to fail, counted from the next one */
+
+static pixman_image_t* create_image(pixman_format_code_t format, int width, int height, uint32_t* bits, int stride)
+{
+    return reject_image && !--reject_image ? NULL : pixman_image_create_bits(format, width, height, bits, stride);
+}
 
 static pixman_bool_t install_clip(pixman_image_t* image, const pixman_region32_t* clip)
 {
@@ -21,7 +26,9 @@ static pixman_bool_t install_clip(pixman_image_t* image, const pixman_region32_t
 }
 
 #define pixman_image_set_clip_region32 install_clip
+#define pixman_image_create_bits create_image
 #define wl_resource_post_error buffer_error
+#define wl_client_post_no_memory(client) (++refused)
 #define wl_shm_buffer_get(resource) ((struct wl_shm_buffer*)data)
 #define wl_shm_buffer_get_format(shm) WL_SHM_FORMAT_XRGB8888
 #define wl_shm_buffer_get_width(shm) buffer_width
@@ -59,6 +66,18 @@ void test_buffers(void)
     data[0] = data[1] = 0xffabcdef;
     assert(!copy_buffer(&surface, NULL, &image, &damage));
     assert(pixman_image_get_data(image)[0] == 0xff112233 && pixman_image_get_data(image)[1] == data[1]);
+    reject_clip = 0;
+    /* Without memory for the new image, or for the view of the client's, the
+     * old one stays, still with the surface's reference. */
+    before = pixman_image_ref(image);
+    buffer_width = 1;
+    for (int i = 1; i <= 2; ++i)
+    {
+        reject_image = i;
+        assert(copy_buffer(&surface, NULL, &image, &damage) < 0);
+        assert(refused == i && image == before && releases == 2);
+    }
+    assert(!pixman_image_unref(before));
     pixman_image_unref(image);
     pixman_region32_fini(&damage);
 }
