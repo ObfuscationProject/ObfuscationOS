@@ -73,8 +73,9 @@ its own three-byte stream. It saves the firmware configuration byte before
 changing the controller and restores it on failed setup, stop or unload.
 Virtio input resets every claimed device on failed startup, including a
 failure to publish a later input. Each reset waits for status zero. If any
-device fails to stop, the loader retains the module and all its queues.
-Exit refuses unload on an IRQ unbind or reset failure.
+device fails to stop, the loader retains the module and each uncertain queue.
+Exit resets every device before withdrawing any names. Failed IRQ removal,
+reset or PCI restoration blocks unload. A retry skips already withdrawn names.
 
 After observing used-index progress the harvester orders DMA reads before
 loading the element or its eight-byte event. Each harvest covers one snapshot

@@ -91,8 +91,17 @@ ok::Status negotiate(TestInput& device)
 }
 } // namespace os::drivers::virtio
 
-ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+unsigned withdrawn{};
+bool refuse_withdraw{};
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
 {
+    assert(name.size() && name.back() == '3' - int(withdrawn));
+    if (refuse_withdraw && withdrawn == 1)
+    {
+        return Status::busy();
+    }
+    ++withdrawn;
     return {};
 }
 
@@ -265,11 +274,14 @@ int main()
     vio::TestInput::stuck = true;
     assert(!registered_shutdown(stop));
     assert(!interrupt::binding && interrupt::removals == before + 1 && charges == max_devices);
+    assert(!exit(context) && !withdrawn && charges == max_devices);
     for (auto& device : devices)
     {
         assert(!device.activate() && !device.poll(records));
-        vio::TestInput::stuck = false;
-        assert(device.reset());
     }
-    assert(!charges);
+    vio::TestInput::stuck = false;
+    refuse_withdraw = true;
+    assert(!exit(context) && !charges && withdrawn == 1 && published == max_devices - 1);
+    refuse_withdraw = false;
+    assert(exit(context) && withdrawn == max_devices && !published && !charges);
 }

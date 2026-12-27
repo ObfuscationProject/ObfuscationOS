@@ -113,14 +113,36 @@ Status unbind_input_irq(InputIrq&)
 #if !defined(TEST_NET) && !defined(TEST_BLOCK) && !defined(TEST_RNG)
 namespace ok
 {
-Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize, u64)
+#if defined(TEST_INPUT)
+bool allow_dma{}, charged{};
+alignas(4096) std::byte storage[sizeof(Queue)]{};
+#endif
+Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(
+    const NativeModuleContext&,
+    [[maybe_unused]] usize bytes,
+    u64
+)
 {
+#if defined(TEST_INPUT)
+    if (allow_dma)
+    {
+        assert(!charged && bytes == sizeof(storage));
+        charged = true;
+        return DmaCoherentBuffer{storage, 0x800000, {}, bytes};
+    }
+#endif
     return Status::busy("no queue memory");
 }
 
-Status native_module_dma_free_coherent(const DmaCoherentBuffer&)
+Status native_module_dma_free_coherent([[maybe_unused]] const DmaCoherentBuffer& buffer)
 {
+#if defined(TEST_INPUT)
+    assert(charged && buffer.cpu == storage);
+    charged = false;
+    return {};
+#else
     std::abort();
+#endif
 }
 } // namespace ok
 #endif
@@ -248,6 +270,14 @@ int main()
     assert(!driver.discovered_ && !driver.transport_.common_);
 #else
     assert(!driver.queue_ && !driver.claimed_ && !driver.transport_.common_);
+    allow_dma = true;
+    assert(!driver.initialize(context, 0) && driver.claimed_ && charged);
+    reject_restore = true;
+    assert(!driver.reset() && !driver.claimed_ && charged && !driver.initialize(context, 0));
+    reject_restore = false;
+    assert(!mprotect(page, 4096, PROT_NONE));
+    assert(driver.reset() && !charged && regs == before);
+    assert(!mprotect(page, 4096, PROT_READ | PROT_WRITE));
 #endif
 #elif defined(TEST_NET)
     assert(os::drivers::virtio_net_device().start().code() == StatusCode::unsupported);

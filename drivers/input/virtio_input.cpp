@@ -422,6 +422,19 @@ Status shutdown(ModuleShutdownPhase phase)
     return Status::unsupported();
 }
 
+Status reset_all()
+{
+    Status result{};
+    for (auto& device : devices)
+    {
+        if (auto status = device.reset(); !status && result)
+        {
+            result = status;
+        }
+    }
+    return result;
+}
+
 Status init(NativeModuleContext& context)
 {
     return os::drivers::DriverModule<shutdown>::load(
@@ -462,34 +475,26 @@ Status init(NativeModuleContext& context)
         []
         {
             // The loader withdraws partial publications.
-            Status result{};
-            for (auto& device : devices)
-            {
-                if (auto status = device.reset(); !status && result)
-                {
-                    result = status;
-                }
-            }
             published = 0;
-            return result;
+            return reset_all();
         }
     );
 }
 
 Status exit(NativeModuleContext& context)
 {
-    for (usize index = published; index > 0; --index)
+    if (auto status = reset_all(); !status)
     {
-        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status)
+        return status;
+    }
+    while (published)
+    {
+        if (auto status = native_module_withdraw_device(context, names[published - 1]); !status)
         {
             return status;
         }
-        if (auto reset = devices[index - 1].reset(); !reset)
-        {
-            return reset;
-        }
+        --published;
     }
-    published = 0;
     return Status::success();
 }
 } // namespace
