@@ -295,9 +295,16 @@ It passes typed rows directly to the core. The signal check and the PID and
 start-time check still run. On a stable list only changed visible rows and
 the bottom totals need painting. List size or control changes can redraw
 the window. An unchanged event still waits for the latest event that
-requested a redraw, even when the window has no free buffer. Replay alone serializes the sample (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
-result=`, `frame=... tasks= shown= selected= step= focus= digest=`. The sample is one hex-encoded record containing the totals and rows. `--proc` reads another directory: the hosted test lists its own
-processes there and no one else's.
+requested a redraw, even when the window has no free buffer.
+
+Replay alone serializes the totals and rows (tasks.h). Markers include
+`OK_TASKS ev=N sample=HEX`, `io=kill pid= signal= result=` and
+`frame=... tasks= shown= selected= step= focus= digest=`.
+Above 16 rows, numbered
+`part=N index=I bytes=B data=HEX` records precede one `ev=N sample-parts=K`
+event. Replay rejects missing, truncated or out-of-order parts. The task
+manager applies the typed snapshot before formatting any trace output.
+With `--proc` the hosted test reads a directory listing only its own processes.
 
 ## Display names
 

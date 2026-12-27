@@ -168,7 +168,11 @@ def clipboard_session(guest: Guest, reference: dict) -> dict:
 def samples(text: str) -> list[dict]:
     """Each sample as {pid: fields}."""
     result = []
-    for data in re.findall(r"OK_TASKS ev=\d+ sample=([0-9a-f]+)\n", text):
+    for record in ds.task_records(text, live=True):
+        match = re.fullmatch(r"OK_TASKS ev=\d+ sample=([0-9a-f]+)", record)
+        if not match:
+            continue
+        data = match[1]
         rows = {}
         for line in bytes.fromhex(data).decode().splitlines():
             if line.startswith("T "):

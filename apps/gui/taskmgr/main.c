@@ -16,7 +16,7 @@
  * them):
  *   OK_TASKS ready window=WxH font=PX interval=MS language=0|1 title=HEX (1: Chinese)
  *   OK_TASKS io=kill pid=P signal=S result=E
- *   OK_TASKS ev=N key=... | button=... | wheel=... | motion ... | paste=... | sample=HEX
+ *   OK_TASKS ev=N key=... | button=... | wheel=... | motion ... | paste=... | sample=HEX | sample-parts=COUNT
  *   OK_TASKS frame=F events=N tasks=T shown=S selected=PID step=S focus=F digest=0x...
  *   OK_TASKS exit=0 | fail=STEP errno=E
  */
@@ -32,7 +32,6 @@
 
 #include <dirent.h>
 #include <pwd.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -125,40 +124,77 @@ static const char* user_name(struct app* app, unsigned uid)
     return app->users[at].name;
 }
 
-struct text
+/* Keep each write bounded even with all 256 names at their full length. */
+static void report_sample(unsigned event, const tasks_snapshot* sample)
 {
-    char* data;
-    size_t length, capacity;
-};
+    enum
+    {
+        ROWS = 16,
+        LINE = 256
+    };
 
-static void put(struct text* text, const char* format, ...)
-{
-    char line[256];
-    va_list arguments;
-    va_start(arguments, format);
-    int length = vsnprintf(line, sizeof(line), format, arguments);
-    va_end(arguments);
-    if (length < 0)
+    static char hex[2 * (ROWS + 1) * LINE + 1];
+    char line[LINE];
+    int size = snprintf(
+        line,
+        sizeof(line),
+        "T %llu %llu %llu %lu %lu\n",
+        sample->uptime,
+        sample->busy,
+        sample->all,
+        sample->total_kb,
+        sample->free_kb
+    );
+    int index = 0, part = 0;
+    do
     {
-        return;
-    }
-    if ((size_t)length >= sizeof(line))
-    {
-        length = sizeof(line) - 1;
-    }
-    if (text->length + (size_t)length + 1 > text->capacity)
-    {
-        const size_t capacity = text->capacity ? 2 * text->capacity : 4096;
-        char* data = realloc(text->data, capacity);
-        if (!data)
+        size_t used = 0;
+        if (!index)
         {
-            return; /* the row is left out */
+            if (size < 0 || (size_t)size >= sizeof(line))
+            {
+                goto failed;
+            }
+            gui_hex(hex, line, (size_t)size);
+            used = (size_t)size;
         }
-        text->data = data;
-        text->capacity = capacity;
-    }
-    memcpy(text->data + text->length, line, (size_t)length + 1);
-    text->length += (size_t)length;
+        for (int n = 0; n < ROWS && index < sample->count; ++n)
+        {
+            const tasks_row* row = &sample->rows[index++];
+            size = snprintf(
+                line,
+                sizeof(line),
+                "P %ld %ld %u %c %d %llu %llu %lu %s %s\n",
+                row->pid,
+                row->parent,
+                row->uid,
+                row->state,
+                row->may,
+                row->start,
+                row->ticks,
+                row->resident_kb,
+                row->user,
+                row->name
+            );
+            if (size < 0 || (size_t)size >= sizeof(line))
+            {
+                goto failed;
+            }
+            gui_hex(hex + 2 * used, line, (size_t)size);
+            used += (size_t)size;
+        }
+        if (sample->count <= ROWS)
+        {
+            gui_report("OK_TASKS ev=%u sample=%s\n", event, hex);
+            return;
+        }
+        ++part;
+        gui_report("OK_TASKS part=%u index=%d bytes=%lu data=%s\n", event, part, (unsigned long)used, hex);
+    } while (index < sample->count);
+    gui_report("OK_TASKS ev=%u sample-parts=%d\n", event, part);
+    return;
+failed:
+    gui_message("OK_TASKS fail=sample event=%u\n", event);
 }
 
 static void sample(struct app* app)
@@ -166,7 +202,6 @@ static void sample(struct app* app)
     static char data[16384];
     static tasks_snapshot next;
     next.count = 0;
-    struct text text = {0};
     unsigned long long busy = 0, all = 0;
     unsigned long total = 0, available = 0;
     double uptime = 0;
@@ -187,10 +222,6 @@ static void sample(struct app* app)
     next.all = all;
     next.total_kb = total;
     next.free_kb = available;
-    if (gui_reporting())
-    {
-        put(&text, "T %llu %llu %llu %lu %lu\n", next.uptime, busy, all, total, available);
-    }
     const unsigned long page_kb = (unsigned long)sysconf(_SC_PAGESIZE) / 1024;
     DIR* directory = opendir(app->proc);
     for (struct dirent* entry; next.count < TASKS_MAX && directory && (entry = readdir(directory));)
@@ -222,41 +253,17 @@ static void sample(struct app* app)
             memmove(row.name, row.name + spaces, strlen(row.name + spaces) + 1);
         }
         next.rows[next.count++] = row;
-        if (gui_reporting())
-        {
-            put(&text,
-                "P %ld %ld %u %c %d %llu %llu %lu %s %s\n",
-                row.pid,
-                row.parent,
-                (unsigned)status.st_uid,
-                row.state,
-                may,
-                row.start,
-                row.ticks,
-                row.resident_kb,
-                user,
-                row.name);
-        }
     }
     if (directory)
     {
         closedir(directory);
     }
-    if (text.data)
-    {
-        char* hex = malloc(2 * text.length + 1);
-        if (!hex)
-        {
-            free(text.data);
-            return;
-        }
-        gui_hex(hex, text.data, text.length);
-        gui_report("OK_TASKS ev=%u sample=%s\n", ++app->events, hex);
-        free(hex);
-    }
-    free(text.data);
     gui_damage changed = {0};
     tasks_apply(&app->tasks, &next, &changed);
+    if (gui_reporting())
+    {
+        report_sample(++app->events, &next);
+    }
     app->tasks.ui.dirty = 0;
     if (changed.count)
     {

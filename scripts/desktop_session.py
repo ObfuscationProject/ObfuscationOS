@@ -333,6 +333,33 @@ def caught_up(text: str, marker: str, shown: int, event: int) -> bool:
     return bool(matches) and shown >= int(matches[-1])
 
 
+def task_records(text: str, *, live: bool = False):
+    """Join numbered parts before exposing the sample as one replay event."""
+    parts = []
+    event = None
+    for line in text[:text.rfind("\n") + 1].splitlines():
+        if not line.startswith("OK_TASKS "):
+            continue
+        if line.startswith("OK_TASKS fail=sample"):
+            raise RuntimeError("task sample serialization failed")
+        if line.startswith("OK_TASKS part="):
+            match = re.fullmatch(r"OK_TASKS part=(\d+) index=(\d+) bytes=(\d+) data=([0-9a-f]+)", line)
+            if (not match or event not in (None, match[1]) or int(match[2]) != len(parts) + 1
+                    or int(match[3]) * 2 != len(match[4])):
+                raise RuntimeError("bad task sample part")
+            event = match[1]
+            parts.append(match[4])
+            continue
+        if parts or " sample-parts=" in line:
+            if not parts or line != f"OK_TASKS ev={event} sample-parts={len(parts)}":
+                raise RuntimeError("incomplete task sample")
+            line = f"OK_TASKS ev={event} sample={''.join(parts)}"
+            parts, event = [], None
+        yield line
+    if parts and not live:
+        raise RuntimeError("unfinished task sample")
+
+
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
     session: io results in order, events, frames. Only complete lines count:
@@ -341,7 +368,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     lines: list[str] = []
     events, frames, io = 0, [], []
     started = False
-    for raw in text.split("\n"):
+    for raw in task_records(text) if marker == "OK_TASKS" else text.split("\n"):
         if not raw.startswith(marker + " "):
             continue
         body = raw[len(marker) + 1:].strip()

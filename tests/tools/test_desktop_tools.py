@@ -289,6 +289,20 @@ class MarkerTests(unittest.TestCase):
         text = "OK_LOGS ready window=600x452 font=14 files=- language=1 title=41\n"
         self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "language 1"])
 
+    def test_sample_parts(self):
+        ready = "OK_TASKS ready window=600x452 font=14 interval=2000 title=41\n"
+        a = "OK_TASKS part=1 index=1 bytes=2 data=5420\n"
+        b = "OK_TASKS part=1 index=2 bytes=2 data=310a\n"
+        done = "OK_TASKS ev=1 sample-parts=2\n"
+        script, summary = ds.app_script(ready + a + b + done, "OK_TASKS")
+        self.assertEqual(script[-1], "sample 5420310a")
+        self.assertEqual(summary["events"], 1)
+        self.assertEqual(list(ds.task_records(a, live=True)), [])
+        for broken in (a, b + done, done, a + a + done, a + done, a.replace("5420", "54") + b + done,
+                       a + b.replace("part=1", "part=2") + done, "OK_TASKS fail=sample event=1\n"):
+            with self.assertRaises(RuntimeError):
+                ds.app_script(ready + broken, "OK_TASKS")
+
     def test_tasks_script(self):
         text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
                 "OK_TASKS ev=1 sample=54203120\n"
