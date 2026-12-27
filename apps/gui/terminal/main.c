@@ -329,20 +329,9 @@ static void reset_field(struct terminal* terminal)
 
 static pid_t recipient(struct terminal* terminal)
 {
-#ifdef OK_GUI_NATIVE
-    /* A slave can disable echo after BEGIN, before the kernel offers a key. */
+    /* A PTY can change recipients between a query and an offered key. */
     (void)terminal;
     return 0;
-#else
-    struct termios attributes;
-    if (terminal->scrollback || getenv("OK_TERMINAL_PRIVATE") || tcgetattr(terminal->master, &attributes)
-        || !(attributes.c_lflag & ECHO))
-    {
-        return 0;
-    }
-    pid_t group = tcgetpgrp(terminal->master);
-    return group > 0 ? group : 0;
-#endif
 }
 
 static void scroll_view(struct terminal* terminal, int view)

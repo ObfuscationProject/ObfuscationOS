@@ -111,16 +111,15 @@ so a program that does not read cannot stop the window.
 
 A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
-in `zwp_text_input_v3`. This includes the editor's text and path, the
-file manager's name entry and the terminal. The toolkit sends up to
+in `zwp_text_input_v3`. This includes the editor's text and path and the
+file manager's name entry. The toolkit sends up to
 256 bytes on each side of the caret or selection, including at most
 1024 bytes of selection, cut on character boundaries. It applies each
 `done` as one edit in deletion, commit and preedit order. Underlined
 preedit leaves the document and selection intact. A commit replaces
-the selection in one edit. The terminal checks
-echo and the foreground group on the PTY master and clears preedit on
-recipient or scrollback changes. Set `OK_TERMINAL_PRIVATE` to disable
-its text input. Passwords and open menus never supply a field.
+the selection in one edit. The terminal uses direct input on both backends.
+Echo and foreground queries cannot protect an intercepted key.
+Passwords and open menus never supply a field.
 
 ## Text stack
 

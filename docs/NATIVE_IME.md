@@ -59,18 +59,10 @@ entire activation. A menu, password or change of recipient ends it.
 Reset the local text field when replacing a document. Never activate on a
 password, including during enrollment. The kernel denies greeter fields.
 
-Native PTYs stay direct, including when echo is on. A foreground process
-can change ECHO or process group between a master-side query and the
-kernel's next key offer, without waking the terminal. Enabling composition
-there needs a kernel binding of a field to the PTY and foreground group
-that checks ECHO and group atomically before each offer and retires the
-field on change. Polling termios cannot provide that guarantee. The
-Wayland terminal callbacks check the master, decline unknown, echo-off
-and scrollback recipients, and recheck group and echo before delivery.
-Set `OK_TERMINAL_PRIVATE` for programs that need privacy even with echo.
-A rejected write leaves the spelling visible and reports the error.
-The terminal retains one conversion up to 512 bytes for a retry when
-the queue drains or input resumes. A recipient change cancels it.
+PTYs stay direct on both backends, including when echo is on. A foreground
+program can change ECHO or process group between a master-side query and
+the next key offer without waking the terminal. Transparent composition
+requires kernel protection at interception, offer and delivery.
 
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
