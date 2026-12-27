@@ -431,33 +431,109 @@ static int make_directories(const char* relative)
     return make_directory(path, 0755);
 }
 
-static int remove_tree(const char* path)
+struct names
 {
-    if (!unlink(path) || errno == ENOENT)
+    char** items;
+    size_t count;
+};
+
+static void free_names(struct names* names)
+{
+    for (size_t i = 0; i < names->count; ++i)
     {
-        return 0;
+        free(names->items[i]);
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    free(names->items);
+}
+
+static int compare_names(const void* left, const void* right)
+{
+    return strcmp(*(char* const*)left, *(char* const*)right);
+}
+
+/* Durable directory cursors count live entries. Close before any mutation. */
+static int snapshot(const char* path, struct names* names)
+{
+    *names = (struct names){0};
+    DIR* dir = opendir(path);
+    if (!dir)
     {
-        return error("remove %s: %s", path, strerror(errno));
+        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
     }
-    struct dirent* entry;
-    int status = 0;
-    while (!status && (entry = readdir(directory)))
+    size_t capacity = 0;
+    for (;;)
     {
+        errno = 0;
+        struct dirent* entry = readdir(dir);
+        if (!entry)
+        {
+            break;
+        }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
         {
             continue;
         }
-        char child[PATH_CAPACITY];
-        status = join(child, path, entry->d_name);
-        if (!status)
+        if (names->count == capacity)
         {
-            status = remove_tree(child);
+            if (capacity > SIZE_MAX / 2 / sizeof(char*))
+            {
+                errno = ENOMEM;
+                break;
+            }
+            capacity = capacity ? 2 * capacity : 16;
+            char** more = realloc(names->items, capacity * sizeof(char*));
+            if (!more)
+            {
+                break;
+            }
+            names->items = more;
+        }
+        char* name = strdup(entry->d_name);
+        if (!name)
+        {
+            break;
+        }
+        names->items[names->count++] = name;
+    }
+    int saved = errno;
+    if (closedir(dir) || saved)
+    {
+        free_names(names);
+        return error("enumerate %s: %s", path, strerror(saved ? saved : errno));
+    }
+    if (names->count > 1)
+    {
+        qsort(names->items, names->count, sizeof(char*), compare_names);
+    }
+    return 0;
+}
+
+static int remove_tree(const char* path)
+{
+    struct stat st;
+    if (lstat(path, &st))
+    {
+        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+    }
+    if (!S_ISDIR(st.st_mode))
+    {
+        return clear_link(path);
+    }
+    struct names names;
+    if (snapshot(path, &names))
+    {
+        return -1;
+    }
+    int status = 0;
+    for (size_t i = 0; !status && i < names.count; ++i)
+    {
+        char child[PATH_CAPACITY];
+        if (join(child, path, names.items[i]) || remove_tree(child))
+        {
+            status = -1;
         }
     }
-    closedir(directory);
+    free_names(&names);
     if (!status && rmdir(path))
     {
         status = error("rmdir %s: %s", path, strerror(errno));
@@ -839,37 +915,42 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
     {
         return -1;
     }
-    DIR* directory = opendir(directory_path);
-    if (!directory)
+    struct names names;
+    if (snapshot(directory_path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+        return -1;
     }
-    struct dirent* entry;
     int status = 0;
-    while (!status && (entry = readdir(directory)))
+    for (size_t j = 0; !status && j < names.count; ++j)
     {
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+        const char* command = names.items[j];
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
+        if (strlen(command) > OKPKG_NAME_MAX)
         {
             continue;
         }
-        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
-        if (strlen(entry->d_name) > OKPKG_NAME_MAX || join(path, directory_path, entry->d_name))
+        if (join(path, directory_path, command))
         {
-            continue;
+            status = -1;
+            break;
         }
         if (read_link(path, link, sizeof(link)))
         {
+            if (errno != EINVAL && errno != ENOENT)
+            {
+                status = error("readlink %s: %s", path, strerror(errno));
+            }
             continue;
         }
         export_owner(link, owner, sizeof(owner));
         char target[PATH_CAPACITY];
-        export_target(target, sizeof(target), name, entry->d_name);
+        export_target(target, sizeof(target), name, command);
         if (strcmp(owner, name) || strcmp(link, target))
         {
             continue;
         }
         int kept = 0;
-        okpkg_format(exported, sizeof(exported), "bin/%s", entry->d_name);
+        okpkg_format(exported, sizeof(exported), "bin/%s", command);
         for (size_t i = 0; keep && i < keep->count; ++i)
         {
             if (keep->entries[i].exported && !strcmp(keep->entries[i].path, exported))
@@ -882,7 +963,7 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
             status = error("unlink %s: %s", path, strerror(errno));
         }
     }
-    closedir(directory);
+    free_names(&names);
     return status;
 }
 
@@ -898,34 +979,27 @@ static int collect_garbage(const char* name)
     {
         return -1;
     }
-    DIR* directory = opendir(directory_path);
-    if (!directory)
+    struct names names;
+    if (snapshot(directory_path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+        return -1;
     }
-    char victims[16][40];
-    size_t count = 0;
-    struct dirent* entry;
-    while ((entry = readdir(directory)) && count < 16)
+    int status = 0;
+    for (size_t i = 0; !status && i < names.count; ++i)
     {
-        const char* d = entry->d_name;
-        if (!strcmp(d, ".") || !strcmp(d, "..") || !strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur)
-            || !strcmp(d, prev) || strlen(d) >= sizeof(victims[0]))
+        const char* d = names.items[i];
+        if (!strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur) || !strcmp(d, prev))
         {
             continue;
         }
-        strcpy(victims[count++], d);
-    }
-    closedir(directory);
-    for (size_t i = 0; i < count; ++i)
-    {
         char path[PATH_CAPACITY];
-        if (join(path, directory_path, victims[i]) || remove_tree(path))
+        if (join(path, directory_path, d) || remove_tree(path))
         {
-            return -1;
+            status = -1;
         }
     }
-    return 0;
+    free_names(&names);
+    return status;
 }
 
 /* ---- transactions ----------------------------------------------------------- */
@@ -1387,41 +1461,21 @@ static int for_each_installed(int (*visit)(const char* name, void* context), voi
     {
         return -1;
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    struct names names;
+    if (snapshot(path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+        return -1;
     }
-    char names[64][OKPKG_NAME_MAX + 1];
-    size_t count = 0;
-    struct dirent* entry;
-    while ((entry = readdir(directory)) && count < 64)
+    int status = 0;
+    for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (!okpkg_check_name(entry->d_name))
+        if (!okpkg_check_name(names.items[i]))
         {
-            memcpy(names[count++], entry->d_name, strlen(entry->d_name) + 1);
+            status = visit(names.items[i], context);
         }
     }
-    closedir(directory);
-    /* Sorted output independent of directory order. */
-    for (size_t i = 1; i < count; ++i)
-    {
-        for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; --j)
-        {
-            char swap[OKPKG_NAME_MAX + 1];
-            strcpy(swap, names[j]);
-            strcpy(names[j], names[j - 1]);
-            strcpy(names[j - 1], swap);
-        }
-    }
-    for (size_t i = 0; i < count; ++i)
-    {
-        if (visit(names[i], context))
-        {
-            return -1;
-        }
-    }
-    return 0;
+    free_names(&names);
+    return status;
 }
 
 static int upgrade_one(const char* name, void* context)
@@ -1568,25 +1622,24 @@ static int list_system(void)
     {
         return -1;
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    struct names names;
+    if (snapshot(path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+        return -1;
     }
-    struct dirent* entry;
     int status = 0;
-    while (!status && (entry = readdir(directory)))
+    for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (okpkg_check_name(entry->d_name))
+        if (okpkg_check_name(names.items[i]))
         {
             continue;
         }
         char record[PATH_CAPACITY];
         size_t size;
-        uint8_t* text = join(record, path, entry->d_name) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
+        uint8_t* text = join(record, path, names.items[i]) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
         if (!text || okpkg_parse_manifest((char*)text, size, &manifest_old, err, sizeof(err)))
         {
-            status = error("system record %s is unreadable", entry->d_name);
+            status = error("system record %s is unreadable", names.items[i]);
         }
         else
         {
@@ -1594,7 +1647,7 @@ static int list_system(void)
         }
         free(text);
     }
-    closedir(directory);
+    free_names(&names);
     return status;
 }
 

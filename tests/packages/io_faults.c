@@ -31,3 +31,44 @@ int __wrap_fsync(int fd)
     }
     return __real_fsync(fd);
 }
+
+#include <dirent.h>
+struct dirent* __real_readdir(DIR* dir);
+
+struct dirent* __wrap_readdir(DIR* dir)
+{
+    static DIR* current;
+    static unsigned position;
+    if (getenv("PKG_READ_ERROR"))
+    {
+        errno = EIO;
+        return NULL;
+    }
+    if (getenv("PKG_LIVE_CURSOR"))
+    {
+        if (current != dir)
+        {
+            current = dir;
+            position = 0;
+        }
+        /* The next batch skips the previous count of live names. */
+        if (position && !(position % 32))
+        {
+            rewinddir(dir);
+            for (unsigned i = 0; i < position; ++i)
+            {
+                if (!__real_readdir(dir))
+                {
+                    break;
+                }
+            }
+        }
+        ++position;
+    }
+    struct dirent* item = __real_readdir(dir);
+    if (!item)
+    {
+        current = NULL;
+    }
+    return item;
+}

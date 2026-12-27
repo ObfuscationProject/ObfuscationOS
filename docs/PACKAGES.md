@@ -108,6 +108,11 @@ failed final flush after transaction removal. Treat the result as uncertain
 and recover before retrying. Formatting a raw device uses the recovery halt
 for its device flush.
 
+List, verify, upgrade and cleanup collect complete sorted name snapshots
+before changing directories. Enumeration or allocation errors stop the
+operation. Installed names have no fixed catalogue limit. Each upgrade in
+a batch is its own transaction.
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.

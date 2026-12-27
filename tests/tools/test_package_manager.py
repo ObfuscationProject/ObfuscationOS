@@ -158,7 +158,7 @@ class HostedPackages(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
-                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync", "-o", str(cls.pkg)], check=True)
+                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync,--wrap=readdir", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -384,6 +384,28 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("verify", "other")
         self.run_pkg("remove", "other")
         self.assertEqual(self.state()[2], [])
+
+    def test_live_directory_cursor(self):
+        files = {f"bin/tool{i:04}": "x" for i in range(200)}
+        repo = build_repo(self.work / "large", self.secret, 1, {"1": {"files": files, "exports": list(files)}})
+        self.run_pkg("install", "greet", repo=repo)
+        self.run_pkg("remove", "greet", PKG_LIVE_CURSOR="1")
+        self.assertEqual(self.state(), (None, None, [], []))
+
+    def test_large_catalogue_and_read_errors(self):
+        for i in range(130):
+            name = f"p{i:03}"
+            store = self.root / "var/pkg/store" / name
+            (store / "1/files/bin").mkdir(parents=True)
+            (store / "cur").symlink_to("1")
+            (store / "1/info").write_text(f"name {name}\nversion 1\narch {ARCH}\nlayout store\ndir bin 0755\nend\n")
+        for cmd in ("list", "verify", "upgrade"):
+            self.run_pkg(cmd, repo=self.repo1, ok=False, PKG_READ_ERROR="1")
+        self.assertFalse((self.root / "var/pkg/serial").exists())
+        for cmd in ("list", "verify"):
+            self.assertEqual(len(self.run_pkg(cmd).stdout.splitlines()), 130)
+        repo = build_repo(self.work / "last", self.secret, 2, {"2": GREET["1.0"]}, name="p129")
+        self.assertIn("name=p129", self.run_pkg("upgrade", repo=repo).stdout)
 
     # apps/pkg ----------------------------------------------------------------------
 
