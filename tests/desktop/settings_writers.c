@@ -71,12 +71,14 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
     return __real_write(fd, data, size);
 }
 
-int __real_rename(const char*, const char*);
+int __real_renameat(int, const char*, int, const char*);
 
-int __wrap_rename(const char* from, const char* to)
+int __wrap_renameat(int parent, const char* from, int target, const char* to)
 {
+    assert(parent == target && !strchr(from, '/') && !strchr(to, '/') && strcmp(from, to));
+    assert(strlen(from) <= 10);
     checkpoint("closed");
-    int result = __real_rename(from, to);
+    int result = __real_renameat(parent, from, target, to);
     checkpoint("renamed");
     return result;
 }
@@ -86,6 +88,18 @@ int main(int argc, char** argv)
     if (argc == 3 && !strcmp(argv[1], "file"))
     {
         return gui_durable_write(gui_settings_path(), argv[2], strlen(argv[2]));
+    }
+    if (argc == 2 && !strcmp(argv[1], "collision"))
+    {
+        char leaf[11];
+        snprintf(leaf, sizeof(leaf), ".g%06x00", (unsigned)getpid() & 0xffffff);
+        assert(!gui_durable_write(leaf, "old", 3));
+        assert(!gui_durable_write("other", "new", 3));
+        char* data;
+        size_t length;
+        assert(!gui_read_file(leaf, 16, &data, &length) && !strcmp(data, "old"));
+        free(data);
+        return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "recover"))
     {

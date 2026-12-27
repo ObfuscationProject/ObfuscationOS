@@ -198,12 +198,14 @@ erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to th
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
-- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): a sibling
-  `PATH.okgui-tmp.PID.ATTEMPT` is created exclusively, written, `fsync`ed and closed, renamed
-  over PATH, then the directory is opened and `fsync`ed. Success is reported
-  only after all of that; a failure keeps the document modified and shows
-  the errno. An interrupted save may leave a temporary file. Later writers
-  skip occupied names and fail after 128 collisions.
+- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
+  The writer opens the destination directory once and uses `openat` to
+  create an exclusive temporary file with a short independent name. It
+  writes, syncs and closes the file, then uses `renameat` and syncs the
+  same directory. Long names need no room for an appended suffix. A
+  failure keeps the document modified and shows the errno. An interrupted
+  save may leave a temporary file. Later writers skip occupied names
+  and fail after 128 attempts.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
