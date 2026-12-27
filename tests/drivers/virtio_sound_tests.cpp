@@ -51,6 +51,7 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
+    bool discovery_miss{};
     unsigned frozen_reads{};
     bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
@@ -442,6 +443,12 @@ Status native_module_publish_device(
 
 void native_module_log(const NativeModuleContext&, std::string_view message)
 {
+    if (message == "discovery=absent")
+    {
+        assert(model.fault == Fault::absent && !model.charged);
+        model.discovery_miss = true;
+        return;
+    }
     assert(model.bound && message == "irq=00007" && !model.logged);
     model.logged = true;
 }
@@ -562,6 +569,7 @@ void failures()
         assert(!device.load({}));
         assert(!model.charged && !model.published && !model.bound);
         assert(model.resets == (fault == Fault::absent ? 0 : 2));
+        assert(model.discovery_miss == (fault == Fault::absent));
         if (fault == Fault::late)
         {
             assert(!model.command);

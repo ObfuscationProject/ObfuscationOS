@@ -148,13 +148,16 @@ static void attach_playback()
 {
     auto status = load_driver_module("virtio-snd");
     report("OK_DRIVER_MODULE name=virtio-snd");
-    report_load(status);
-    if (status)
+    if (!status)
     {
-        // The kernel registers the node after the distribution boot hooks.
-        status = ok::audio::attach_module_playback("virtio-snd0");
-        report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
+        // Archive misses and incompatible devices are probe failures.
+        report(status.code() == ok::StatusCode::no_device ? " state=absent\n" : " state=failed\n");
+        return;
     }
+    report_load(status);
+    // The kernel registers the node after the distribution boot hooks.
+    status = ok::audio::attach_module_playback("virtio-snd0");
+    report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
 }
 #endif
 

@@ -60,9 +60,11 @@ class GuestTests(unittest.TestCase):
 
     def test_absence_requires_both_guest_and_boot(self):
         boot = self.boot.replace(gate.ATTACHED, b"").replace(b"loaded", b"absent")
+        missing = boot
+        boot = b"OK_MODULE_LOG module=virtio-snd discovery=absent\n" + boot
         response = gate.ABSENT + b"\n" + self.prompt
         self.assertEqual(gate.verify(boot + response, len(boot), "absent", "auto", 1), "absent")
-        for control in (self.boot, self.boot.replace(b"loaded", b"absent"), boot.replace(b"absent", b"failed")):
+        for control in (missing, self.boot, self.boot.replace(b"loaded", b"absent"), boot.replace(b"absent", b"failed")):
             with self.assertRaises(RuntimeError):
                 gate.verify(control + response, len(control), "absent", "auto", 1)
 

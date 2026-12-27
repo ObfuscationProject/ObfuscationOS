@@ -77,8 +77,9 @@ The default WAV gate checks the boot and user markers, shell return and
 all 19,200 non-padding frames against an independent sample generator. It
 allows leading and trailing silence and one unit of mixer rounding. Keep
 `serial.log` and `playback.wav` together. Use `--backend none` for progress
-without a waveform. The absent control requires both an absent module
-report and a missing node.
+without a waveform. The absent control requires the driver's
+`discovery=absent` log, the boot report `state=absent` and ENOENT at the
+node. A missing archive entry, claimed device or incompatible function fails.
 
 Use an SDK built with `--native_exit_reports=y` to require `--expect irq`
 or `--expect poll`. Rebuild with OS `--virtio_polling=y` for the forced

@@ -18,6 +18,7 @@ from test_display_input import client_view, smp_checks
 
 PLAYED = b"OK_AUDIO_PROBE device=virtio-snd0 frames=24000 drain=pass release=pass"
 ABSENT = b"OK_AUDIO_PROBE absent=pass"
+DISCOVERY_MISS = b"OK_MODULE_LOG module=virtio-snd discovery=absent"
 ATTACHED = b"OK_AUDIO device=virtio-snd0 attached=pass"
 EVENTS = re.compile(rb"OK_IRQ_EVENTS scope=hardware [^\r\n]*\baudio=(\d+):(\d+):(\d+):(\d+)\b")
 BINDING = re.compile(rb"OK_MODULE_LOG module=virtio-snd irq=(\d+)\b")
@@ -83,7 +84,8 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
     boot, probe = serial[:start], client_view(serial[start:]).replace(b"\r", b"")
     absent = backend == "absent"
     state = b"absent" if absent else b"loaded"
-    if b"OK_DRIVER_MODULE name=virtio-snd state=" + state not in boot or (ATTACHED in boot) == absent:
+    reports = re.findall(rb"OK_DRIVER_MODULE name=virtio-snd state=(\S+)", boot)
+    if reports != [state] or (ATTACHED in boot) == absent or boot.splitlines().count(DISCOVERY_MISS) != int(absent):
         raise RuntimeError("unexpected playback module or attachment state")
     if b"OK_DISTRIBUTION boot=complete" not in boot or b"OK_DRIVER_MODULE code_sync=pass" not in boot:
         raise RuntimeError("missing boot or module synchronization report")

@@ -263,6 +263,7 @@ public:
         return ok::Status::not_found("virtio-mmio is unavailable on this platform");
 #endif
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
+        bool matched = false;
         usize seen = 0;
         for (usize i = 0; i < count; ++i)
         {
@@ -271,6 +272,7 @@ public:
             {
                 continue;
             }
+            matched = true;
             if (read<u32>(candidate + 4) != 2 || read<u32>(candidate + 0x70) != 0)
             {
                 continue; // Legacy, or claimed by the kernel or another module.
@@ -282,6 +284,10 @@ public:
             base_ = candidate;
             slot_ = i;
             return ok::Status::success();
+        }
+        if (matched && !instance)
+        {
+            return ok::Status::unsupported("matching Virtio device unavailable");
         }
         return ok::Status::not_found("no unclaimed virtio-mmio device of this type");
 #endif
@@ -498,6 +504,7 @@ public:
         static_cast<void>(instance);
         return ok::Status::not_found("virtio-pci is unavailable on this platform");
 #else
+        bool matched = false;
         usize seen = 0;
         for (u8 slot = 0; slot < 32; ++slot)
         {
@@ -510,6 +517,7 @@ public:
                 {
                     continue;
                 }
+                matched = true;
                 // Drivers of this distribution leave memory decoding, bus
                 // mastering and the INTx mask on (discover below does too).
                 if ((config32(4) & 0x406) == 0x406)
@@ -541,6 +549,10 @@ public:
                 config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
                 return ok::Status::success();
             }
+        }
+        if (matched && !instance)
+        {
+            return ok::Status::unsupported("matching Virtio device unavailable");
         }
         return ok::Status::not_found("no unclaimed virtio-pci device of this type");
 #endif

@@ -61,11 +61,15 @@ int main()
 {
     for (auto error : {ok::Status::not_found("device"), ok::Status::unsupported("format"), ok::Status::io_error()})
     {
+        output.clear();
         load_status = error;
         os::boot::attach_playback();
-        assert(!attached && !started);
+        assert(!attached && !started && output == "OK_DRIVER_MODULE name=virtio-snd state=failed\n");
     }
-    assert(output.find("state=absent") != std::string::npos && output.find("state=failed") != std::string::npos);
+    output.clear();
+    load_status = ok::Status::no_device();
+    os::boot::attach_playback();
+    assert(!attached && output == "OK_DRIVER_MODULE name=virtio-snd state=absent\n");
     load_status = {};
     attach = ok::Status::io_error();
     os::boot::attach_playback();

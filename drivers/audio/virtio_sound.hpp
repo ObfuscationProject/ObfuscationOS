@@ -35,6 +35,11 @@ public:
         using vio::discover;
         if (auto status = discover(bus_, 25, 0); !status)
         {
+            if (status.code() == ok::StatusCode::not_found)
+            {
+                ok::native_module_log(owner_, "discovery=absent");
+                return Status::no_device();
+            }
             return status;
         }
         claimed_ = true;
