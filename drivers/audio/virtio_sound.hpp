@@ -401,6 +401,13 @@ private:
         }
         for (u32 i = 0; i < streams_; ++i)
         {
+            if (!dma_->streams[i].valid())
+            {
+                return Status::io_error("invalid Virtio PCM_INFO record");
+            }
+        }
+        for (u32 i = 0; i < streams_; ++i)
+        {
             const auto& stream = dma_->streams[i];
             if (stream.supported())
             {
@@ -428,6 +435,10 @@ private:
         next_control_ = (next_control_ + 1) % control_heads;
         if (code == info)
         {
+            for (u32 i = 0; i < streams_; ++i)
+            {
+                dma_->streams[i] = {};
+            }
             dma_->query = {little(u32{info}), 0, little(streams_), little(u32{sizeof(Stream)})};
             q.describe(head, dma_->query, vio::descriptor_next);
             q.describe(head + 1, status, vio::descriptor_next | vio::descriptor_write);

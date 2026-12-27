@@ -62,6 +62,11 @@ struct Stream
     u64 formats, rates;
     u8 direction, minimum, maximum, padding[5];
 
+    bool valid() const
+    {
+        return direction <= 1 && minimum && minimum <= maximum && formats && rates;
+    }
+
     bool supported() const
     {
         return direction == 0 && minimum && minimum <= 2 && maximum >= 2 && (little(formats) & (1u << s16))
@@ -110,6 +115,7 @@ public:
     template <typename Bus>
     Status setup(Bus& bus, Queue number, Buffers& buffers, u64 base)
     {
+        control_ = number == control;
         base_ = base;
         cpu_ = reinterpret_cast<ok::uptr>(&buffers);
         ring_ = &buffers.rings[number];
@@ -190,7 +196,9 @@ public:
         {
             const auto& entry = ring_->used.ring[used_ % queue_size];
             const auto head = little(entry.id);
-            if (head >= queue_size || !owned_[head] || little(entry.length) != bytes)
+            // Some control devices count only the status descriptor in used.len.
+            const auto length = little(entry.length);
+            if (head >= queue_size || !owned_[head] || length > bytes || length < (control_ ? sizeof(u32) : bytes))
             {
                 return false;
             }
@@ -220,6 +228,7 @@ private:
     ok::uptr cpu_{};
     Ring* ring_{};
     u16 available_{}, used_{};
+    bool control_{};
     bool owned_[queue_size]{};
 };
 } // namespace os::drivers::sound

@@ -34,6 +34,9 @@ enum class Fault
     no_unbind,
     no_clock,
     short_reply,
+    long_reply,
+    missing_stream,
+    invalid_stream,
     wrong_head,
     error,
     timeout,
@@ -45,6 +48,7 @@ enum class Fault
 struct Model
 {
     Fault fault{};
+    u32 info_bytes{};
     u32 streams{3}, features{16};
     u16 queue_failure{4};
     u8 status{}, needs_reset{};
@@ -116,6 +120,11 @@ struct Model
             for (u32 i = 0; i < streams; ++i)
             {
                 auto& s = dma->streams[i];
+                assert(!s.features && !s.node && !s.formats && !s.rates && !s.direction && !s.minimum && !s.maximum);
+                if (fault == Fault::missing_stream && i == 0)
+                {
+                    continue;
+                }
                 s.direction = (i != 2 || fault == Fault::no_output);
                 s.features = little(features);
                 s.rates = little(u64{1} << (fault == Fault::rate ? 6 : 7));
@@ -123,7 +132,11 @@ struct Model
                 s.minimum = 1;
                 s.maximum = fault == Fault::channels ? 1 : 2;
             }
-            bytes += 32 * streams;
+            if (fault == Fault::invalid_stream)
+            {
+                dma->streams[0].direction = 2;
+            }
+            bytes = info_bytes ? info_bytes : bytes + 32 * streams;
         }
         if (command == xrun_at)
         {
@@ -154,7 +167,7 @@ struct Model
         complete(
             0,
             inject && fault == Fault::wrong_head ? 1 : control_head,
-            bytes - (inject && fault == Fault::short_reply)
+            inject && fault == Fault::short_reply ? 3 : bytes + (inject && fault == Fault::long_reply)
         );
         command = 0;
     }
@@ -439,6 +452,7 @@ Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModule
     }
     std::memset(storage, 0, sizeof(storage));
     dma = reinterpret_cast<Buffers*>(storage);
+    std::memset(dma->streams, 0xa5, sizeof(dma->streams));
     model.charged = true;
     return DmaCoherentBuffer{storage, bus_address, {}, size};
 }
@@ -596,6 +610,9 @@ void failures()
           Fault::no_output,
           Fault::publish,
           Fault::short_reply,
+          Fault::long_reply,
+          Fault::invalid_stream,
+          Fault::missing_stream,
           Fault::wrong_head,
           Fault::error,
           Fault::timeout,
@@ -613,6 +630,14 @@ void failures()
         {
             assert(!model.command);
         }
+    }
+    for (u32 bytes : {4u, 5u, 100u})
+    {
+        model.clear();
+        model.info_bytes = bytes;
+        Device device;
+        assert(device.load({}) && device.configure(audio::playback_format));
+        assert(device.unload());
     }
     for (u32 count : {0u, 65u, ~0u})
     {
@@ -653,6 +678,7 @@ void failures()
 void playback(bool no_line)
 {
     model.clear();
+    model.info_bytes = no_line ? 4 : 100;
     model.delay = 3;
     model.arm_race = true;
     model.features = 0xffffffff;

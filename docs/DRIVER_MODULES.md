@@ -213,7 +213,11 @@ One charged coherent allocation holds four 64-entry queues and all device
 buffers. Both transports take bus addresses directly, including when the
 CPU writes through an uncached alias. RX is configured and stays empty.
 
-A single bounded PCM_INFO query covers up to 64 streams. The first compatible
+A single PCM_INFO query covers up to 64 streams. Control replies may count
+just the four status bytes (QEMU 8.2.2) or up to the full writable buffer.
+The driver clears every record before submission and validates direction,
+channel range, formats and rates for every stream before selecting one.
+TX and event completions still require exact lengths. The first compatible
 output gets stereo S16LE at 48 kHz and XRUN notifications if offered.
 Configuration and prepare happen on the owner's PREPARE. Each of six TX
 chains carries a stream number, 3,840 unmodified PCM bytes and a status.
