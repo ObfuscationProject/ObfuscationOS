@@ -1,10 +1,9 @@
 #include "block.hpp"
 
-#include "../pci/config.hpp"
 #include "ok/arch/clock.hpp"
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
-#include "poll.hpp"
+#include "probe.hpp"
 #include "transport.hpp"
 
 #include <array>
@@ -24,74 +23,9 @@ constexpr u32 feature_flush = 1u << 9;
 // Requests wait for host I/O and use detail::request_deadline_ns.
 constexpr u64 io_timeout_ns = 5'000'000'000;
 
-void barrier()
-{
-#if defined(__aarch64__) || defined(__arm__)
-    asm volatile("dmb sy" ::: "memory");
-#elif defined(__riscv)
-    asm volatile("fence iorw, iorw" ::: "memory");
-#elif defined(__loongarch__)
-    asm volatile("dbar 0" ::: "memory");
-#elif defined(__mips__)
-    asm volatile("sync" ::: "memory");
-#elif defined(__powerpc__) || defined(__PPC__)
-    asm volatile("sync" ::: "memory");
-#else
-    asm volatile("mfence" ::: "memory");
-#endif
-}
-
-template <typename T>
-T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return __builtin_bswap16(value);
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return __builtin_bswap32(value);
-    }
-    if constexpr (sizeof(T) == 8)
-    {
-        return __builtin_bswap64(value);
-    }
-#endif
-    return value;
-}
-
-template <typename T>
-T read(uptr address)
-{
-    const auto value = *reinterpret_cast<volatile T*>(address);
-    barrier();
-    return little(value);
-}
-
-template <typename T>
-void write(uptr address, T value)
-{
-    barrier();
-    *reinterpret_cast<volatile T*>(address) = little(value);
-    barrier();
-}
-
-u64 physical(const void* pointer)
-{
-    const auto address = reinterpret_cast<uptr>(pointer);
-#if defined(__mips__)
-    return address & 0x1fffffff;
-#else
-    return address;
-#endif
-}
-
-void write_address(uptr address, u64 value)
-{
-    write<u32>(address, static_cast<u32>(value));
-    write<u32>(address + 4, static_cast<u32>(value >> 32));
-}
+using virtio::barrier;
+using virtio::little;
+using virtio::physical;
 
 struct Descriptor
 {
@@ -142,344 +76,8 @@ struct alignas(4096) Queue
 
 static_assert(offsetof(Queue, used) == 4096);
 
-u64 read_capacity(virtio::DeviceConfig config)
-{
-    std::array<u32, 2> words{};
-    return config.load(0, words) ? (u64{words[1]} << 32) | words[0] : 0;
-}
-
-class MmioTransport
-{
-public:
-    Status discover()
-    {
-#if defined(__aarch64__) || defined(__arm__)
-        constexpr uptr base = 0x0a000000, stride = 0x200;
-        constexpr usize count = 32;
-#elif defined(__riscv)
-        constexpr uptr base = 0x10001000, stride = 0x1000;
-        constexpr usize count = 8;
-#else
-        return Status::not_found("Virtio MMIO is unavailable on this platform");
-#endif
-#if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
-        for (usize i = 0; i < count; ++i)
-        {
-            const auto address = base + i * stride;
-            if (read<u32>(address) == 0x74726976 && read<u32>(address + 8) == 2)
-            {
-                base_ = address;
-                slot_ = i;
-                const auto version = read<u32>(base_ + 4);
-                if (version != 1 && version != 2)
-                {
-                    return Status::unsupported("unsupported Virtio MMIO version");
-                }
-                legacy_ = version == 1;
-                return Status::success();
-            }
-        }
-        return Status::not_found("no Virtio MMIO block device");
-#endif
-    }
-
-    bool legacy() const
-    {
-        return legacy_;
-    }
-
-    u8 status() const
-    {
-        return static_cast<u8>(read<u32>(base_ + 0x70));
-    }
-
-    void status(u8 value)
-    {
-        write<u32>(base_ + 0x70, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(base_ + 0x14, bank);
-        return read<u32>(base_ + 0x10);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(base_ + 0x24, bank);
-        write<u32>(base_ + 0x20, value);
-    }
-
-    u64 capacity() const
-    {
-        return read_capacity(virtio::mmio_configuration(base_));
-    }
-
-    Status setup(Queue& queue)
-    {
-        write<u32>(base_ + 0x30, 0);
-        if (read<u32>(base_ + 0x34) < queue_size)
-        {
-            return Status::unsupported("Virtio block queue is too small");
-        }
-        write<u32>(base_ + 0x38, queue_size);
-        if (legacy_)
-        {
-            write<u32>(base_ + 0x28, 4096);
-            write<u32>(base_ + 0x3c, 4096);
-            write<u32>(base_ + 0x40, static_cast<u32>(physical(&queue) >> 12));
-        }
-        else
-        {
-            write_address(base_ + 0x80, physical(queue.descriptors));
-            write_address(base_ + 0x90, physical(&queue.available));
-            write_address(base_ + 0xa0, physical(&queue.used));
-            write<u32>(base_ + 0x44, 1);
-        }
-        return Status::success();
-    }
-
-    void notify()
-    {
-        write<u32>(base_ + 0x50, 0);
-    }
-
-    // True when the device had raised its interrupt.
-    bool acknowledge()
-    {
-        const auto status = read<u32>(base_ + 0x60);
-        if (status)
-        {
-            write<u32>(base_ + 0x64, status);
-        }
-        return status != 0;
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::virtio_mmio_line(slot_);
-    }
-
-    void enable_interrupts()
-    {
-    }
-
-private:
-    uptr base_{};
-    usize slot_{};
-    bool legacy_{};
-};
-
-class PciTransport : private pci::Configuration
-{
-public:
-    Status discover()
-    {
-#if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
-    && !defined(__powerpc__) && !defined(__PPC__)
-        return Status::not_found("Virtio PCI is unavailable on this platform");
-#else
-        for (u8 slot = 0; slot < 32; ++slot)
-        {
-            for (u8 function = 0; function < 8; ++function)
-            {
-                slot_ = slot;
-                function_ = function;
-                const auto id = config32(0);
-                if ((id & 0xffff) != 0x1af4 || (id >> 16 != 0x1001 && id >> 16 != 0x1042))
-                {
-                    continue;
-                }
-                return configure_window([this](pci::BarWindow space) { return configure(space); });
-            }
-        }
-        return Status::not_found("no modern Virtio PCI block device");
-#endif
-    }
-
-    bool legacy() const
-    {
-        return false;
-    }
-
-    u8 status() const
-    {
-        return read<u8>(common_ + 20);
-    }
-
-    void status(u8 value)
-    {
-        write<u8>(common_ + 20, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(common_, bank);
-        return read<u32>(common_ + 4);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(common_ + 8, bank);
-        write<u32>(common_ + 12, value);
-    }
-
-    u64 capacity() const
-    {
-        return read_capacity({device_, 8, common_ + 21, false});
-    }
-
-    Status setup(Queue& queue)
-    {
-        write<u16>(common_ + 22, 0);
-        if (read<u16>(common_ + 24) < queue_size || read<u16>(common_ + 28))
-        {
-            return Status::unsupported("Virtio block queue is unavailable");
-        }
-        write<u16>(common_ + 24, queue_size);
-        const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset + 2 > notify_length_)
-        {
-            return Status::invalid_argument("Virtio notification is outside its PCI capability");
-        }
-        queue_notify_ = notify_ + static_cast<uptr>(offset);
-        write_address(common_ + 32, physical(queue.descriptors));
-        write_address(common_ + 40, physical(&queue.available));
-        write_address(common_ + 48, physical(&queue.used));
-        write<u16>(common_ + 28, 1);
-        return Status::success();
-    }
-
-    void notify()
-    {
-        write<u16>(queue_notify_, 0);
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::pci_intx_line(slot_, config_byte(0x3d), config_byte(0x3c));
-    }
-
-    // Clears the command register's INTx disable bit set at discovery.
-    void enable_interrupts()
-    {
-        update_command(0x400, 0);
-    }
-
-    // True when the device had raised its interrupt; reading the ISR deasserts
-    // INTx, and on a shared line another device may have raised it.
-    bool acknowledge()
-    {
-        return isr_ && read<u8>(isr_) != 0;
-    }
-
-private:
-    Status configure(pci::BarWindow space)
-    {
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return Status::unsupported("unsupported Virtio PCI BAR type");
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (!mask)
-            {
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address || (wide && bar == 5))
-            {
-                return Status::unsupported("Virtio PCI BARs exceed the platform window");
-            }
-            bars_[bar] = map_bar(address);
-            bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return load_caps();
-    }
-
-    Status load_caps()
-    {
-        if (!(config32(4) & (1u << 20)))
-        {
-            return Status::unsupported("Virtio PCI device lacks modern capabilities");
-        }
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
-        {
-            if (cap < 0x40 || cap > 0xec)
-            {
-                return Status::invalid_argument("invalid Virtio PCI capability chain");
-            }
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9 && length >= 16)
-            {
-                const auto type = config_byte(cap + 3);
-                const auto bar = config_byte(cap + 4);
-                const auto offset = config32(cap + 8);
-                const auto size = config32(cap + 12);
-                if (bar < 6 && bars_[bar] && offset <= bar_sizes_[bar] && size <= bar_sizes_[bar] - offset)
-                {
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56)
-                    {
-                        common_ = address;
-                    }
-                    if (type == 2 && size >= 2 && length >= 20)
-                    {
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3 && size >= 1)
-                    {
-                        isr_ = address;
-                    }
-                    if (type == 4 && size >= 8)
-                    {
-                        device_ = address;
-                    }
-                }
-            }
-            cap = config_byte(cap + 1) & 0xfc;
-        }
-        if (cap || !common_ || !notify_ || !device_)
-        {
-            return Status::unsupported("incomplete Virtio PCI block capabilities");
-        }
-        return Status::success();
-    }
-
-    static uptr map_bar(uptr address)
-    {
-#if defined(__mips__)
-        // Uncached KSEG1 must retain its sign extension under the n64 ABI.
-        return static_cast<uptr>(static_cast<i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
-    }
-
-    std::array<uptr, 6> bars_{};
-    std::array<u32, 6> bar_sizes_{};
-    uptr common_{}, notify_{}, device_{}, isr_{}, queue_notify_{};
-    u32 notify_multiplier_{}, notify_length_{};
-};
+using MmioTransport = virtio::StaticTransport<virtio::MmioTransport, 2>;
+using PciTransport = virtio::StaticTransport<virtio::PciTransport, 2>;
 
 template <typename Transport>
 class VirtioBlock final : public driver::BlockDevice
@@ -490,45 +88,42 @@ public:
     {
     }
 
-    Status abort_probe()
-    {
-        ready_ = false;
-        return claimed_ ? virtio::reset_device(transport_) : Status::success();
-    }
-
     Status initialize()
     {
         if (shutdown_started_)
         {
             return Status::would_block("Virtio block shutdown closed admission");
         }
-        if (auto result = transport_.discover(); !result)
+        return detail::probe_device(
+            transport_,
+            claimed_,
+            detail::block_reset,
+            io_timeout_ns,
+            [this] { return start(); }
+        );
+    }
+
+    Status abort_probe()
+    {
+        ready_ = false;
+        return detail::abort_probe(transport_, claimed_, detail::block_reset, io_timeout_ns);
+    }
+
+private:
+    bool claimed_{};
+
+    Status start()
+    {
+        transport_.status(1);
+        if (transport_.status() != 1)
         {
-            return result;
-        }
-        claimed_ = true;
-        if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            return started.status();
-        }
-        transport_.status(0);
-        if (auto status = detail::poll_until(
-                detail::block_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-            !status)
-        {
-            return status;
+            return fail("Virtio acknowledgement rejected");
         }
         transport_.status(3);
+        if (transport_.status() != 3)
+        {
+            return fail("Virtio driver status rejected");
+        }
         const auto offered = transport_.features(0);
         flush_ = offered & feature_flush;
         writable_ = !(offered & feature_readonly) && flush_;
@@ -541,7 +136,7 @@ public:
             }
             transport_.features(1, 1);
             transport_.status(11);
-            if (!(transport_.status() & 8))
+            if (transport_.status() != 11)
             {
                 return fail("Virtio block feature negotiation failed");
             }
@@ -557,11 +152,15 @@ public:
             transport_.status(transport_.status() | 128);
             return result;
         }
-        transport_.status(transport_.status() | 4);
+        if (!virtio::start_device(transport_, transport_.legacy()))
+        {
+            return fail("Virtio rejected DRIVER_OK");
+        }
         ready_ = true;
         return Status::success();
     }
 
+public:
     driver::BlockGeometry geometry() const override
     {
         return {capacity_, 512, writable_ && ready_};
@@ -574,6 +173,12 @@ public:
 
     Status read_blocks(u64 first, std::span<std::byte> out) override
     {
+        // The shared bounce buffer belongs to the whole transfer.
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (auto result = validate(first, out.size()); !result)
         {
             return result;
@@ -600,6 +205,11 @@ public:
 
     Status write_blocks(u64 first, std::span<const std::byte> in) override
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (!writable_)
         {
             return Status::denied("Virtio block is read-only or lacks FLUSH");
@@ -630,6 +240,11 @@ public:
 
     Status flush() override
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (!flush_)
         {
             return Status::unsupported("Virtio block FLUSH is unavailable");
@@ -637,7 +252,19 @@ public:
         return request(4, 0, 0);
     }
 
+    Status capability_shutdown()
+    {
+        return detail::request_capability(irq_.request_gate(), [&] { return capability_locked(); });
+    }
+
     Status preflight_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? preflight_locked() : gate.status();
+    }
+
+private:
+    Status capability_locked()
     {
         if (shutdown_started_)
         {
@@ -651,6 +278,20 @@ public:
         {
             return Status::unsupported("Virtio block shutdown requires the ready writable FLUSH transport");
         }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
+        {
+            return Status::unsupported("Virtio block shutdown transport state is not qualified");
+        }
+        return {};
+    }
+
+    Status preflight_locked()
+    {
+        if (auto status = capability_locked(); !status)
+        {
+            return status;
+        }
         if (busy_ || available_ != used_)
         {
             return Status::busy("Virtio block shutdown has an outstanding request");
@@ -661,44 +302,39 @@ public:
         {
             return Status::busy("Virtio block shutdown queue ownership differs");
         }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)) || transport_.capacity() != capacity_ || stats_.errors)
-        {
-            return Status::unsupported("Virtio block shutdown transport state is not qualified");
-        }
         return {};
     }
 
+public:
     Status stop_shutdown()
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (shutdown_started_)
         {
             return shutdown_finished_ ? shutdown_status_ : Status::busy("Virtio block shutdown is active");
         }
-        if (auto status = preflight_shutdown(); !status)
+        if (auto status = preflight_locked(); !status)
+        {
+            return status;
+        }
+        if (auto status = detail::detach_device(irq_); !status)
         {
             return status;
         }
         shutdown_started_ = true;
         ready_ = false;
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            shutdown_status_ = started.status();
-        }
-        else
-        {
-            transport_.status(0);
-            shutdown_status_ = detail::poll_until(
-                detail::block_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-        }
+        shutdown_status_ = detail::reset_device(transport_, detail::block_reset, io_timeout_ns);
         // A failed or uncertain reset is terminal. Static queue memory cannot
         // be reused even when the device has not acknowledged the reset.
+        if (shutdown_status_)
+        {
+            claimed_ = false;
+            shutdown_status_ = pci::rollback_probe(transport_).status();
+        }
         shutdown_finished_ = true;
         return shutdown_status_;
     }
@@ -731,14 +367,6 @@ private:
 
     Status request(u32 type, u64 sector, usize size)
     {
-        // One request in flight (kernel rank block_request, a serving gate): a
-        // second CPU waits serving its interrupts, since the holder may wait
-        // for a line routed to it; a re-entry on the holding CPU is busy.
-        const RequestGate::Guard gate(request_gate_);
-        if (!gate.status())
-        {
-            return Status::busy("Virtio block request is already active");
-        }
         if (shutdown_started_)
         {
             return Status::would_block("Virtio block shutdown closed admission");
@@ -751,9 +379,10 @@ private:
         {
             return Status::busy("Virtio block request is already active");
         }
-        if (!interrupt_attempted_ && interrupt::platform_irqs_started())
+        if (detail::attach_device(irq_, transport_))
         {
-            attach_interrupt();
+            queue_.available.flags = 0;
+            barrier();
         }
         auto started = arch::monotonic_nanoseconds();
         if (!started)
@@ -788,9 +417,10 @@ private:
         };
         const auto clock = [] { return arch::monotonic_nanoseconds(); };
         const auto signalled = [&] { return signalled_.take(); };
-        const auto wait = [&] { return detail::wait_for_device_line(line_); };
+        interrupt::DeviceCompletion completion_wait{irq_};
+        const auto wait = [&] { return completion_wait.wait(); };
         const auto completed =
-            interrupt_bound_
+            completion_wait.interrupt_mode()
                 ? detail::wait_until(
                       detail::block_request,
                       ready,
@@ -809,14 +439,14 @@ private:
         {
             return fail(completed.message());
         }
-        interrupt::count_device_wait(interrupt::DeviceWait::block, interrupt_bound_);
+        interrupt::count_device_wait(completion_wait);
         const auto observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
         const auto element = queue_.used.ring[used_ % queue_size];
         ++used_;
         // With the line bound only the bottom half reads the ISR: a read here
         // drops INTx under an interrupt the CPU has not taken yet, and the
         // 8259 then delivers it as spurious.
-        if (!interrupt_bound_)
+        if (!irq_.bound())
         {
             transport_.acknowledge();
         }
@@ -840,33 +470,6 @@ private:
         return Status::success();
     }
 
-    // Once the kernel's interrupt service runs, completions arrive on the
-    // device's line and the bottom half acknowledges the device and signals
-    // the waiting request; until then, when no line can be bound or when the
-    // build selects polling, requests are polled.
-    void attach_interrupt()
-    {
-        interrupt_attempted_ = true;
-        if (detail::polling_selected)
-        {
-            return;
-        }
-        auto line = transport_.interrupt_line();
-        if (!line)
-        {
-            return;
-        }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioBlock::serve_interrupt, this))
-        {
-            return;
-        }
-        line_ = line.value().line;
-        transport_.enable_interrupts();
-        queue_.available.flags = 0;
-        barrier();
-        interrupt_bound_ = true;
-    }
-
     static void serve_interrupt(void* context, interrupt::IrqLine)
     {
         auto& device = *static_cast<VirtioBlock*>(context);
@@ -878,12 +481,9 @@ private:
 
     Transport transport_{};
     Queue& queue_;
-    bool claimed_{};
-    bool interrupt_attempted_{}, interrupt_bound_{};
-    interrupt::IrqLine line_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
-    RequestGate request_gate_{};
+    interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &VirtioBlock::serve_interrupt};
     u16 available_{}, used_{};
     u64 capacity_{};
     bool writable_{}, flush_{}, ready_{}, busy_{}, shutdown_started_{}, shutdown_finished_{};
@@ -896,9 +496,9 @@ using NativeDisk = VirtioBlock<MmioTransport>;
 #else
 using NativeDisk = VirtioBlock<PciTransport>;
 #endif
+NativeDisk* candidate{};
 alignas(NativeDisk) std::byte disk_storage[sizeof(NativeDisk)];
 NativeDisk* disk{};
-NativeDisk* candidate{};
 Queue native_queue{};
 bool disk_probe_attempted{};
 Status disk_probe_result{};
@@ -928,14 +528,32 @@ Result<driver::BlockDevice*> probe_virtio_block()
 
 Status abort_virtio_block_probe()
 {
-    return candidate ? candidate->abort_probe() : Status::success();
+    return candidate ? candidate->abort_probe() : Status{};
 }
 
-Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)
+static Status check_block_owner(const driver::BlockDevice& device)
 {
     if (!disk || static_cast<const driver::BlockDevice*>(disk) != &device)
     {
         return Status::unsupported("shutdown block device is not the original published Virtio transport");
+    }
+    return {};
+}
+
+Status capability_virtio_block_shutdown(const driver::BlockDevice& device)
+{
+    if (auto status = check_block_owner(device); !status)
+    {
+        return status;
+    }
+    return disk->capability_shutdown();
+}
+
+Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)
+{
+    if (auto status = check_block_owner(device); !status)
+    {
+        return status;
     }
     return disk->preflight_shutdown();
 }

@@ -56,7 +56,14 @@ target("okcrt")
     set_targetdir(path.join(build, "lib"))
     add_ok_user_toolchain()
     add_ok_user_include_dirs()
-    on_load(add_sdk_identity)
+    on_load(function (target)
+        add_sdk_identity(target)
+        local limits = os.iorunv("python3", {"-B", path.join(project, "tools/kernel_sdk.py"), "limits",
+            "--sdk", sdk, "--arch", arch, "--mode", mode})
+        for define in limits:gmatch("%S+") do
+            target:add("defines", define, {public = true})
+        end
+    end)
     add_deps("kernel-sdk-check")
     add_files(path.join(project, "lib", "okcrt", "src", "*.c"))
     add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "syscall.S"))
@@ -500,8 +507,7 @@ target("usb-hotplug-test")
         batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             "-I" .. path.join(sdk, "include"), "-I" .. project,
-            path.join(project, "tests/drivers/usb_hotplug_tests.cpp"),
-            path.join(project, "drivers/usb/usb_hid.cpp"), probe, "-o", out})
+            "-fno-access-control", path.join(project, "tests/drivers/usb_hotplug_tests.cpp"), probe, "-o", out})
         batchcmds:vrunv(out, {})
         for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late"}) do
             batchcmds:vrunv(out, {scenario})

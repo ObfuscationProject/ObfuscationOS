@@ -52,7 +52,8 @@ C11, one header (`gui.h`), no global state:
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank.
+most one frame per compositor vblank. On pointer leave, windows and shell
+layers cancel presses and drags without invoking a release action.
 
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
@@ -143,6 +144,14 @@ component limit), licences under `/usr/share/licenses`, sample text under
 tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
 fixed point on these paths, which is why the guest's frames equal the host
 reference's frames bit for bit on every profile.
+
+Each file has one size-checked allocation. The shell shares the immutable bytes
+across sizes. The font set reads the OpenType line metrics up front, including
+fallback metrics, so switching scripts cannot move a baseline. A coverage
+lookup opens HarfBuzz faces in order until a glyph is found. Only drawing a
+glyph opens its FreeType face. Both are reused at that size. Only a fully
+initialized raster face is cached. If opening or sizing it fails, the next
+glyph draw retries without reopening the font set.
 
 The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
 character the input method can write is drawn. It is 1852052 bytes, 823928

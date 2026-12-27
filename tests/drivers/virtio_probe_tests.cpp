@@ -5,9 +5,11 @@
 #include <cassert>
 #undef OK_NATIVE_MODULE
 #define OK_NATIVE_MODULE(name, version, init, exit)
+#define shutdown block_shutdown
 #define init block_init
 #include "../../drivers/virtio/block_module.cpp"
 #undef init
+#undef shutdown
 #define init rng_init
 #include "../../drivers/virtio/rng_module.cpp"
 [[maybe_unused]] auto rng_exit = static_cast<ok::Status (*)(ok::NativeModuleContext&)>(exit);
@@ -107,6 +109,16 @@ Status abort_virtio_rng_probe()
     return abort_virtio_block_probe();
 }
 
+Status capability_virtio_block_shutdown(const driver::BlockDevice&)
+{
+    return {};
+}
+
+Status capability_virtio_rng_shutdown(const driver::EntropySource*)
+{
+    return {};
+}
+
 Status preflight_virtio_block_shutdown(const driver::BlockDevice&)
 {
     return {};
@@ -135,7 +147,7 @@ int main()
     {
         refuse_registration = true;
         stopped = 0;
-        assert(load(context).code() == StatusCode::busy && !stopped);
+        assert(load(context).code() == StatusCode::denied && !stopped);
         refuse_registration = false;
         for (bool fail : {false, true})
         {
@@ -144,8 +156,8 @@ int main()
             {
                 stuck = timeout;
                 stopped = 0;
-                shutdown_callback = nullptr;
-                assert(!load(context) && shutdown_callback);
+                registered_shutdown = nullptr;
+                assert(!load(context) && registered_shutdown);
                 assert(stopped == 1 && pinned == stuck);
             }
         }

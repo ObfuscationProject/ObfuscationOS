@@ -44,6 +44,19 @@ remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
 before building this consumer.
 
+The SDK validator reads the process and descriptor limits from the hashed
+scheduler headers. The sessions, group signal and job control profiles and
+the futex requeue waiter count must agree with the task table.
+The `okcrt` target passes `OK_SDK_MAX_PROCESSES`
+and `OK_SDK_MAX_PROCESS_FDS` to its consumers. These bounds cover shutdown
+sweeps, session membership and descriptor cleanup. The notify protocol
+still reserves descriptors 3 through 31 for the readiness writer.
+
+Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
+`tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
+Their build records the matching scheduler limits in the probe manifest.
+The process gate checks child counts against that build's capacity.
+
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate
 `system-gui-fixture-image` target links the former `modules/system-gui`
@@ -148,7 +161,12 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro loads its drivers from an embedded archive. A supported clean ext4
+The distro loads its drivers from an embedded archive. The ABI 103 SDK
+requires playback UAPI v1 alongside global UAPI 0.23.0. Sound hardware
+is optional. See [Virtio playback](docs/qualification/AUDIO_PLAYBACK.md)
+for maintenance image and capture checks.
+
+A supported clean ext4
 disk is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
 MIPS/MIPS64 PCI and ppce500 PPC PCI. A [release desktop](docs/RELEASES.md)

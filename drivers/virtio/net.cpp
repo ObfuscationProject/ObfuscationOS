@@ -3,11 +3,12 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
-#include "../pci/config.hpp"
+#include "net_events.hpp"
 #include "net_queue.hpp"
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
-#include "poll.hpp"
+#include "probe.hpp"
+#include "transport.hpp"
 
 #include <utility>
 
@@ -24,450 +25,10 @@ constexpr u32 mac_feature = 1u << 5;
 // detail::request_deadline_ns.
 constexpr u64 reset_timeout_ns = 2'000'000'000;
 
-void barrier()
-{
-#if defined(__aarch64__) || defined(__arm__)
-    asm volatile("dmb sy" ::: "memory");
-#elif defined(__riscv)
-    asm volatile("fence iorw, iorw" ::: "memory");
-#elif defined(__loongarch__)
-    asm volatile("dbar 0" ::: "memory");
-#elif defined(__mips__) || defined(__powerpc__) || defined(__PPC__)
-    asm volatile("sync" ::: "memory");
-#else
-    asm volatile("mfence" ::: "memory");
-#endif
-}
-
-template <typename T>
-T read(uptr address)
-{
-    const auto value = *reinterpret_cast<volatile T*>(address);
-    barrier();
-    return little(value);
-}
-
-template <typename T>
-void write(uptr address, T value)
-{
-    barrier();
-    *reinterpret_cast<volatile T*>(address) = little(value);
-    barrier();
-}
-
-u64 physical(const void* pointer)
-{
-    const auto address = reinterpret_cast<uptr>(pointer);
-#if defined(__mips__)
-    return address & 0x1fffffff;
-#else
-    return address;
-#endif
-}
-
-void write_address(uptr address, const void* pointer)
-{
-    const auto value = physical(pointer);
-    write<u32>(address, static_cast<u32>(value));
-    write<u32>(address + 4, static_cast<u32>(value >> 32));
-}
-
-class MmioTransport
-{
-public:
-    Status discover()
-    {
-        base_ = 0;
-#if defined(__aarch64__) || defined(__arm__)
-        constexpr uptr first = 0x0a000000, stride = 0x200;
-        constexpr usize count = 32;
-#elif defined(__riscv)
-        constexpr uptr first = 0x10001000, stride = 0x1000;
-        constexpr usize count = 8;
-#else
-        return Status::not_found("Virtio MMIO is unavailable on this platform");
-#endif
-#if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
-        for (usize i = 0; i < count; ++i)
-        {
-            const auto candidate = first + i * stride;
-            if (read<u32>(candidate) != 0x74726976 || read<u32>(candidate + 8) != 1)
-            {
-                continue;
-            }
-            if (read<u32>(candidate + 4) != 2)
-            {
-                return Status::unsupported("legacy Virtio net MMIO is not qualified");
-            }
-            base_ = candidate;
-            slot_ = i;
-            return Status::success();
-        }
-        return Status::not_found("no Virtio MMIO net device");
-#endif
-    }
-
-    u8 status() const
-    {
-        return static_cast<u8>(read<u32>(base_ + 0x70));
-    }
-
-    void status(u8 value)
-    {
-        write<u32>(base_ + 0x70, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(base_ + 0x14, bank);
-        return read<u32>(base_ + 0x10);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(base_ + 0x24, bank);
-        write<u32>(base_ + 0x20, value);
-    }
-
-    u32 generation() const
-    {
-        return read<u32>(base_ + 0xfc);
-    }
-
-    u8 mac(usize index) const
-    {
-        return read<u8>(base_ + 0x100 + index);
-    }
-
-    Status setup(u16 number, const Ring& ring)
-    {
-        write<u32>(base_ + 0x30, number);
-        if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < queue_size)
-        {
-            return Status::unsupported("Virtio net queue unavailable or too small");
-        }
-        write<u32>(base_ + 0x38, queue_size);
-        write_address(base_ + 0x80, ring.descriptors);
-        write_address(base_ + 0x90, &ring.available);
-        write_address(base_ + 0xa0, &ring.used);
-        write<u32>(base_ + 0x44, 1);
-        return read<u32>(base_ + 0x44) == 1 ? Status::success() : Status::fault("Virtio net queue activation failed");
-    }
-
-    void notify(u16 number)
-    {
-        write<u32>(base_ + 0x50, number);
-    }
-
-    // True when the device had raised its interrupt (a PCI INTx line is shared).
-    bool acknowledge()
-    {
-        const auto status = read<u32>(base_ + 0x60);
-        if (status)
-        {
-            write<u32>(base_ + 0x64, status);
-        }
-        return status != 0;
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::virtio_mmio_line(slot_);
-    }
-
-    void enable_interrupts()
-    {
-    }
-
-private:
-    uptr base_{};
-    usize slot_{};
-};
-
-class PciTransport : private pci::Configuration
-{
-public:
-    Status discover()
-    {
-        common_ = notify_ = device_ = isr_ = 0;
-        queue_notify_ = {};
-        bars_ = {};
-        bar_sizes_ = {};
-        notify_multiplier_ = notify_length_ = 0;
-#if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
-    && !defined(__powerpc__) && !defined(__PPC__)
-        return Status::not_found("Virtio PCI is unavailable on this platform");
-#else
-        for (u8 slot = 0; slot < 32; ++slot)
-        {
-            for (u8 function = 0; function < 8; ++function)
-            {
-                slot_ = slot;
-                function_ = function;
-                const auto id = config32(0);
-                if ((id & 0xffff) != 0x1af4 || (id >> 16 != 0x1041 && id >> 16 != 0x1000))
-                {
-                    continue;
-                }
-                if (id >> 16 == 0x1000 && !(config32(4) & (1u << 20)))
-                {
-                    return Status::unsupported("legacy Virtio PCI net is not qualified");
-                }
-                return configure_window([this](pci::BarWindow space) { return configure(space); });
-            }
-        }
-        return Status::not_found("no Virtio PCI net device");
-#endif
-    }
-
-    u8 status() const
-    {
-        return read<u8>(common_ + 20);
-    }
-
-    void status(u8 value)
-    {
-        write<u8>(common_ + 20, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(common_, bank);
-        return read<u32>(common_ + 4);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(common_ + 8, bank);
-        write<u32>(common_ + 12, value);
-    }
-
-    u32 generation() const
-    {
-        return read<u8>(common_ + 21);
-    }
-
-    u8 mac(usize index) const
-    {
-        return read<u8>(device_ + index);
-    }
-
-    Status setup(u16 number, const Ring& ring)
-    {
-        write<u16>(common_ + 22, number);
-        if (read<u16>(common_ + 24) < queue_size || read<u16>(common_ + 28))
-        {
-            return Status::unsupported("Virtio PCI net queue unavailable or too small");
-        }
-        write<u16>(common_ + 24, queue_size);
-        const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
-        {
-            return Status::invalid_argument("Virtio PCI net notification exceeds capability");
-        }
-        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
-        write_address(common_ + 32, ring.descriptors);
-        write_address(common_ + 40, &ring.available);
-        write_address(common_ + 48, &ring.used);
-        write<u16>(common_ + 28, 1);
-        return read<u16>(common_ + 28) == 1 ? Status::success()
-                                            : Status::fault("Virtio PCI net queue activation failed");
-    }
-
-    void notify(u16 number)
-    {
-        write<u16>(queue_notify_[number], number);
-    }
-
-    // True when the device had raised its interrupt; reading the ISR deasserts
-    // INTx, and on a shared line another device may have raised it.
-    bool acknowledge()
-    {
-        return read<u8>(isr_) != 0;
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::pci_intx_line(slot_, config_byte(0x3d), config_byte(0x3c));
-    }
-
-    // Clears the command register's INTx disable bit set at discovery.
-    void enable_interrupts()
-    {
-        update_command(0x400, 0);
-    }
-
-private:
-    Status configure(pci::BarWindow space)
-    {
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return Status::unsupported("unsupported Virtio PCI net BAR type");
-            }
-            if (wide && bar == 5)
-            {
-                return Status::unsupported("Virtio PCI net BAR is outside 32-bit window");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                const auto high_offset = static_cast<u16>(offset + 4);
-                config32(high_offset, 0xffffffff);
-                high_mask = config32(high_offset);
-                config32(high_offset, 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return Status::unsupported("Virtio PCI net BAR size exceeds 32-bit window");
-            }
-            if (!mask)
-            {
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address)
-            {
-                return Status::unsupported("Virtio PCI net BARs exceed platform window");
-            }
-            bars_[bar] = map_bar(address);
-            bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return load_caps();
-    }
-
-    Status load_caps()
-    {
-        if (!(config32(4) & (1u << 20)))
-        {
-            return Status::unsupported("Virtio PCI net lacks modern capabilities");
-        }
-        std::array<bool, 64> seen{};
-        std::array<bool, 5> types{};
-        std::array<u8, 5> cap_bars{};
-        std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
-        {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return Status::invalid_argument("invalid Virtio PCI net capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = config_byte(cap + 1) & 0xfc;
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9)
-            {
-                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
-                {
-                    return Status::invalid_argument("short Virtio PCI net capability");
-                }
-                const auto type = config_byte(cap + 3);
-                if (type >= 1 && type <= 4)
-                {
-                    if (types[type])
-                    {
-                        return Status::invalid_argument("duplicate Virtio PCI net capability");
-                    }
-                    types[type] = true;
-                    const auto bar = config_byte(cap + 4);
-                    const auto offset = config32(cap + 8);
-                    const auto size = config32(cap + 12);
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return Status::invalid_argument("Virtio PCI net capability exceeds BAR");
-                    }
-                    for (u8 earlier = 1; earlier <= 4; ++earlier)
-                    {
-                        if (types[earlier] && earlier != type && cap_bars[earlier] == bar
-                            && offset < cap_offsets[earlier] + cap_sizes[earlier]
-                            && cap_offsets[earlier] < offset + size)
-                        {
-                            return Status::invalid_argument("overlapping Virtio PCI net capabilities");
-                        }
-                    }
-                    cap_bars[type] = bar;
-                    cap_offsets[type] = offset;
-                    cap_sizes[type] = size;
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1)
-                    {
-                        if (size < 56)
-                        {
-                            return Status::invalid_argument("short Virtio PCI common config");
-                        }
-                        common_ = address;
-                    }
-                    if (type == 2)
-                    {
-                        if (size < 2 || length < 20)
-                        {
-                            return Status::invalid_argument("short Virtio PCI notify config");
-                        }
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3)
-                    {
-                        if (size < 1)
-                        {
-                            return Status::invalid_argument("short Virtio PCI ISR config");
-                        }
-                        isr_ = address;
-                    }
-                    if (type == 4)
-                    {
-                        if (size < 6)
-                        {
-                            return Status::invalid_argument("short Virtio PCI net config");
-                        }
-                        device_ = address;
-                    }
-                }
-            }
-            cap = next;
-        }
-        if (cap || !common_ || !notify_ || !isr_ || !device_)
-        {
-            return Status::unsupported("incomplete Virtio PCI net capabilities");
-        }
-        return Status::success();
-    }
-
-    static uptr map_bar(uptr address)
-    {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
-    }
-
-    std::array<uptr, 6> bars_{};
-    std::array<u32, 6> bar_sizes_{};
-    uptr common_{}, notify_{}, device_{}, isr_{};
-    std::array<uptr, 2> queue_notify_{};
-    u32 notify_multiplier_{}, notify_length_{};
-};
-
+using virtio::barrier;
+using virtio::physical;
+using MmioTransport = virtio::StaticTransport<virtio::MmioTransport, 1>;
+using PciTransport = virtio::StaticTransport<virtio::PciTransport, 1>;
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
 using NativeTransport = MmioTransport;
 #else
@@ -486,41 +47,18 @@ struct Queue
 alignas(4096) Queue rx{}, tx{};
 ReceivedPackets received{};
 VirtioNetDevice* owner{};
-// When the device last made transmit progress: the first descriptor of an
-// idle ring was published, or a completion was reaped. Zero: not sampled
-// (the clock failed), which never counts as a stall.
-u64 transmit_progress_ns{};
-
-void note_transmit_progress()
-{
-    const auto now = arch::monotonic_nanoseconds();
-    transmit_progress_ns = now ? (now.value() ? now.value() : 1) : 0;
-}
-
 // Once the kernel's interrupt service runs, RX and TX completions raise the
 // device's line: its bottom half acknowledges the device, signals a waiting
 // transmit and posts the kernel's network event source, whose loop then
 // serves the TX ledger and RX queue; it no longer polls them. An interrupt
 // another device raised on a shared line does neither.
-bool interrupt_attempted{}, interrupt_bound{};
+constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
 // the copied RX queue. A ring operation holds it for memory work and device
 // register access only, never across a wait; bottom halves take nothing here.
 constinit smp::RankedSpinLock<smp::LockRank::device> device_lock{};
 using DeviceGuard = smp::RankedSpinLock<smp::LockRank::device>::Guard;
-// The bound line, for waits that end only on it.
-interrupt::IrqLine bound_line{};
-
-void serve_interrupt(void*, interrupt::IrqLine)
-{
-    if (!transport.acknowledge())
-    {
-        return;
-    }
-    signalled.raise();
-    interrupt::post_event(interrupt::EventSource::network);
-}
 
 u16 used_index(Queue& queue)
 {
@@ -529,13 +67,21 @@ u16 used_index(Queue& queue)
     return little(value);
 }
 
-UsedElement used_element(Queue& queue)
+UsedElement used_element(Queue& queue, u16 index)
 {
-    auto& entry = queue.ring.used.ring[queue.ownership.consumed() % queue_size];
+    auto& entry = queue.ring.used.ring[index % queue_size];
     const auto id = *reinterpret_cast<volatile u32*>(&entry.id);
     const auto length = *reinterpret_cast<volatile u32*>(&entry.length);
     barrier();
     return {little(id), little(length)};
+}
+
+Status inspect_transmit()
+{
+    // COMMIT already counted the remaining owners.
+    auto snapshot = tx.ownership;
+    return reap_transmit(snapshot, used_index(tx), queue_size, [](u16 index) { return used_element(tx, index); })
+        .status();
 }
 
 Status publish(Queue& queue, u16 id, bool writable)
@@ -556,44 +102,51 @@ Status publish(Queue& queue, u16 id, bool writable)
     barrier();
     return Status::success();
 }
+} // namespace
 
-Status reset()
+void VirtioNetDevice::serve_interrupt(void*, interrupt::IrqLine)
 {
-    const auto started = arch::monotonic_nanoseconds();
-    if (!started)
+    if (!transport.acknowledge())
     {
-        return started.status();
+        return;
     }
-    transport.status(0);
-    return detail::poll_until(
-        detail::network_reset,
-        [] { return transport.status() == 0; },
-        [] { return arch::monotonic_nanoseconds(); },
-        started.value(),
-        reset_timeout_ns
+    signalled.raise();
+    network_events.post();
+}
+
+Status VirtioNetDevice::capability_locked() const
+{
+    const bool owned = owner == this;
+    return net_shutdown_capability(
+        {owned, active_, retired_ || (owner && !owned), owned && active_ && transport.status() == 15}
     );
 }
-} // namespace
+
+Status VirtioNetDevice::shutdown_capability() const
+{
+    const DeviceGuard guard(device_lock);
+    return capability_locked();
+}
+
+Status VirtioNetDevice::shutdown_transmit_idle(usize& pending)
+{
+    const DeviceGuard guard(device_lock);
+    if (!active_ || owner != this)
+    {
+        return transmit_sample(tx.ownership, capability_locked(), pending);
+    }
+    const auto reaped = poll_transmit_locked(queue_size);
+    return transmit_sample(tx.ownership, reaped.status(), pending);
+}
 
 Status VirtioNetDevice::shutdown_preflight() const
 {
-    // Read-only: the ledger under the ring lock, the status register and the
-    // TX used index. Descriptors the device used but nobody reaped yet are
-    // not in flight; published ones it has not used are.
     const DeviceGuard guard(device_lock);
-    const bool owned = owner == this, live = owned && active_;
-    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
-    bool stalled = false;
-    if (in_flight && transmit_progress_ns)
+    if (auto status = capability_locked(); !status || !active_)
     {
-        if (const auto now = arch::monotonic_nanoseconds(); now && now.value() >= transmit_progress_ns)
-        {
-            stalled = now.value() - transmit_progress_ns >= net_shutdown_stall_ns;
-        }
+        return status;
     }
-    return net_shutdown_admission(
-        {owned, active_, retired_ || (owner && !owned), live && transport.status() == 15, in_flight, stalled}
-    );
+    return inspect_transmit();
 }
 
 Status VirtioNetDevice::start()
@@ -607,7 +160,7 @@ Status VirtioNetDevice::start()
         return status;
     }
     owner = this;
-    if (auto status = reset(); !status)
+    if (auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns); !status)
     {
         retired_ = true;
         return status;
@@ -636,22 +189,7 @@ Status VirtioNetDevice::start()
         (void)stop();
         return Status::unsupported("Virtio net rejected feature negotiation");
     }
-    bool stable = false;
-    for (usize attempt = 0; attempt < 8; ++attempt)
-    {
-        const auto generation = transport.generation();
-        for (usize i = 0; i < mac_.size(); ++i)
-        {
-            mac_[i] = transport.mac(i);
-        }
-        barrier();
-        if (transport.generation() == generation)
-        {
-            stable = true;
-            break;
-        }
-    }
-    if (!stable || (mac_[0] & 1) || mac_ == std::array<u8, 6>{})
+    if (!transport.configuration().load(0, mac_) || (mac_[0] & 1) || mac_ == std::array<u8, 6>{})
     {
         (void)stop();
         return Status::fault("Virtio net MAC is unstable or invalid");
@@ -676,29 +214,14 @@ Status VirtioNetDevice::start()
             return status;
         }
     }
-    transport.status(15);
-    if (transport.status() != 15)
+    if (!virtio::start_device(transport))
     {
         (void)stop();
         return Status::fault("Virtio net failed DRIVER_OK");
     }
     active_ = true;
     transport.notify(0);
-    // The link binds its line as it starts, so the kernel loop serves the
-    // device only after an interrupt from its first pass on. One post covers
-    // frames the device used while its rings still suppressed interrupts.
     attach_interrupt();
-    if (interrupt_bound)
-    {
-        // On a start after stop(), discover() set the INTx disable bit again and
-        // the queue setup above set the rings' no-interrupt flags, while the
-        // line stays bound, so attach_interrupt() returned early: clear them.
-        transport.enable_interrupts();
-        rx.ring.available.flags = 0;
-        tx.ring.available.flags = 0;
-        barrier();
-        interrupt::post_event(interrupt::EventSource::network);
-    }
     return Status::success();
 }
 
@@ -708,20 +231,36 @@ Status VirtioNetDevice::stop()
     {
         return Status::not_initialized("Virtio net is not owned by this device");
     }
+    if (auto status = detail::detach_device(irq_); !status)
+    {
+        return status;
+    }
+    network_events.clear();
     active_ = false;
-    const auto status = reset();
+    const auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns);
     if (!status)
     {
         retired_ = true;
         return status;
     }
+    // The ordered reset acknowledgement closes the last DMA race with preflight.
+    const auto completion = inspect_transmit();
+    const auto restored = pci::rollback_probe(transport);
+    if (!restored)
+    {
+        retired_ = true;
+        return restored.status();
+    }
+    if (restored.value())
+    {
+        mac_ = {};
+    }
     rx = {};
     tx = {};
     received.reset();
-    transmit_progress_ns = 0;
     owner = nullptr;
     retired_ = false;
-    return Status::success();
+    return completion;
 }
 
 Result<u16> VirtioNetDevice::submit_transmit(std::span<const std::byte> frame)
@@ -767,11 +306,6 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return status;
     }
-    // The first outstanding descriptor starts the transmit stall clock.
-    if (static_cast<u16>(tx.ownership.published() - used_index(tx)) == 1)
-    {
-        note_transmit_progress();
-    }
     transport.notify(1);
     return id;
 }
@@ -793,7 +327,21 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     {
         return Status::invalid_argument("Virtio net TX reap budget must be between one and eight");
     }
+    if (active_ && owner == this)
+    {
+        attach_interrupt();
+    }
     const DeviceGuard guard(device_lock);
+    auto result = poll_transmit_locked(budget);
+    if (result && result.value() && !network_events.bound())
+    {
+        transport.acknowledge();
+    }
+    return result;
+}
+
+Result<usize> VirtioNetDevice::poll_transmit_locked(usize budget)
+{
     if (!active_ || owner != this)
     {
         return Status::not_initialized("Virtio net is not active");
@@ -804,59 +352,26 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         retired_ = true;
         return Status::fault("Virtio net device needs reset");
     }
-    usize reaped{};
-    // Sample once: completions arriving during this turn wait for the next one.
-    const auto index = used_index(tx);
-    while (reaped < budget && index != tx.ownership.consumed())
+    auto result =
+        reap_transmit(tx.ownership, used_index(tx), budget, [](u16 index) { return used_element(tx, index); });
+    if (!result)
     {
-        const auto used = used_element(tx);
-        const auto completed = tx.ownership.complete_transmit(index, used.id, used.length);
-        if (!completed)
-        {
-            active_ = false;
-            retired_ = true;
-            return completed.status();
-        }
-        ++reaped;
+        active_ = false;
+        retired_ = true;
     }
-    if (reaped)
-    {
-        note_transmit_progress();
-    }
-    if (reaped && !interrupt_bound)
-    {
-        transport.acknowledge(); // Bound: the bottom half reads the ISR.
-    }
-    return reaped;
+    return result;
 }
 
 void VirtioNetDevice::attach_interrupt()
 {
-    if (interrupt_attempted || !interrupt::platform_irqs_started())
+    if (!detail::attach_device(irq_, transport))
     {
         return;
     }
-    interrupt_attempted = true;
-    if (detail::polling_selected)
-    {
-        return;
-    }
-    auto line = transport.interrupt_line();
-    if (!line)
-    {
-        return;
-    }
-    if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, serve_interrupt, nullptr))
-    {
-        return;
-    }
-    bound_line = line.value().line;
-    transport.enable_interrupts();
     rx.ring.available.flags = 0;
     tx.ring.available.flags = 0;
     barrier();
-    interrupt_bound = true;
-    interrupt::drive_events(interrupt::EventSource::network);
+    network_events.publish();
 }
 
 Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
@@ -900,9 +415,10 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     };
     const auto clock = [] { return arch::monotonic_nanoseconds(); };
     const auto signalled_now = [] { return signalled.take(); };
-    const auto wait = [] { return detail::wait_for_device_line(bound_line); };
+    interrupt::DeviceCompletion completion_wait{irq_};
+    const auto wait = [&] { return completion_wait.wait(); };
     auto status =
-        interrupt_bound
+        completion_wait.interrupt_mode()
             ? detail::wait_until(
                   detail::network_transmit,
                   ready,
@@ -925,7 +441,7 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     // still retire the link.
     if (status)
     {
-        interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
+        interrupt::count_device_wait(completion_wait);
     }
     return status;
 }
@@ -975,7 +491,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
     usize adopted{};
     while (adopted < budget && received.credit() && index != rx.ownership.consumed())
     {
-        const auto used = used_element(rx);
+        const auto used = used_element(rx, rx.ownership.consumed());
         if (used.id >= queue_size || used.length > header_size + frame_capacity || used.length < header_size + 14)
         {
             active_ = false;
@@ -1016,7 +532,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
         }
         ++adopted;
     }
-    if (adopted && !interrupt_bound)
+    if (adopted && !network_events.bound())
     {
         transport.acknowledge();
     }

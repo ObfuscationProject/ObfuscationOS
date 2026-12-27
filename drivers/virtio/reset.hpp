@@ -8,7 +8,11 @@ namespace os::drivers::virtio
 {
 // Issue the reset even if the clock that timed out the request has failed.
 template <typename Device>
-ok::Status reset_device(Device& device)
+ok::Status reset_device(
+    Device& device,
+    const detail::WaitSubject& subject = {"Virtio reset clock regressed", "Virtio reset timed out"},
+    ok::u64 timeout = 5'000'000'000
+)
 {
     device.status(0);
     auto stopped = [&] { return device.status() == 0; };
@@ -22,13 +26,7 @@ ok::Status reset_device(Device& device)
     {
         return stopped() ? ok::Status::success() : start.status();
     }
-    return detail::poll_until(
-        {"Virtio reset clock regressed", "Virtio reset timed out"},
-        stopped,
-        clock,
-        start.value(),
-        5'000'000'000
-    );
+    return detail::poll_until(subject, stopped, clock, start.value(), timeout);
 }
 
 // The loader cannot see DMA into module .bss. Reserve a charge before exposing

@@ -3,9 +3,11 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "native_supervisor_protocol.h"
 
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static uint32_t nc_power_action(enum nc_operation operation)
@@ -66,9 +68,20 @@ int nc_begin_power(
         errno = EIO;
         return -1;
     }
-    /* The actor cannot change graph state while PREPARE is in progress. Keep
-     * the original start/deadline even if the syscall consumed wall time. */
-    if (nc_begin_quiesce(graph, lifecycle, now))
+    /* Time spent entering PREPARE cannot consume the retirement budget. */
+    struct timespec clock;
+    uint64_t started;
+    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
+    {
+        return -1;
+    }
+    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &started) || started < now
+        || !sg_time_budget(started, NC_QUIESCE_MS))
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (nc_begin_quiesce(graph, lifecycle, started))
     {
         errno = EIO;
         return -1;
@@ -394,25 +407,53 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
     {
         return 0;
     }
+    if (control->retry_ms && ns_refresh(&now) < 0)
+    {
+        return -1;
+    }
+    int accepting = now >= control->retry_ms;
     for (unsigned i = 0; i < NC_CLIENTS; ++i)
     {
         struct nc_client* client = &control->clients[i];
+        if (client->fd >= 0 && ns_refresh(&now) < 0)
+        {
+            return -1;
+        }
         if (client->fd >= 0 && now >= client->deadline && nc_drop(client) < 0)
         {
             return -1;
         }
         if (client->fd < 0)
         {
+            if (!accepting)
+            {
+                continue;
+            }
             int fd = ok_accept4(control->listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
             if (fd < 0)
             {
-                if (errno == EINTR || errno == EAGAIN || errno == EMFILE || errno == ENFILE)
+                accepting = 0;
+                if (errno == EMFILE || errno == ENFILE)
+                {
+                    /* A queued connection would keep the listener readable. */
+                    if (ns_refresh(&now) < 0)
+                    {
+                        return -1;
+                    }
+                    control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
+                    continue;
+                }
+                if (errno == EINTR || errno == EAGAIN)
                 {
                     continue;
                 }
                 return -1;
             }
             *client = (struct nc_client){.fd = fd};
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
             struct ok_ucred peer = {0};
             ok_socklen_t length = sizeof(peer);
             if (ok_getsockopt(fd, OK_SOL_SOCKET, OK_SO_PEERCRED, &peer, &length) < 0 || length != sizeof(peer)
@@ -441,7 +482,11 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
             {
                 continue;
             }
-            if (count <= 0)
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
+            if (count <= 0 || now >= client->deadline)
             {
                 if (nc_drop(client) < 0)
                 {
@@ -474,6 +519,18 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
         }
         if (client->reply.size)
         {
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
+            if (now >= client->deadline)
+            {
+                if (nc_drop(client) < 0)
+                {
+                    return -1;
+                }
+                continue;
+            }
             struct ok_iovec vector = {
                 (uintptr_t)(client->reply.bytes + client->sent),
                 client->reply.size - client->sent

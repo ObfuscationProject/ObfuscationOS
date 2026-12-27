@@ -103,16 +103,15 @@ def scenario_lock_input(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         peer.wait(rf"name=greeter key key=lock code={ENTER} state=1\n", "Enter at the greeter")
         peer.act()
         peer.ctl_send("UNLOCK id=1")
-        said("app", "focus=1", "mods=1", "ti-enter")
+        said("app", "focus=1", "mods=0", "ti-enter")
         peer.to_client("app", "enable 0 0 5 5 1 16 0 0 -")
-        said("im", "activate", "grab-mods=1")   # Shift is down, and will be released
+        said("im", "activate", "grab-mods=0")
         for code in (KEY_A, ENTER, SHIFT):
             peer.key(code, False)
-        said("im", "grab-mods=0")
         peer.tap(KEY_D)
         said("im", f"grab-key={KEY_D} state=1", f"grab-key={KEY_D} state=0")
         expect([line for line in reports(peer, "im") if line.startswith("grab-")],
-               ["grab-mods=1", "grab-mods=0", f"grab-key={KEY_D} state=1", f"grab-key={KEY_D} state=0"],
+               ["grab-mods=0", f"grab-key={KEY_D} state=1", f"grab-key={KEY_D} state=0"],
                "the grab after the unlock")
         for line in (f"key {KEY_S} 1", f"key {KEY_S} 0", "edit 0 0 0 0 back -"):
             peer.to_client("im", line)

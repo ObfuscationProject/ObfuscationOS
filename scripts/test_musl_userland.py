@@ -88,7 +88,7 @@ def validate_shared_futex_rejection(serial):
         raise RuntimeError("shared anonymous futex rejection requires two exact guest records")
 
 
-def validate_execution(serial, require_files=False, require_heap=False, require_process=False, require_paths=False, require_fds=False, require_seek=False, require_pipes=False, require_sleep=False, require_poll=False, require_open=False, require_positional=False, require_select=False, require_directory=False, require_umask=False):
+def validate_execution(serial, require_files=False, require_heap=False, require_process=False, require_paths=False, require_fds=False, require_seek=False, require_pipes=False, require_sleep=False, require_poll=False, require_open=False, require_positional=False, require_select=False, require_directory=False, require_umask=False, process_capacity=None):
     require_directory = require_directory or require_umask
     if require_umask:
         marker = b"OK_MUSL_UMASK scalar=pass creation=pass existing=pass fork=pass exec=pass isolation=pass"
@@ -182,7 +182,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
             raise RuntimeError("missing musl process resource-limit evidence")
         for line in limits:
             match = re.fullmatch(rb"OK_MUSL_PROCESS_LIMIT errno=(EAGAIN|ENOMEM) children=([0-9]+)", line)
-            if not match or not 0 < int(match[2]) < 64:
+            if not match or type(process_capacity) is not int or not 0 < int(match[2]) < process_capacity:
                 raise RuntimeError("invalid musl process resource-limit evidence")
 
 
@@ -436,7 +436,8 @@ def main():
         process.stdin.write(b"musl-test-runner\n")
         process.stdin.flush()
         receive(lambda: b"oksh> " in serial[start:])
-        validate_execution(serial[start:], args.require_files, args.require_heap, args.require_process, args.require_paths, args.require_fds, args.require_seek, args.require_pipes, args.require_sleep, args.require_poll, args.require_open, args.require_positional, args.require_select, args.require_directory, args.require_umask)
+        validate_execution(serial[start:], args.require_files, args.require_heap, args.require_process, args.require_paths, args.require_fds, args.require_seek, args.require_pipes, args.require_sleep, args.require_poll, args.require_open, args.require_positional, args.require_select, args.require_directory, args.require_umask,
+                           process_capacity=manifest.get("scheduler_limits", {}).get("OK_SDK_MAX_PROCESSES"))
         if args.require_file_private:
             validate_file_private(serial[start:], args.arch)
         if args.require_shared_futex:

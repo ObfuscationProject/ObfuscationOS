@@ -28,19 +28,19 @@ static void stop(int number)
     stop_requested = 1;
 }
 
-static void emit(const struct service_graph* graph, const char* kind, struct sg_token token, long value)
+static void emit(const struct service_graph* graph, const char* kind, struct sg_token token, uint64_t value)
 {
     char buffer[224];
     const char* name = token.index < graph->count ? graph->specs[token.index].name : "init";
     int size = snprintf(
         buffer,
         sizeof(buffer),
-        "SERVICE_EVENT kind=%s name=%s generation=%llu pid=%d value=%ld\n",
+        "SERVICE_EVENT kind=%s name=%s generation=%llu pid=%d value=%llu\n",
         kind,
         name,
         (unsigned long long)token.generation,
         token.pid,
-        value
+        (unsigned long long)value
     );
     if (size > 0 && (size_t)size < sizeof(buffer))
     {
@@ -338,8 +338,8 @@ static int launch(struct service_graph* graph, struct channel* channels, struct 
             snprintf(
                 attempt,
                 sizeof(attempt),
-                "OK_SERVICE_ATTEMPT=%u",
-                graph->services[action.token.index].launches + 1
+                "OK_SERVICE_ATTEMPT=%llu",
+                (unsigned long long)graph->services[action.token.index].launches + 1
             );
             char* const argv[] = {(char*)spec->executable, 0};
             char* const envp[] = {"PATH=/bin", "HOME=/", "TERM=vt100", descriptor, generation, name, attempt, 0};

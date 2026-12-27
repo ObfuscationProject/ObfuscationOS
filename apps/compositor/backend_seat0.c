@@ -28,14 +28,14 @@ static struct
     struct ok_display_buffer_request scanout;
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
+    struct input_losses lost[OK_INPUT_MAX_DEVICES];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
-    uint32_t dropped[OK_INPUT_MAX_DEVICES];
     char nodes[OK_INPUT_MAX_DEVICES][24];
     /* On the loop only while the lease is held: without it the nodes poll as
      * errors, which a level-triggered loop would spin on. */
     struct wl_event_source* sources[1 + OK_INPUT_MAX_DEVICES];
     unsigned inputs, source_count;
-    int leased, revoked;
+    int leased;
 } seat0 = {.seat_fd = -1, .display_fd = -1};
 
 static int fail(const char* step)
@@ -59,8 +59,9 @@ static int display_event(int fd, uint32_t mask, void* data)
             {
                 return 0;
             }
-            if (errno == EACCES && seat0.revoked)
+            if (errno == EACCES)
             {
+                comp_revoked(server);
                 return 0;
             }
             fail("display-read");
@@ -73,7 +74,6 @@ static int display_event(int fd, uint32_t mask, void* data)
         }
         if (event.type == OK_DISPLAY_EVENT_LEASE_REVOKED)
         {
-            seat0.revoked = 1;
             comp_revoked(server);
             return 0;
         }
@@ -94,9 +94,9 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
-    if (device < seat0.inputs)
+    if (device < seat0.inputs && server->lease_held)
     {
-        dispatch_input(server, device, fd, &seat0.dropped[device]);
+        dispatch_input(server, device, fd, &seat0.lost[device]);
     }
     return 0;
 }
@@ -230,6 +230,7 @@ int backend_open(struct comp_server* server)
         }
         memcpy(seat0.nodes[seat0.inputs], node, sizeof(node));
         seat0.capabilities[seat0.inputs] = info.capabilities;
+        seat0.lost[seat0.inputs].seat = info.dropped;
         seat0.input_fds[seat0.inputs++] = fd;
     }
     server->device_count = seat0.inputs;
@@ -252,9 +253,19 @@ int backend_acquire(struct comp_server* server)
     memset(&lease, 0, sizeof(lease));
     lease.size = sizeof(lease);
     lease.version = OK_SEAT_UAPI_VERSION;
+    /* The notice of a chord outlives its lease when RELEASE told us first. */
+    struct ok_display_event stale;
+    while (read(seat0.display_fd, &stale, sizeof(stale)) > 0)
+    {
+    }
     if (ioctl(seat0.seat_fd, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
     {
         return -1;
+    }
+    /* ACQUIRE replaced the queues, including any snapshot being discarded. */
+    for (unsigned i = 0; i < seat0.inputs; ++i)
+    {
+        input_baseline(seat0.input_fds[i], &seat0.lost[i]);
     }
     seat0.leased = 1;
     server->lease_generation = lease.generation;
@@ -266,7 +277,6 @@ int backend_acquire(struct comp_server* server)
     }
     for (unsigned index = 0; source && index < seat0.inputs; ++index)
     {
-        input_baseline(seat0.input_fds[index], &seat0.dropped[index]);
         source = wl_event_loop_add_fd(server->loop, seat0.input_fds[index], WL_EVENT_READABLE, input_event, server);
         if (source)
         {
@@ -275,9 +285,6 @@ int backend_acquire(struct comp_server* server)
     }
     if (!source)
     {
-        int error = errno;
-        backend_release(server);
-        errno = error;
         return -1;
     }
     comp_log(
@@ -310,7 +317,7 @@ int backend_present(struct comp_server* server)
     return 0;
 }
 
-void backend_release(struct comp_server* server)
+int backend_release(struct comp_server* server)
 {
     for (unsigned index = 0; index < seat0.source_count; ++index)
     {
@@ -319,17 +326,19 @@ void backend_release(struct comp_server* server)
     seat0.source_count = 0;
     if (!seat0.leased)
     {
-        return;
+        return 0;
     }
     seat0.leased = 0;
-    if (server->revoked || seat0.revoked)
+    /* Always asked: the display's event may be unread, or have made us ask. */
+    int revoked = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0;
+    if (revoked && errno != EACCES)
     {
-        seat0.revoked = 0;
-        comp_log("OK_COMPOSITOR release=revoked presents=%u\n", server->presents);
-        return;
+        server->quit = 1;
+        comp_log("OK_COMPOSITOR release=fail presents=%u\n", server->presents);
+        return -1;
     }
-    const int released = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) == 0;
-    comp_log("OK_COMPOSITOR release=%s presents=%u\n", released ? "pass" : "fail", server->presents);
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
+    return revoked;
 }
 
 void backend_close(struct comp_server* server)

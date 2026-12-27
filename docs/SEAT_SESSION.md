@@ -56,11 +56,12 @@ canonical decimals:
 | Direction | Message | Meaning |
 | --- | --- | --- |
 | client to seatd | `OKSEAT1 OPEN` | register as a seat client (root or `display`; keeps the connection) |
-| | `OKSEAT1 ACQUIRED grant=G generation=N` | the kernel lease it took for grant G |
-| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | its ACQUIRE failed |
+| | `OKSEAT1 ACQUIRED grant=G generation=N` | first presentation completed for grant G |
+| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | acquisition or first presentation failed |
+| | `OKSEAT1 REVOKED grant=G` | the kernel revoked an acquired lease, even before its first presentation |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
 | | `OKSEAT1 STATUS` | one-shot status (anyone) |
-| | `OKSEAT1 SWITCH id=N` | one-shot: give the seat to client N (root peer) |
+| | `OKSEAT1 SWITCH id=N` | root only, answered after the matching grant reports a nonzero lease generation |
 | | `OKSEAT1 REVOKE` | one-shot: take the seat and keep it free until a SWITCH (root peer) |
 | seatd to client | `OKSEAT1 OPENED id=N` | registration reply |
 | | `OKSEAT1 ENABLE grant=G` | acquire the lease now |
@@ -69,21 +70,84 @@ canonical decimals:
 | | `OKSEAT1 STATUS active=ID enables=N switches=N revocations=N forced=N`, `CLIENT ...` lines, `END` | status |
 
 Authority comes from `SO_PEERCRED` at connect time, never from a request.
-Policy: the first registered client is enabled while the seat is free; when
-the holder leaves, the pending SWITCH target or else the oldest waiting
-client is enabled; after REVOKE nobody is enabled until a SWITCH. A client
-whose connection closes while it is enabled is treated as unresponsive and
-killed if its process still exists. At most four clients; a fifth gets
-`ERROR code=busy`.
+A connection, a report and a grant belong to a client ID, which is never used
+twice; registration is refused when the IDs are used up. Nothing refers to a
+client by its place in the table, so what an old connection still says or its
+end cannot touch the next client.
 
-`seatctl status | switch ID | revoke` is the control client.
+One rule grants a vacant seat, whether it is the first start, a handback or a
+retry. While no hold is in force the seat goes to the pending SWITCH target,
+else to the last confirmed client, else to the oldest waiting one. After
+REVOKE or the rescue chord nobody is enabled until a SWITCH.
+
+A grant fails when its client reports `ACQUIRE-FAILED` or its time is over.
+What follows is decided when seatd reads the report, also if a SWITCH or
+REVOKE has just taken the grant back. After an automatic grant the client is
+eligible again 1 s later, then 2, 4 and at most 8 s after each further failure;
+its first frame resets that. A client whose SWITCH failed or expired waits for
+another SWITCH. A SWITCH to a client whose automatic grant is still under way
+joins that grant and makes it an explicit one. The chord is no failure: once a
+SWITCH ended the hold, that client waits like any other.
+
+Seatd waits for socket traffic or the next registration, grant, retry,
+switch, disable or exit deadline. A confirmed or suspended grant needs no
+timer. Only a killed holder needs an exit probe every 50 ms. On poll
+`ENOMEM` or `EAGAIN` the broker backs off for up to 50 ms within the
+remaining deadline, then tries nonblocking I/O. A silent peer gets one second
+to send its first request. The same pass rule applies to registration and
+grant reports.
+
+In each pass seatd first looks whether a killed holder is gone, then reads
+what its clients have sent, whatever poll had seen, and only then acts on
+deadlines and grants the seat. So a report that was sent before seatd looked
+counts, also `ACQUIRED` or `DISABLED` at the last moment: the first pass after
+a deadline is the cutoff, not the deadline itself. From one connection a pass
+reads at most 64 KiB, more than the kernel queues for a socket. The last words
+of a dead client are complete, and one that never stops sending cannot keep
+seatd from its deadlines. A connection is closed only after its input was read.
+
+A client whose connection closes while it is enabled is treated as unresponsive
+and killed if its process still exists, unless the ENABLE had not left seatd.
+At most four clients; a fifth gets `ERROR code=busy`.
+
+`seatctl status | switch ID | revoke` is the control client. STATUS reports
+an outstanding grant as `enabled` and only a confirmed lease as active.
+SWITCH waits up to six seconds, including the old holder's disable and exit
+deadlines. Expiry returns `ERROR code=timeout`. Every handoff has a number,
+and only a SWITCH that joined it takes its answer; a failed, cancelled or
+superseded one is answered `ERROR code=busy`. A SWITCH to a client that already
+shows its picture is answered `ERROR code=already-active`: seatd knows of that
+picture from before and cannot vouch that the chord has not come since.
+sessiond takes it as success. A control peer has one request and may shut down
+its side after it. Every ENABLE has a deadline, including automatic
+grants. On failure or expiry seatd sends DISABLE and waits for retirement
+before it grants the seat again. The rescue chord keeps the seat free. A
+matching REVOKED sets the hold even at generation zero or during retirement.
+It cancels any pending handoff. An EACCES from ACQUIRE is an ordinary
+failure. Retire a still outstanding suspended grant with REVOKE before
+switching back to that client; the SWITCH may follow at once.
+
+On a busy first PRESENT the compositor keeps the lease and retries every
+25 ms for up to one second. DISABLE cancels the retry. Expiry releases
+the lease and reports `ACQUIRE-FAILED errno=16` unless RELEASE reveals
+a rescue chord, in which case only `REVOKED` is sent.
+
+Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
+snapshot for both active and seat fields. It reports zero during
+activation or without a confirmed owner.
+Automatic grants and handbacks need no ACTIVATE. A compositor grant counts
+for its mapped, running desktop only. STATE still names the login session.
+
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
-present, on DISABLE release and acknowledge); `--ignore-disable` makes it the
-misbehaving client the forced revocation is tested with. Like `seatprobe`,
-it retries a display still retiring from a previous lease. On `EAGAIN` the
-tools wait 25, 50, 100, 200 and 400 ms before successive attempts, leaving
-time for the seatd reply. Only a successful present can supply a vblank.
+present, on DISABLE release and acknowledge). It reports ACQUIRED when the
+display's vblank event for its frame arrives. On failure it releases the lease
+before reporting ACQUIRE-FAILED. The same descriptor tells it of a revocation.
+Like `seatprobe`, it retries a display still retiring from a previous lease:
+on `EAGAIN` the tools wait 25, 50, 100, 200 and 400 ms before successive
+attempts, leaving time for the seatd reply. Only a successful present can
+supply a vblank. Option `--ignore-disable` makes it the misbehaving client
+the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
 still succeeds. After 3 s seatd hands the seat on anyway and logs
@@ -91,6 +155,15 @@ still succeeds. After 3 s seatd hands the seat on anyway and logs
 ACQUIRE succeeds (and would report EBUSY if it had not).
 
 ## sessiond
+
+Before starting the guard, sessiond opens a native child event descriptor
+(syscall 1036, version 1). It polls for exits alongside the listener,
+clients, both account pipes, desktop startup, seat activation and compositor
+control. Only `waitpid` collects status. An idle login screen needs no timer.
+The wait includes launch, first surface and outstanding control deadlines
+even across reconnects. Console sessions and termination sweeps probe
+nonchildren at most 100 ms apart. Poll allocation pressure backs off for
+up to 50 ms within the next deadline.
 
 | Source | Holds |
 | --- | --- |
@@ -106,7 +179,14 @@ after 5 s, and one user may hold five of the twelve connections.
 
 A session is bound to a kernel session ID. It creates the user's runtime
 directory `/run/user/UID` (0700, owned by the user) and removes it, with its
-contents, when the user's last session ends.
+contents, when the user's last session ends. A launch holds a reference
+from runtime preparation until publication transfers it to the session.
+On failure the reference lasts through child and session cleanup. A shared
+console session can end in either interval without removing a live directory.
+Sessiond tracks a cancelled reservation separately until the compositor
+answers `END` with success or `unknown`, or dies. It repeats unanswered
+ends on reconnect. A new login and orderly shutdown wait for both the
+compositor and child cleanup.
 
 **Console sessions** register themselves: `CREATE tty=NAME`, and sessiond
 takes pid and uid from the peer and requires `getsid(pid) == pid`. The console
@@ -120,11 +200,12 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | --- | --- | --- |
 | `CREATE tty=NAME` | a session leader | `CREATED id=N` or `ERROR code=not-session-leader\|exists\|busy\|runtime-directory` |
 | `LIST` | any | `LIST sessions=N active=ID`, `SESSION id= uid= leader= sid= tty= seat=0\|1` lines, `END` |
-| `ACTIVATE id=N` | root | switches seatd to the client in kernel session N; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
+| `ACTIVATE id=N` | root | waits for the client in kernel session N to acquire the lease; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
 | `TERMINATE id=N` | root | a console session: SIGTERM to its process group; the graphical one: as `LOGOUT` |
 | `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
 | `ENROLL user= secret=` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
+| `ENROLL_LOGIN user= secret=` | greeter | `CREATED id=N` or an enrollment or session error |
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
@@ -135,45 +216,99 @@ PROGRAM` does it for a program. The record goes when the leader does.
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
 `sessionctl` has a subcommand for each request without a secret.
 
+The greeter uses one `USERS` request for both account state and names. The
+administrator is first, followed by published users under the same lock.
+Only an empty list terminated by `END` means unconfigured. A failed inspection
+returns `lock-timeout`, `account-lock`, `account-store` or `user-store`. A failed
+send cannot complete the list. The `accounts` event records the failing step,
+errno and measured lock time in milliseconds. A short send, including zero
+bytes, reports `EIO`. A failed send retains the transport errno.
+Public `STATE` retains the
+generic `accounts` error and never returns names.
+
 ### Password checks
 
 PBKDF2 with 600000 rounds takes seconds on real hardware and many under
 emulation, so a child does it (one at a time; a second request is `busy`).
 It closes every inherited descriptor, opens the console login's stores under
-their writer lock (`apps/login/lock.h`), releases the lock, derives, and
-writes one result into a pipe. A check that ends without a result is
+their writer lock (`apps/login/lock.h`), releases the lock and derives.
+After a match it takes the lock again, rechecks the selection and completes
+recovery or syncs the selected database and its directory before granting
+access. It writes one result into a pipe. A separate child handles one
+uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
+The greeter retries failed discovery and periodically refreshes idle forms. `sessionctl state` allows six
+seconds. Password checks and enrollment, including `ENROLL_LOGIN`, have
+three minutes. Sessiond checks the deadline again when reading a request
+for permission or a result, even if the pipe was ready before expiry. Expiry or
+shutdown cancels the client and kills a worker still reading, waiting or
+deriving. Before enrollment or authenticated recovery writes anything, the
+child requests permission over its result pipe. After granting it, sessiond
+drains the transaction even on expiry or shutdown, ignores a cancelled
+verdict and waits for completion before contacting PID1. The normal child
+reap collects it. A check that ends without a result is
 `failed`, never granted. A denial is reported a second after the check, and an
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists. A console enrollment that
-is waiting at the same time checks after each answer and once a second while
-idle. It reports the new account and returns to the login prompt without
-waiting for Enter. Secrets are cleared in the parent once the child has them and
+the lock, requires that no administrator exists. `ENROLL_LOGIN` does the same
+work once. Only the worker that committed both pending and active under that
+lock can return the administrator for this connection. It checks the ordinary
+registry too. A staged addition requires a separate login for recovery. Losing
+the connection before launch leaves no reusable grant. Sessiond rechecks
+the enrolling socket before forking and before publishing. A disconnect
+or incomplete `CREATED` send cancels the launch without a `created` event.
+The account remains available for ordinary login. A console enrollment that
+is waiting at the same time checks after each answer, including empty
+passwords and mismatched confirmations, and once a second while idle. If
+the account exists, it clears the form and returns to the login prompt
+without waiting for Enter or deriving another password. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle
 
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
-   only if directory, socket and peer belong to `display`.
+   only if directory, socket and peer belong to `display`. The compositor
+   signals readiness to PID1 after its first frame on the acquired lease.
+   Until then it sends `W` on grant retirement and every 5 s while registered
+   and waiting, including after reporting rescue with a grant outstanding.
+   PID1 waits for retiring dependents to be reaped before relaunching a
+   provider.
 2. While nobody uses the screen it asks for the greeter's socket and starts
    `/bin/wlgreeter` as 72.
-3. After `AUTHENTICATE` it asks for the session's socket (`START`) and starts
+3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
    `/bin/wldesktop` as the user: own kernel session and process group,
-   standard input from `/dev/null`, no other descriptor, umask 0077, in the
-   user's home, with exactly the environment of the contract. The greeter goes
-   when the session's first surface is shown (`EVENT ready`), or after 30 s.
+   standard input from `/dev/null`, umask 0077, in the user's home.
+   The new image writes `R` on `OK_DESKTOP_START_FD`, closes the pipe and
+   removes that variable before starting programs. Sessiond checks the
+   launch deadline and the leader's exit status. Only then are the
+   session record, `created` event and `CREATED` reply issued. A setup or
+   exec error, early exit or 30 s launch timeout ends the compositor session
+   and returns `failed`. The greeter goes
+   when the session's first surface is shown (`EVENT ready`). After 30 s
+   without that event, sessiond keeps the greeter while checking `STATUS`.
+   If the active session is still unmapped, or confirmation times out,
+   sessiond ends the session and restores the login greeter. Every
+   reconnect also restores a missed first map from the active ID and
+   `ready` bit in `STATUS`. A duplicate event has no effect.
+   First-map confirmation has its own 30 s limit.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
    then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
    (the desktop gives its programs 2 s and then exits by itself).
+   Every `END`, including cancellation before publication, has a 30 s
+   deadline. If it expires sessiond kills the compositor and continues
+   collection. Neither disconnects nor retries extend that deadline.
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
-6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
+6. `SHUTDOWN` and `REBOOT` cancel a pending login. A late successful `START`
+   gets `END` without launching the desktop. While connected, sessiond waits
+   for the outstanding `START` or its timeout. It kills and collects any
+   pending desktop child and ends any existing graphical
+   session before asking PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
    refuses five times the login screen comes back. Where the kernel cannot switch
    the machine off, `SHUTDOWN` halts it instead.
@@ -185,12 +320,36 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond reconnects and repeats what was not answered; nothing changes on screen |
+| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
 
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
+
+### Seat and graphical session progress
+
+Deadlines use monotonic time. A confirmed owner, an idle service and an
+administrative hold are stable states. Only an accepted root `SWITCH` ends a hold.
+
+| Component | State | Who moves it on and when |
+| --- | --- | --- |
+| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Only a hold or a failed explicit switch waits for a switch. The end of each pass grants. |
+| seatd | Vacant after a failed automatic grant | seatd grants again 1, 2, 4, then 8 s after each failure, for a start and a handback alike. |
+| seatd | ACTIVE | Client presents by the first pass after 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
+| seatd | Hold (chord reported or `REVOKE`) | Root retires any suspended grant with `REVOKE` before switching back to it. |
+| seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout, each after reading its last reports, retires the client and its connection. |
+| Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
+| Compositor | Waiting / suspended | seatd enables or retires the grant. Client renews startup every 5 s. |
+| Compositor | Enabled / presented | Client reports failure or first frame by grant expiry, retries lost vblank after 1 s. Disable, chord or EOF suspends it. |
+| Native client | Enabled / presented | Client reports failure or its first frame, and `REVOKED` as soon as the chord's event arrives. |
+| Compositor, native client | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
+| sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
+| sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
+| sessiond | STARTING / EARLY_MAP | Desktop writes `R` within 30 s or sessiond cancels, even if already mapped. |
+| sessiond | RUNNING / CHECKING / SHOWING | Desktop maps in 30 s or sessiond allows 30 s for confirmation before ending it. Lock, logout or exit changes a shown session. |
+| sessiond | LOCKING / LOCKED / UNLOCKING | Compositor confirms each change within 30 s. A lock waits for authenticated unlock or termination. |
+| sessiond | FAILED / ENDING | Compositor answers `END` in 30 s or sessiond kills it. sessiond reaps children and repeats collection as needed (3.5 s to KILL, 5 s to recheck). |
 
 ### Limits
 
@@ -209,10 +368,21 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
-`OK_SEAT_IOC_ACQUIRE` and report `ACQUIRED grant=G generation=N`; present
-only while enabled. On `OKSEAT1 DISABLE grant=G` stop presenting, call
+`OK_SEAT_IOC_ACQUIRE` and present only while enabled. Report
+`ACQUIRED grant=G generation=N` when the vblank event of the first frame
+arrives (`OK_DISPLAY_PRESENT_EVENT`): only the holder gets it, and a revocation
+is told first. The success of a PRESENT with `WAIT_VBLANK` proves nothing, for
+the kernel does not look at the lease again after that sleep.
+A failed grant cannot be retried until a fresh ENABLE.
+On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
-it. Buffers survive a DISABLE (they belong to the process); after the next
+it. A client ends every lease in one place, whatever made it stop: DISABLE, a
+failed presentation, the display's revocation event or a lost connection.
+There RELEASE returning EACCES means the rescue chord was first, and the client
+sends `REVOKED grant=G` before anything else about that grant.
+Any other release error forces exit without an acknowledgement.
+Both clients drain any outstanding display events before ACQUIRE.
+Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,
 the compositor PID1 starts; `sessionctl launch` and `sessionctl activate` are
@@ -221,6 +391,21 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## Evidence
 
+- Hosted (`tests/tools/test_sessiond_loop.py`, case `model`): a seeded
+  scheduler (`tests/seat_loop_model.c`) runs the real main loops of seatd and
+  of two `seatclient`s, stopping them at their socket, device, poll and signal
+  calls, the compositor's seat client and seat0 backend, and sessiond's
+  handlers. In between processes crash, exit and are reaped, bytes arrive in
+  pieces or without end, the chord is pressed, another process takes the lease,
+  vblanks stop and up to three administrators switch and revoke at a time. It
+  checks messages, signals, replies and the lease as they happen, with its own
+  account of who may be asked again. After each burst it lets everybody run and
+  asks for a justified state: an owner that seatd and the kernel agree on, or a
+  hold or failed switch that explains the vacancy. The kernel, sockets, clock
+  and event loop are simulated, as are the compositor's damage and drawing, and
+  sessiond's own loop is not part of the random order. Set
+  `OK_TEST_KERNEL_SDK` for the UAPI headers. The binary takes
+  `model FIRST COUNT`; `MODEL_TRACE=1` prints the messages of a seed.
 - Hosted (`tests/tools/test_seat_broker_policy.py`, `test_session_table.py`): the
   broker state machine (handover order, stale grants, deadline kill,
   disconnect, zombie timeout, revoke hold, table limits) and both wire
@@ -251,13 +436,21 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 ## The graphical image
 
 `config/services-desktop.conf` is the service graph: console (getty and
-login), logd, timed, resolved, netd, devd, seatd after devd, sessiond after
+login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
 seatd, and the compositor (71) after sessiond. It is the distribution's graph
 whenever the compositor, desktop and userland builds are configured:
 `xmake -b rootfs-desktop` packs `rootfs.desktop.img`
 ([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no
 network programs are configured; without one of the three builds the image has
 `config/services-login.conf` and says that it has no desktop.
+Compositor and desktop admission checks current source, driver and linker
+inputs as well as the pinned manifests and artifacts. For the graphical
+graph, staging requires matching build modes and protocol capabilities.
+The compositor provides first-map status and reports seat revocation.
+The greeter uses combined enrollment and the desktop acknowledges startup.
+The native daemons identify the corresponding protocols in their ready
+records. Rebuild mismatched components together. There is no run-time
+negotiation with older peers.
 `--desktop_session=stand-ins` packs the image of the gate above.
 
 ## Kernel interfaces still missing

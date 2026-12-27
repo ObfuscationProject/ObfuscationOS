@@ -3,9 +3,8 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/gate.hpp>
-#include "../pci/config.hpp"
-#include "poll.hpp"
-#include "reset.hpp"
+#include "probe.hpp"
+#include "transport.hpp"
 
 #include <array>
 #include <cstddef>
@@ -24,73 +23,9 @@ constexpr usize request_bytes = 256;
 // wait for the host's random backend and use detail::request_deadline_ns.
 constexpr u64 io_timeout_ns = 5'000'000'000;
 
-void barrier()
-{
-#if defined(__aarch64__) || defined(__arm__)
-    asm volatile("dmb sy" ::: "memory");
-#elif defined(__riscv)
-    asm volatile("fence iorw, iorw" ::: "memory");
-#elif defined(__loongarch__)
-    asm volatile("dbar 0" ::: "memory");
-#elif defined(__mips__) || defined(__powerpc__) || defined(__PPC__)
-    asm volatile("sync" ::: "memory");
-#else
-    asm volatile("mfence" ::: "memory");
-#endif
-}
-
-template <typename T>
-T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return __builtin_bswap16(value);
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return __builtin_bswap32(value);
-    }
-    if constexpr (sizeof(T) == 8)
-    {
-        return __builtin_bswap64(value);
-    }
-#endif
-    return value;
-}
-
-template <typename T>
-T read(uptr address)
-{
-    const auto value = *reinterpret_cast<volatile T*>(address);
-    barrier();
-    return little(value);
-}
-
-template <typename T>
-void write(uptr address, T value)
-{
-    barrier();
-    *reinterpret_cast<volatile T*>(address) = little(value);
-    barrier();
-}
-
-u64 physical(const void* pointer)
-{
-    const auto address = reinterpret_cast<uptr>(pointer);
-#if defined(__mips__)
-    return address & 0x1fffffff;
-#else
-    return address;
-#endif
-}
-
-void write_address(uptr address, const void* pointer)
-{
-    const auto value = physical(pointer);
-    write<u32>(address, static_cast<u32>(value));
-    write<u32>(address + 4, static_cast<u32>(value >> 32));
-}
+using virtio::barrier;
+using virtio::little;
+using virtio::physical;
 
 struct Descriptor
 {
@@ -132,370 +67,8 @@ struct alignas(4096) Queue
 
 static_assert(offsetof(Queue, used) == 4096);
 
-class MmioTransport
-{
-public:
-    Status discover()
-    {
-        base_ = 0;
-#if defined(__aarch64__) || defined(__arm__)
-        constexpr uptr first = 0x0a000000, stride = 0x200;
-        constexpr usize count = 32;
-#elif defined(__riscv)
-        constexpr uptr first = 0x10001000, stride = 0x1000;
-        constexpr usize count = 8;
-#else
-        return Status::not_found("Virtio MMIO is unavailable on this platform");
-#endif
-#if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
-        for (usize i = 0; i < count; ++i)
-        {
-            const auto candidate = first + i * stride;
-            if (read<u32>(candidate) != 0x74726976 || read<u32>(candidate + 8) != 4)
-            {
-                continue;
-            }
-            if (read<u32>(candidate + 4) != 2)
-            {
-                return Status::unsupported("legacy Virtio RNG MMIO is not qualified");
-            }
-            base_ = candidate;
-            slot_ = i;
-            return Status::success();
-        }
-        return Status::not_found("no Virtio MMIO net device");
-#endif
-    }
-
-    u8 status() const
-    {
-        return static_cast<u8>(read<u32>(base_ + 0x70));
-    }
-
-    void status(u8 value)
-    {
-        write<u32>(base_ + 0x70, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(base_ + 0x14, bank);
-        return read<u32>(base_ + 0x10);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(base_ + 0x24, bank);
-        write<u32>(base_ + 0x20, value);
-    }
-
-    Status setup(u16 number, const Queue& ring)
-    {
-        write<u32>(base_ + 0x30, number);
-        if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < queue_size)
-        {
-            return Status::unsupported("Virtio RNG queue unavailable or too small");
-        }
-        write<u32>(base_ + 0x38, queue_size);
-        write_address(base_ + 0x80, ring.descriptors);
-        write_address(base_ + 0x90, &ring.available);
-        write_address(base_ + 0xa0, &ring.used);
-        write<u32>(base_ + 0x44, 1);
-        return read<u32>(base_ + 0x44) == 1 ? Status::success() : Status::fault("Virtio RNG queue activation failed");
-    }
-
-    void notify(u16 number)
-    {
-        write<u32>(base_ + 0x50, number);
-    }
-
-    // True when the device had raised its interrupt (a PCI INTx line is shared).
-    bool acknowledge()
-    {
-        const auto status = read<u32>(base_ + 0x60);
-        if (status)
-        {
-            write<u32>(base_ + 0x64, status);
-        }
-        return status != 0;
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::virtio_mmio_line(slot_);
-    }
-
-    void enable_interrupts()
-    {
-    }
-
-private:
-    uptr base_{};
-    usize slot_{};
-};
-
-class PciTransport : private pci::Configuration
-{
-public:
-    Status discover()
-    {
-        common_ = notify_ = isr_ = 0;
-        queue_notify_ = {};
-        bars_ = {};
-        bar_sizes_ = {};
-        notify_multiplier_ = notify_length_ = 0;
-#if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
-    && !defined(__powerpc__) && !defined(__PPC__)
-        return Status::not_found("Virtio PCI is unavailable on this platform");
-#else
-        for (u8 slot = 0; slot < 32; ++slot)
-        {
-            for (u8 function = 0; function < 8; ++function)
-            {
-                slot_ = slot;
-                function_ = function;
-                const auto id = config32(0);
-                if ((id & 0xffff) != 0x1af4 || (id >> 16 != 0x1044))
-                {
-                    continue;
-                }
-                return configure_window([this](pci::BarWindow space) { return configure(space); });
-            }
-        }
-        return Status::not_found("no Virtio PCI RNG device");
-#endif
-    }
-
-    u8 status() const
-    {
-        return read<u8>(common_ + 20);
-    }
-
-    void status(u8 value)
-    {
-        write<u8>(common_ + 20, value);
-    }
-
-    u32 features(u32 bank)
-    {
-        write<u32>(common_, bank);
-        return read<u32>(common_ + 4);
-    }
-
-    void features(u32 bank, u32 value)
-    {
-        write<u32>(common_ + 8, bank);
-        write<u32>(common_ + 12, value);
-    }
-
-    Status setup(u16 number, const Queue& ring)
-    {
-        write<u16>(common_ + 22, number);
-        if (read<u16>(common_ + 24) < queue_size || read<u16>(common_ + 28))
-        {
-            return Status::unsupported("Virtio PCI RNG queue unavailable or too small");
-        }
-        write<u16>(common_ + 24, queue_size);
-        const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
-        {
-            return Status::invalid_argument("Virtio PCI RNG notification exceeds capability");
-        }
-        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
-        write_address(common_ + 32, ring.descriptors);
-        write_address(common_ + 40, &ring.available);
-        write_address(common_ + 48, &ring.used);
-        write<u16>(common_ + 28, 1);
-        return read<u16>(common_ + 28) == 1 ? Status::success()
-                                            : Status::fault("Virtio PCI RNG queue activation failed");
-    }
-
-    void notify(u16 number)
-    {
-        write<u16>(queue_notify_[number], number);
-    }
-
-    // True when the device had raised its interrupt; reading the ISR deasserts
-    // INTx, and on a shared line another device may have raised it.
-    bool acknowledge()
-    {
-        return read<u8>(isr_) != 0;
-    }
-
-    Result<interrupt::PlatformLine> interrupt_line() const
-    {
-        return interrupt::pci_intx_line(slot_, static_cast<u8>(config32(0x3c) >> 8), static_cast<u8>(config32(0x3c)));
-    }
-
-    // Clears the command register's INTx disable bit set at discovery.
-    void enable_interrupts()
-    {
-        update_command(0x400, 0);
-    }
-
-private:
-    Status configure(pci::BarWindow space)
-    {
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return Status::unsupported("unsupported Virtio PCI RNG BAR type");
-            }
-            if (wide && bar == 5)
-            {
-                return Status::unsupported("Virtio PCI RNG BAR is outside 32-bit window");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                const auto high_offset = static_cast<u16>(offset + 4);
-                config32(high_offset, 0xffffffff);
-                high_mask = config32(high_offset);
-                config32(high_offset, 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return Status::unsupported("Virtio PCI RNG BAR size exceeds 32-bit window");
-            }
-            if (!mask)
-            {
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address)
-            {
-                return Status::unsupported("Virtio PCI RNG BARs exceed platform window");
-            }
-            bars_[bar] = map_bar(address);
-            bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return load_caps();
-    }
-
-    Status load_caps()
-    {
-        if (!(config32(4) & (1u << 20)))
-        {
-            return Status::unsupported("Virtio PCI RNG lacks modern capabilities");
-        }
-        std::array<bool, 64> seen{};
-        std::array<bool, 5> types{};
-        std::array<u8, 5> cap_bars{};
-        std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
-        {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return Status::invalid_argument("invalid Virtio PCI RNG capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = config_byte(cap + 1) & 0xfc;
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9)
-            {
-                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
-                {
-                    return Status::invalid_argument("short Virtio PCI RNG capability");
-                }
-                const auto type = config_byte(cap + 3);
-                if (type >= 1 && type <= 3)
-                {
-                    if (types[type])
-                    {
-                        return Status::invalid_argument("duplicate Virtio PCI RNG capability");
-                    }
-                    types[type] = true;
-                    const auto bar = config_byte(cap + 4);
-                    const auto offset = config32(cap + 8);
-                    const auto size = config32(cap + 12);
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return Status::invalid_argument("Virtio PCI RNG capability exceeds BAR");
-                    }
-                    for (u8 earlier = 1; earlier <= 4; ++earlier)
-                    {
-                        if (types[earlier] && earlier != type && cap_bars[earlier] == bar
-                            && offset < cap_offsets[earlier] + cap_sizes[earlier]
-                            && cap_offsets[earlier] < offset + size)
-                        {
-                            return Status::invalid_argument("overlapping Virtio PCI RNG capabilities");
-                        }
-                    }
-                    cap_bars[type] = bar;
-                    cap_offsets[type] = offset;
-                    cap_sizes[type] = size;
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1)
-                    {
-                        if (size < 56)
-                        {
-                            return Status::invalid_argument("short Virtio PCI common config");
-                        }
-                        common_ = address;
-                    }
-                    if (type == 2)
-                    {
-                        if (size < 2 || length < 20)
-                        {
-                            return Status::invalid_argument("short Virtio PCI notify config");
-                        }
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3)
-                    {
-                        if (size < 1)
-                        {
-                            return Status::invalid_argument("short Virtio PCI ISR config");
-                        }
-                        isr_ = address;
-                    }
-                }
-            }
-            cap = next;
-        }
-        if (cap || !common_ || !notify_ || !isr_)
-        {
-            return Status::unsupported("incomplete Virtio PCI RNG capabilities");
-        }
-        return Status::success();
-    }
-
-    static uptr map_bar(uptr address)
-    {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
-    }
-
-    std::array<uptr, 6> bars_{};
-    std::array<u32, 6> bar_sizes_{};
-    uptr common_{}, notify_{}, isr_{};
-    std::array<uptr, 2> queue_notify_{};
-    u32 notify_multiplier_{}, notify_length_{};
-};
-
+using MmioTransport = virtio::StaticTransport<virtio::MmioTransport, 4>;
+using PciTransport = virtio::StaticTransport<virtio::PciTransport, 4>;
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
 using NativeTransport = MmioTransport;
 #else
@@ -509,28 +82,38 @@ public:
     {
     }
 
+    Status initialize()
+    {
+        return detail::probe_device(
+            transport_,
+            claimed_,
+            detail::entropy_reset,
+            io_timeout_ns,
+            [this] { return start(); }
+        );
+    }
+
     Status abort_probe()
     {
         ready_ = false;
-        return claimed_ ? virtio::reset_device(transport_) : Status::success();
+        return detail::abort_probe(transport_, claimed_, detail::entropy_reset, io_timeout_ns);
     }
 
-    Status initialize()
+private:
+    bool claimed_{};
+
+    Status start()
     {
-        if (auto status = transport_.discover(); !status)
+        transport_.status(1);
+        if (transport_.status() != 1)
         {
-            return status;
-        }
-        claimed_ = true;
-        if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        if (auto status = virtio::reset_device(transport_); !status)
-        {
-            return status;
+            return fail("Virtio acknowledgement rejected");
         }
         transport_.status(3);
+        if (transport_.status() != 3)
+        {
+            return fail("Virtio driver status rejected");
+        }
         transport_.features(0, 0);
         if (!(transport_.features(1) & 1))
         {
@@ -538,7 +121,7 @@ public:
         }
         transport_.features(1, 1);
         transport_.status(11);
-        if (!(transport_.status() & 8))
+        if (transport_.status() != 11)
         {
             return fail("Virtio RNG feature negotiation failed");
         }
@@ -547,17 +130,21 @@ public:
         {
             return fail(status.message());
         }
-        transport_.status(transport_.status() | 4);
+        if (!virtio::start_device(transport_))
+        {
+            return fail("Virtio rejected DRIVER_OK");
+        }
         ready_ = true;
         return Status::success();
     }
 
+public:
     Status fill(std::span<std::byte> out) override
     {
         // One request in flight (kernel rank block_request, a serving gate):
         // another CPU waits serving its interrupts; a re-entry on the holding
         // CPU would block.
-        const RequestGate::Guard gate(request_gate_);
+        const RequestGate::Guard gate(irq_.request_gate());
         if (!gate.status())
         {
             return Status::would_block("Virtio RNG request is already active");
@@ -582,9 +169,10 @@ public:
         {
             return Status::would_block("Virtio RNG request is already active");
         }
-        if (!interrupt_attempted_ && interrupt::platform_irqs_started())
+        if (detail::attach_device(irq_, transport_))
         {
-            attach_interrupt();
+            queue_.available.flags = 0;
+            barrier();
         }
         std::array<std::byte, request_bytes> staging{};
         usize complete = 0;
@@ -612,23 +200,24 @@ public:
             };
             const auto clock = [] { return arch::monotonic_nanoseconds(); };
             const auto signalled = [&] { return signalled_.take(); };
-            const auto wait = [&] { return detail::wait_for_device_line(line_); };
-            auto waited = interrupt_bound_ ? detail::wait_until(
-                                                 detail::entropy_request,
-                                                 ready,
-                                                 signalled,
-                                                 clock,
-                                                 started.value(),
-                                                 detail::request_deadline_ns,
-                                                 wait
-                                             )
-                                           : detail::poll_until(
-                                                 detail::entropy_request,
-                                                 ready,
-                                                 clock,
-                                                 started.value(),
-                                                 detail::request_deadline_ns
-                                             );
+            interrupt::DeviceCompletion completion_wait{irq_};
+            const auto wait = [&] { return completion_wait.wait(); };
+            auto waited = completion_wait.interrupt_mode() ? detail::wait_until(
+                                                                 detail::entropy_request,
+                                                                 ready,
+                                                                 signalled,
+                                                                 clock,
+                                                                 started.value(),
+                                                                 detail::request_deadline_ns,
+                                                                 wait
+                                                             )
+                                                           : detail::poll_until(
+                                                                 detail::entropy_request,
+                                                                 ready,
+                                                                 clock,
+                                                                 started.value(),
+                                                                 detail::request_deadline_ns
+                                                             );
             barrier();
             // A lost request retires the source for good: its one descriptor
             // still names the static DMA buffer, and a late completion could
@@ -638,12 +227,12 @@ public:
                 busy_ = false;
                 return fail(waited.message());
             }
-            interrupt::count_device_wait(interrupt::DeviceWait::entropy, interrupt_bound_);
+            interrupt::count_device_wait(completion_wait);
             const u16 observed = little(*reinterpret_cast<volatile u16*>(&queue_.used.index));
             const UsedElement raw = queue_.used.ring[used_ % queue_size];
             const UsedElement element{little(raw.id), little(raw.length)};
             ++used_;
-            if (!interrupt_bound_)
+            if (!irq_.bound())
             {
                 transport_.acknowledge(); // Bound: the bottom half reads the ISR.
             }
@@ -666,11 +255,37 @@ public:
         return Status::success();
     }
 
-    Status preflight_shutdown() const
+    Status capability_shutdown()
+    {
+        return detail::request_capability(irq_.request_gate(), [&] { return capability_locked(); });
+    }
+
+    Status preflight_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? preflight_locked() : gate.status();
+    }
+
+private:
+    Status capability_locked()
     {
         if (shutdown_started_ || !ready_)
         {
             return Status::unsupported("Virtio RNG shutdown owner is not active and qualified");
+        }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)))
+        {
+            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
+        }
+        return {};
+    }
+
+    Status preflight_locked()
+    {
+        if (auto status = capability_locked(); !status)
+        {
+            return status;
         }
         if (busy_ || available_ != used_)
         {
@@ -682,42 +297,37 @@ public:
         {
             return Status::busy("Virtio RNG shutdown queue ownership differs");
         }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)))
-        {
-            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
-        }
         return {};
     }
 
+public:
     Status stop_shutdown()
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (shutdown_started_)
         {
             return shutdown_finished_ ? shutdown_status_ : Status::busy("Virtio RNG shutdown is active");
         }
-        if (auto status = preflight_shutdown(); !status)
+        if (auto status = preflight_locked(); !status)
+        {
+            return status;
+        }
+        if (auto status = detail::detach_device(irq_); !status)
         {
             return status;
         }
         shutdown_started_ = true;
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            shutdown_status_ = started.status();
-        }
-        else
-        {
-            transport_.status(0);
-            shutdown_status_ = detail::poll_until(
-                detail::entropy_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-        }
+        shutdown_status_ = detail::reset_device(transport_, detail::entropy_reset, io_timeout_ns);
         ready_ = false;
+        if (shutdown_status_)
+        {
+            claimed_ = false;
+            shutdown_status_ = pci::rollback_probe(transport_).status();
+        }
         shutdown_finished_ = true;
         return shutdown_status_;
     }
@@ -732,33 +342,6 @@ private:
 
     NativeTransport transport_{};
 
-    // Once the kernel's interrupt service runs, completions arrive on the
-    // device's line and the bottom half acknowledges the device and signals
-    // the waiting request; until then, when no line can be bound or when the
-    // build selects polling, requests are polled.
-    void attach_interrupt()
-    {
-        interrupt_attempted_ = true;
-        if (detail::polling_selected)
-        {
-            return;
-        }
-        auto line = transport_.interrupt_line();
-        if (!line)
-        {
-            return;
-        }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioRng::serve_interrupt, this))
-        {
-            return;
-        }
-        line_ = line.value().line;
-        transport_.enable_interrupts();
-        queue_.available.flags = 0;
-        barrier();
-        interrupt_bound_ = true;
-    }
-
     static void serve_interrupt(void* context, interrupt::IrqLine)
     {
         auto& device = *static_cast<VirtioRng*>(context);
@@ -770,20 +353,17 @@ private:
 
     Queue& queue_;
     u16 available_{}, used_{};
-    bool claimed_{};
-    bool interrupt_attempted_{}, interrupt_bound_{};
-    interrupt::IrqLine line_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
-    RequestGate request_gate_{};
+    interrupt::DeviceIrq<interrupt::DeviceWait::entropy> irq_{*this, &VirtioRng::serve_interrupt};
     bool ready_{}, busy_{}, shutdown_started_{}, shutdown_finished_{};
     Status shutdown_status_{};
 };
 
 Queue native_queue{};
+VirtioRng* candidate{};
 alignas(VirtioRng) std::byte rng_storage[sizeof(VirtioRng)];
 VirtioRng* rng{};
-VirtioRng* candidate{};
 bool rng_probe_attempted{};
 Status rng_probe_result{};
 } // namespace
@@ -812,10 +392,10 @@ Result<driver::EntropySource*> probe_virtio_rng()
 
 Status abort_virtio_rng_probe()
 {
-    return candidate ? candidate->abort_probe() : Status::success();
+    return candidate ? candidate->abort_probe() : Status{};
 }
 
-Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+static Status check_rng_owner(const driver::EntropySource* source)
 {
     if (!rng)
     {
@@ -828,6 +408,24 @@ Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
     if (source != static_cast<const driver::EntropySource*>(rng))
     {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    }
+    return {};
+}
+
+Status capability_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
+    }
+    return rng->capability_shutdown();
+}
+
+Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
     }
     return rng->preflight_shutdown();
 }

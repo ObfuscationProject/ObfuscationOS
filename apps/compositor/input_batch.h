@@ -5,13 +5,13 @@
 #include <errno.h>
 #include <unistd.h>
 
-static inline void dispatch_input(struct comp_server* server, unsigned device, int fd, uint32_t* dropped)
+static inline void dispatch_input(struct comp_server* server, unsigned device, int fd, struct input_losses* lost)
 {
     /* One seat queue and its empty read. A busy device gets another turn. */
     for (int batch = 0; batch < 9; ++batch)
     {
         struct ok_input_event events[64];
-        ssize_t count = read_input_batch(server, device, fd, dropped, events, sizeof(events));
+        ssize_t count = read_input_batch(server, device, fd, lost, events, sizeof(events));
         if (count < 0)
         {
             return;

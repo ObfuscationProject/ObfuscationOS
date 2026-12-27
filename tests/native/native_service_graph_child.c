@@ -70,9 +70,8 @@ static int child_event(const char* name, int generation, const char* event)
 
 static int inherited_descriptors(const char* name, int generation, int ready)
 {
-    /* Native process descriptor capacity is 32; only the notify writer may
-     * survive exec beyond stdin/stdout/stderr. Keep this distinct from models. */
-    for (int fd = 3; fd < 32; ++fd)
+    /* Only the notify writer may survive exec beyond the standard streams. */
+    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
         errno = 0;
         int flags = fcntl(fd, F_GETFD);

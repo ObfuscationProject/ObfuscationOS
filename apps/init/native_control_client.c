@@ -44,27 +44,27 @@ static int nc_budget(uint64_t start, uint64_t* last)
     return 0;
 }
 
+enum
+{
+    NC_PAUSE_MS = 10
+};
+
 static int nc_pause(void)
 {
-    const struct timespec pause = {0, 10000000};
+    const struct timespec pause = {0, NC_PAUSE_MS * 1000000};
     return nanosleep(&pause, 0) < 0 && errno != EINTR ? -1 : 0;
 }
 
-int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+static int nc_exchange_once(
+    const char* request,
+    size_t size,
+    struct nc_buffer* reply,
+    struct nc_request parsed,
+    uint64_t start,
+    uint64_t* last
+)
 {
     *reply = (struct nc_buffer){0};
-    struct nc_request parsed = nc_parse(request, size);
-    if (parsed.operation == NC_INVALID)
-    {
-        errno = EINVAL;
-        return -1;
-    }
-    uint64_t start, last;
-    if (nc_clock(&start) < 0)
-    {
-        return -1;
-    }
-    last = start;
     int fd = ok_socket(OK_AF_UNIX, OK_SOCK_STREAM | OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC, 0);
     if (fd < 0)
     {
@@ -75,7 +75,7 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
     memcpy(address.path, NC_PATH, sizeof(NC_PATH));
     for (;;)
     {
-        if (nc_budget(start, &last) < 0)
+        if (nc_budget(start, last) < 0)
         {
             goto done;
         }
@@ -106,7 +106,7 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
     size_t sent = 0;
     for (;;)
     {
-        if (nc_budget(start, &last) < 0)
+        if (nc_budget(start, last) < 0)
         {
             goto done;
         }
@@ -148,6 +148,10 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
             }
             if (!count)
             {
+                if (nc_budget(start, last) < 0)
+                {
+                    goto done;
+                }
                 result = nc_response(reply->bytes, reply->size);
                 if (!result)
                 {
@@ -240,4 +244,48 @@ done:
     }
     errno = error;
     return result;
+}
+
+int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+{
+    *reply = (struct nc_buffer){0};
+    struct nc_request parsed = nc_parse(request, size);
+    if (parsed.operation == NC_INVALID)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    uint64_t start, last;
+    if (nc_clock(&start) < 0)
+    {
+        return -1;
+    }
+    last = start;
+    const int power = parsed.operation == NC_HALT || parsed.operation == NC_REBOOT || parsed.operation == NC_POWEROFF;
+    static const char busy[] = NC_PREFIX "ERROR code=busy\nEND\n";
+    for (unsigned attempt = 1;; ++attempt)
+    {
+        int result = nc_exchange_once(request, size, reply, parsed, start, &last);
+        /* Only an explicit refusal leaves admission safe to retry. */
+        if (!power || result != 1 || reply->size != sizeof(busy) - 1 || memcmp(reply->bytes, busy, sizeof(busy) - 1))
+        {
+            return result;
+        }
+        if (nc_budget(start, &last) < 0)
+        {
+            return errno == EAGAIN ? result : -1;
+        }
+        if (attempt >= NC_DEADLINE_MS / NC_PAUSE_MS || last - start + NC_PAUSE_MS >= NC_DEADLINE_MS)
+        {
+            return result;
+        }
+        if (nc_pause() < 0)
+        {
+            return -1;
+        }
+        if (nc_budget(start, &last) < 0)
+        {
+            return errno == EAGAIN ? result : -1;
+        }
+    }
 }

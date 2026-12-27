@@ -16,6 +16,7 @@
  *                              retire (refuse the next two presents) |
  *                              lose (the next present's vblank never comes) |
  *                              unplug (the tablet is lost: marker, SYN)
+ *   COMPOSITOR_FAKE_RECLAIM=PATH   activation stays busy while this file exists
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's;
@@ -155,7 +156,7 @@ static void command(struct comp_server* server, const char* text)
     }
     else if (!strcmp(text, "unplug"))
     {
-        comp_seat_input_lost(server, 1);
+        comp_seat_input_lost(server, 1, 1, 0);
         emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
     }
     else if (!strcmp(text, "block-present"))
@@ -281,20 +282,18 @@ int backend_acquire(struct comp_server* server)
     return 0;
 }
 
-void backend_release(struct comp_server* server)
+int backend_release(struct comp_server* server)
 {
     if (!fake.leased)
     {
-        return;
+        return 0;
     }
     fake.leased = 0;
     fake.held = 0;
-    comp_log(
-        "OK_COMPOSITOR release=%s presents=%u\n",
-        server->revoked || fake.revoked ? "revoked" : "pass",
-        server->presents
-    );
+    int revoked = server->revoked || fake.revoked;
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     fake.revoked = 0;
+    return revoked;
 }
 
 static void dump(const struct comp_server* server)
@@ -348,6 +347,13 @@ int backend_present(struct comp_server* server)
             errno = ETIMEDOUT;
             return -1;
         }
+    }
+    const char* reclaim = getenv("COMPOSITOR_FAKE_RECLAIM");
+    if (reclaim && access(reclaim, F_OK) == 0)
+    {
+        comp_log("OK_FAKE activation=busy\n");
+        errno = EBUSY;
+        return -1;
     }
     ++fake.sequence;
     dump(server);

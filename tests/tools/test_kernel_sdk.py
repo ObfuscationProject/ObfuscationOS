@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
+from kernel_sdk import (module_exports, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
                         scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
                         ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
@@ -225,7 +225,77 @@ class PlaybackDevice {};
 """
 
 
+# Linkage names from the x86_64 module objects.
+DRIVER_EXPORTS = ("_ZN2ok4arch15pci_config_readENS0_11PciFunctionEt",
+                  "_ZN2ok4arch16pci_config_writeENS0_11PciFunctionEtj",
+                  "_ZN2ok4arch17pci_config_updateENS0_11PciFunctionEtjj",
+                  "_ZN2ok7display21settle_rescue_consoleEb",
+                  "_ZN2ok31native_module_register_shutdownERKNS_19NativeModuleContextEPFNS_6StatusENS_19ModuleShutdownPhaseEE",
+                  "_ZN2ok9interrupt15bind_device_irqERNS0_13DeviceBindingEtNS0_10IrqTriggerE",
+                  "_ZN2ok9interrupt17unbind_device_irqERNS0_13DeviceBindingE",
+                  "_ZN2ok9interrupt14bind_input_irqERNS0_8InputIrqEtNS0_10IrqTriggerENS0_8InputArmE",
+                  "_ZN2ok9interrupt16unbind_input_irqERNS0_8InputIrqE",
+                  "_ZN2ok9interrupt17count_device_waitERNS0_16DeviceCompletionE",
+                  "_ZN2ok7display17lend_rescue_inputEbRNS0_10Ps2FramingE")
+X86_EXPORTS = ("_ZN2ok9interrupt13bind_ps2_irqsERNS0_7Ps2IrqsE",
+               "_ZN2ok9interrupt15unbind_ps2_irqsERNS0_7Ps2IrqsE",
+               "_ZN2ok9interrupt12isa_irq_lineEhNS0_10IrqTriggerE")
+INPUT_HEADER = ('constexpr std::string_view input_interface{"ok.input.device.v2"};\n'
+                'enum class InputOrigin : u8 { poll, interrupt };\n'
+                'struct InputSample { InputRecord record{}; InputOrigin origin{}; };\n'
+                'virtual usize poll(std::span<InputSample> events) = 0;\nvoid report_loss() {}\n')
+EXTENSION_HEADER = "".join(f"virtual Status {name}() = 0;\n" for name in (
+    "shutdown_storage_capability", "shutdown_storage_preflight", "shutdown_storage_seal",
+    "shutdown_capability", "shutdown_transmit_idle", "shutdown_preflight", "shutdown_stop_producers"))
+
+
 class KernelSdkTests(unittest.TestCase):
+    def test_driver_service_contract(self):
+        for name in ("include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp",
+                     "include/ok/interrupt/platform.hpp", "include/ok/core/extension.hpp"):
+            digest = self.manifest["files"].pop(name)
+            self.save()
+            with self.subTest(header=name), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][name] = digest
+        name = "module/exports.txt"
+        exports = self.sdk / name
+        original = exports.read_text()
+        for symbol in DRIVER_EXPORTS + X86_EXPORTS:
+            exports.write_text(original.replace(symbol, symbol.replace("2ok", "2os")))
+            self.manifest["files"][name] = hashlib.sha256(exports.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, "module export"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+
+        exports.write_text("\n".join(DRIVER_EXPORTS))
+        for arch in ARCH_TRIPLES:
+            with self.subTest(arch=arch):
+                if arch in ("i386", "x86_64"):
+                    with self.assertRaisesRegex(ValueError, "bind_ps2_irqs"):
+                        module_exports(self.sdk, arch)
+                else:
+                    self.assertEqual(module_exports(self.sdk, arch), set(DRIVER_EXPORTS))
+        for old in ("_ZN2ok9interrupt17count_device_waitENS0_10DeviceWaitEb", "_ZN2ok7display17lend_rescue_inputEb"):
+            prefix = old.split("E", 1)[0] + "E"
+            symbol = next(name for name in DRIVER_EXPORTS if name.startswith(prefix))
+            exports.write_text(original.replace(symbol, old))
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "module export"):
+                module_exports(self.sdk, "x86_64")
+
+    def test_driver_interface_markers(self):
+        for name, source in (("include/ok/display/device.hpp", INPUT_HEADER),
+                             ("include/ok/core/extension.hpp", EXTENSION_HEADER)):
+            path = self.sdk / name
+            for line in source.splitlines():
+                path.write_text(source.replace(line, "// " + line))
+                self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.save()
+                with self.subTest(line=line), self.assertRaisesRegex(ValueError, "interface mismatch"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+            path.write_text(source)
+            self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
     def test_playback_requires_profile_and_hashed_headers(self):
         validate_sdk(self.sdk, "x86_64", "debug")
         del self.manifest["native_audio_profile"]
@@ -785,7 +855,7 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS),
                      *("include/" + name for name in NATIVE_AUDIO_HEADERS),
-                     "include/ok/core/module_loader.hpp",
+                     "include/ok/core/module_loader.hpp", "include/ok/display/device.hpp", "include/ok/core/extension.hpp",
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -798,6 +868,8 @@ class KernelSdkTests(unittest.TestCase):
                        AUDIO_DEVICE.encode() if name.endswith("audio/device.hpp") else
                        b"enum class ModuleDeviceClass : u8 { generic, entropy, block, network, display, input, audio, };"
                        if name.endswith("core/module_abi.hpp") else
+                       INPUT_HEADER.encode() if name.endswith("display/device.hpp") else
+                       EXTENSION_HEADER.encode() if name.endswith("core/extension.hpp") else
                        UAPI_HEADER.encode() if name.endswith("syscall.h") else
                        TERMINATION_HEADER.encode() if name == "include/ok/uapi/signal.h" else
                        TERMIOS_UAPI.encode() if name == "include/ok/uapi/termios.h" else
@@ -824,7 +896,7 @@ class KernelSdkTests(unittest.TestCase):
                        BOOT_ARCHIVE_DIRECTORY_HEADER.encode() if name == "include/" + BOOT_ARCHIVE_DIRECTORY_PROFILE_HEADER else
                        FUTEX_WAKE_OPERATION_HEADER.encode() if name == "include/" + FUTEX_WAKE_OPERATION_PROFILE_HEADER else
                        FUTEX_REQUEUE_HEADER.encode() if name == "include/" + FUTEX_REQUEUE_PROFILE_HEADER else
-                       b"memcpy\nmemset\n" if name == "module/exports.txt" else name.encode())
+                       ("memcpy\nmemset\n" + "\n".join(DRIVER_EXPORTS + X86_EXPORTS)).encode() if name == "module/exports.txt" else name.encode())
             path.write_bytes(content)
             files[name] = hashlib.sha256(content).hexdigest()
         self.manifest = {"schema": 1, "abi_version": 103, "kernel_version": "0.1.0",

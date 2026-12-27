@@ -28,6 +28,34 @@ Increments:
    OKCOMP1 control socket, the seatd client, `ok_shell_v1`, minimize and
    maximize, resizing from every edge, and frames in the desktop's theme.
 
+## Input dispatch
+
+Each level-triggered input callback reads at most nine batches of 64 events.
+A readable descriptor returns on the next loop pass. A change in the drop
+count discards the queued snapshot across as many callbacks as needed.
+A loss marker in a non-full queue preserves the events after it. A full
+queue can have lost records after the marker as well. A SYN_DROPPED
+marker or seat loss cancels that device's presses and incomplete report.
+Each device stages keys and pointer state until SYN_REPORT. On loss the
+entire suffix through the next SYN_REPORT is discarded. Changing the shown
+session cancels grabs, held keys, IME work and partial reports. Input resumes
+only for records timestamped after the first completed picture. A report
+straddling that boundary is discarded through its own synchronization.
+
+The kernel timestamps records when collected from the driver. To extend
+this boundary to events still buffered below seat0, the paired SDK needs
+a lease-checked input barrier. It must discard queued reports and pending
+driver input atomically per device, identify the new generation on read,
+and mark an incomplete report through synchronization. A timestamp alone
+cannot distinguish a late harvest. A driver loss marker behind an earlier
+read also cannot retract records already delivered.
+
+A key or button held on two devices stays down until the last owner lets
+go. A cancelled grab sends pointer leave and forgets its delivered buttons.
+Only a matching press in the current grab permits a release, even when
+a different device still holds a button from the previous grab. Keyboard loss
+renews focus, cancels repeat and keeps modifiers held by other keyboards.
+
 ## Processes
 
 ```
@@ -69,7 +97,26 @@ PID1 as the user `display` with no arguments, the compositor compiles the
 keymap, opens the devices (no lease yet), makes sure that `/run/wayland` is
 its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
 RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
-writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
+and connects to `seatd`. The control socket can serve sessiond while the seat
+is pending. The compositor announces readiness and writes `R` to
+`OK_SERVICE_READY_FD` only after a nonzero lease generation and its first
+completed presentation. The first frame may be the background.
+Every lease, change of shown session and LOCK starts a new picture. A
+pending watchdog gets a fresh second. Only a frame composed afterwards
+can confirm the picture. Every missed vblank forces a full repaint, even
+when the lock background has no frame callbacks.
+
+If platform reclaim delays activation, PRESENT can return `EBUSY` with
+the lease still valid. The compositor keeps the lease and frame callbacks
+and retries a full repaint every 25 ms for up to one second. Only a
+submitted frame starts the vblank watchdog. Suspension and revocation
+cancel the retry. At expiry the compositor releases the lease and reports
+`ACQUIRE-FAILED` to seatd. If RELEASE detects a rescue chord at expiry,
+the compositor reports only `REVOKED`. Without a broker it exits with status 1.
+
+While registered without a grant it sends `W` every five seconds to extend
+startup without declaring readiness. Tests that type into the greeter
+must also wait for its focus. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
 (seconds, 60) and `--trace`. Input, frame and content tracing requires
 both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
@@ -84,17 +131,27 @@ It never traces keys typed into the greeter.
   and while it is unlocked, the greeter otherwise. Composition, hit testing,
   focus, input and frame callbacks look at the shown session only, so a
   locked session cannot be drawn or typed into by a forgotten check. A client
-  gets the release of a key only if it got the press.
+  gets the release of a key only if it got the press. The idle timer runs
+  only while the active user session is shown. Showing it again starts a
+  fresh idle period.
 - `control.c`: OKCOMP1. `LOCK` hides the session and answers when a frame
   composed afterwards was presented (never for one already on its way, and
   not for a lost vblank); without the lease it answers at once. Losing the
   connection drops replies and events and nothing else.
 - `seat_client.c`: OKSEAT1. The lease is taken on `ENABLE` and given back
-  inside `DISABLE`'s handler; sessions and sockets stay meanwhile. The nodes
-  leave the event loop with the lease (they poll as errors without it). A
-  lost `seatd` releases the lease, and the client reconnects every 500 ms.
+  inside `DISABLE`'s handler. The first completed frame confirms the grant.
+  A failed automatic grant backs off for 1, 2, 4 and then 8 seconds.
+  A failed explicit switch needs another switch. Sessions and
+  sockets stay open. Every lease ends in one function: EACCES on release
+  means the rescue chord was first and reports `REVOKED` before anything else
+  about the grant. Other release errors force exit without acknowledging
+  `DISABLED`.
+  The nodes leave the event loop with the lease (they poll as errors without
+  it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
-  reports `ACQUIRE-FAILED errno=13` and does not take the lease back;
+  reports `REVOKED grant=G` even before the first frame and leaves the seat free.
+  Before readiness it sends PID1 `W` every 5 s while waiting under the hold
+  and on retirement of a grant. Only a completed frame permits `R`.
   `seatctl revoke` and then `seatctl switch ID` give it the seat again.
 - `shell.c`: `ok_shell_v1`. `window.c` keeps toplevels inside the exclusive
   zones: new ones open centred there, maximized ones fill the area and follow
@@ -177,9 +234,8 @@ idle clock, once per batch. Event times and unfinished pointer frames
 survive batch boundaries.
 When the shown session changes, each device with an unfinished pointer
 report discards that report through its next SYN_REPORT.
-The new session starts with no button held and no window grabbed: the
-release of an earlier press may be in a discarded report. A key stays down
-for the modifiers, and its release reaches no client.
+The new session starts without held keys, modifiers, buttons or grabs.
+Releases from an earlier picture reach no client.
 
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
@@ -202,16 +258,17 @@ It discards that node's partial frame and gives up its codes that have no other
 owner: a key is released, and a button's press is cancelled. The client gets
 `wl_pointer.leave` and then an enter without a button, never a release, so that
 a lost release cannot act as a click; a window drag ends where it is. A drag
-also ends when the device whose press started it is lost and another device
-holds the same button. The remaining release does nothing, and the old
+also ends on loss of the device whose press started it, even if it has
+already released the button and another device still holds it.
+The remaining release does nothing, and the old
 serial cannot start a new drag. Losing a different device holding another
 button leaves the initiating device's drag alone.
 A batch read while the counter changed is discarded, because the loss could have
 happened before or after the read, unless it holds the marker: then the
 records behind the marker are whole, if the queue is not full.
-The compositor ignores further pointer events from that node through the
+The compositor ignores further events from that node through the
 next SYN_REPORT. A surviving button could otherwise land at the position
-from an earlier frame. Keyboard events and other pointers continue normally.
+from an earlier frame. Other devices continue normally.
 
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
@@ -220,8 +277,9 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. The USB tablet reports both coordinates with every change,
-even if the first click involves no motion. At SYN_REPORT
+events are ignored. The USB driver waits for a valid X and Y together from
+each new tablet before sending input. It then reports both coordinates with
+every change, even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
 finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
@@ -426,7 +484,13 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   empty commit), at most a second (`input_method=late`). The keys it does
   not use come back through its virtual keyboard; no other client may create
   one. When the engine exits, its preedit is withdrawn and the keys go to the
-  application again. An engine that hangs without exiting keeps the keys of
+  application again. The hold keeps device identity until ownership and XKB
+  advance together. Loss cancels outstanding replies and only the affected
+  keyboard's held transitions. Handover cancels the entire hold.
+  While waiting for the deactivation acknowledgement the compositor routes
+  fresh keys directly and ignores virtual keys, modifiers and edits.
+  The acknowledgement refreshes the modifiers of a reactivated grab.
+  An engine that hangs without exiting keeps the keys of
   active text fields until it is killed.
 - An edit is dropped when its serial is older than the current activation, so
   text composed for one field never lands in the next.
@@ -439,12 +503,13 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
    pixman and libxkbcommon as shared objects.
-2. Limits of the session mode: one process has 64 descriptors. The
+2. The measured session used an SDK with 64 descriptors per process and
+   64 process slots. Both limits depend on the SDK. The
    compositor uses 22 itself on a machine with 6 input devices (one per
    device), keeps eight free for what clients pass, and a client takes one
    (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
    one more is refused. With real programs the kernel's eight PTYs (one per
-   terminal), its 64 processes and the memory of the buffers bind sooner:
+   terminal), the process limit and the memory of the buffers bound it sooner:
    thirty editors, file managers and terminals with 768 MiB gave 28 windows,
    the last two terminals had no PTY. The kernel queues up to 16 connections,
    and a client that connects meanwhile waits for its turn in `connect`, as on

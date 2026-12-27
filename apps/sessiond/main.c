@@ -19,13 +19,11 @@
  * compositor that does not answer a request in time is killed, which is then
  * a dead compositor.
  *
- * The loop never blocks on a client, the compositor or a password check:
- * checks run in a child (accounts.c), so `now` advances and other requests are
- * served while PBKDF2 runs. Only PID1's control exchange at the very end of a
- * shutdown is synchronous.
+ * Children handle account snapshots and password checks (accounts.c) so
+ * the loop keeps serving clients during lock waits, disk I/O and PBKDF2.
  *
  * Records (secrets never appear in one):
- *   OK_SESSIOND ready pid=P
+ *   OK_SESSIOND ready pid=P protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd
  *   OK_SESSIOND event=created id=N uid=U leader=P sid=S tty=NAME runtime=/run/user/U
  *   OK_SESSIOND event=ready|locked|unlocked id=N
  *   OK_SESSIOND event=ending id=N reason=NAME
@@ -33,10 +31,13 @@
  *   OK_SESSIOND event=greeter pid=P mode=login|lock
  *   OK_SESSIOND event=greeter-exit pid=P status=S next_ms=MS
  *   OK_SESSIOND event=compositor pid=P | event=compositor-lost pid=P | event=compositor-hung pid=P request=NAME
- *   OK_SESSIOND event=authenticate|unlock|enroll result=NAME
+ *   OK_SESSIOND event=authenticate|unlock|enroll|enroll-login result=NAME
+ *   OK_SESSIOND event=accounts request=users|state reason=NAME errno=E lock_ms=N
  *   OK_SESSIOND event=power operation=NAME result=NAME
  */
 #include "../init/native_control_client.h"
+#include "../lib/child_events.h"
+#include "../lib/server_wait.h"
 #include "../login/password.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
@@ -66,16 +67,21 @@
 #define SESSIOND_COMPOSITOR_MS 30000
 #endif
 
+#ifndef SESSIOND_WORKER_MS
+#define SESSIOND_WORKER_MS 180000 /* two lock waits and a slow emulated derivation */
+#endif
+
 enum
 {
     REQUEST_MS = 5000, /* a client's whole request line */
-    SEAT_MS = 1000,    /* seatd's answers for ACTIVATE */
-    TICK_MS = 100,
+    SEAT_MS = 1000,    /* seatd status lookup */
+    SWITCH_MS = 8000,  /* includes retirement of the previous holder */
+    PROBE_MS = 100,
     CLIENTS = 12,
     CLIENTS_PER_USER = 5,
     COMPOSITOR_MS = SESSIOND_COMPOSITOR_MS, /* one answer; LOCK waits for a software-rendered frame */
     RECONNECT_MS = 250,
-    READY_MS = 30000, /* first surface of a session, then the greeter goes anyway */
+    READY_MS = 30000, /* desktop startup, then its first surface */
     BACKOFF_MS = 250,
     BACKOFF_CAP_MS = 8000,
     STABLE_MS = 10000,
@@ -88,6 +94,8 @@ enum waiting
 {
     READING,
     WAIT_WORKER,
+    WAIT_QUERY,
+    WAIT_SEAT,
     WAIT_START,
     WAIT_LOCK,
     WAIT_UNLOCK,
@@ -113,18 +121,26 @@ static int accounts_ready; /* an administrator exists: that never changes back *
    its result pipe is open, a refusal's delay included. The child still has to
    exit after its verdict was read and answered; that is no check any more, so
    whoever retypes a password at once is not told `busy`. */
-static struct
+struct account_worker
 {
     int fd; /* -1: idle */
+    int permit, committing, detached;
+    pid_t pid;
+    uint64_t deadline;
     enum ss_kind kind;
+    struct client* client;
     uint32_t id; /* UNLOCK: the session */
-} worker = {.fd = -1};
+};
+
+static struct account_worker worker = {.fd = -1}, query = {.fd = -1};
 
 static struct
 {
-    int fd;    /* -1: not connected */
-    pid_t pid; /* the compositor last connected to, until it is known dead */
-    uint64_t retry;
+    int fd;          /* -1: not connected */
+    pid_t pid;       /* the compositor last connected to, until it is known dead */
+    uint32_t ending; /* END survives both the connection and the launch. */
+    uint64_t retry, deadline;
+    enum cp_request pending;
     size_t used;
     char buffer[2 * CP_LINE];
 
@@ -138,18 +154,36 @@ static struct
     unsigned count;
 } control = {.fd = -1};
 
-/* An authenticated user whose session waits for its socket. */
-static struct
+enum launch_phase
 {
-    uint32_t id, uid, gid;
-    char name[SS_NAME];
-} login;
+    LAUNCH_IDLE,
+    LAUNCH_REQUESTED,
+    LAUNCH_STARTING,
+    LAUNCH_EARLY_MAP, /* The compositor can beat the startup pipe. */
+    LAUNCH_RUNNING,
+    LAUNCH_CHECKING,
+    LAUNCH_SHOWING,
+    LAUNCH_FAILED
+};
 
 static struct
 {
-    int mapped; /* the compositor reported the first surface */
-    uint64_t mapped_by;
-    int closed; /* END was answered, or there is no compositor to ask */
+    enum launch_phase phase;
+    uint32_t id, uid, gid;
+    char name[SS_NAME];
+    struct client* enrolling;
+    pid_t pid;
+    int exec_fd;
+    uint64_t deadline;
+} login;
+
+static int starting(void)
+{
+    return login.phase == LAUNCH_STARTING || login.phase == LAUNCH_EARLY_MAP;
+}
+
+static struct
+{
     int leader_alive;
     struct pr_kill kill;
 } graphical;
@@ -217,10 +251,19 @@ static void drop(struct client* c)
 /* A client that does not take its few short lines loses the connection. */
 static int send_line(struct client* c, const char* line, size_t size)
 {
-    return st_send(c->fd, line, size) == (ssize_t)size ? 0 : -1;
+    ssize_t sent = st_send(c->fd, line, size);
+    if (sent == (ssize_t)size)
+    {
+        return 0;
+    }
+    if (sent >= 0)
+    {
+        errno = EIO;
+    }
+    return -1;
 }
 
-static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)
+static int answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)
 {
     struct ss_message m = {.kind = kind, .id = id};
     char line[SS_LINE + 1];
@@ -229,11 +272,9 @@ static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char*
         memcpy(m.text, code, strlen(code) + 1);
     }
     size_t size = ss_encode(&m, line, sizeof(line));
-    if (size)
-    {
-        (void)send_line(c, line, size);
-    }
+    int result = size ? send_line(c, line, size) : -1;
     drop(c);
+    return result;
 }
 
 static void refuse(struct client* c, const char* code)
@@ -297,6 +338,10 @@ static int guard_start(void)
     {
         pr_guard_record(guard.fd, s->sid, 1);
     }
+    if (login.pid)
+    {
+        pr_guard_record(guard.fd, login.pid, 1);
+    }
     if (greeter.pid)
     {
         pr_guard_record(guard.fd, greeter.pid, 1);
@@ -312,6 +357,31 @@ static const char* request_name(enum cp_request request)
     return names[request];
 }
 
+/* Reopening the socket cannot buy another answer interval. */
+static void expect_control(enum cp_request request)
+{
+    control.pending = request;
+    if (!control.deadline || request == CP_END)
+    {
+        control.deadline = now + COMPOSITOR_MS;
+    }
+}
+
+/* Failed launches only collect children. Their old timer no longer runs. */
+static void watch_disconnected(void)
+{
+    if (control.pid && control.fd < 0 && !control.deadline && (!login.deadline || login.phase == LAUNCH_FAILED))
+    {
+        expect_control(CP_STATUS);
+    }
+}
+
+static void clear_launch(void)
+{
+    ok_password_clear(&login, sizeof(login));
+    watch_disconnected();
+}
+
 static void control_close(void)
 {
     if (control.fd >= 0)
@@ -319,6 +389,7 @@ static void control_close(void)
         close(control.fd);
     }
     control.fd = -1;
+    watch_disconnected();
     control.used = 0;
     control.count = 0;
     control.retry = now + RECONNECT_MS;
@@ -387,6 +458,51 @@ static int control_open(pid_t* pid)
 
 static void end_session(struct ss_session* s, const char* reason);
 
+static void end_display(uint32_t id)
+{
+    if (control.pid)
+    {
+        control.ending = id;
+        expect_control(CP_END);
+        control_send(CP_END, id, 0);
+    }
+}
+
+static void release_launch(void)
+{
+    uint32_t uid = login.uid;
+    clear_launch();
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        if (table.sessions[i].id && table.sessions[i].uid == uid)
+        {
+            return;
+        }
+    }
+    pr_runtime_remove(uid);
+}
+
+static void cancel_launch(void)
+{
+    if (login.phase == LAUNCH_REQUESTED)
+    {
+        clear_launch();
+    }
+    else if (starting())
+    {
+        login.phase = LAUNCH_FAILED;
+        if (login.pid)
+        {
+            close(login.exec_fd);
+            kill(login.pid, SIGKILL);
+        }
+        else
+        {
+            release_launch();
+        }
+    }
+}
+
 /* Nothing it showed or guarded exists any more. */
 static void compositor_dead(void)
 {
@@ -396,15 +512,16 @@ static void compositor_dead(void)
     emit(&t);
     control_close();
     control.pid = 0;
+    control.deadline = 0;
+    control.ending = 0;
     if (login.id)
     {
-        ok_password_clear(&login, sizeof(login));
+        cancel_launch();
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
     struct ss_session* s = ss_find_graphical(&table);
     if (s)
     {
-        graphical.closed = 1;
         end_session(s, "compositor-lost");
     }
 }
@@ -413,11 +530,15 @@ static void compositor_dead(void)
 static void resume(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
-    if (login.id)
+    if (control.ending)
+    {
+        control_send(CP_END, control.ending, 0);
+    }
+    else if (login.phase == LAUNCH_REQUESTED)
     {
         /* Whether START was carried out is unknown: take it back. */
-        control_send(CP_END, login.id, 0);
-        ok_password_clear(&login, sizeof(login));
+        end_display(login.id);
+        cancel_launch();
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
     if (!s)
@@ -431,10 +552,6 @@ static void resume(void)
     if (s->phase == SS_UNLOCKING)
     {
         control_send(CP_UNLOCK, s->id, 0);
-    }
-    if (s->phase == SS_ENDING && !graphical.closed)
-    {
-        control_send(CP_END, s->id, 0);
     }
 }
 
@@ -473,7 +590,9 @@ static void connect_compositor(void)
         resume();
     }
     /* Sessions of an earlier sessiond are closed when the answer shows one. */
-    control_send(CP_STATUS, 0, 0);
+    struct ss_session* s = ss_find_graphical(&table);
+    uint32_t check = s && login.phase == LAUNCH_CHECKING ? s->id : 0;
+    control_send(CP_STATUS, starting() ? login.id : check, 0);
 }
 
 /* The graphical session */
@@ -496,19 +615,14 @@ static void end_session(struct ss_session* s, const char* reason)
         text_ks(&t, "reason", reason);
         emit(&t);
         s->phase = SS_ENDING;
+        login.phase = LAUNCH_IDLE;
+        login.deadline = 0;
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
         /* The compositor closes the windows first, so programs can save. */
-        if (!graphical.closed && control.fd >= 0)
-        {
-            control_send(CP_END, s->id, 0);
-        }
-        else if (!control.pid)
-        {
-            graphical.closed = 1;
-        }
+        end_display(s->id);
     }
-    if (graphical.closed)
+    if (!control.ending)
     {
         begin_kill(s);
     }
@@ -519,7 +633,8 @@ static void ended(struct ss_session* s)
 {
     struct ss_session gone = *s;
     int last = ss_remove(&table, s);
-    int removed = last && pr_runtime_remove(gone.uid) == 0;
+    int launching = (starting() || login.phase == LAUNCH_FAILED) && login.uid == gone.uid;
+    int removed = last && !launching && pr_runtime_remove(gone.uid) == 0;
     struct text_line t;
     event_begin(&t, "ended");
     text_kv(&t, "id", gone.id);
@@ -558,18 +673,166 @@ static void refused(pid_t pid, const char* code, const char* step, int error)
     emit(&t);
 }
 
+/* Only a live, silent peer can still be waiting for the one reply. */
+static int enrollment_live(void)
+{
+    struct client* c = login.enrolling;
+    if (!c)
+    {
+        return 1;
+    }
+    if (c->state != WAIT_START)
+    {
+        return 0;
+    }
+    char byte;
+    ssize_t count;
+    do
+    {
+        count = st_receive(c->fd, &byte, 1);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0 && errno == EAGAIN)
+    {
+        return 1;
+    }
+    drop(c);
+    return 0;
+}
+
+static void finish_start(const char* code)
+{
+    struct ss_session* s = 0;
+    if (!code)
+    {
+        s = ss_create_graphical(&table, login.id, login.uid, login.gid, login.pid, login.name);
+        if (!s)
+        {
+            code = "failed";
+        }
+    }
+    /* Enrollment commits the session only with the complete reply. */
+    if (s && login.enrolling && (!enrollment_live() || answer(login.enrolling, SS_CREATED, s->id, 0) < 0))
+    {
+        ss_remove(&table, s);
+        s = 0;
+        code = "cancelled";
+    }
+    if (!s)
+    {
+        end_display(login.id);
+        cancel_launch();
+    }
+    else
+    {
+        close(login.exec_fd);
+        memset(&graphical, 0, sizeof(graphical));
+        graphical.leader_alive = 1;
+        int mapped = login.phase == LAUNCH_EARLY_MAP;
+        /* The published session now owns the runtime directory. */
+        clear_launch();
+        login.phase = mapped ? LAUNCH_SHOWING : LAUNCH_RUNNING;
+        login.deadline = mapped ? 0 : now + READY_MS;
+        created(s);
+        if (mapped)
+        {
+            event_id("ready", s->id);
+        }
+    }
+    answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
+}
+
+static int awaiting_status(void)
+{
+    return control.fd < 0
+           || (control.count && control.queue[0].request == CP_STATUS && control.queue[0].id == login.id);
+}
+
+/* EOF also follows a signal during setup. Only the new image can answer. */
+static void launch_step(void)
+{
+    if (login.phase == LAUNCH_REQUESTED && control.fd < 0 && now >= login.deadline)
+    {
+        end_display(login.id);
+        cancel_launch();
+        answer_waiting(WAIT_START, SS_ERROR, 0, "display");
+        return;
+    }
+    if (login.phase == LAUNCH_FAILED && !login.pid)
+    {
+        unsigned left;
+        int32_t sid = graphical.kill.sid;
+        if (pr_kill_step(&graphical.kill, now, &left))
+        {
+            if (left)
+            {
+                pr_kill_begin(&graphical.kill, sid, now);
+                return;
+            }
+            pr_guard_record(guard.fd, sid, 0);
+            release_launch();
+        }
+        return;
+    }
+    if (!starting())
+    {
+        return;
+    }
+    if (power.operation || (login.enrolling && login.enrolling->state != WAIT_START))
+    {
+        finish_start("cancelled");
+        return;
+    }
+    if (now >= login.deadline)
+    {
+        finish_start("failed");
+        return;
+    }
+    if (awaiting_status())
+    {
+        return;
+    }
+    char ack;
+    ssize_t count = read(login.exec_fd, &ack, 1);
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    if (count != 1 || ack != 'R')
+    {
+        finish_start("failed");
+        return;
+    }
+    int status;
+    pid_t exited;
+    do
+    {
+        exited = waitpid(login.pid, &status, WNOHANG);
+    } while (exited < 0 && errno == EINTR);
+    if (exited == login.pid || (exited < 0 && errno == ECHILD))
+    {
+        close(login.exec_fd);
+        pr_kill_begin(&graphical.kill, login.pid, now);
+        login.phase = LAUNCH_FAILED;
+        login.pid = 0;
+    }
+    finish_start(exited == 0 && !st_clock(&now) && now < login.deadline ? 0 : "failed");
+}
+
 /* START was answered with the session's socket. */
 static void start_session(const char* display)
 {
     char home[sizeof("/home/") + SS_NAME] = "/root";
     const char *code = 0, *step = 0;
-    struct ss_session* s = 0;
     if (login.uid)
     {
         memcpy(home, "/home/", 6);
         memcpy(home + 6, login.name, strlen(login.name) + 1);
     }
-    if (ss_count(&table) == SS_SESSIONS)
+    if (power.operation || (login.enrolling && login.enrolling->state != WAIT_START))
+    {
+        code = "cancelled";
+    }
+    else if (ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -589,26 +852,22 @@ static void start_session(const char* display)
             .gid = login.gid,
             .session = login.id
         };
-        pid_t pid = pr_spawn(&launch, guard.fd);
-        if (pid < 0 || !(s = ss_create_graphical(&table, login.id, login.uid, login.gid, (int32_t)pid, login.name)))
+        login.phase = LAUNCH_STARTING;
+        if (!enrollment_live())
         {
-            code = "failed";
+            finish_start("cancelled");
+            return;
         }
+        login.pid = pr_spawn(&launch, guard.fd, &login.exec_fd);
+        if (login.pid > 0)
+        {
+            login.deadline = now + READY_MS;
+            return;
+        }
+        login.pid = 0;
+        code = "failed";
     }
-    if (!s)
-    {
-        control_send(CP_END, login.id, 0);
-    }
-    else
-    {
-        memset(&graphical, 0, sizeof(graphical));
-        graphical.leader_alive = 1;
-        graphical.mapped_by = now + READY_MS;
-        table.active = s->id;
-        created(s);
-    }
-    answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
-    ok_password_clear(&login, sizeof(login));
+    finish_start(code);
 }
 
 static void lock_session(struct ss_session* s)
@@ -618,6 +877,7 @@ static void lock_session(struct ss_session* s)
         return;
     }
     s->phase = SS_LOCKING;
+    expect_control(CP_LOCK);
     control_send(CP_LOCK, s->id, 0); /* lost: repeated by resume() */
 }
 
@@ -641,7 +901,7 @@ static enum wanted greeter_wanted(uint32_t* id)
     }
     if (!s)
     {
-        return login.id ? WANT_KEEP : WANT_LOGIN;
+        return login.id || control.ending ? WANT_KEEP : WANT_LOGIN;
     }
     *id = s->id;
     if (s->phase == SS_LOCKED || s->phase == SS_UNLOCKING)
@@ -649,7 +909,7 @@ static enum wanted greeter_wanted(uint32_t* id)
         return WANT_LOCK;
     }
     /* It covers the screen until the session has something to show. */
-    if (s->phase == SS_RUNNING && !greeter.lock && !graphical.mapped && now < graphical.mapped_by)
+    if (s->phase == SS_RUNNING && !greeter.lock && (login.phase == LAUNCH_RUNNING || login.phase == LAUNCH_CHECKING))
     {
         return WANT_KEEP;
     }
@@ -712,7 +972,7 @@ static void start_greeter(const char* display)
         .mode = s ? "lock" : "login",
         .user = s ? s->name : 0
     };
-    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd);
+    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd, 0);
     if (pid < 0)
     {
         refused(0, "greeter", step ? step : "fork", errno);
@@ -763,16 +1023,27 @@ static void greeter_exited(int status)
 
 /* The compositor's answers and events */
 
+static void mapped(uint32_t id)
+{
+    struct ss_session* s = ss_find_graphical(&table);
+    if (starting() && login.id == id)
+    {
+        login.phase = LAUNCH_EARLY_MAP;
+    }
+    if (s && s->id == id && (login.phase == LAUNCH_RUNNING || (login.phase == LAUNCH_CHECKING && now < login.deadline)))
+    {
+        login.phase = LAUNCH_SHOWING;
+        login.deadline = 0;
+        event_id("ready", id);
+    }
+}
+
 static void compositor_line(const struct cp_message* m)
 {
     struct ss_session* s = ss_find_graphical(&table);
     if (m->kind == CP_READY)
     {
-        if (s && s->id == m->id && !graphical.mapped)
-        {
-            graphical.mapped = 1;
-            event_id("ready", s->id);
-        }
+        mapped(m->id);
         return;
     }
     if (m->kind == CP_IDLE)
@@ -808,11 +1079,28 @@ static void compositor_line(const struct cp_message* m)
     switch (request)
     {
         case CP_STATUS:
+            if (control.pending == CP_STATUS && m->kind == CP_STATUS_REPLY)
+            {
+                control.deadline = 0;
+            }
+            if (starting() && login.id == id && (m->kind != CP_STATUS_REPLY || m->active != id || m->locked))
+            {
+                finish_start("display");
+            }
+            if (m->kind == CP_STATUS_REPLY && m->active && m->ready)
+            {
+                mapped(m->active);
+            }
+            if (s && login.phase == LAUNCH_CHECKING)
+            {
+                end_session(s, "first-map-timeout");
+            }
             /* A session this sessiond does not know: its processes are gone with
              * the guard of the one before; close what is left of it. */
-            if (m->kind == CP_STATUS_REPLY && m->active && m->active != login.id && !ss_find(&table, m->active))
+            if (m->kind == CP_STATUS_REPLY && m->active && !control.ending && !login.id && !ss_find_graphical(&table)
+                && !ss_find(&table, m->active))
             {
-                control_send(CP_END, m->active, 0);
+                end_display(m->active);
                 control_send(CP_STATUS, 0, 0);
             }
             break;
@@ -828,17 +1116,26 @@ static void compositor_line(const struct cp_message* m)
             }
             break;
         case CP_START:
-            if (login.id != id)
+            if (login.phase != LAUNCH_REQUESTED || login.id != id)
             {
                 break;
             }
-            if (ok && m->display[0])
+            if (power.operation || (ok && !m->display[0]))
+            {
+                if (ok)
+                {
+                    end_display(id);
+                    answer_waiting(WAIT_START, SS_ERROR, 0, "display");
+                }
+                clear_launch();
+            }
+            else if (ok && m->display[0])
             {
                 start_session(m->display);
             }
             else
             {
-                ok_password_clear(&login, sizeof(login));
+                clear_launch();
                 answer_waiting(WAIT_START, SS_ERROR, 0, "display");
             }
             break;
@@ -847,6 +1144,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 end_session(s, "lock-refused");
@@ -862,6 +1160,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 s->phase = SS_LOCKED;
@@ -874,12 +1173,20 @@ static void compositor_line(const struct cp_message* m)
             answer_waiting(WAIT_UNLOCK, SS_OK, 0, 0);
             break;
         case CP_END:
-            if (!s || s->phase != SS_ENDING)
+            if (control.ending == id)
             {
-                break;
+                if (!(ok && !m->display[0]) && !(m->kind == CP_ERROR && !strcmp(m->code, "unknown")))
+                {
+                    control_close();
+                    break;
+                }
+                control.ending = 0;
+                control.deadline = 0;
+                if (s && s->phase == SS_ENDING)
+                {
+                    begin_kill(s);
+                }
             }
-            graphical.closed = 1;
-            begin_kill(s);
             break;
     }
 }
@@ -927,35 +1234,156 @@ static void compositor_readable(void)
     }
 }
 
-static void compositor_step(void)
+static void expire_control(void)
 {
-    if (control.fd >= 0 && control.count && now >= control.queue[0].deadline)
+    int expired = control.deadline && now >= control.deadline;
+    if (expired || (control.count && now >= control.queue[0].deadline))
     {
         /* It holds the screen and answers nothing: PID1 starts another. */
         struct text_line t;
         event_begin(&t, "compositor-hung");
         text_kv(&t, "pid", (uint64_t)control.pid);
-        text_ks(&t, "request", request_name(control.queue[0].request));
+        text_ks(&t, "request", request_name(expired ? control.pending : control.queue[0].request));
         emit(&t);
         kill(control.pid, SIGKILL);
         compositor_dead();
-    }
-    if (control.fd < 0)
-    {
-        connect_compositor();
     }
 }
 
 /* Account workers */
 
-static void worker_done(const struct ac_result* r)
+static void report_state(struct client* c)
+{
+    const struct ss_session* s = ss_find_graphical(&table);
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "OKSESS1 STATE accounts=");
+    text_add(&t, accounts_ready ? "ready" : "unconfigured");
+    text_kv(&t, "greeter", greeter.pid != 0);
+    text_kv(&t, "active", s ? s->id : 0);
+    text_add(&t, "\n");
+    (void)send_line(c, t.bytes, t.size);
+    drop(c);
+}
+
+static void account_error(struct client* c, int listing, const char* code, int error, uint64_t wait_ms)
+{
+    struct text_line t;
+    event_begin(&t, "accounts");
+    text_ks(&t, "request", listing ? "users" : "state");
+    text_ks(&t, "reason", code);
+    text_kv(&t, "errno", (uint64_t)error);
+    text_kv(&t, "lock_ms", wait_ms);
+    emit(&t);
+    if (!strcmp(code, "send"))
+    {
+        drop(c);
+    }
+    else
+    {
+        refuse(c, listing ? code : "accounts");
+    }
+}
+
+static int report_user(struct client* context, uint32_t uid, const char* name)
+{
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "USER");
+    text_kv(&t, "uid", uid);
+    text_ks(&t, "name", name);
+    text_add(&t, "\n");
+    return send_line(context, t.bytes, t.size);
+}
+
+static void cancel_worker(struct account_worker* job, const char* code)
+{
+    if (job->fd < 0)
+    {
+        return;
+    }
+    if (job->detached)
+    {
+        return;
+    }
+    answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
+    if (job->committing)
+    {
+        job->detached = 1;
+        return;
+    }
+    close(job->permit);
+    close(job->fd);
+    job->fd = -1;
+    if (job->pid > 0)
+    {
+        kill(job->pid, SIGKILL);
+    }
+}
+
+static int expire_worker(struct account_worker* job)
+{
+    if (job->fd < 0 || job->detached || now < job->deadline)
+    {
+        return 0;
+    }
+    cancel_worker(job, job == &query ? "accounts" : "failed");
+    return 1;
+}
+
+static void worker_done(const struct account_worker* job, const struct ac_result* r)
 {
     static const char* const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
-    const enum ss_kind kind = worker.kind;
+    const enum ss_kind kind = job->kind;
+    if (kind == SS_STATE || kind == SS_USERS)
+    {
+        for (unsigned i = 0; i < CLIENTS; ++i)
+        {
+            struct client* c = &clients[i];
+            if (c->fd < 0 || c->state != WAIT_QUERY)
+            {
+                continue;
+            }
+            if (kind == SS_STATE && (r->verdict == AC_CONFIGURED || r->verdict == AC_UNCONFIGURED))
+            {
+                accounts_ready |= r->verdict == AC_CONFIGURED;
+                report_state(c);
+            }
+            else if (kind == SS_USERS && r->verdict == AC_GRANTED && r->count <= OK_USERS_MAX + 1)
+            {
+                accounts_ready |= r->count != 0;
+                for (unsigned j = 0; j < r->count; ++j)
+                {
+                    if (report_user(c, r->users[j].uid, r->users[j].name) < 0)
+                    {
+                        account_error(c, 1, "send", errno, r->wait_ms);
+                        return;
+                    }
+                }
+                if (send_line(c, "END\n", 4) < 0)
+                {
+                    account_error(c, 1, "send", errno, r->wait_ms);
+                    return;
+                }
+                drop(c);
+            }
+            else
+            {
+                account_error(c, kind == SS_USERS, r->reason[0] ? r->reason : "accounts", r->error, r->wait_ms);
+            }
+        }
+        return;
+    }
     const char* code = r->verdict >= AC_FAILED && r->verdict <= AC_NAME ? names[r->verdict + 1] : "failed";
     struct ss_session* s = ss_find_graphical(&table);
     struct text_line t;
-    event_begin(&t, kind == SS_ENROLL ? "enroll" : kind == SS_UNLOCK ? "unlock" : "authenticate");
+    event_begin(
+        &t,
+        kind == SS_ENROLL_LOGIN ? "enroll-login"
+        : kind == SS_ENROLL     ? "enroll"
+        : kind == SS_UNLOCK     ? "unlock"
+                                : "authenticate"
+    );
     text_ks(&t, "result", code);
     emit(&t);
     if (r->verdict == AC_GRANTED || r->verdict == AC_CONFIGURED)
@@ -972,12 +1400,13 @@ static void worker_done(const struct ac_result* r)
     }
     else if (kind == SS_UNLOCK)
     {
-        if (!s || s->id != worker.id || s->phase != SS_LOCKED || r->uid != s->uid)
+        if (!s || s->id != job->id || s->phase != SS_LOCKED || r->uid != s->uid)
         {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, "no-session");
             return;
         }
         s->phase = SS_UNLOCKING;
+        expect_control(CP_UNLOCK);
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
@@ -989,14 +1418,22 @@ static void worker_done(const struct ac_result* r)
     }
     else
     {
-        login.id = s || power.operation ? 0 : ss_reserve(&table);
+        /* A disconnected greeter may leave an account, never an open session. */
+        if (kind == SS_ENROLL_LOGIN && job->client->state != WAIT_WORKER)
+        {
+            return;
+        }
+        login.phase = LAUNCH_REQUESTED;
+        login.deadline = now + COMPOSITOR_MS;
+        login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
+        login.id = s || control.ending || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
         if (!login.id || control_send(CP_START, login.id, login.uid) < 0)
         {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, login.id ? "display" : "busy");
-            ok_password_clear(&login, sizeof(login));
+            clear_launch();
             return;
         }
         for (unsigned i = 0; i < CLIENTS; ++i)
@@ -1009,45 +1446,81 @@ static void worker_done(const struct ac_result* r)
     }
 }
 
-static void worker_readable(void)
+static void worker_readable(struct account_worker* job)
 {
     struct ac_result r = {.verdict = AC_FAILED};
-    ssize_t count = read(worker.fd, &r, sizeof(r));
-    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    ssize_t count = read(job->fd, &r, sizeof(r));
+    int error = errno;
+    /* A seat request earlier in this poll cycle can consume the remaining time. */
+    if (st_clock(&now) < 0)
     {
+        cancel_worker(job, job == &query ? "accounts" : "failed");
+    }
+    else
+    {
+        expire_worker(job);
+    }
+    if (job->fd < 0)
+    {
+        return;
+    }
+    if (count < 0 && (error == EAGAIN || error == EINTR))
+    {
+        return;
+    }
+    if (count == 1 && *(unsigned char*)&r == 'C' && job == &worker && !job->committing)
+    {
+        if (power.operation || write(job->permit, "C", 1) != 1)
+        {
+            cancel_worker(job, power.operation ? "shutdown" : "failed");
+        }
+        else
+        {
+            job->committing = 1;
+        }
         return;
     }
     if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1])
     {
         r = (struct ac_result){.verdict = AC_FAILED};
     }
-    close(worker.fd);
-    worker.fd = -1;
-    worker_done(&r);
+    close(job->fd);
+    job->fd = -1;
+    close(job->permit);
+    if (!job->detached)
+    {
+        worker_done(job, &r);
+    }
 }
 
 static void start_worker(struct client* c, struct ss_message* m, const char* name)
 {
-    if (worker.fd >= 0 || login.id)
+    int reading = m->kind == SS_STATE || m->kind == SS_USERS;
+    struct account_worker* job = reading ? &query : &worker;
+    if (job->fd >= 0 || (!reading && (login.id || control.ending)) || power.operation)
     {
         refuse(c, "busy");
         return;
     }
-    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &worker.fd);
+    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &job->fd, &job->permit);
     if (pid < 0)
     {
         refuse(c, "failed");
         return;
     }
-    worker.kind = m->kind;
-    worker.id = (uint32_t)m->id;
-    c->state = WAIT_WORKER;
+    job->client = c;
+    job->committing = job->detached = 0;
+    job->pid = pid;
+    job->deadline = now + (reading ? SS_QUERY_MS : SESSIOND_WORKER_MS);
+    job->kind = m->kind;
+    job->id = (uint32_t)m->id;
+    c->state = reading ? WAIT_QUERY : WAIT_WORKER;
 }
 
 /* Requests */
 
-/* Find seatd's client for a kernel session and switch to it. */
-static int activate(const struct ss_session* s, uint64_t* client, const char** code)
+/* With no target, reconcile LIST against the broker's confirmed lease. */
+static int seat_status(const struct ss_session* s, uint64_t* client, const char** code)
 {
     const uint64_t deadline = now + SEAT_MS;
     int fd = st_connect();
@@ -1064,6 +1537,7 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
     }
     char buffer[2 * SP_LINE], line[SP_LINE + 1];
     size_t used = 0;
+    uint64_t active = 0;
     for (;;)
     {
         int length = st_read_line(fd, buffer, &used, line, deadline);
@@ -1071,9 +1545,21 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         {
             break;
         }
+        line[length] = '\0';
         if (length == 4 && !memcmp(line, "END\n", 4))
         {
             break;
+        }
+        const char prefix[] = "OKSEAT1 STATUS active=";
+        if (!strncmp(line, prefix, sizeof(prefix) - 1))
+        {
+            const char* value = line + sizeof(prefix) - 1;
+            const char* end = strchr(value, ' ');
+            if (end)
+            {
+                (void)sp_unsigned(value, (size_t)(end - value), UINT32_MAX, &active);
+            }
+            continue;
         }
         if (strncmp(line, "CLIENT id=", 10))
         {
@@ -1095,20 +1581,53 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         {
             pid = pid * 10 + (uint64_t)(*p++ - '0');
         }
-        if (pid && getsid((pid_t)pid) == s->sid)
+        if (!s && active && id == active && pid)
+        {
+            /* The compositor holds the lease for the mapped desktop. */
+            struct ss_session* owner;
+            if ((pid_t)pid == control.pid)
+            {
+                owner = ss_find_graphical(&table);
+                if (login.phase != LAUNCH_SHOWING || (owner && owner->phase != SS_RUNNING))
+                {
+                    owner = 0;
+                }
+            }
+            else
+            {
+                owner = ss_find_sid(&table, getsid((pid_t)pid));
+            }
+            *client = owner ? owner->id : 0;
+            break;
+        }
+        if (s && pid && getsid((pid_t)pid) == s->sid)
         {
             *client = id;
             break;
         }
     }
     close(fd);
+    if (!s)
+    {
+        return 0;
+    }
     if (!*client)
     {
         *code = "no-seat-client";
         return -1;
     }
-    fd = st_connect();
-    request = (struct sp_message){.kind = SP_SWITCH, .id = *client};
+    return 0;
+}
+
+static int activate(const struct ss_session* s, uint64_t* client, const char** code)
+{
+    const uint64_t deadline = now + SEAT_MS;
+    if (seat_status(s, client, code) < 0)
+    {
+        return -1;
+    }
+    int fd = st_connect();
+    struct sp_message request = {.kind = SP_SWITCH, .id = *client};
     if (fd < 0 || st_send_message(fd, &request, deadline) < 0)
     {
         *code = "seatd-unavailable";
@@ -1118,21 +1637,67 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         }
         return -1;
     }
-    used = 0;
-    int length = st_read_line(fd, buffer, &used, line, deadline);
-    close(fd);
-    struct sp_message reply;
-    if (length <= 0 || sp_parse(line, (size_t)length, &reply) < 0)
+    return fd;
+}
+
+/* SWITCH can span the previous holder's DISABLE and exit deadlines. */
+static struct
+{
+    int fd;
+    uint32_t id;
+    uint64_t client, deadline;
+    char buffer[SP_LINE];
+    size_t used;
+} activation = {.fd = -1};
+
+static void activation_step(void)
+{
+    if (activation.fd < 0)
     {
-        *code = "seatd-unavailable";
-        return -1;
+        return;
     }
-    if (reply.kind == SP_OK)
+    struct ss_session* s = ss_find(&table, activation.id);
+    const char* code = "seatd-unavailable";
+    if (!s || power.operation)
     {
-        return 0;
+        code = s ? "shutdown" : "no-session";
     }
-    *code = reply.kind == SP_ERROR && !strcmp(reply.code, "already-active") ? 0 : "seat-switch-refused";
-    return *code ? -1 : 0;
+    else if (now < activation.deadline)
+    {
+        ssize_t count =
+            st_receive(activation.fd, activation.buffer + activation.used, sizeof(activation.buffer) - activation.used);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN))
+        {
+            return;
+        }
+        if (count > 0)
+        {
+            activation.used += (size_t)count;
+            if (!sp_line(activation.buffer, activation.used))
+            {
+                return;
+            }
+            struct sp_message reply;
+            int valid = !sp_parse(activation.buffer, activation.used, &reply);
+            if (valid && (reply.kind == SP_OK || (reply.kind == SP_ERROR && !strcmp(reply.code, "already-active"))))
+            {
+                code = 0;
+            }
+            else
+            {
+                code = "seat-switch-refused";
+            }
+        }
+    }
+    close(activation.fd);
+    activation.fd = -1;
+    struct text_line t;
+    event_begin(&t, "activate");
+    text_kv(&t, "id", activation.id);
+    text_kv(&t, "seat_client", activation.client);
+    text_ks(&t, "result", code ? code : "ok");
+    emit(&t);
+    answer_waiting(WAIT_SEAT, code ? SS_ERROR : SS_OK, 0, code);
 }
 
 static void request_create(struct client* c, const struct ok_ucred* peer, const char* tty)
@@ -1167,11 +1732,17 @@ static void request_create(struct client* c, const struct ok_ucred* peer, const 
 
 static void request_list(struct client* c)
 {
+    uint64_t owner = 0;
+    const char* ignored;
+    if (ss_count(&table) && activation.fd < 0)
+    {
+        (void)seat_status(0, &owner, &ignored);
+    }
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OKSESS1 LIST");
     text_kv(&t, "sessions", ss_count(&table));
-    text_kv(&t, "active", table.active);
+    text_kv(&t, "active", owner);
     text_add(&t, "\n");
     int failed = send_line(c, t.bytes, t.size);
     for (unsigned i = 0; !failed && i < SS_SESSIONS; ++i)
@@ -1188,7 +1759,7 @@ static void request_list(struct client* c)
         text_kv(&t, "leader", (uint64_t)s->leader);
         text_kv(&t, "sid", (uint64_t)s->sid);
         text_ks(&t, "tty", s->tty);
-        text_kv(&t, "seat", table.active == s->id);
+        text_kv(&t, "seat", owner == s->id);
         text_add(&t, "\n");
         failed = send_line(c, t.bytes, t.size);
     }
@@ -1199,43 +1770,6 @@ static void request_list(struct client* c)
     drop(c);
 }
 
-static void request_state(struct client* c)
-{
-    /* The console login may have enrolled meanwhile, so "unconfigured" is
-     * looked up each time. */
-    if (!accounts_ready)
-    {
-        int state = ac_state();
-        if (state < 0)
-        {
-            refuse(c, "accounts");
-            return;
-        }
-        accounts_ready = state;
-    }
-    const struct ss_session* s = ss_find_graphical(&table);
-    struct text_line t;
-    text_reset(&t);
-    text_add(&t, "OKSESS1 STATE accounts=");
-    text_add(&t, accounts_ready ? "ready" : "unconfigured");
-    text_kv(&t, "greeter", greeter.pid != 0);
-    text_kv(&t, "active", s ? s->id : 0);
-    text_add(&t, "\n");
-    (void)send_line(c, t.bytes, t.size);
-    drop(c);
-}
-
-static void report_user(void* context, uint32_t uid, const char* name)
-{
-    struct text_line t;
-    text_reset(&t);
-    text_add(&t, "USER");
-    text_kv(&t, "uid", uid);
-    text_ks(&t, "name", name);
-    text_add(&t, "\n");
-    (void)send_line(context, t.bytes, t.size);
-}
-
 static void request_power(struct client* c, enum nc_operation operation)
 {
     struct ss_session* s = ss_find_graphical(&table);
@@ -1244,7 +1778,11 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        cancel_worker(&worker, "shutdown");
+        cancel_worker(&query, "shutdown");
         announce("shutdown", 0);
+        /* Keep the reservation until START answers so we can undo it. */
+        answer_waiting(WAIT_START, SS_ERROR, 0, "shutdown");
         if (s)
         {
             end_session(s, "shutdown");
@@ -1268,6 +1806,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             break;
         case SS_USERS:
         case SS_ENROLL:
+        case SS_ENROLL_LOGIN:
         case SS_AUTHENTICATE:
         case SS_UNLOCK:
             allowed = greeting;
@@ -1309,16 +1848,16 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             request_list(c);
             return;
         case SS_STATE:
-            request_state(c);
-            return;
-        case SS_USERS:
-            if (ac_users(report_user, c) < 0)
+            if (accounts_ready)
             {
-                refuse(c, "accounts");
+                report_state(c);
                 return;
             }
-            (void)send_line(c, "END\n", 4);
-            drop(c);
+            /* An unconfigured system may have been enrolled at the console. */
+            start_worker(c, m, "");
+            return;
+        case SS_USERS:
+            start_worker(c, m, "");
             return;
         case SS_ENROLL:
             if (accounts_ready)
@@ -1330,8 +1869,13 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
                 start_worker(c, m, m->text);
             }
             return;
+        case SS_ENROLL_LOGIN:
         case SS_AUTHENTICATE:
-            if (g)
+            if (m->kind == SS_ENROLL_LOGIN && accounts_ready)
+            {
+                refuse(c, "configured");
+            }
+            else if (g)
             {
                 refuse(c, "busy");
             }
@@ -1391,19 +1935,22 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             return;
         case SS_ACTIVATE:
         {
-            uint64_t client = 0;
-            const char* code = 0;
-            int result = activate(s, &client, &code);
-            if (!result)
+            if (activation.fd >= 0)
             {
-                table.active = s->id;
+                refuse(c, "busy");
+                return;
             }
-            event_begin(&t, "activate");
-            text_kv(&t, "id", s->id);
-            text_kv(&t, "seat_client", client);
-            text_ks(&t, "result", result ? code : "ok");
-            emit(&t);
-            answer(c, result ? SS_ERROR : SS_OK, 0, result ? code : 0);
+            const char* code = 0;
+            activation.fd = activate(s, &activation.client, &code);
+            if (activation.fd < 0)
+            {
+                refuse(c, code);
+                return;
+            }
+            activation.used = 0;
+            activation.id = s->id;
+            activation.deadline = now + SWITCH_MS;
+            c->state = WAIT_SEAT;
             return;
         }
         case SS_TERMINATE:
@@ -1530,9 +2077,29 @@ static void reap_children(void)
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
-        if (pid == greeter.pid)
+        if (pid == worker.pid)
+        {
+            worker.pid = 0; /* The verdict may still be in the pipe. */
+        }
+        else if (pid == query.pid)
+        {
+            query.pid = 0;
+        }
+        else if (pid == greeter.pid)
         {
             greeter_exited(status);
+        }
+        else if (pid == login.pid)
+        {
+            if (starting())
+            {
+                close(login.exec_fd);
+                end_display(login.id);
+                answer_waiting(WAIT_START, SS_ERROR, 0, "failed");
+            }
+            login.phase = LAUNCH_FAILED;
+            login.pid = 0;
+            pr_kill_begin(&graphical.kill, pid, now);
         }
         else if (pid == guard.pid)
         {
@@ -1573,15 +2140,22 @@ static void graphical_step(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
     unsigned left;
+    if (s && login.phase == LAUNCH_RUNNING && now >= login.deadline)
+    {
+        /* A lost ready event must not take down a visible desktop. */
+        login.phase = LAUNCH_CHECKING;
+        login.deadline = now + COMPOSITOR_MS;
+        control_send(CP_STATUS, s->id, 0);
+    }
+    if (s && login.phase == LAUNCH_CHECKING && now >= login.deadline)
+    {
+        end_session(s, "first-map-timeout");
+    }
     if (!s || s->phase != SS_ENDING)
     {
         return;
     }
-    if (!graphical.closed && !control.pid)
-    {
-        graphical.closed = 1;
-    }
-    if (!graphical.closed)
+    if (control.ending)
     {
         return;
     }
@@ -1597,6 +2171,7 @@ static void graphical_step(void)
     }
     pr_guard_record(guard.fd, s->sid, 0);
     ended(s);
+    clear_launch();
 }
 
 /* The sessions are over: PID1 stops the services, seals the root and powers
@@ -1619,7 +2194,7 @@ static int power_unsupported(const struct nc_buffer* reply)
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0)
+        || worker.fd >= 0 || login.id || control.ending)
     {
         return;
     }
@@ -1659,6 +2234,70 @@ static void power_step(void)
     {
         power.next = UINT64_MAX;
     }
+}
+
+static int wait_timeout(void)
+{
+    /* Console leaders and other session members need not be our children. */
+    int timeout = greeter.kill.sid || graphical.kill.sid ? PROBE_MS : -1;
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        const struct ss_session* session = &table.sessions[i];
+        /* A sweep can time out with nonchildren still alive. */
+        if (session->id && (session->phase == SS_CONSOLE || (session->phase == SS_ENDING && !control.ending)))
+        {
+            timeout = PROBE_MS;
+        }
+    }
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        if (clients[i].fd >= 0 && clients[i].state == READING)
+        {
+            timeout = poll_until(timeout, now, clients[i].deadline);
+        }
+    }
+    if (control.fd < 0)
+    {
+        timeout = poll_until(timeout, now, control.retry);
+    }
+    else if (control.count)
+    {
+        timeout = poll_until(timeout, now, control.queue[0].deadline);
+    }
+    struct ss_session* s = ss_find_graphical(&table);
+    if (control.deadline)
+    {
+        timeout = poll_until(timeout, now, control.deadline);
+    }
+    if (starting() || (login.phase == LAUNCH_REQUESTED && control.fd < 0) || login.phase == LAUNCH_RUNNING
+        || login.phase == LAUNCH_CHECKING)
+    {
+        timeout = poll_until(timeout, now, login.deadline);
+    }
+    uint32_t id;
+    enum wanted want = greeter_wanted(&id);
+    if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    {
+        timeout = poll_until(timeout, now, greeter.next);
+    }
+    if (worker.fd >= 0 && !worker.detached)
+    {
+        timeout = poll_until(timeout, now, worker.deadline);
+    }
+    if (query.fd >= 0 && !query.detached)
+    {
+        timeout = poll_until(timeout, now, query.deadline);
+    }
+    if (activation.fd >= 0)
+    {
+        timeout = poll_until(timeout, now, activation.deadline);
+    }
+    if (power.operation && power.next != UINT64_MAX && !s && !greeter.pid && !greeter.kill.sid && worker.fd < 0
+        && !login.id && !control.ending)
+    {
+        timeout = poll_until(timeout, now, power.next);
+    }
+    return timeout;
 }
 
 static int ready_descriptor(char** environment)
@@ -1718,6 +2357,12 @@ int main(int argc, char** argv, char** environment)
         perror("sessiond: listen");
         return 1;
     }
+    int children = child_events_open();
+    if (children < 0)
+    {
+        perror("sessiond: child events");
+        return 1;
+    }
     if (guard_start() < 0)
     {
         perror("sessiond: guard");
@@ -1741,15 +2386,17 @@ int main(int argc, char** argv, char** environment)
     text_reset(&t);
     text_add(&t, "OK_SESSIOND ready");
     text_kv(&t, "pid", (uint64_t)getpid());
+    text_add(&t, " protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd");
     emit(&t);
     for (;;)
     {
-        struct pollfd wait[3 + CLIENTS];
+        struct pollfd wait[7 + CLIENTS];
         struct client* owner[CLIENTS];
         unsigned count = 0;
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
+        wait[1] = (struct pollfd){.fd = children, .events = POLLIN};
         /* Negative descriptors are left out: not every poll ignores them. */
-        unsigned used = 1, control_at = 0, worker_at = 0;
+        unsigned used = 2, control_at = 0, worker_at = 0, query_at = 0;
         if (control.fd >= 0)
         {
             control_at = used;
@@ -1760,6 +2407,19 @@ int main(int argc, char** argv, char** environment)
             worker_at = used;
             wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
         }
+        if (starting() && !awaiting_status())
+        {
+            wait[used++] = (struct pollfd){.fd = login.exec_fd, .events = POLLIN};
+        }
+        if (query.fd >= 0)
+        {
+            query_at = used;
+            wait[used++] = (struct pollfd){.fd = query.fd, .events = POLLIN};
+        }
+        if (activation.fd >= 0)
+        {
+            wait[used++] = (struct pollfd){.fd = activation.fd, .events = POLLIN};
+        }
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
@@ -1769,7 +2429,21 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = clients[i].fd, .events = POLLIN};
             }
         }
-        int events = poll(wait, used, TICK_MS);
+        if (st_clock(&now) < 0)
+        {
+            perror("sessiond: clock");
+            return 1;
+        }
+        int events = poll(wait, used, wait_timeout());
+        if (events < 0 && (errno == ENOMEM || errno == EAGAIN))
+        {
+            if (st_clock(&now) < 0 || server_backoff(wait_timeout()) < 0)
+            {
+                perror("sessiond: backoff");
+                return 1;
+            }
+            events = 0;
+        }
         if (events < 0 && errno != EINTR)
         {
             perror("sessiond: poll");
@@ -1780,8 +2454,22 @@ int main(int argc, char** argv, char** environment)
             perror("sessiond: clock");
             return 1;
         }
+        expire_control();
+        if (expire_worker(&worker))
+        {
+            worker_at = 0;
+        }
+        if (expire_worker(&query))
+        {
+            query_at = 0;
+        }
         if (events > 0)
         {
+            if (wait[1].revents & (POLLERR | POLLHUP | POLLNVAL))
+            {
+                fputs("sessiond: lost child events\n", stderr);
+                return 1;
+            }
             for (unsigned i = 0; i < count; ++i)
             {
                 if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd)
@@ -1791,7 +2479,11 @@ int main(int argc, char** argv, char** environment)
             }
             if (worker_at && wait[worker_at].revents && worker.fd >= 0)
             {
-                worker_readable();
+                worker_readable(&worker);
+            }
+            if (query_at && wait[query_at].revents && query.fd >= 0)
+            {
+                worker_readable(&query);
             }
             if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
             {
@@ -1803,8 +2495,13 @@ int main(int argc, char** argv, char** environment)
             }
         }
         reap_children();
+        launch_step();
         console_sessions();
-        compositor_step();
+        activation_step();
+        if (control.fd < 0)
+        {
+            connect_compositor();
+        }
         graphical_step();
         greeter_step();
         power_step();

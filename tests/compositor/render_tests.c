@@ -59,6 +59,25 @@ static pixman_bool_t counted_fill(
     return pixman_image_fill_boxes(op, image, colour, count, box);
 }
 
+void comp_damage_all(struct comp_server* server)
+{
+    assert(0);
+}
+
+uint32_t comp_now_ms(void)
+{
+    return 1;
+}
+
+void comp_seat_client_failed(struct comp_server* server, int error)
+{
+    assert(0);
+}
+
+void comp_seat_client_presented(struct comp_server* server)
+{
+}
+
 int comp_tracing;
 static int reports, hashes, presents, acknowledgements;
 

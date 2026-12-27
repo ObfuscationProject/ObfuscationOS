@@ -118,6 +118,40 @@ void configuration()
     assert(load());
     assert(!pci.configuration().load(0, values) && !pci.configuration().write8(0, 1));
     capability(0x68, 0x7c, 3, 72, 1);
+    capability(0x7c, 0, 4, 20, 12);
+    assert(!load());
+    capability(0x7c, 0, 4, 64, 4);
+    assert(!load());
+    capability(0x7c, 0, 4, 72, 4);
+    assert(!load());
+    capability(0x7c, 0, 4, 73, 4);
+    assert(load() && !pci.configuration().write32(0, 1));
+    capability(0x54, 0x68, 2, 54, 2);
+    assert(!load());
+    capability(0x54, 0x68, 2, 65, 2);
+    assert(!load());
+    capability(0x54, 0x68, 2, 64, 8);
+    space[0x54 / 4 + 4] = 1;
+    assert(!load());
+    space[0x54 / 4 + 4] = 2;
+    capability(0x40, 0x54, 1, 1, 56);
+    assert(!load());
+    capability(0x40, 0x54, 1, 0, 56);
+    auto capacity = [&]
+    {
+        PciCapabilities caps;
+        assert(caps.load([&](u16 offset) { return space.at(offset / 4); }, pci.bars_, pci.bar_sizes_));
+        return caps.has_capacity();
+    };
+    capability(0x7c, 0, 4, 256, 7);
+    assert(!capacity());
+    assert(load() && !pci.configuration().write32(4, 1));
+    capability(0x7c, 0, 4, 257, 8);
+    assert(!capacity());
+    capability(0x7c, 0, 4, 256, 8);
+    assert(capacity());
+    assert(load() && pci.configuration().write32(4, 1));
+    assert(read<u32>(base + 260) == 1 && !pci.configuration().write32(0xfffffffc, 1));
     capability(0x7c, 0, 4, 256, 11);
     assert(load() && !pci.configuration().load(0, values));
     capability(0x7c, 0, 4, 256, 12);
@@ -134,7 +168,7 @@ void configuration()
         assert(!load());
     }
     capability(0x7c, 0, 1, 256, 56);
-    assert(!load());
+    assert(load() && pci.common_ == base);
     capability(0x7c, 0, 4, 256, 12);
     capability(0x54, 0x68, 2, 63, 8);
     assert(!load());
@@ -183,6 +217,39 @@ void configuration()
     assert(read_stable(output, [&] { return generation; }, sample) && output == 2);
     assert(!read_stable(output, [&] { return ++generation; }, sample));
     assert(samples == 10 && output == 2);
+}
+
+void startup()
+{
+    struct Device
+    {
+        u8 state;
+        u8 refused{};
+
+        u8 status() const
+        {
+            return state;
+        }
+
+        void status(u8 value)
+        {
+            state = value ^ refused;
+        }
+    };
+
+    for (bool legacy : {false, true})
+    {
+        const u8 negotiated = legacy ? 3 : 11;
+        Device device{negotiated};
+        assert(start_device(device, legacy) && device.state == (negotiated | 4));
+        for (u8 mask : {1, 2, 4, 8, 64, 128})
+        {
+            Device refused{negotiated, mask};
+            assert(!start_device(refused, legacy));
+        }
+        Device failed{static_cast<u8>(negotiated | 64)};
+        assert(!start_device(failed, legacy) && failed.state == (negotiated | 64));
+    }
 }
 
 void queues()
@@ -256,6 +323,7 @@ void queues()
 int main()
 {
     rollback();
+    startup();
     queues();
     configuration();
 }

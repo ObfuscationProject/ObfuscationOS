@@ -52,6 +52,10 @@ python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/m
 ppc also needs `--ppc-clang=/usr/lib/llvm-18/bin/clang`, and mips64 a soft-float
 library ([COMPOSITOR](COMPOSITOR.md#ports)), for every one of these builds.
 
+Rebuild the compositor and desktop when their recorded inputs change.
+A new manifest pin alone cannot admit stale inputs. The graphical image
+also checks the session protocols against the native sessiond and seatd.
+
 Last, tell the image about them. A build that is missing here is not an error:
 the image is then one without a desktop, which boots to a login on the serial
 console and says so.
@@ -73,6 +77,13 @@ xmake qemu-desktop
 This builds the kernel and the image if they changed and opens the machine in a
 window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
 follows yours without being captured.
+
+The default is one CPU on all ten profiles. On x86_64, aarch64 and rv64,
+use `xmake qemu-desktop --smp=2` or `--smp=4`. The Python launcher,
+`scripts/test_desktop_workflow.py` and `scripts/test_input_burst.py` accept
+`--smp N`. Above one CPU the tests require the kernel to report all N CPUs
+online and a successful IPI check on each boot, including the workflow's
+second boot. The result JSON records the requested count and the reports.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86

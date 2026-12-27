@@ -97,14 +97,14 @@ def main() -> int:
                 guest.process.stdin.write(b"service-ctl halt\n")
                 guest.process.stdin.flush()
                 guest.wait_for(lambda: b"OK_SHUTDOWN clean=1 action=halt" in guest.serial or
-                               b"OK_SHUTDOWN failed=" in guest.serial)
+                               b"OK_SHUTDOWN clean=0 failed=" in guest.serial)
             finally:
                 guest.kill()
                 summary["boots"].append({"name": name, "seconds": round(time.monotonic() - started, 1),
                                          "transcript": guest.transcript})
             missing = [line.decode() for line in seal if line not in guest.serial]
-            if missing:
-                failed = re.search(rb"OK_SHUTDOWN failed=([^\r\n]*)", guest.serial)
+            if missing or b"OK_SHUTDOWN clean=0 failed=" in guest.serial:
+                failed = re.search(rb"OK_SHUTDOWN clean=0 failed=([^\r\n]*)", guest.serial)
                 raise RuntimeError(f"{name}: halt did not seal clean (missing {missing}): " +
                                    (failed[1].decode(errors="replace") if failed else "no shutdown verdict"))
             header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True).stdout

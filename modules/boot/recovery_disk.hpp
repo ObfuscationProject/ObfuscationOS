@@ -30,10 +30,18 @@ public:
 
     ok::Status attach(ok::driver::BlockDevice& device)
     {
+        if (device_)
+        {
+            return ok::Status::busy("raw recovery disk already attached");
+        }
         const auto geometry = device.geometry();
         if (geometry.block_size != sector || !geometry.block_count || !geometry.writable)
         {
             return ok::Status::unsupported("the raw recovery disk needs a writable 512-byte-sector device");
+        }
+        if (geometry.block_count > ~ok::usize{0} / sector)
+        {
+            return ok::Status::unsupported("raw recovery disk exceeds the file size limit");
         }
         device_ = &device;
         sectors_ = geometry.block_count;
@@ -64,11 +72,11 @@ public:
     ok::Status flush()
     {
         auto status = device_->flush();
-        if (status || status.code() == ok::StatusCode::unsupported)
+        if (status)
         {
             dirty_ = false;
         }
-        return status.code() == ok::StatusCode::unsupported ? ok::Status{} : status;
+        return status;
     }
 
 private:
@@ -133,7 +141,7 @@ private:
                 count = static_cast<ok::usize>(size - offset);
             }
             const ok::u64 first = offset / sector;
-            const ok::u64 last = (offset + count + sector - 1) / sector;
+            const ok::u64 last = (ok::u64{offset} + count + sector - 1) / sector;
             auto window = std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
             if (auto status = owner_.device_->read_blocks(first, window); !status)
             {
@@ -164,7 +172,7 @@ private:
                 {
                     take = data.size();
                 }
-                const ok::u64 last = (offset + take + sector - 1) / sector;
+                const ok::u64 last = (ok::u64{offset} + take + sector - 1) / sector;
                 auto window =
                     std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
                 // Read the partial edge sectors before patching them.

@@ -121,6 +121,43 @@ class RootfsProfileTests(unittest.TestCase):
         self.assertFalse((plain / "etc/devd.conf").exists())
         self.assertFalse((plain / "bin/session-stand-in").exists())
 
+    def test_session_protocols_before_staging(self):
+        for name in ("services-desktop.conf", "devd-desktop.conf"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
+        for app in ("getty", "login", "init-login"):
+            (self.apps / (app + ".elf")).write_bytes(b"okcrt " + app.encode())
+        args = ["--desktop-session", "--arch", "x86_64", "--objcopy", "unused"]
+        for component in ("userland", "desktop", "compositor"):
+            args.extend([f"--{component}-build", "unused", f"--{component}-manifest-sha256", "0" * 64])
+        compositor = {"mode": "debug", "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
+        desktop = {"mode": "debug", "programs": ["wlgreeter", "wldesktop"],
+                   "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
+        native = {"sessiond": b" protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd",
+                  "seatd": b" protocols=OKSEAT1-revoked"}
+        with patch("ports.admit", return_value={"applets": [], "mode": "debug"}), \
+             patch("build_compositor.admit", return_value=compositor), \
+             patch("build_desktop.admit", return_value=desktop), \
+             patch.object(stage, "stage_userland"), patch.object(stage, "stage_desktop"):
+            for app, marker in native.items():
+                (self.apps / (app + ".elf")).write_bytes(marker + b"\0")
+            for component in (compositor, desktop):
+                capabilities = component.pop("session_protocols")
+                with self.assertRaisesRegex(SystemExit, "session protocols"):
+                    self.run_stage("mixed", *args)
+                component["session_protocols"] = capabilities
+            for app, marker in native.items():
+                path = self.apps / (app + ".elf")
+                path.write_bytes(b"old")
+                with self.assertRaisesRegex(SystemExit, "session protocols"):
+                    self.run_stage("mixed", *args)
+                path.write_bytes(marker + b"\0")
+            desktop["mode"] = "release"
+            with self.assertRaisesRegex(SystemExit, "build modes"):
+                self.run_stage("mixed", *args)
+            desktop["mode"] = "debug"
+            self.assertFalse((self.work / "mixed").exists())
+            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
+
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
         for app in ("getty", "login", "init-login"):

@@ -19,6 +19,7 @@
  *   OKSESS1 STATE                  whether an account exists, what is shown
  *   OKSESS1 USERS                  account names (greeter), then END
  *   OKSESS1 ENROLL user=NAME secret=HEX         first administrator (greeter)
+ *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX  first administrator and session (greeter)
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
@@ -48,6 +49,7 @@
 
 enum
 {
+    SS_QUERY_MS = 5000,
     SS_SESSIONS = 8,
     SS_TTY = 16,
     SS_NAME = 32,
@@ -64,6 +66,7 @@ enum ss_kind
     SS_STATE,
     SS_USERS,
     SS_ENROLL,
+    SS_ENROLL_LOGIN,
     SS_AUTHENTICATE,
     SS_LOCK,
     SS_UNLOCK,
@@ -110,7 +113,7 @@ struct ss_session
 struct ss_table
 {
     struct ss_session sessions[SS_SESSIONS];
-    uint32_t next_id, active;
+    uint32_t next_id;
 };
 
 int ss_parse(const char* line, size_t size, struct ss_message* message);

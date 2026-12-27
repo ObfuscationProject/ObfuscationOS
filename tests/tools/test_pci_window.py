@@ -27,7 +27,7 @@ class PciWindowTests(unittest.TestCase):
         for path in drivers.rglob('*.[ch]pp'):
             text = path.read_text()
             self.assertNotRegex(text, r'(?i)0x(?:cf8|cfc|e000800[04]|bbe00(?:000|cf8|cfc)|20000000)\b', path)
-            if 'space.place(size)' in text:
+            if 'configure_window(' in text and path.name != 'config.hpp':
                 self.assertIn('private pci::Configuration', text, path)
                 self.assertIn('update_command(0x400, 0)', text, path)
                 self.assertNotRegex(text, r'config16\(4,.*config32', path)
@@ -38,7 +38,7 @@ class PciWindowTests(unittest.TestCase):
         self.assertLess(config.index('update_command(7, 0)'), config.index('attach(BarWindow'))
         placing = [path for path in (ROOT / 'drivers').rglob('*.[ch]pp')
                    if 'space.place(size)' in path.read_text()]
-        self.assertEqual(len(placing), 5)
+        self.assertEqual(placing, [ROOT / "drivers/pci/config.hpp"])
         for path in placing:
             text = path.read_text()
             self.assertLess(text.index('configure_window('), text.index('space.place(size)'), path)

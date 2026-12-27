@@ -233,6 +233,12 @@ static int greeter(char** environment)
 
 static int desktop(char** environment)
 {
+    const char* startup = variable(environment, "OK_DESKTOP_START_FD");
+    uint64_t fd;
+    if (sp_unsigned(startup, strlen(startup), 63, &fd) < 0 || fd < 3 || write((int)fd, "R", 1) != 1 || close((int)fd))
+    {
+        return fail("startup-pipe");
+    }
     char last[SS_LINE + 1];
     struct text_line t;
     pid_t child = fork();
@@ -363,6 +369,7 @@ static int control_request(int fd, const char* line)
         text_kv(&t, "locked", locked);
         text_kv(&t, "greeter", !active || locked);
         text_kv(&t, "sessions", sessions);
+        text_kv(&t, "ready", active != 0);
         text_add(&t, "\n");
         t.bytes[t.size] = 0;
         return say(fd, t.bytes);

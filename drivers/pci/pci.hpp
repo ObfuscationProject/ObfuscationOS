@@ -1,31 +1,18 @@
 #pragma once
 
-// PCI configuration access and BAR placement for driver modules on the
-// profiles whose distribution drivers use PCI (PC, LoongArch virt, Malta,
-// ppce500): the same platform windows as the Virtio PCI transport
-// (drivers/virtio/transport.hpp). Polled use only.
+// PCI class discovery and BAR placement for driver modules.
 
 #include <ok/interrupt/platform.hpp>
-#include "../virtio/transport.hpp"
 #include "config.hpp"
+
+#include <array>
 
 namespace os::drivers::pci
 {
-using ok::u16;
-using ok::u32;
-using ok::u8;
-using ok::uptr;
 using ok::usize;
-using virtio::barrier;
-using virtio::read;
-using virtio::write;
 
-#if defined(__x86_64__) || defined(__i386__) || defined(__loongarch__) || defined(__mips__) || defined(__powerpc__)    \
-    || defined(__PPC__)
-inline constexpr bool available = true;
-#else
-inline constexpr bool available = false;
-#endif
+using ok::uptr;
+inline constexpr bool available = ok::arch::pci_config_available();
 
 class Function : private pci::Configuration
 {
@@ -71,79 +58,37 @@ public:
     }
 
     // Places the memory BARs in the platform window of this slot.
-    ok::Status configure_bars()
+    template <class Probe>
+    ok::Status configure_bars(Probe probe)
     {
         bars_ = {};
         sizes_ = {};
-        return configure_window([this](BarWindow space) { return configure(space); });
-    }
-
-private:
-    ok::Status configure(BarWindow space)
-    {
-        for (u8 bar = 0; bar < 6; ++bar)
+        auto result = configure_window(
+            [&](BarWindow space)
+            {
+                if (auto status = place_bars(space, bars_, sizes_); !status)
+                {
+                    return status;
+                }
+                // Decode registers first. The host enables DMA after charging the rings.
+                if (auto status = command(0x402); !status)
+                {
+                    return status;
+                }
+                return probe();
+            }
+        );
+        if (!result)
         {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return ok::Status::unsupported("unsupported PCI BAR type");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                if (bar == 5)
-                {
-                    return ok::Status::unsupported("PCI 64-bit BAR at the last slot");
-                }
-                config32(static_cast<u16>(offset + 4), 0xffffffff);
-                high_mask = config32(static_cast<u16>(offset + 4));
-                config32(static_cast<u16>(offset + 4), 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return ok::Status::unsupported("PCI BAR exceeds the 32-bit window");
-            }
-            if (!mask)
-            {
-                if (wide)
-                {
-                    ++bar;
-                }
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto next = space.place(size);
-            if (!next)
-            {
-                return ok::Status::unsupported("PCI BARs exceed the platform window");
-            }
-            bars_[bar] = map(next);
-            sizes_[bar] = size;
-            config32(offset, static_cast<u32>(next) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
+            bars_ = {};
+            sizes_ = {};
         }
-        return ok::Status::success();
+        return result;
     }
 
-public:
-    // Ends decoding and bus mastering. The function can start no more DMA, and
-    // the read returns after the writes it had on their way (PCI ordering).
-    void disable()
+    ok::Status configure_bars()
     {
-        config16(4, 0x400);
-        static_cast<void>(config32(4));
+        return configure_bars([] { return ok::Status{}; });
     }
 
     [[nodiscard]] uptr bar(u8 index) const
@@ -177,19 +122,21 @@ public:
         update_command(0x400, 0);
     }
 
-    using Configuration::config16;
-    using Configuration::config32;
-
-private:
-    static uptr map(uptr address)
+    // Flush posted writes before releasing the controller's memory.
+    ok::Status disable()
     {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<ok::i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
+        return command(0x400);
     }
 
+    using Configuration::command;
+    using Configuration::config16;
+    using Configuration::config32;
+    using Configuration::disable_bus_master;
+    using Configuration::pending_window;
+    using Configuration::restore_window;
+    using Configuration::update_command;
+
+private:
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> sizes_{};
 };

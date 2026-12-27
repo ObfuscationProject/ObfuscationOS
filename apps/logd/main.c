@@ -1,8 +1,8 @@
+#include "../lib/server_wait.h"
 #include "../logging/logging.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -152,15 +152,20 @@ int main(int argc, char** argv, char** environment)
     for (;;)
     {
         uint64_t now;
-        if (lg_clock(&now) < 0 || lg_server_step(&server, &store, now) < 0)
+        if (lg_clock(&now) < 0)
         {
             break;
         }
-        struct pollfd wait[2] = {
-            {.fd = server.client.fd < 0 ? server.listener : -1, .events = POLLIN},
-            {.fd = server.client.fd, .events = server.client.reply_size ? POLLOUT : POLLIN}
-        };
-        if (poll(wait, 2, 10) < 0 && errno != EINTR)
+        int step = lg_server_step(&server, &store, now);
+        if (server_wait(
+                step,
+                server.listener,
+                server.client.fd,
+                server.client.reply_size != 0,
+                &server.client.deadline,
+                lg_clock
+            )
+            < 0)
         {
             break;
         }

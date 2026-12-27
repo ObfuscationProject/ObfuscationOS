@@ -114,6 +114,7 @@ FONTSUBSET = ROOT / "tools/desktop/fontsubset.c"
 SAMPLES = ROOT / "apps/gui/samples"
 HOST_TESTS = [ROOT / "tests/desktop/unit_tests.c"]
 REFERENCE = ROOT / "tests/desktop/reference.c"
+LEAVE_TESTS = [ROOT / "tests/desktop/window_leave_tests.c", ROOT / "tests/desktop/layer_leave_tests.c"]
 SHELL_TESTS = [ROOT / "tests/desktop/shell_tests.c", ROOT / "tests/desktop/shell_reference.c"]
 IME_TESTS = [ROOT / "tests/desktop/ime_tests.c", ROOT / "tests/desktop/ime_reference.c"]
 
@@ -268,16 +269,18 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlime": builder.link("wlime", ime + ime_core, toolkit, system),
     }
     if host:
-        # Hosted model tests: no Wayland, the same toolkit and app cores.
+        # Hosted model tests: no display server, the same toolkit and app cores.
         headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
         tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
         programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
-                                              headless, ["-lm"])
+                                              headless, ["-lm", "-Wl,--wrap=FT_Set_Pixel_Sizes"])
         programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
                                              headless, ["-lm"])
         shell_tests = builder.objects("shell-tests", SHELL_TESTS, app_flags)
-        for name, test in zip(("shell_tests", "shell_reference"), shell_tests):
-            programs[name] = builder.link(name, [test] + core + greeter_core + shell_core, headless, ["-lm"])
+        leave = builder.objects("leave-tests", LEAVE_TESTS, app_flags)
+        shell_models = core + greeter_core + shell_core
+        programs["shell_tests"] = builder.link("shell_tests", shell_tests[:1] + leave + shell_models, toolkit, system)
+        programs["shell_reference"] = builder.link("shell_reference", shell_tests[1:] + shell_models, headless, system)
         ime_tests = builder.objects("ime-tests", IME_TESTS, app_flags)
         for name, test in zip(("ime_tests", "ime_reference"), ime_tests):
             programs[name] = builder.link(name, [test] + core + ime_core, headless, ["-lm"])
@@ -326,7 +329,7 @@ def source_hashes() -> dict:
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *ports.tree_files(SAMPLES), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
              wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]
@@ -334,7 +337,7 @@ def source_hashes() -> dict:
 
 
 def build_inputs() -> dict:
-    return ports.target_inputs(source_hashes())
+    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
 
 
 # ---- fonts ------------------------------------------------------------------

@@ -648,7 +648,7 @@ static int spawn_peer(struct peer* peer, pid_t sid, pid_t group)
     }
     if (!child)
     {
-        for (int fd = 3; fd < 64; ++fd)
+        for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
         {
             if (fd != request[0] && fd != reply[1])
             {
@@ -1223,7 +1223,7 @@ int main(int argc, char** argv)
         return exec_peer(argc, argv);
     }
     /* An execed shell command must inherit only the three standard aliases. */
-    for (int fd = 3; fd < 64; ++fd)
+    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
         errno = 0;
         if (fcntl(fd, F_GETFD) != -1 || errno != EBADF)

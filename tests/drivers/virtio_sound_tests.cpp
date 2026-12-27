@@ -524,15 +524,15 @@ Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
     }
     binding.line_ = line;
     binding.bound_ = model.bound = true;
-    model.handler = binding.action_.handler;
-    model.context = binding.action_.context;
+    model.handler = binding.handler_;
+    model.context = binding.device_;
     return {};
 }
 
 Status unbind_device_irq(DeviceBinding& binding)
 {
     assert(binding.bound() && binding.line() == 7 && binding.kind() == DeviceWait::audio);
-    assert(model.handler == binding.action_.handler && model.context == binding.action_.context && model.bound);
+    assert(model.handler == binding.handler_ && model.context == binding.device_ && model.bound);
     assert(model.masked || !model.status);
     if (model.fault == Fault::no_unbind)
     {

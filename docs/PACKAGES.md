@@ -147,7 +147,8 @@ the hosted tests and the guest gate.
   block device in 512-byte sectors, edge sectors read and patched; fixed
   size; fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
-  expose a disk.
+  expose a disk. The recovery image refuses disks whose byte size cannot
+  fit the profile's file size field, including 4 GiB on 32-bit profiles.
 - `pkg format /disk/vda` runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
   features (`tools/mkext4.py --format journalled`: 4 KiB blocks, 256-byte
@@ -168,8 +169,10 @@ the hosted tests and the guest gate.
   root on ordinary images, `/target` on the recovery image (both report
   `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
   `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
-  disk it flushes the device (`OK_RECOVERY_SHUTDOWN target=raw
-  state=flushed`). Every installer boot ends with a clean halt.
+  disk it flushes dirty data after drain and before IRQ closure
+  (`OK_RECOVERY_SHUTDOWN target=raw
+  state=flushed`). A missing or failed FLUSH leaves the disk dirty and
+  blocks shutdown. Seal refuses any writes since that flush.
 
 ## Build and run
 

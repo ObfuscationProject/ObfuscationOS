@@ -152,7 +152,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {

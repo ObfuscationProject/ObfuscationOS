@@ -59,6 +59,9 @@ The compositor keeps every rectangle it overwrote and repaints their union
 with the new damage. The first frame and desktop switches cover the entire
 display. A refusal advances no frame or trace, waits for no vblank and sends
 no `FRAME_DONE`. Acceptance clears the accumulated damage and the delay.
+Activation `EBUSY` uses the same damage tracking and backoff. The first
+busy response starts a one-second deadline. Acceptance clears it. On
+expiry the compositor releases its direct seat lease and ends.
 Revocation ends the wait, and `EACCES` on display present ends the lease
 immediately.
 
@@ -149,6 +152,6 @@ package and replaces it only after the archive and manifest are complete.
   desktop holds 256 windows, all of which this program can map at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel
   `docs/modules/window-service.md`, "Limits and memory"). A program with one
-  descriptor per window ends at the 64 files of a process.
+  descriptor per window also needs room within the SDK's per-process file limit.
 - Composition is done by the CPU.
 - No wallpaper, panel or lock layer: these come with step 4.

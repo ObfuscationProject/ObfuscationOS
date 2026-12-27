@@ -19,6 +19,11 @@ public:
         return *device_;
     }
 
+    Status shutdown_capability() const override
+    {
+        return os::drivers::capability_virtio_block_shutdown(*device_);
+    }
+
     Status preflight_shutdown() const override
     {
         return os::drivers::preflight_virtio_block_shutdown(*device_);
@@ -34,15 +39,26 @@ public:
 
 Block block;
 
-Status block_shutdown(ModuleShutdownPhase)
+Status shutdown(ModuleShutdownPhase phase)
 {
-    // Storage still needs the disk until the final flush.
-    return block.device_ ? block.preflight_shutdown() : Status::unsupported("missing Virtio disk");
+    if (!block.device_)
+    {
+        return Status::unsupported("missing virtio-block owner");
+    }
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            return block.shutdown_capability();
+        case ModuleShutdownPhase::stop:
+            return block.shutdown_capability();
+    }
+    return Status::unsupported();
 }
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, block_shutdown); !status)
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
     {
         return status;
     }

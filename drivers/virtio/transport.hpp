@@ -14,6 +14,7 @@
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "../pci/config.hpp"
+#include "io.hpp"
 #include "reset.hpp"
 
 #include <array>
@@ -27,57 +28,6 @@ using ok::u64;
 using ok::u8;
 using ok::uptr;
 using ok::usize;
-
-inline void barrier()
-{
-#if defined(__aarch64__) || defined(__arm__)
-    asm volatile("dmb sy" ::: "memory");
-#elif defined(__riscv)
-    asm volatile("fence iorw, iorw" ::: "memory");
-#elif defined(__loongarch__)
-    asm volatile("dbar 0" ::: "memory");
-#elif defined(__mips__) || defined(__powerpc__) || defined(__PPC__)
-    asm volatile("sync" ::: "memory");
-#else
-    asm volatile("mfence" ::: "memory");
-#endif
-}
-
-template <typename T>
-constexpr T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return static_cast<T>(__builtin_bswap16(static_cast<u16>(value)));
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return static_cast<T>(__builtin_bswap32(static_cast<u32>(value)));
-    }
-    if constexpr (sizeof(T) == 8)
-    {
-        return static_cast<T>(__builtin_bswap64(static_cast<u64>(value)));
-    }
-#endif
-    return value;
-}
-
-template <typename T>
-T read(uptr address)
-{
-    const auto value = *reinterpret_cast<volatile T*>(address);
-    barrier();
-    return little(value);
-}
-
-template <typename T>
-void write(uptr address, T value)
-{
-    barrier();
-    *reinterpret_cast<volatile T*>(address) = little(value);
-    barrier();
-}
 
 inline u64 physical(const void* pointer)
 {
@@ -200,6 +150,26 @@ struct DeviceConfig
         return true;
     }
 
+    [[nodiscard]] bool write32(u32 offset, u32 value) const
+    {
+        if (!contains(offset, sizeof(value)) || (address + offset) % sizeof(value))
+        {
+            return false;
+        }
+        write<u32>(address + offset, value);
+        return true;
+    }
+
+    template <typename Values, typename Sample>
+    [[nodiscard]] bool snapshot(Values& out, Sample sample) const
+    {
+        if (!generation)
+        {
+            return mmio && read_legacy(out, sample);
+        }
+        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
+    }
+
     template <typename T, usize Count>
     [[nodiscard]] bool load(u32 offset, std::array<T, Count>& out) const
     {
@@ -217,11 +187,7 @@ struct DeviceConfig
             }
             return values;
         };
-        if (!generation)
-        {
-            return mmio && read_legacy(out, sample);
-        }
-        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
+        return snapshot(out, sample);
     }
 };
 
@@ -273,7 +239,8 @@ public:
                 continue;
             }
             matched = true;
-            if (read<u32>(candidate + 4) != 2 || read<u32>(candidate + 0x70) != 0)
+            const auto version = read<u32>(candidate + 4);
+            if ((version != 2 && !(version == 1 && device_id == 2)) || read<u32>(candidate + 0x70) != 0)
             {
                 continue; // Legacy, or claimed by the kernel or another module.
             }
@@ -281,6 +248,7 @@ public:
             {
                 continue;
             }
+            legacy_ = version == 1;
             base_ = candidate;
             slot_ = i;
             return ok::Status::success();
@@ -332,18 +300,32 @@ public:
             return ok::Status::invalid_argument("invalid virtio-mmio queue");
         }
         write<u32>(base_ + 0x30, number);
-        if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < size)
+        if (read<u32>(base_ + (legacy_ ? 0x40 : 0x44)) || read<u32>(base_ + 0x34) < size)
         {
             return ok::Status::unsupported("virtio-mmio queue unavailable or too small");
         }
         write<u32>(base_ + 0x38, size);
-        write_address(base_ + 0x80, descriptors);
-        write_address(base_ + 0x90, available);
-        write_address(base_ + 0xa0, used);
-        write<u32>(base_ + 0x44, 1);
-        if (read<u32>(base_ + 0x44) != 1)
+        if (legacy_)
         {
-            return ok::Status::fault("virtio-mmio queue activation failed");
+            const auto pfn = static_cast<u32>(descriptors >> 12);
+            write<u32>(base_ + 0x28, 4096);
+            write<u32>(base_ + 0x3c, 4096);
+            write<u32>(base_ + 0x40, pfn);
+            if (read<u32>(base_ + 0x40) != pfn)
+            {
+                return ok::Status::fault("legacy queue activation failed");
+            }
+        }
+        else
+        {
+            write_address(base_ + 0x80, descriptors);
+            write_address(base_ + 0x90, available);
+            write_address(base_ + 0xa0, used);
+            write<u32>(base_ + 0x44, 1);
+            if (read<u32>(base_ + 0x44) != 1)
+            {
+                return ok::Status::fault("virtio-mmio queue activation failed");
+            }
         }
         configured_[number] = true;
         return {};
@@ -402,6 +384,9 @@ private:
 
     std::array<bool, queue_capacity> configured_{};
     uptr base_{};
+
+protected:
+    bool legacy_{};
     usize slot_{};
 };
 
@@ -410,6 +395,11 @@ struct PciCapabilities
 {
     uptr common{}, notify{}, isr{}, device{};
     u32 multiplier{}, notify_length{}, device_length{};
+
+    bool has_capacity() const
+    {
+        return device && device_length >= 8 && !(device & 3);
+    }
 
     template <typename Read>
     ok::Status load(Read word, const std::array<uptr, 6>& bars, const std::array<u32, 6>& sizes)
@@ -448,17 +438,13 @@ struct PciCapabilities
                 const auto bar = byte(cap + 4);
                 const auto offset = word(cap + 8);
                 const auto size = word(cap + 12);
-                if (type >= 1 && type <= 4)
+                if (type >= 1 && type <= 4 && !regions[type].start && bar < 6 && bars[bar])
                 {
-                    if (bar >= 6 || !bars[bar] || offset > sizes[bar] || size > sizes[bar] - offset)
+                    if (offset > sizes[bar] || size > sizes[bar] - offset)
                     {
                         return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
                     }
                     const auto address = bars[bar] + offset;
-                    if (regions[type].start)
-                    {
-                        return ok::Status::invalid_argument("duplicate virtio-pci capability");
-                    }
                     for (const auto& other : regions)
                     {
                         if (size && other.length
@@ -502,14 +488,18 @@ struct PciCapabilities
 class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::pending_window;
     using Configuration::restore_window;
 
     // The `instance`-th unclaimed function with this modern Virtio PCI device
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
-        queue_notify_ = {};
-        common_ = device_ = 0;
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still owned");
+        }
+        *this = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -525,7 +515,10 @@ public:
                 slot_ = slot;
                 function_ = function;
                 const auto id = config32(0);
-                if ((id & 0xffff) != 0x1af4 || (id >> 16) != pci_device_id)
+                const auto device = id >> 16;
+                const bool transitional =
+                    (pci_device_id == 0x1042 && device == 0x1001) || (pci_device_id == 0x1041 && device == 0x1000);
+                if ((id & 0xffff) != 0x1af4 || (device != pci_device_id && !transitional))
                 {
                     continue;
                 }
@@ -540,7 +533,8 @@ public:
                 // The kernel's rescue console drives Virtio PCI input here
                 // and leaves its BARs in the kernel window: a function with
                 // memory decoding on and a nonzero status is claimed.
-                if ((config32(4) & 2) && adopt_bars() && load_caps() && status() != 0)
+                auto existing = *this;
+                if ((config32(4) & 2) && existing.adopt_bars() && existing.load_caps() && existing.status() != 0)
                 {
                     continue;
                 }
@@ -549,7 +543,25 @@ public:
                 {
                     continue;
                 }
-                return configure_window([this](pci::BarWindow space) { return configure(space); });
+                const auto status = configure_window(
+                    [&](pci::BarWindow space)
+                    {
+                        if (auto result = place_bars(space, bars_, bar_sizes_); !result)
+                        {
+                            return result;
+                        }
+                        if (auto result = load_caps(pci_device_id); !result)
+                        {
+                            return result;
+                        }
+                        return command(0x406);
+                    }
+                );
+                if (!status && !pending_window())
+                {
+                    *this = {};
+                }
+                return status;
             }
         }
         if (matched && !instance && pci_device_id == 0x1059)
@@ -683,7 +695,7 @@ private:
             const auto base = value & ~u32{15};
             if (base)
             {
-                bars_[bar] = map_bar(base);
+                bars_[bar] = map(base);
                 bar_sizes_[bar] = 0x100000; // Bounded by the capability check below.
             }
             if (wide)
@@ -694,74 +706,13 @@ private:
         return true;
     }
 
-    ok::Status configure(pci::BarWindow space)
+    ok::Status load_caps(u16 id = 0)
     {
-        bars_ = {};
-        bar_sizes_ = {};
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return ok::Status::unsupported("unsupported virtio-pci BAR type");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                if (bar == 5)
-                {
-                    return ok::Status::unsupported("virtio-pci 64-bit BAR at the last slot");
-                }
-                const auto high_offset = static_cast<u16>(offset + 4);
-                config32(high_offset, 0xffffffff);
-                high_mask = config32(high_offset);
-                config32(high_offset, 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return ok::Status::unsupported("virtio-pci BAR size exceeds the 32-bit window");
-            }
-            if (!mask)
-            {
-                if (wide)
-                {
-                    ++bar;
-                }
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address)
-            {
-                return ok::Status::unsupported("virtio-pci BARs exceed the platform window");
-            }
-            bars_[bar] = map_bar(address);
-            bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return load_caps();
-    }
-
-    ok::Status load_caps()
-    {
-        return load_caps([this](u16 offset) { return config32(offset); });
+        return load_caps([this](u16 offset) { return config32(offset); }, id);
     }
 
     template <typename Read>
-    ok::Status load_caps(Read word)
+    ok::Status load_caps(Read word, u16 id = 0)
     {
         common_ = notify_ = isr_ = device_ = 0;
         device_length_ = 0;
@@ -771,7 +722,7 @@ private:
         {
             return status;
         }
-        if (!caps.isr)
+        if (!caps.isr || (id == 0x1042 && !caps.has_capacity()) || (id == 0x1041 && caps.device_length < 6))
         {
             return ok::Status::unsupported("incomplete virtio-pci shared capabilities");
         }
@@ -789,15 +740,6 @@ private:
     {
         write<u32>(address, static_cast<u32>(value));
         write<u32>(address + 4, static_cast<u32>(value >> 32));
-    }
-
-    static uptr map_bar(uptr address)
-    {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<ok::i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
     }
 
     std::array<uptr, 6> bars_{};
@@ -822,6 +764,58 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
     return transport.discover(static_cast<u16>(0x1040 + device_id), instance);
 }
 #endif
+
+// Static split rings used by the boot disk, entropy source and link.
+template <class Bus, u16 Id>
+struct StaticTransport : Bus
+{
+    ok::Status discover()
+    {
+        if constexpr (std::is_same_v<Bus, MmioTransport>)
+        {
+            return Bus::discover(Id, 0);
+        }
+        else
+        {
+            return Bus::discover(0x1040 + Id, 0);
+        }
+    }
+
+    bool legacy() const
+    {
+        if constexpr (std::is_same_v<Bus, MmioTransport>)
+        {
+            return this->legacy_;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    u64 capacity() const
+    {
+        std::array<u32, 2> words{};
+        return this->configuration().load(0, words) ? (u64{words[1]} << 32) | words[0] : 0;
+    }
+
+    template <class Queue>
+    ok::Status setup(u16 index, Queue& queue)
+    {
+        return Bus::setup(index, std::size(queue.descriptors), queue.descriptors, &queue.available, &queue.used);
+    }
+
+    template <class Queue>
+    ok::Status setup(Queue& queue)
+    {
+        return setup(0, queue);
+    }
+
+    bool notify(u16 index = 0)
+    {
+        return Bus::notify(index);
+    }
+};
 
 // Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
 template <typename Bus>

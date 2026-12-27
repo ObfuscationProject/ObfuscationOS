@@ -1,5 +1,4 @@
-// Exercise the driver's real rings through a hosted MMIO model. The HID
-// module is linked separately, so give the host descriptor its own name.
+// Exercise the driver's real rings through a hosted MMIO model.
 #include <ok/display/seat.hpp>
 #include "apps/compositor/pointer_frame.h"
 #include "drivers/input/loss.h"
@@ -14,7 +13,11 @@
 #include "drivers/usb/xhci.cpp"
 #undef ok_native_module_descriptor
 
-extern "C" ok::NativeModuleDescriptor ok_native_module_descriptor;
+#define shutdown hid_shutdown
+#define init hid_init
+#include "drivers/usb/usb_hid.cpp"
+#undef init
+#undef shutdown
 
 // The compositor's dispatch on the seat of this test, and what a client makes
 // of the buttons.
@@ -32,7 +35,7 @@ static u32 comp_now_ms()
 
 static int node_info(int node, unsigned long request, ok_input_device_info* info);
 static ssize_t node_read(int node, ok_input_event* events, size_t bytes);
-static void comp_seat_input_lost(comp_server* server, unsigned device);
+static void comp_seat_input_lost(comp_server* server, unsigned device, u32, u32);
 static void comp_seat_input(comp_server* server, unsigned device, u32 type, u32 code, i32 value, u64 time);
 
 #include <sys/ioctl.h>
@@ -50,6 +53,13 @@ extern "C" int run_seatprobe(const ok_input_device_info*, const ok_input_event*,
 
 namespace
 {
+Memory memory_{};
+
+u64 dma(const void* pointer)
+{
+    return reinterpret_cast<uptr>(pointer);
+}
+
 usize checks{};
 
 void check(bool passed, int line)
@@ -499,7 +509,49 @@ struct Controller
 };
 
 using Model = Controller;
-Xhci<Model> controller;
+
+struct ModelPci
+{
+    bool master{};
+
+    Status find_class(u8, u8, u8, usize)
+    {
+        return {};
+    }
+
+    template <class Probe>
+    Status configure_bars(Probe probe)
+    {
+        return probe();
+    }
+
+    uptr bar(u8) const
+    {
+        return Model::base;
+    }
+
+    u32 config32(u16) const
+    {
+        return 0;
+    }
+
+    void update_command(u16, u16 set)
+    {
+        master = set & 4;
+    }
+
+    void disable_bus_master()
+    {
+        master = false;
+    }
+
+    void disable()
+    {
+        master = false;
+    }
+};
+
+Xhci<Model, ModelPci> controller;
 display::InputRecord records[32]{};
 
 // Loss markers are counted, not returned.
@@ -510,7 +562,13 @@ usize once(usize index = 0, usize limit = 32)
 {
     const auto start = ticks;
     Model::accesses = Model::submissions = 0;
-    auto count = inputs[index]->poll({records, limit});
+    display::InputSample samples[32]{};
+    auto count = inputs[index]->poll({samples, limit});
+    for (usize i = 0; i < count; ++i)
+    {
+        CHECK(samples[i].origin == display::InputOrigin::poll);
+        records[i] = samples[i].record;
+    }
     if (count && records[0].type == OK_INPUT_TYPE_SYN && records[0].code == OS_INPUT_SYN_DROPPED)
     {
         ++losses;
@@ -662,27 +720,13 @@ void reconnect()
 // memory, whether it never came up or could not be published.
 void failed_start()
 {
-    struct
-    {
-        bool master{true};
-
-        uptr bar(u8)
-        {
-            return Model::base;
-        }
-
-        void disable()
-        {
-            master = false;
-        }
-    } pci[2];
-
-    static Xhci<Model> hosts[2];
+    static Xhci<Model, ModelPci> hosts[2];
     const NativeModuleContext context{};
     Model::dead = true;
-    CHECK(!start(context, hosts[0], pci[0]) && !pci[0].master && !Model::running);
+    CHECK(!hosts[0].initialize(context) && !hosts[0].pci_.master && !Model::running);
     Model::dead = false;
-    CHECK(start(context, hosts[1], pci[1]).code() == StatusCode::busy && !pci[1].master && !Model::running);
+    CHECK(hosts[1].initialize(context));
+    CHECK(hosts[1].unwind(Status::busy()).code() == StatusCode::busy && !hosts[1].pci_.master && !Model::running);
 }
 
 void open_reader()
@@ -850,6 +894,44 @@ void tablet_retry()
     Model::unsupported = false;
     Model::change(1, empty);
     settle();
+    check_empty();
+}
+
+void tablet_replacement()
+{
+    Model::change(1, tablet);
+    settle(2);
+    Model::report(1, {80, 70, 0});
+    CHECK(once(2) == 3);
+    const auto& input = devices[static_cast<usize>(Kind::tablet)];
+    CHECK(input.positioned_ && input.x_ == 80 && input.y_ == 70);
+    Model::change(1, empty);
+    lose(2);
+    CHECK(!input.positioned_ && !input.x_ && !input.y_);
+
+    Model::change(1, tablet);
+    settle(2);
+    // Neither null axis can borrow a position from the old tablet.
+    Model::report(1, {255, 20, 1});
+    CHECK(!once(2));
+    Model::report(1, {40, 255, 1});
+    CHECK(!once(2));
+    Model::report(1, {40, 20, 1});
+    CHECK(once(2) == 4);
+    expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 13107);
+    expect(1, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, 6553);
+    expect(2, OK_INPUT_TYPE_KEY, OK_INPUT_BTN_LEFT, 1);
+    expect(3, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
+
+    // Once positioned, a null axis must not swallow a release.
+    Model::report(1, {255, 50, 0});
+    CHECK(once(2) == 4);
+    expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 13107);
+    expect(1, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, 16384);
+    expect(2, OK_INPUT_TYPE_KEY, OK_INPUT_BTN_LEFT, 0);
+    expect(3, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
+    Model::change(1, empty);
+    lose(2);
     check_empty();
 }
 
@@ -1281,7 +1363,7 @@ void compositor_reader()
 {
     constexpr u32 node = 1;
     comp_server server{};
-    u32 dropped = 0;
+    input_losses dropped{};
     auto dispatch = [&] { dispatch_input(&server, node, static_cast<int>(node), &dropped); };
     auto button = [&](bool down)
     {
@@ -1337,7 +1419,7 @@ void compositor_reader()
         Model::report(1, {0, 5, 0});
         CHECK(!seat.service(ticks));
     }
-    CHECK(seat.input_info(node).value().dropped != dropped && seat.release(1));
+    CHECK(seat.input_info(node).value().dropped != dropped.seat && seat.release(1));
     acquire();
     quiet();
     input_baseline(static_cast<int>(node), &dropped);
@@ -1539,7 +1621,7 @@ void boot(std::string_view scenario)
         Model::unplug_on_protocol = scenario == "gone" ? 1 : 0;
         Model::change(2, mouse);
     }
-    CHECK(controller.initialize(Model::base));
+    CHECK(controller.initialize({}));
     CHECK(driver->bind(controller, scenario == "priority" ? 1 : 2));
     if (scenario == "priority" || scenario == "gone")
     {
@@ -1575,7 +1657,6 @@ void boot(std::string_view scenario)
     expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scenario == "disconnect" ? 100 : 32767);
 }
 
-#if __has_include(<ok/window/input.hpp>)
 // The native seat cancels frame actions on loss, but commits them on release.
 struct Window final : display::InputTaker
 {
@@ -1667,7 +1748,6 @@ void native_loss()
     CHECK(!seat.service(ticks) && !window.closed);
     CHECK(seat.release(1));
 }
-#endif
 
 void reuse()
 {
@@ -1726,7 +1806,7 @@ static ssize_t node_read(int node, ok_input_event* events, size_t bytes)
     return got ? static_cast<ssize_t>(got.value() * sizeof(*events)) : -1;
 }
 
-static void comp_seat_input_lost(comp_server* server, unsigned device)
+static void comp_seat_input_lost(comp_server* server, unsigned device, u32, u32)
 {
     comp_input_lost(
         &server->pressed,
@@ -1748,6 +1828,18 @@ static void comp_seat_input(comp_server* server, unsigned device, u32 type, u32 
 
 namespace ok
 {
+Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize bytes, u64)
+{
+    CHECK(bytes == sizeof(memory_));
+    return DmaCoherentBuffer{&memory_, dma(&memory_), {}, bytes};
+}
+
+Status native_module_dma_free_coherent(const DmaCoherentBuffer& buffer)
+{
+    CHECK(buffer.cpu == &memory_ && !Model::running);
+    return {};
+}
+
 Status arch::initialize_clock()
 {
     return Status::success();
@@ -1794,7 +1886,7 @@ Status native_module_publish_device(
 int main(int argc, char** argv)
 {
     NativeModuleContext context{};
-    CHECK(ok_native_module_descriptor.init(context) && shutdown_callback);
+    CHECK(ok_native_module_descriptor.init(context) && registered_shutdown);
     if (argc > 1 && std::string_view(argv[1]) != "limited")
     {
         boot(argv[1]);
@@ -1811,7 +1903,7 @@ int main(int argc, char** argv)
     {
         failed_start();
     }
-    CHECK(controller.initialize(Model::base));
+    CHECK(controller.initialize({}));
     CHECK(driver->bind(controller, argc > 1 ? 2 : 3));
     if (argc > 1)
     {
@@ -1845,6 +1937,7 @@ int main(int argc, char** argv)
         failures();
         takeover();
         tablet_retry();
+        tablet_replacement();
         nonblocking();
         full_queues();
         lease_backlog();
@@ -1860,17 +1953,15 @@ int main(int argc, char** argv)
         dropped_release();
         reserved_nodes();
         reuse();
-#if __has_include(<ok/window/input.hpp>)
         native_loss();
-#endif
     }
-    CHECK(shutdown_callback(ModuleShutdownPhase::capability));
-    CHECK(shutdown_callback(ModuleShutdownPhase::preflight) && Model::running);
-    CHECK(shutdown_callback(ModuleShutdownPhase::stop));
+    CHECK(registered_shutdown(ModuleShutdownPhase::capability));
+    CHECK(registered_shutdown(ModuleShutdownPhase::preflight) && Model::running);
+    CHECK(registered_shutdown(ModuleShutdownPhase::stop));
     CHECK(!once(1) && !Model::accesses);
     Model::ignore_halt = true;
-    CHECK(!controller.shutdown() && Model::running);
+    CHECK(!controller.halt_reset() && Model::running);
     Model::ignore_halt = false;
-    CHECK(controller.shutdown() && !Model::running);
+    CHECK(controller.halt_reset() && !Model::running);
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
 }

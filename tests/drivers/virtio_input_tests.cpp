@@ -1,214 +1,252 @@
-// Fail publication of the third device with earlier queues still running.
-#include <ok/core/module_services.hpp>
-#include <ok/display/device.hpp>
-#include "../../drivers/virtio/transport.hpp"
+// A completion during interrupt setup need not cause a second interrupt.
+#include "dma_queue_model.hpp"
+#include "drivers/input/virtio_input_queue.hpp"
+#include "drivers/virtio/transport.hpp"
 #include "module_shutdown_model.hpp"
-
-#include <cassert>
 
 namespace os::drivers::virtio
 {
-unsigned claimed, published_count, resets[4], kicks;
-bool pinned, missing_config;
-
-struct TestTransport
+struct TestInput
 {
-    unsigned index{};
-    bool resetting{};
+    inline static Ring<64>* ring;
+
+    inline static bool stuck{};
+    u8 state{};
 
     u8 status() const
     {
-        if (!resetting)
-        {
-            return status_driver_ok;
-        }
-        return ++resets[index] > 2 && index != 1 ? 0 : status_driver_ok;
+        return state;
     }
 
     void status(u8 value)
     {
-        resetting = !value;
+        if (value || !stuck)
+        {
+            state = value;
+        }
     }
 
-    alignas(4) u8 config[136]{};
-    u8 generation{};
+    u8 config[136]{};
 
     DeviceConfig configuration()
     {
-        return missing_config
-                   ? DeviceConfig{}
-                   : DeviceConfig{reinterpret_cast<uptr>(config), sizeof(config), reinterpret_cast<uptr>(&generation)};
+        return {reinterpret_cast<uptr>(config), sizeof(config), 0, true};
     }
 
-    ok::Status setup(u16, u16, void*, void*, void*)
+    ok::Status setup_dma(u16, u16, u64 descriptors, u64, u64)
     {
-        return {};
+        ring = reinterpret_cast<Ring<64>*>(descriptors);
+        return ok::Status::success();
     }
 
-    void notify(u16)
+    bool notify(u16)
     {
-        ++kicks;
+        return true;
     }
 
-    bool acknowledge()
+    inline static usize acks{};
+
+    void acknowledge()
     {
-        return false;
+        ++acks;
+    }
+
+    ok::Result<ok::interrupt::PlatformLine> interrupt_line()
+    {
+        return ok::interrupt::PlatformLine{};
+    }
+
+    static void send(u16 code)
+    {
+        auto index = little(ring->used.index);
+        u16 id = index % 64;
+        auto* event = reinterpret_cast<input_detail::Event*>(little(ring->descriptors[id].address));
+        *event = {little(u16{1}), little(code), little(u32{1})};
+        ring->used.ring[id] = {little(u32{id}), little(u32{8})};
+        ring->used.index = little(static_cast<u16>(index + 1));
     }
 
     void enable_interrupts()
     {
-    }
-
-    ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
-    {
-        return ok::interrupt::PlatformLine{};
+        assert(ring->available.flags);
+        for (u16 i = 0; i < 63; ++i)
+        {
+            send(i);
+        }
     }
 };
 
-ok::Status discover(TestTransport& transport, u32, usize)
+ok::Status discover(TestInput&, u32, usize)
 {
-    transport.index = claimed++;
-    return {};
+    return ok::Status::success();
 }
 
-ok::Status negotiate(TestTransport&)
+ok::Status negotiate(TestInput& device)
 {
-    return {};
+    device.status(11);
+    return ok::Status::success();
 }
 } // namespace os::drivers::virtio
 
-namespace ok::display
-{
-struct TestInput : InputDevice
-{
-    unsigned losses{};
-
-    void report_loss()
-    {
-        ++losses;
-    }
-};
-} // namespace ok::display
-
-#define InputDevice TestInput
-#define Transport TestTransport
-#include "../../drivers/input/virtio_input.cpp"
-#undef Transport
-#undef InputDevice
-
-namespace ok
-{
-Status arch::initialize_clock()
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
 {
     return {};
 }
 
-Result<u64> arch::monotonic_nanoseconds()
+namespace ok::arch
 {
-    static u64 now;
-    return now += 1'000'000'000;
+Status initialize_clock()
+{
+    return Status::success();
 }
 
-Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+Result<u64> monotonic_nanoseconds()
 {
-    vio::pinned = true;
-    return &vio::pinned;
+    static u64 ticks;
+    return ticks += 3000000000;
 }
+} // namespace ok::arch
 
-Status native_module_free(const NativeModuleContext&, void*, usize)
+namespace ok::interrupt
 {
-    vio::pinned = false;
+InputIrq::Handler handler;
+InputIrq* binding;
+usize records_added{}, wakes{}, removals{};
+
+Status unbind_input_irq(InputIrq& irq)
+{
+    assert(&irq == binding);
+    ++removals;
+    binding = nullptr;
     return {};
 }
-
-Status native_module_publish_device(
-    const NativeModuleContext&,
-    ModuleDeviceClass,
-    std::string_view,
-    std::string_view,
-    void*
-)
-{
-    return ++vio::published_count == 3 ? Status::fault("publication failed") : Status::success();
-}
-
-Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
-{
-    return {};
-}
-
-namespace interrupt
-{
-IrqHandler handler;
-void* keyboard_context;
 
 bool platform_irqs_started()
 {
     return true;
 }
 
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler serve, void* context)
+bool refuse_arm = true;
+
+Status bind_input_irq(InputIrq& irq, IrqLine, IrqTrigger, InputArm arm)
 {
-    handler = serve;
-    keyboard_context = context;
+    assert(!binding);
+    if (refuse_arm)
+    {
+        return Status::denied();
+    }
+    handler = irq.handler_;
+    binding = &irq;
+    assert(!handler(irq).added);
+    const InputArm::Lock::Guard guard(arm.lock);
+    arm.enable(irq);
+    auto& ring = *os::drivers::virtio::TestInput::ring;
+    assert(!ring.available.flags && os::drivers::virtio::little(ring.used.index) == 63);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    arm.harvest(irq);
+    assert(os::drivers::virtio::little(ring.available.index) == 127);
     return {};
 }
 
-Status unbind_platform_irq(IrqLine, IrqHandler, void*)
+void fire()
 {
-    return {};
+    auto count = handler(*binding);
+    assert(!count.auxiliary);
+    records_added += count.added;
+    wakes += count.added != 0;
 }
-} // namespace interrupt
-} // namespace ok
+} // namespace ok::interrupt
+
+#define Transport TestInput
+#include "drivers/input/virtio_input.cpp"
+#undef Transport
 
 int main()
 {
-    Queue queue{};
-    VirtioInput keyboard(queue);
-    assert(keyboard.initialize(0));
-    u16 used = 0;
-    auto send = [&](u16 code, u32 value)
-    {
-        auto id = static_cast<u16>(used % queue_size);
-        queue.events[id] = {vio::little(u16{1}), vio::little(code), vio::little(value)};
-        queue.ring.used.ring[id] = {vio::little(u32{id}), vio::little(u32{sizeof(Event)})};
-        queue.ring.used.index = vio::little(++used);
-    };
-    display::InputRecord records[4]{};
-    send(29, 1); // Ctrl
-    send(56, 1); // Alt
-    assert(keyboard.poll(records) == 2);
-    assert(interrupt::handler);
-    auto interrupt_keyboard = [] { interrupt::handler(interrupt::keyboard_context, 0); };
-    for (usize index = 0; index < staging_capacity; ++index)
-    {
-        send(30, 1);
-        if (!(used % queue_size))
-        {
-            interrupt_keyboard();
-        }
-    }
-    send(29, 0);
-    send(31, 1);
-    send(14, 1); // Backspace must not complete a rescue chord.
-    interrupt_keyboard();
-    assert(!keyboard.losses);
-    assert(!keyboard.poll(records) && keyboard.losses == 1);
-    assert(keyboard.poll({records, 1}) == 1);
-    assert(records[0].type == 0 && records[0].code == 3 && records[0].value == 257);
-    assert(keyboard.poll(records) == 2 && records[0].code == 31 && records[1].code == 14);
-    assert(!keyboard.poll(records) && keyboard.losses == 1);
-    vio::claimed = vio::kicks = 0;
-
-    vio::missing_config = true;
-    Queue missing{};
-    VirtioInput absent(missing);
-    assert(!absent.initialize(0) && !vio::kicks);
-    vio::missing_config = false;
-    vio::claimed = 0;
-
+    auto& input = devices[0];
     NativeModuleContext context{};
-    assert(!init(context) && shutdown_callback);
-    assert(vio::kicks == 3 && vio::pinned);
-    assert(vio::resets[0] == 3 && vio::resets[1] > 3 && vio::resets[2] == 3 && !vio::resets[3]);
+    refuse_registration = true;
+    assert(!init(context) && !charges);
+    refuse_registration = false;
+    refuse = 2;
+    vio::TestInput::stuck = true;
+    assert(!init(context) && charges == 2);
+    assert(!input.initialize(context, 0) && !input.activate());
+    vio::TestInput::stuck = false;
+    assert(input.reset() && devices[1].reset() && !charges);
+    assert(input.initialize(context, 0) && input.activate());
+    display::InputSample records[64]{};
+    assert(!input.poll(records) && !interrupt::binding);
+    interrupt::refuse_arm = false;
+    assert(input.poll(records) == 63 && vio::little(vio::TestInput::ring->available.index) == 127);
+    for (u16 i = 0; i < 63; ++i)
+    {
+        assert(records[i].record.code == i && records[i].origin == display::InputOrigin::poll);
+    }
+    assert(interrupt::binding && &interrupt::binding->device() == &input);
+    interrupt::fire();
+    assert(!interrupt::records_added && !interrupt::wakes);
+    vio::TestInput::send(70);
+    interrupt::fire();
+    assert(input.deactivate());
+    vio::TestInput::send(71);
+    assert(input.activate());
+    vio::TestInput::send(72);
+    interrupt::fire();
+    const auto acks = vio::TestInput::acks;
+    vio::TestInput::send(73);
+    assert(
+        input.poll({records, 1}) == 1 && records[0].record.code == 72
+        && records[0].origin == display::InputOrigin::interrupt
+    );
+    assert(input.poll(records) == 1 && records[0].record.code == 73 && records[0].origin == display::InputOrigin::poll);
+    assert(acks == vio::TestInput::acks);
+
+    for (unsigned n = 0; n < 260; ++n)
+    {
+        vio::TestInput::send(30);
+        interrupt::fire();
+    }
+    assert(interrupt::records_added == 261 && interrupt::wakes == 261);
+    assert(input.poll({records, 1}) == 1 && records[0].origin == display::InputOrigin::interrupt);
+    assert(input.poll({records + 1, 4}) == 4);
+    assert(
+        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 257
+    );
+    assert(
+        records[1].record.code == 29 && records[2].record.code == 97 && records[3].record.code == 56
+        && records[4].record.code == 100
+    );
+    for (unsigned i = 1; i <= 4; ++i)
+    {
+        assert(
+            records[i].origin == display::InputOrigin::interrupt && records[i].record.type == OK_INPUT_TYPE_KEY
+            && !records[i].record.value
+        );
+    }
+    assert(input.poll(records) == 3);
+    assert(!input.poll(records));
+    assert(input.reset() && !charges);
+    assert(input.initialize(context, 0) && input.activate());
+    assert(input.poll(records) == 63);
+    assert(input.reset() && !charges);
+    registered_shutdown = nullptr;
+    assert(init(context) && registered_shutdown && charges == max_devices);
+    using enum ModuleShutdownPhase;
+    assert(registered_shutdown(capability) && registered_shutdown(preflight));
+    --published;
+    assert(!registered_shutdown(capability));
+    ++published;
+    assert(devices[max_devices - 1].poll(records) == 63);
+    const auto before = interrupt::removals;
+    vio::TestInput::stuck = true;
+    assert(!registered_shutdown(stop));
+    assert(!interrupt::binding && interrupt::removals == before + 1 && charges == max_devices);
+    for (auto& device : devices)
+    {
+        assert(!device.activate() && !device.poll(records));
+        vio::TestInput::stuck = false;
+        assert(device.reset());
+    }
+    assert(!charges);
 }

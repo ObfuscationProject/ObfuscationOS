@@ -4,6 +4,7 @@
 #include "users.h"
 
 #define OK_USERS_DATABASE "users.db"
+#define OK_USERS_DRAFT ".users.tmp"
 #define OK_USERS_STAGING ".users.next"
 
 enum ok_users_change
@@ -36,9 +37,15 @@ struct ok_users_store
  * legacy administrator name is supplied after admitting accounts.db. Missing
  * database AND staging is empty; malformed/unsupported files fail closed. */
 int ok_users_store_open(struct ok_users_store* store, const char* administrator);
+/* After reopening an ADD, restore durable staging before touching the home. */
+int ok_users_store_sync_add(struct ok_users_store* store);
+/* With the administrator authenticated and home absence synced under lock. */
+int ok_users_store_cancel_add(struct ok_users_store* store);
 /* Caller authenticates the administrator for ADD, or the selected staged user
  * at users.entries[change_index] for ROTATE, before recovery publication. */
 int ok_users_store_recover(struct ok_users_store* store);
+/* Confirm the published database under lock after authentication. */
+int ok_users_store_confirm(struct ok_users_store* store);
 /* Caller authenticates the administrator before adding exactly one prepared
  * record whose home is already prepared and persisted, or the current selected
  * user before rotating that same principal.

@@ -7,7 +7,7 @@
  *   OKCOMP1 LOCK id=N            OKCOMP1 OK
  *   OKCOMP1 UNLOCK id=N          OKCOMP1 OK
  *   OKCOMP1 END id=N             OKCOMP1 OK
- *   OKCOMP1 STATUS               OKCOMP1 STATUS active=N locked=0|1 greeter=0|1 sessions=N
+ *   OKCOMP1 STATUS               OKCOMP1 STATUS active=N locked=0|1 greeter=0|1 sessions=N ready=0|1
  *   refused                      OKCOMP1 ERROR code=NAME
  *   unsolicited                  OKCOMP1 EVENT ready id=N | OKCOMP1 EVENT idle seconds=N
  *
@@ -196,8 +196,8 @@ static void request_lock(struct comp_server* server, struct comp_session* sessio
      * flight has the previous number. */
     control.pending = PENDING_LOCK;
     control.pending_id = session->id;
-    control.lock_frame = server->frame_serial + 1;
-    comp_damage_all(server);
+    comp_new_picture(server);
+    control.lock_frame = server->picture_frame;
 }
 
 static void request_unlock(struct comp_server* server, struct comp_session* session)
@@ -252,11 +252,12 @@ static void handle(struct comp_server* server, const char* line)
         snprintf(
             reply,
             sizeof(reply),
-            "OKCOMP1 STATUS active=%u locked=%d greeter=%d sessions=%u\n",
+            "OKCOMP1 STATUS active=%u locked=%d greeter=%d sessions=%u ready=%d\n",
             server->active ? server->active->id : 0,
             server->active ? server->active->locked : 0,
             server->greeter != NULL,
-            user_sessions(server)
+            user_sessions(server),
+            server->active && server->active->ready
         );
         send_line(reply);
         return;
@@ -280,7 +281,7 @@ static void handle(struct comp_server* server, const char* line)
         return;
     }
     struct comp_session* session = comp_session_find(server, (uint32_t)id);
-    if (!session || session->ending)
+    if (!session || (session->ending && (lock || unlock)))
     {
         send_error("unknown");
     }
@@ -296,7 +297,11 @@ static void handle(struct comp_server* server, const char* line)
     {
         control.pending = PENDING_END;
         control.pending_id = session->id;
-        comp_session_end(session);
+        /* A repeated END joins the existing grace period. */
+        if (!session->ending)
+        {
+            comp_session_end(session);
+        }
     }
 }
 

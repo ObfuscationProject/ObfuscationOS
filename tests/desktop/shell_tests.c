@@ -75,9 +75,11 @@ static void test_client(void)
     char longest[GUI_SECRET_MAX];
     memset(longest, 'x', sizeof(longest));
     CHECK(
-        sc_encode(SC_ENROLL, "abcdefghijabcdefghijabcdefghija", 0, longest, sizeof(longest), line, sizeof(line)) > 300
+        sc_encode(SC_ENROLL_LOGIN, "abcdefghijabcdefghijabcdefghija", 0, longest, sizeof(longest), line, sizeof(line))
+        > 300
     );
-    CHECK(!sc_encode(SC_ENROLL, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
+    CHECK(!strncmp(line, "OKSESS1 ENROLL_LOGIN ", 21));
+    CHECK(!sc_encode(SC_ENROLL_LOGIN, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
     CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
@@ -100,6 +102,17 @@ static void test_client(void)
     CHECK(reply.kind == SC_ERROR && !strcmp(reply.text, "denied"));
     CHECK(parsed("OKSESS1 CREATED id=4").id == 4 && parsed("OKSESS1 CREATED id=0").kind == SC_BAD);
     CHECK(parsed("OKSESS1 CREATED id=4294967296").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4294967295").kind == SC_CREATED);
+    CHECK(parsed("OKSESS1 CREATED id=4 id=5").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4 other=5").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED other=5 id=4").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4 ").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=04").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED").kind == SC_BAD);
+    const char hidden[] = "OKSESS1 CREATED id=4\0 id=5\n";
+    struct sc_call call = {.fd = -1, .request = SC_ENROLL_LOGIN, .used = sizeof(hidden) - 1};
+    memcpy(call.line, hidden, call.used);
+    CHECK(sc_read(&call, &reply) && reply.kind == SC_BAD && sc_final(&call, &reply));
     reply = parsed("EVENT locked id=9");
     CHECK(reply.kind == SC_EVENT && reply.id == 9 && !strcmp(reply.text, "locked"));
     CHECK(parsed("EVENT shutdown").kind == SC_EVENT && parsed("EVENT locked").kind == SC_BAD);
@@ -280,36 +293,81 @@ static int wiped(const gr_app* app)
     return !left && !app->secret.length && !app->again.length;
 }
 
+int test_window_leave(gui_ui* ui);
+int test_layer_leave(gui_ui* ui);
+
+static void clicked(gui_widget* widget, int index, void* user)
+{
+    (void)widget;
+    (void)index;
+    ++*(int*)user;
+}
+
 static void test_greeter(const gui_font_data* fonts)
 {
     static gr_app app;
     gr_call call;
     CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
     gr_begin(&app, 0, 0, NULL);
-    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call) && !call.secret && !gr_take(&app, &call));
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
+    gui_ui test;
+    gui_ui_init(&test, NULL);
+    int clicks = 0;
+    gui_widget* button = gui_button(&test, 0, 0, 80, 30, "Done", clicked, &clicks);
+    CHECK(button && gui_ui_pointer_button(&test, 10, 10, 0x110, 1) && button->pressed);
+    test.dirty = 0;
+    CHECK(test_window_leave(&test) && !button->pressed && test.dirty && !clicks);
+    CHECK(gui_ui_pointer_button(&test, 10, 10, 0x110, 1) && button->pressed);
+    test.drag = 0;
+    test.dirty = 0;
+    CHECK(test_layer_leave(&test) && !button->pressed && test.drag < 0 && test.dirty && !clicks);
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);
+    tap(&app, K_ESC);
     struct tm now = {.tm_hour = 21, .tm_min = 30, .tm_mday = 18, .tm_mon = 11, .tm_wday = 5};
     gr_tick(&app, &now, 0);
-    CHECK(asks(&app, SC_STATE, &call));
-    gr_sent(&app, 0);
-    /* Answers slower than the clock's tick: neither question is asked over itself. */
-    gr_tick(&app, &now, 0);
-    CHECK(!gr_take(&app, &call));
-    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
     CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
+    /* Answers slower than the clock's tick: the question is not asked over itself. */
     gr_tick(&app, &now, 0);
     CHECK(!gr_take(&app, &call));
     reply(&app, "OKSESS1 ERROR code=state");
     CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
     gr_tick(&app, &now, 0);
-    CHECK(asks(&app, SC_STATE, &call));
+    CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
 
+    reply(&app, "USER uid=0 name=ann");
+    gr_reply(&app, &(struct sc_reply){.kind = SC_CLOSED});
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 ERROR code=lock-timeout");
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+
+    /* A missed registration is repaired by an idle refresh. */
+    reply(&app, "END");
+    for (int i = 0; i < 10; ++i)
+    {
+        gr_tick(&app, &now, 0);
+    }
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "USER uid=0 name=ada");
+    CHECK(app.mode == GR_ENROLL);
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN);
+
     /* The first account. */
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
     tap(&app, K_ENTER);
     tap(&app, K_ENTER);
@@ -348,8 +406,10 @@ static void test_greeter(const gui_font_data* fonts)
     type(&app, "secret");
     CHECK(app.message == GR_NOTHING);
     tap(&app, K_ENTER);
-    CHECK(app.busy && asks(&app, SC_ENROLL, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
+    CHECK(app.busy && asks(&app, SC_ENROLL_LOGIN, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
     gr_sent(&app, 0);
+    struct sc_reply created = parsed("EVENT created id=3");
+    CHECK(!gr_event(&app, &created) && app.busy && !gr_take(&app, &call));
     /* The service refuses the name: both passwords go, the name stays. */
     reply(&app, "OKSESS1 ERROR code=name");
     CHECK(
@@ -361,41 +421,109 @@ static void test_greeter(const gui_font_data* fonts)
     tap(&app, K_ENTER);
     type(&app, "secret");
     tap(&app, K_ENTER);
-    CHECK(asks(&app, SC_ENROLL, &call));
+    CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
     gr_sent(&app, 0);
-    reply(&app, "OKSESS1 OK");
-    CHECK(
-        app.busy && asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "ann") && call.secret->length == 6
-        && !memcmp(call.secret->bytes, "secret", 6)
-    );
-    gr_sent(&app, 0);
-    CHECK(wiped(&app));
+    CHECK(wiped(&app) && !app.again.length && !gr_take(&app, &call));
     /* Keys and clicks do nothing while the check runs; the seconds count. */
     type(&app, "x");
     CHECK(wiped(&app) && gr_tick(&app, &now, 5) == 1 && app.elapsed == 5);
-    reply(&app, "OKSESS1 ERROR code=denied");
-    CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy);
+    reply(&app, "OKSESS1 CREATED id=5");
+    CHECK(app.mode == GR_OPENING && app.session == 5 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
 
-    /* An account made elsewhere, on the console: the form gives way to the login. */
+    /* Console registration invalidates an idle enrollment form. */
     gr_begin(&app, 0, 0, NULL);
-    CHECK(asks(&app, SC_STATE, &call));
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "END");
+    type(&app, "pw");
+    tap(&app, K_ENTER);
+    type(&app, "pw");
+    CHECK(gr_filled(&app) && app.again.length);
+    CHECK(!gr_event(&app, &created) && app.mode == GR_ENROLL && gr_filled(&app) && !gr_take(&app, &call));
+    tap(&app, K_ESC);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && !strcmp(app.users[0], "ada"));
+
+    /* Enrollment may have committed before the connection broke. */
+    const enum sc_kind interrupted[] = {SC_CLOSED, SC_BAD, SC_OK};
+
+    for (size_t i = 0; i < sizeof(interrupted) / sizeof(interrupted[0]); ++i)
+    {
+        gr_begin(&app, 0, 0, NULL);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
+        gr_sent(&app, 0);
+        gr_reply(&app, &(struct sc_reply){.kind = interrupted[i]});
+        CHECK(app.mode == GR_STARTING && !app.busy && wiped(&app) && !app.again.length);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "USER uid=0 name=ann");
+        reply(&app, "END");
+        CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
+    }
+
+    const char* errors[] = {"failed", "busy", "display"};
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
+    {
+        gr_begin(&app, 0, 0, NULL);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
+        gr_sent(&app, 0);
+        struct sc_reply error = {.kind = SC_ERROR};
+        strcpy(error.text, errors[i]);
+        gr_reply(&app, &error);
+        CHECK(asks(&app, SC_USERS, &call));
+        gr_sent(&app, ECONNREFUSED);
+        gr_tick(&app, &now, 0);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        CHECK(app.mode == GR_ENROLL && wiped(&app) && !app.again.length);
+        CHECK(app.message == (i == 1 ? GR_BUSY : GR_REFUSED));
+        /* The interrupted worker may commit after this empty snapshot. */
+        for (int tick = 0; tick < 10; ++tick)
+        {
+            gr_tick(&app, &now, 0);
+        }
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "USER uid=0 name=ann");
+        reply(&app, "END");
+        CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
+    }
+
+    /* The console can also win while the graphical request is in flight. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "END");
     CHECK(gui_focused(&app.ui) == app.secret_field); /* the name typed before is still there */
     type(&app, "pw");
     tap(&app, K_ENTER);
     type(&app, "pw");
     tap(&app, K_ENTER);
-    CHECK(asks(&app, SC_ENROLL, &call));
+    CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
     gr_sent(&app, 0);
     reply(&app, "OKSESS1 ERROR code=configured");
-    CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_STATE, &call));
+    CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_USERS, &call));
+
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
 
     /* Login with several users, a wrong and then a good password. */
     gr_begin(&app, 0, 0, NULL);
-    CHECK(asks(&app, SC_STATE, &call));
-    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
     CHECK(asks(&app, SC_USERS, &call));
-    reply(&app, "USER uid=1000 name=ann");
+    reply(&app, "USER uid=0 name=ann");
+    CHECK(app.mode == GR_STARTING && !gr_take(&app, &call));
     reply(&app, "USER uid=1001 name=bob");
     reply(&app, "END");
     CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
@@ -412,10 +540,40 @@ static void test_greeter(const gui_font_data* fonts)
     gui_focus(&app.ui, app.user_list);
     tap(&app, K_DOWN);
     CHECK(app.user == 1 && wiped(&app)); /* another user, another password */
+    CHECK(!gr_event(&app, &created) && asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "USER uid=1000 name=alice");
+    CHECK(!strcmp(app.users[app.user], "bob"));
+    reply(&app, "USER uid=1001 name=bob");
+    reply(&app, "END");
+    CHECK(app.user == 2 && !strcmp(app.users[app.user], "bob"));
+
+    struct sc_reply watch = parsed("OKSESS1 OK");
+    gr_event(&app, &watch);
+    gr_event(&app, &watch);
+    CHECK(asks(&app, SC_USERS, &call));
+    type(&app, "x");
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.secret.length == 1 && app.user_count == 3 && !strcmp(app.users[app.user], "bob"));
+    tap(&app, K_ESC);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "USER uid=1001 name=bob");
+    reply(&app, "END");
+    CHECK(app.user == 1 && app.user_count == 2);
+    gui_focus(&app.ui, app.user_list);
     tap(&app, K_ENTER);
     type(&app, "right");
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "bob"));
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 ERROR code=denied");
+    CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy && wiped(&app));
+    type(&app, "right");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_AUTHENTICATE, &call));
     gr_sent(&app, 0);
     struct sc_reply event = parsed("EVENT created id=4"); /* it may overtake the reply */
     CHECK(!gr_event(&app, &event) && app.busy);
@@ -437,7 +595,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && wiped(&app));
     event = parsed("EVENT ended id=4");
     CHECK(gr_event(&app, &event));
-    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call));
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call));
 
     /* A greeter started as a lock screen; the service going away is not an unlock. */
     gr_begin(&app, 1, 7, "ann");
@@ -519,8 +677,8 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(first.bounds.height < 240 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
     /* Every card fits the small output too. */
     gr_begin(&app, 0, 0, NULL);
-    asks(&app, SC_STATE, &call);
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    asks(&app, SC_USERS, &call);
+    reply(&app, "END");
     CHECK(app.card_y + app.card_height <= app.height - 44);
     free(pixels);
     gr_free(&app);

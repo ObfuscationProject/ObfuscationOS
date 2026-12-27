@@ -55,6 +55,19 @@ static void bind_output(struct wl_client* client, void* data, uint32_t version, 
     }
 }
 
+void comp_new_picture(struct comp_server* server)
+{
+    /* A vblank still in flight belongs to the departing picture. */
+    comp_seat_discard_reports(server);
+    server->picture_frame = server->frame_serial + 1;
+    server->lease_presented = 0;
+    if (server->present_pending)
+    {
+        wl_event_source_timer_update(server->present_watchdog, 1000);
+    }
+    comp_damage_all(server);
+}
+
 /* The same timer wakes a refused present or recovers a lost vblank. */
 static int present_watchdog(void* data)
 {
@@ -68,7 +81,8 @@ static int present_watchdog(void* data)
     {
         comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
         server->present_pending = 0;
-        comp_schedule_repaint(server);
+        /* The submitted frame consumed its damage, even on LOCK. */
+        comp_damage_all(server);
     }
     return 0;
 }

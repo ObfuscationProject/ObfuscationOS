@@ -117,6 +117,42 @@ class UsersStoreTests(unittest.TestCase):
         self.assertGreater(size, 0)
         return output.raw[:size]
 
+    def test_short_draft_leaves_the_registry_readable(self):
+        self.reset(BASE)
+        store = self.open()
+        user = self.user(record(b'carol', 1001))
+        self.lib.account_test_options(0, 0, 0, 0, 0, 2)
+        result = self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user))
+        self.close(store)
+        self.assertEqual(result, -2)
+        self.assertFalse(self.next.exists())
+        store = self.open()
+        self.assertEqual(self.wire(store.users), BASE)
+        self.close(store)
+
+    def test_cancel_rechecks_the_add_and_keeps_the_predecessor(self):
+        for issue in ('predecessor', 'staging', 'rotation', 'sync', None):
+            self.reset(BASE, CHANGED if issue == 'rotation' else ADDED)
+            store = self.open()
+            if issue == 'predecessor':
+                self.db.write_bytes(CHANGED)
+            if issue == 'staging':
+                self.next.write_bytes(CHANGED)
+            if issue == 'sync':
+                self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            self.lib.account_test_fault(0, errno.EIO)
+            result = self.lib.ok_users_store_cancel_add(ctypes.byref(store))
+            trace = self.lib.account_test_trace()
+            self.close(store)
+            self.assertEqual(result == 0, issue is None)
+            self.assertEqual(self.next.exists(), issue is not None)
+            self.assertEqual(self.db.read_bytes(), CHANGED if issue == 'predecessor' else BASE)
+            if not issue:
+                self.assertTrue(trace.endswith(b'sync:etc\n'))
+                reopened = self.open()
+                self.assertFalse(reopened.recovering)
+                self.close(reopened)
+
     def test_missing_both_is_empty_without_implicit_creation(self):
         store = self.open()
         self.assertEqual((store.ready, store.recovering, store.observed_present), (1, 0, 0))
@@ -215,6 +251,29 @@ class UsersStoreTests(unittest.TestCase):
             self.assertFalse(self.next.exists())
             self.close(store)
 
+    def test_recovery_sync_add_checks_both_names_before_home_work(self):
+        faults = {}
+        for issue in (None, 'database', 'staging', 'file-sync', 'directory-sync'):
+            with self.subTest(issue=issue):
+                self.reset(BASE, ADDED)
+                store = self.open()
+                self.assertNotIn(b'sync:', self.lib.account_test_trace())
+                if issue == 'database':
+                    self.db.write_bytes(CHANGED)
+                if issue == 'staging':
+                    self.next.write_bytes(CHANGED)
+                self.lib.account_test_fault(faults.get(issue, 0), errno.EIO)
+                result = self.lib.ok_users_store_sync_add(ctypes.byref(store))
+                trace = self.lib.account_test_trace().decode().splitlines()
+                self.assertNotIn('rename:users.db', trace)
+                self.assertEqual(result, -1 if issue else 0)
+                self.assertEqual(store.ready, int(not issue))
+                if not issue:
+                    self.assertLess(trace.index('sync:.users.next'), trace.index('sync:etc'))
+                    faults = {'file-sync': trace.index('sync:.users.next') + 1,
+                              'directory-sync': trace.index('sync:etc') + 1}
+                self.close(store)
+
     def test_stage_add_is_durable_selection_without_database_publication(self):
         for before, after, row, index in [(None, registry(ALICE), ALICE, 0),
             (EMPTY, registry(ALICE), ALICE, 0), (BASE, ADDED, record(b'carol', 1001), 1)]:
@@ -227,10 +286,10 @@ class UsersStoreTests(unittest.TestCase):
                 self.assertEqual(self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user)), 0)
                 operations = self.lib.account_test_trace().decode().splitlines()
                 self.assertNotIn('rename:users.db', operations)
-                write = operations.index('write:.users.next')
-                sync = operations.index('sync:.users.next', write)
-                close = operations.index('close:.users.next', sync)
-                self.assertEqual(operations[close + 1], 'sync:etc')
+                write = operations.index('write:.users.tmp')
+                sync = operations.index('sync:.users.tmp', write)
+                close = operations.index('close:.users.tmp', sync)
+                self.assertEqual(operations[close + 1:close + 3], ['rename:.users.next', 'sync:etc'])
                 self.assertEqual((store.ready, store.recovering, store.recovery_kind, store.change_index), (1, 1, 1, index))
                 self.assertEqual(self.wire(store.observed), EMPTY if before is None else before)
                 self.assertEqual(self.wire(store.users), after)
@@ -340,11 +399,11 @@ class UsersStoreTests(unittest.TestCase):
                     store = self.open()
                     self.lib.account_test_fault(point, errno.EIO)
                     result = self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user))
-                    self.assertEqual(result, -2 if self.next.exists() else -1)
+                    self.assertEqual(result, -2 if self.next.exists() or (self.root / 'etc/.users.tmp').exists() else -1)
                     self.assertEqual(store.ready, 0)
                     self.assertEqual(self.db.read_bytes() if self.db.exists() else None, before)
                     retained = self.next.read_bytes() if self.next.exists() else None
-                    self.assertNotIn(b'rename:', self.lib.account_test_trace())
+                    self.assertNotIn(b'rename:users.db', self.lib.account_test_trace())
                     self.assertEqual(self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user)), -1)
                     self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), -1)
                     self.close(store)
@@ -390,7 +449,7 @@ class UsersStoreTests(unittest.TestCase):
         self.reset(None, registry(ALICE, BOB))
         self.open(-1)
 
-    def test_malformed_metadata_symlink_fifo_and_unsupported_sync_fail_closed(self):
+    def test_malformed_metadata_symlink_and_fifo_fail_closed(self):
         for role in ('database', 'staging'):
             for issue in ('truncated', 'oversized', 'empty', 'mode', 'owner', 'hardlink', 'symlink', 'fifo'):
                 with self.subTest(role=role, issue=issue):
@@ -407,9 +466,49 @@ class UsersStoreTests(unittest.TestCase):
                     else:
                         path.unlink(); os.mkfifo(path, 0o600)
                     self.open(-1)
-        self.reset(BASE)
-        self.lib.account_test_options(0, 0, 1, 0, 0, 0)
-        self.open(-1)
+
+    def test_confirm_after_uncertain_rename(self):
+        for fault in (False, True):
+            self.reset(BASE, CHANGED)
+            store = self.open()
+            self.lib.account_test_fault(0, errno.EIO)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
+            trace = self.lib.account_test_trace().decode().splitlines()
+            self.close(store)
+            self.reset(BASE, CHANGED)
+            store = self.open()
+            self.lib.account_test_fault(trace.index('rename:users.db') + 2, errno.EIO)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), -2)
+            self.close(store)
+            self.lib.account_test_fault(0, errno.EIO)
+            store = self.open()
+            self.assertFalse(store.recovering)
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            self.lib.account_test_options(0, 0, int(fault), 0, 0, 0)
+            self.assertEqual(self.lib.ok_users_store_confirm(ctypes.byref(store)), -1 if fault else 0)
+            self.assertEqual(store.ready, int(not fault))
+            if not fault:
+                self.assertEqual([op for op in self.lib.account_test_trace().splitlines() if op.startswith(b'sync:')],
+                                 [b'sync:users.db', b'sync:etc'])
+            self.close(store)
+
+    def test_inspection_does_not_sync_but_add_and_recovery_require_it(self):
+        for stage in (None, CHANGED):
+            self.reset(BASE, stage)
+            self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            store = self.open()
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            if stage:
+                result = self.lib.ok_users_store_recover(ctypes.byref(store))
+            else:
+                user = self.user(record(b'carol', 1001))
+                result = self.lib.ok_users_store_add(ctypes.byref(store), ctypes.byref(user))
+            self.assertEqual(result, -1)
+            self.assertFalse(store.ready)
+            self.assertIn(b'sync:etc', self.lib.account_test_trace())
+            self.assertEqual(self.db.read_bytes(), BASE)
+            self.assertEqual(self.next.exists(), bool(stage))
+            self.close(store)
 
     def test_complete_staging_sync_and_directory_sync_precede_rename(self):
         self.reset(BASE)
@@ -418,9 +517,9 @@ class UsersStoreTests(unittest.TestCase):
         self.lib.account_test_fault(0, errno.EIO)
         self.assertEqual(self.lib.ok_users_store_add(ctypes.byref(store), ctypes.byref(user)), 0)
         operations = self.lib.account_test_trace().decode().splitlines()
-        written = operations.index('write:.users.next')
-        synced = operations.index('sync:.users.next', written)
-        closed = operations.index('close:.users.next', synced)
+        written = operations.index('write:.users.tmp')
+        synced = operations.index('sync:.users.tmp', written)
+        closed = operations.index('close:.users.tmp', synced)
         directory_synced = operations.index('sync:etc', closed)
         renamed = operations.index('rename:users.db')
         self.assertLess(directory_synced, renamed)
@@ -434,12 +533,11 @@ class UsersStoreTests(unittest.TestCase):
         database = self.db.read_bytes() if self.db.exists() else None
         staging = self.next.read_bytes() if self.next.exists() else None
         self.assertIn(database, (before, after))
-        if staging is not None and staging != after:
-            self.assertTrue(after.startswith(staging))
-            self.open(-1)
-            self.assertEqual(self.next.read_bytes(), staging)
-            return
+        self.assertIn(staging, (None, after))
+        draft = self.root / 'etc/.users.tmp'
+        present = draft.exists()
         reopened = self.open()
+        self.assertEqual(draft.exists(), present)
         self.assertEqual(self.wire(reopened.users), after if staging is not None or database == after else EMPTY if before is None else before)
         if reopened.recovering:
             self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(reopened)), 0)
@@ -488,7 +586,7 @@ class UsersStoreTests(unittest.TestCase):
                     self.assert_reopen_state(BASE, after)
 
     def test_short_io_eintr_zero_write_and_rename_after_effect(self):
-        for failure_event in (None, 'read:users.db', 'write:.users.next'):
+        for failure_event in (None, 'read:users.db', 'write:.users.tmp'):
             self.reset(BASE)
             store = self.open()
             user = self.user(ROTATED)

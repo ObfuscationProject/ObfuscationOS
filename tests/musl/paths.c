@@ -137,7 +137,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -359,9 +359,9 @@ static int process_probe_main(int argc, char** argv, char** envp)
     REQUIRE(waitpid(child, &status, 0) == -1 && errno == ECHILD, 102);
     /* Reap every child before retrying; a full native page/table pool may
        report ENOMEM before the common child/process limit reports EAGAIN. */
-    pid_t children[64];
+    pid_t children[OK_SDK_MAX_PROCESSES];
     unsigned child_count = 0;
-    for (; child_count < 64; ++child_count)
+    for (; child_count < OK_SDK_MAX_PROCESSES; ++child_count)
     {
         errno = 0;
         pid_t next = fork();
@@ -375,7 +375,7 @@ static int process_probe_main(int argc, char** argv, char** envp)
         }
         children[child_count] = next;
     }
-    if (!(child_count > 0 && child_count < 64 && (errno == EAGAIN || errno == ENOMEM)))
+    if (!(child_count > 0 && child_count < OK_SDK_MAX_PROCESSES && (errno == EAGAIN || errno == ENOMEM)))
     {
         return failure(104, (int)child_count);
     }

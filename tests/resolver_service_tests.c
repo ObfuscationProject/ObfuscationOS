@@ -514,12 +514,21 @@ static int t_clock(clockid_t id, struct timespec* value)
 
 static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
-    assert((count == 1 || count == 2) && fds->fd == 24 && timeout == 10);
-    if (count == 2 && daemon_poll_stop)
+    if (daemon_poll_stop == 2)
     {
+        assert(count == 1 && fds->fd == 25 && fds->events == POLLIN && timeout == 200);
+        ++daemon_poll_stop;
+        fds->revents = POLLERR;
+        return 1;
+    }
+    assert(count == 1 && fds->fd == 24);
+    if (daemon_poll_stop)
+    {
+        assert(timeout == -1 && fds->events == POLLIN);
         errno = EIO;
         return -1;
     }
+    assert(timeout == 10);
     advance(10);
     return event();
 }
@@ -649,7 +658,14 @@ static void start(struct rs_server* server, const char* request)
 static int step(struct rs_server* server, uint64_t now)
 {
     milliseconds = now;
-    return rs_server_step(server, now);
+    int before = peek_interrupt;
+    int result = rs_server_step(server, now);
+    if (peek_interrupt != before)
+    {
+        assert(result == SERVER_RETRY && read_at == input_size);
+        result = rs_server_step(server, now);
+    }
+    return result;
 }
 
 static void finish(struct rs_server* server)
@@ -1515,6 +1531,13 @@ static void daemon_entry_tests(void)
     acquire(30);
     daemon_poll_stop = 1;
     assert(resolver_daemon_main(1, argv, environment) == 1 && notify_bytes == 1 && notify_closed == 1 && !held);
+    reset();
+    acquire(30);
+    accept_available = 1;
+    feed("OK");
+    receive_delay = 800;
+    daemon_poll_stop = 2;
+    assert(resolver_daemon_main(1, argv, environment) == 1 && daemon_poll_stop == 3 && !held);
     for (unsigned kind = 0; kind < 5; ++kind)
     {
         reset();

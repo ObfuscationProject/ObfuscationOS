@@ -5,19 +5,22 @@
 // the firmware at its own memory. While a seat lease holder presents here,
 // activate() points the firmware at this module's framebuffer instead; when
 // the lease ends the kernel points it back (ok_platform_display_reclaim), so
-// deactivate() has nothing to undo. ramfb has no vblank and no flush: the
-// host reads the memory directly.
+// stop settles both firmware descriptors before retirement.
 //
 // fw_cfg exists on the PC (I/O ports 0x510) and on the Arm, RISC-V and
 // LoongArch virt boards (MMIO); Malta and ppce500 have none, and the module
 // reports its device absent there.
 
-#include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
+#include "../virtio/transport.hpp"
+
+#include <atomic>
 
 namespace
 {
 using namespace ok;
+using os::drivers::virtio::barrier;
 
 constexpr u32 width = 640, height = 480, pitch = width * 4;
 
@@ -74,6 +77,10 @@ struct Config
 constexpr u32 config_bytes = 28;
 constexpr u32 dma_error = 1, dma_select = 8, dma_write = 16;
 
+#ifdef OS_RAMFB_HOSTED_PORTS
+void select(u16);
+u8 read8();
+#else
 void select(u16 selector)
 {
     if constexpr (io_port)
@@ -82,7 +89,9 @@ void select(u16 selector)
     }
     else
     {
+        barrier();
         *reinterpret_cast<volatile u16*>(fw_cfg_base + 8) = bswap16(selector);
+        barrier();
     }
 }
 
@@ -96,9 +105,13 @@ u8 read8()
     }
     else
     {
-        return *reinterpret_cast<volatile u8*>(fw_cfg_base);
+        auto value = *reinterpret_cast<volatile u8*>(fw_cfg_base);
+        barrier();
+        return value;
     }
 }
+
+#endif
 
 u32 read_be(usize bytes)
 {
@@ -110,6 +123,9 @@ u32 read_be(usize bytes)
     return value;
 }
 
+#ifdef OS_RAMFB_HOSTED_PORTS
+void write_dma_address(uptr address);
+#else
 void write_dma_address(uptr address)
 {
     if constexpr (io_port)
@@ -129,6 +145,103 @@ void write_dma_address(uptr address)
         *reinterpret_cast<volatile u64*>(fw_cfg_base + 16) = bswap64(address);
     }
 }
+
+#endif
+
+// Firmware has no cancel command. A late successful write needs a second
+// write, even if no lease holder ever calls activate again.
+struct Activation
+{
+    alignas(16) DmaAccess dma{};
+    Config rescue{};
+    u16 selector{};
+    std::atomic<u32> pending{};
+    bool restoring{};
+    NativeModuleContext context{};
+    KernelTimer timer{retry, this};
+
+    template <class Notify>
+    void submit(const Config& config, Notify notify)
+    {
+        barrier();
+        dma.control = bswap32((u32{selector} << 16) | dma_select | dma_write);
+        dma.length = bswap32(config_bytes);
+        dma.address = bswap64(reinterpret_cast<uptr>(&config));
+        barrier();
+        notify(reinterpret_cast<uptr>(&dma));
+        barrier();
+    }
+
+    void schedule()
+    {
+        auto now = arch::monotonic_nanoseconds();
+        native_module_timer_arm(context, timer, (now ? now.value() : timer.deadline) + 10'000'000);
+    }
+
+    static void retry(KernelTimer* timer)
+    {
+        auto& self = *static_cast<Activation*>(timer->data);
+        if (!self.recover(write_dma_address))
+        {
+            self.schedule();
+        }
+    }
+
+    template <class Notify>
+    bool recover(Notify notify)
+    {
+        const u32 control = bswap32(dma.control);
+        if (control & ~dma_error)
+        {
+            return false;
+        }
+        barrier();
+        if (restoring ? control == 0 : control == dma_error)
+        {
+            restoring = false;
+            pending.store(0, std::memory_order_release);
+            return true;
+        }
+        restoring = true;
+        submit(rescue, notify);
+        return false;
+    }
+
+    template <class Notify>
+    Status activate(const Config& config, Notify notify, bool retry_rescue = true)
+    {
+        if (pending.load(std::memory_order_acquire))
+        {
+            return Status::busy("ramfb rescue pending");
+        }
+        auto started = arch::monotonic_nanoseconds();
+        if (!started)
+        {
+            return started.status();
+        }
+        submit(config, notify);
+        os::drivers::detail::PollLimit limit{started.value()};
+        for (;;)
+        {
+            const u32 control = bswap32(dma.control);
+            if (!(control & ~dma_error))
+            {
+                barrier();
+                return control ? Status::io_error("fw_cfg refused the ramfb configuration") : Status::success();
+            }
+            auto now = arch::monotonic_nanoseconds();
+            if (!now || limit.expired(now.value()) || now.value() - started.value() >= 1'000'000'000)
+            {
+                pending.store(1, std::memory_order_release);
+                if (retry_rescue)
+                {
+                    schedule();
+                }
+                return now ? Status::io_error("fw_cfg DMA did not complete") : now.status();
+            }
+        }
+    }
+};
 #endif
 
 // At namespace scope so it stays in .bss, not in the module file.
@@ -137,7 +250,7 @@ alignas(4096) u32 framebuffer_[width * height]{};
 class RamFb final : public display::ScanoutDevice
 {
 public:
-    Status initialize()
+    Status initialize([[maybe_unused]] const NativeModuleContext& context)
     {
 #if defined(OS_RAMFB_ABSENT)
         return Status::not_found("this board has no fw_cfg");
@@ -166,7 +279,14 @@ public:
             }
             if (match)
             {
-                selector_ = file;
+                activation_.context = context;
+                activation_.selector = file;
+                select(file);
+                auto* bytes = reinterpret_cast<u8*>(&activation_.rescue);
+                for (usize i = 0; i < config_bytes; ++i)
+                {
+                    bytes[i] = read8();
+                }
                 config_ = {
                     bswap64(reinterpret_cast<uptr>(framebuffer_)),
                     bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24),
@@ -192,46 +312,26 @@ public:
         return framebuffer_;
     }
 
-    Status check_dma() const
-    {
-#if !defined(OS_RAMFB_ABSENT)
-        const u32 control = bswap32(dma_.control);
-        if (control && !(control & dma_error))
-        {
-            return Status::busy("fw_cfg DMA still pending");
-        }
-#endif
-        return {};
-    }
-
     Status activate() override
     {
 #if defined(OS_RAMFB_ABSENT)
         return Status::no_device("no ramfb");
 #else
-        if (auto status = check_dma(); !status)
+        if (stopped_)
+        {
+            return Status::no_device("ramfb shut down");
+        }
+        // A late platform reclaim would overwrite the new scanout.
+        if (auto status = display::settle_rescue_console(false); !status)
         {
             return status;
         }
-        dma_.control = bswap32((u32{selector_} << 16) | dma_select | dma_write);
-        dma_.length = bswap32(config_bytes);
-        dma_.address = bswap64(reinterpret_cast<uptr>(&config_));
-        asm volatile("" ::: "memory");
-        write_dma_address(reinterpret_cast<uptr>(&dma_));
-        for (usize attempt = 0; attempt < 1000000; ++attempt)
+        auto status = activation_.activate(config_, write_dma_address);
+        if (status)
         {
-            asm volatile("" ::: "memory");
-            const u32 control = bswap32(dma_.control);
-            if (!control)
-            {
-                return Status::success();
-            }
-            if (control & dma_error)
-            {
-                return Status::io_error("fw_cfg refused the ramfb configuration");
-            }
+            restore_required_ = true;
         }
-        return Status::io_error("fw_cfg DMA did not complete");
+        return status;
 #endif
     }
 
@@ -242,13 +342,85 @@ public:
 
     Status deactivate() override
     {
+        // Lease release leaves both rescue obligations for retirement.
         return Status::success();
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+#if defined(OS_RAMFB_ABSENT)
+        static_cast<void>(phase);
+        return Status::no_device("no ramfb");
+#else
+        if (stopped_ || !activation_.selector || config_.address != bswap64(reinterpret_cast<uptr>(framebuffer_))
+            || !activation_.rescue.address)
+        {
+            return Status::unsupported("ramfb has no original rescue scanout");
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return settle(phase);
+            case ModuleShutdownPhase::stop:
+            {
+                auto status = settle(phase);
+                stopped_ = status.code() != StatusCode::busy;
+                return status;
+            }
+        }
+        return Status::unsupported();
+#endif
+    }
+
+    Status settle(ModuleShutdownPhase phase)
+    {
+#if !defined(OS_RAMFB_ABSENT)
+        if (pending() || (bswap32(activation_.dma.control) & ~dma_error))
+        {
+            return Status::busy("ramfb firmware transfer pending");
+        }
+        const bool finish = phase == ModuleShutdownPhase::stop;
+        auto status = display::settle_rescue_console(finish);
+        // The last lease is gone. Stop can wait for its platform reclaim.
+        if (phase == ModuleShutdownPhase::preflight && status.code() == StatusCode::busy)
+        {
+            return {};
+        }
+        // A refused platform write has already returned its descriptor.
+        if (!finish || (!status && status.code() != StatusCode::io_error))
+        {
+            return status;
+        }
+        if (restore_required_)
+        {
+            // Retirement cannot queue timer work.
+            if (auto restored = activation_.activate(activation_.rescue, write_dma_address, false); !restored)
+            {
+                return restored;
+            }
+            restore_required_ = false;
+        }
+#else
+        static_cast<void>(phase);
+#endif
+        return {};
+    }
+
+    bool pending() const
+    {
+#if defined(OS_RAMFB_ABSENT)
+        return false;
+#else
+        return activation_.pending.load(std::memory_order_acquire);
+#endif
     }
 
 private:
 #if !defined(OS_RAMFB_ABSENT)
-    u16 selector_{0};
-    alignas(16) DmaAccess dma_{};
+    bool restore_required_{};
+    bool stopped_{};
+    Activation activation_{};
     alignas(16) Config config_{};
 #endif
 };
@@ -256,18 +428,18 @@ private:
 RamFb ramfb;
 constexpr std::string_view device_name{"ramfb0"};
 
-Status ramfb_shutdown(ModuleShutdownPhase)
+Status shutdown(ModuleShutdownPhase phase)
 {
-    return ramfb.check_dma();
+    return ramfb.shutdown(phase);
 }
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, ramfb_shutdown); !status)
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
     {
         return status;
     }
-    if (auto status = ramfb.initialize(); !status)
+    if (auto status = ramfb.initialize(context); !status)
     {
         return status;
     }
@@ -282,6 +454,10 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
+    if (auto status = ramfb.settle(ModuleShutdownPhase::stop); !status)
+    {
+        return status;
+    }
     return native_module_withdraw_device(context, device_name);
 }
 } // namespace

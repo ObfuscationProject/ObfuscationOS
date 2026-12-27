@@ -75,6 +75,12 @@ class NetprotoHosted(unittest.TestCase):
         result = subprocess.run([str(self.cli), *map(str, args)], input=data, capture_output=True, check=True)
         return result.stdout.decode().strip()
 
+    def test_netd_waits(self):
+        binary = Path(self.temp.name) / "netd-waits"
+        subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",
+                        str(ROOT / "tests/net/netd_wait_tests.c"), "-o", str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=8)
+
     def test_unit_suite(self):
         result = subprocess.run([str(self.tests)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)

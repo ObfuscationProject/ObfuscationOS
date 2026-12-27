@@ -405,6 +405,16 @@ int ok_account_store_commit(struct ok_account_store *store, const struct ok_acco
  }
  store->observed = store->account = *next; return 0;
 }
+int ok_account_store_confirm(struct ok_account_store *store)
+{
+ check(lock_held && store_live && store->ready && !store->recovering && verify_calls);
+ return user_failures & 512 ? -1 : 0;
+}
+int ok_users_store_confirm(struct ok_users_store *store)
+{
+ check(lock_held && users_live && store->ready && verify_calls);
+ return user_failures & 1024 ? -1 : 0;
+}
 int ok_account_store_recover(struct ok_account_store *store)
 {
  event('r'); ++recoveries; check(lock_held && store_live && store->ready && store->recovering);
@@ -476,6 +486,18 @@ int ok_users_store_stage_add(struct ok_users_store *store,const struct ok_user *
  store->change_index=store->users.count;store->users.entries[store->users.count++]=*user;
  store->recovering=1;store->recovery_kind=OK_USERS_ADD;return 0;
 }
+int ok_users_store_sync_add(struct ok_users_store *store)
+{
+ event('Z');check(lock_held && users_live && store->recovering && store->recovery_kind==OK_USERS_ADD && verify_calls);
+ return user_failures&USERS_STAGE_ERROR ? -1 : 0;
+}
+int ok_users_store_cancel_add(struct ok_users_store *store)
+{
+ event('D');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
+ check(store->recovery_kind==OK_USERS_ADD && !strcmp(names,"chosen_admin"));
+ if(user_failures&USERS_RECOVER_ERROR)return -1;
+ store->recovering=0;store->users=store->observed;return 0;
+}
 int ok_users_store_recover(struct ok_users_store *store)
 {
  event('Y');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
@@ -495,6 +517,8 @@ int ok_login_user_next_uid(const struct ok_users *users,uint32_t *uid)
 { event('N');check(users->count==2); if(user_failures&USERS_UID_ERROR){errno=EIO;return -1;}*uid=1002;return 0; }
 int ok_login_home_available(const struct ok_user *user)
 {event('A');check(!strcmp(user->name,"carol"));if(user_failures&USERS_AVAILABLE_ERROR){errno=EEXIST;return -1;}return 0;}
+int ok_login_home_confirm_absent(const struct ok_user *user)
+{event('P');check(lock_held && !strcmp(user->name,"bob"));return user_failures&USERS_AVAILABLE_ERROR ? -1 : 0;}
 int ok_login_home_prepare(const struct ok_user *user)
 {event('B');check(lock_held && !strcmp(user->name,user_mode==2?"bob":"carol"));if(user_failures&USERS_HOME_ERROR){errno=EIO;return -1;}return 0;}
 int ok_login_home_enter(const char *name,uint32_t uid,uint32_t gid)
@@ -662,29 +686,42 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertTrue(events.endswith(b'FX'))
 
     def test_an_account_made_on_the_display_ends_the_form(self):
-        # Seen after the name, however it reads, or after the passwords; then the console starts over.
+        # Observe a competing enrollment before validating each answer or deriving.
         for name, reading, lines in (('idle', 1, []), ('idle-password', 2, [b'chosen_admin']),
                                      ('idle-repeat', 2, [b'chosen_admin', b'secret']), ('name', 1, [b'chosen_admin']), ('invalid', 1, [b'']),
                                      ('second-name', 2, [b'', b'chosen_admin']),
-                                     ('passwords', 2, [b'chosen_admin', b'secret', b'secret'])):
+                                     ('empty', 2, [b'chosen_admin', b'']),
+                                     ('password', 2, [b'chosen_admin', b'secret']),
+                                     ('mismatch', 3, [b'chosen_admin', b'secret', b'other']),
+                                     ('matching', 3, [b'chosen_admin', b'secret', b'secret']),
+                                     ('derived', 4, [b'chosen_admin', b'secret', b'secret'])):
             with self.subTest(name=name):
                 result, events = self.run_login(state=0, lines=lines, enrolled_at=reading)
                 self.assertEqual(result, 0)
                 self.assertEqual(events.count(b'I'), len(lines))
+                self.assertEqual(self.lib.login_main_derives(), int(name == 'derived'))
                 self.assertEqual(self.lib.login_main_commits(), 0)
                 self.assertNotIn(b'X', events)
                 self.assertIn(b'The first account exists already. Log in with it.', self.lib.login_main_output())
+
+    def test_login_requires_durable_publication(self):
+        for name, fault in ((b'chosen_admin', 512), (b'alice', 1024)):
+            result, events = self.run_login(user_mode=1, user_failures=fault, lines=[name, b'secret'])
+            self.assertEqual(result, 1)
+            self.assertIn(b'V', events)
+            self.assertNotIn(b'X', events)
+            self.assertEqual(self.lib.login_main_registrations(), 0)
 
     def test_store_transactions_hold_the_account_lock_and_prompts_do_not(self):
         # The stand-in stores and prompts check it; here: how often it is taken, and that no failure is ignored.
         useradd = [b':useradd', b'chosen_admin', b'secret', b'carol', b'new-secret', b'new-secret']
         user_rotation = [b':passwd', b'alice', b'secret', b'new-secret', b'new-secret']
         for name, count, forbidden, arguments in (
-                ('login', 1, b'O', {}), ('enroll', 5, b'paX', dict(state=0)),
+                ('login', 2, b'X', {}), ('enroll', 7, b'paX', dict(state=0)),
                 ('activate', 2, b'aX', dict(state=1)), ('recover', 2, b'rX', dict(recovering=True)),
-                ('rotate', 2, b'RX', dict(lines=self.rotation_lines())),
-                ('useradd', 2, b'TBYX', dict(user_mode=1, lines=useradd)),
-                ('user-rotate', 2, b'UX', dict(user_mode=1, lines=user_rotation)),
+                ('rotate', 3, b'RX', dict(lines=self.rotation_lines())),
+                ('useradd', 3, b'TBYX', dict(user_mode=1, lines=useradd)),
+                ('user-rotate', 3, b'UX', dict(user_mode=1, lines=user_rotation)),
                 ('staged-add', 2, b'BYX', dict(user_mode=2))):
             with self.subTest(name=name):
                 result, _ = self.run_login(**arguments)
@@ -1168,6 +1205,25 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertLess(events.index(b'B'),events.index(b'Y'))
         self.assertNotIn(b'T',events)
         self.assertNotIn(b'E',events)
+
+    def test_admin_can_cancel_only_an_unstarted_home(self):
+        lines = [b':canceladd', b'alice', b'secret', b'chosen_admin', b'secret']
+        result, events = self.run_login(user_mode=2, user_failures=4, lines=lines)
+        self.assertEqual(result, 0)
+        self.assertEqual(self.lib.login_main_verifies(), 2)
+        self.assertIn(b'ZPD', events)
+        self.assertFalse(set(events) & set(b'BY'))
+        self.assertIn(b'Account addition cancelled.', self.lib.login_main_output())
+        for fault, forbidden in ((2, b'PDX'), (256, b'DX'), (8, b'X'), (512, b'PDX')):
+            result, events = self.run_login(user_mode=2, user_failures=fault, lines=lines)
+            self.assertEqual(result, 1)
+            self.assertFalse(set(events) & set(forbidden), events)
+
+    def test_staged_add_sync_failure_precedes_home(self):
+        result, events = self.run_login(user_mode=2, user_failures=2)
+        self.assertEqual(result, 1)
+        self.assertIn(b'Z', events)
+        self.assertFalse(set(events) & set(b'BYX'))
 
     def test_staged_add_home_failure_leaves_registry_unpublished(self):
         result,events=self.run_login(user_mode=2,user_failures=4)
