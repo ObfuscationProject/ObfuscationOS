@@ -1,4 +1,5 @@
 /* Drive one pass of the service with synthetic poll results. */
+#include "../apps/init/native_control_client.h"
 #include "../apps/lib/child_events.h"
 #include "../apps/seat/seat_transport.h"
 #include "../apps/sessiond/sessiond.h"
@@ -40,6 +41,26 @@ static int model_accept(void)
 static int model_guard(pid_t* pid);
 static uint64_t ticks = 1000, elapsed;
 static int timed_out, killed, cancelled, shutdown_reply;
+static int attempts, refusal, refuse_send;
+static uint64_t first_request;
+
+static int exchange(const char* request, size_t size, struct nc_buffer* reply)
+{
+    assert(strlen(request) == size);
+    if (!attempts++)
+    {
+        first_request = ticks;
+    }
+    ticks += NC_DEADLINE_MS;
+    if (refusal == 2 && strstr(request, "POWEROFF"))
+    {
+        nc_text(reply, NC_PREFIX "ERROR code=unsupported\nEND\n");
+        return 1;
+    }
+    return refusal == 3 ? -1 : refusal ? 1 : 0;
+}
+
+#define nc_exchange exchange
 
 static pid_t model_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* fd)
 {
@@ -75,7 +96,11 @@ static int model_clock(uint64_t* sample)
 
 static ssize_t model_send(int fd, const void* data, size_t size)
 {
-    (void)fd;
+    if (fd == 109 && refuse_send)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     busy += size == 24 && !memcmp(data, "OKSESS1 ERROR code=busy\n", size);
     shutdown_reply += size == 28 && !memcmp(data, "OKSESS1 ERROR code=shutdown\n", size);
     timed_out = size == 27 && !memcmp(data, "OKSESS1 ERROR code=timeout\n", size);
@@ -123,6 +148,7 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
 #define waitpid model_wait
 #define kill model_kill
 #define pr_kill_begin(k, id, time) ((k)->sid = (id))
+#define pr_kill_step(k, time, left) (*(left) = 0, !(k)->sid)
 #define ok_accept4(fd, address, length, flags) ((void)(fd), model_accept())
 #define pr_guard_start model_guard
 #define child_events_open() 101
@@ -358,6 +384,149 @@ static void power_during_check(void)
     }
 }
 
+/* The sweep never reports empty. Run the timers even after all input stops. */
+enum display_fault
+{
+    DIED,
+    SILENT,
+    REFUSED,
+    LATE_OK,
+    SEND_FAILED
+};
+
+static void power_trial(enum ss_phase phase, enum display_fault fault, int starting)
+{
+    ss_init(&table);
+    memset(&power, 0, sizeof(power));
+    memset(&graphical, 0, sizeof(graphical));
+    memset(&greeter, 0, sizeof(greeter));
+    memset(&control, 0, sizeof(control));
+    control.fd = 109;
+    control.pid = 105;
+    worker.fd = -1;
+    attempts = shutdown_reply = 0;
+    uint64_t start = now = ticks;
+    struct ss_session* s = &table.sessions[0];
+    if (starting)
+    {
+        /* Authentication succeeded but START has no answer yet. */
+        greeter.pid = 104;
+        clients[0] = (struct client){.fd = 111, .state = WAIT_WORKER};
+        worker.kind = SS_AUTHENTICATE;
+        worker_done(&(struct ac_result){.verdict = AC_GRANTED});
+        assert(login.id && clients[0].state == WAIT_START);
+    }
+    else
+    {
+        *s = (struct ss_session){.id = 7, .phase = SS_RUNNING, .sid = 107, .leader = 107};
+        graphical.leader_alive = 1;
+        if (phase == SS_LOCKING)
+        {
+            lock_session(s);
+        }
+        if (phase == SS_LOCKED || phase == SS_UNLOCKING)
+        {
+            s->phase = SS_LOCKED;
+            greeter.pid = 104;
+            if (phase == SS_UNLOCKING)
+            {
+                worker.kind = SS_UNLOCK;
+                worker.id = s->id;
+                worker_done(&(struct ac_result){.verdict = AC_GRANTED});
+            }
+        }
+        if (phase == SS_ENDING)
+        {
+            end_session(s, "logout");
+        }
+        assert(s->phase == phase);
+    }
+
+    refuse_send = fault == SEND_FAILED;
+    struct client c = {.fd = 112};
+    request_power(&c, NC_POWEROFF);
+    refuse_send = 0;
+    if (fault == DIED)
+    {
+        compositor_dead();
+        exited = s->id ? 107 : 104;
+        reap_children();
+    }
+    else if (fault == REFUSED || fault == LATE_OK)
+    {
+        while (control.count)
+        {
+            compositor_line(&(
+                struct cp_message
+            ){.kind = fault == REFUSED ? CP_ERROR : CP_OK, .display = "session", .code = "refused"});
+        }
+    }
+    control_close();
+    control.retry = UINT64_MAX;
+    for (int step = 0; step < 600 && power.operation && power.next != UINT64_MAX; ++step)
+    {
+        if (compositor_expired())
+        {
+            compositor_step();
+            control.retry = UINT64_MAX;
+        }
+        graphical_step();
+        greeter_step();
+        power_step();
+        assert(!login.id && (starting ? !s->id && shutdown_reply == 1 : s->phase == SS_ENDING));
+        if (!step)
+        {
+            c.fd = 112;
+            request_power(&c, NC_REBOOT);
+        }
+        if (power.operation && power.next != UINT64_MAX)
+        {
+            int delay = wait_timeout();
+            assert(delay >= 0 && delay <= 40000);
+            now = ticks += delay;
+        }
+    }
+    assert(first_request == start + 40000 && ticks <= start + 52000);
+    assert(attempts == (refusal ? POWER_TRIES + (refusal == 2) : 1));
+    assert(refusal ? power.operation == NC_INVALID : power.next == UINT64_MAX);
+    assert(s->id ? graphical.closed && graphical.kill.sid == 107 : greeter.kill.sid == 104);
+}
+
+static void power_budget(void)
+{
+    for (refusal = 0; refusal < 4; ++refusal)
+    {
+        for (int fault = DIED; fault <= SEND_FAILED; ++fault)
+        {
+            power_trial(SS_RUNNING, fault, 1);
+            for (int phase = SS_RUNNING; phase <= SS_ENDING; ++phase)
+            {
+                power_trial(phase, fault, 0);
+            }
+        }
+    }
+    /* Enrollment cannot be interrupted during publication. */
+    ss_init(&table);
+    memset(&power, 0, sizeof(power));
+    memset(&greeter, 0, sizeof(greeter));
+    memset(&graphical, 0, sizeof(graphical));
+    worker.kind = SS_ENROLL;
+    worker.fd = 113;
+    attempts = refusal = 0;
+    struct client c = {.fd = 112};
+    request_power(&c, NC_REBOOT);
+    assert(wait_timeout() == 40000);
+    ticks += 40000;
+    power_step();
+    assert(attempts == 1 && power.next == UINT64_MAX && worker.fd == 113);
+    memset(&power, 0, sizeof(power));
+    c.fd = 112;
+    request_power(&c, NC_REBOOT);
+    ticks += 51000;
+    power_step();
+    assert(attempts == 1 && power.operation == NC_INVALID);
+}
+
 int main(void)
 {
     run(ENOMEM);
@@ -369,5 +538,6 @@ int main(void)
     lost_display();
     power_during_check();
     guard_recovery();
+    power_budget();
     return 0;
 }

@@ -83,6 +83,8 @@ enum
     STABLE_MS = 10000,
     IDLE_LOCK_S = 600,
     QUEUE = 8,
+    POWER_DRAIN_MS = 40000,
+    POWER_REPLY_MS = 12000,
     POWER_TRIES = 5
 };
 
@@ -180,7 +182,7 @@ static struct
 {
     enum nc_operation operation;
     unsigned tries;
-    uint64_t next;
+    uint64_t next, drain_by;
 } power;
 
 static void refresh_time(void)
@@ -1325,6 +1327,7 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        power.drain_by = now + POWER_DRAIN_MS;
         if (worker.fd >= 0 && worker.kind != SS_ENROLL)
         {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, "shutdown");
@@ -1724,8 +1727,16 @@ static void graphical_step(void)
     ended(s);
 }
 
-/* The sessions are over: PID1 stops the services, seals the root and powers
- * off. A refusal puts the login screen back. */
+/* PID1 can finish quiescing stragglers. Keep owning them until then. */
+static uint64_t power_due(void)
+{
+    if (power.next < power.drain_by && (ss_find_graphical(&table) || greeter.pid || greeter.kill.sid || worker.fd >= 0))
+    {
+        return power.drain_by;
+    }
+    return power.next;
+}
+
 /* PID1 answers `ERROR code=unsupported` where the kernel cannot switch the
  * machine off (its reply is text without a terminator). */
 static int power_unsupported(const struct nc_buffer* reply)
@@ -1743,8 +1754,18 @@ static int power_unsupported(const struct nc_buffer* reply)
 
 static void power_step(void)
 {
-    if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0)
+    if (!power.operation || power.next == UINT64_MAX)
+    {
+        return;
+    }
+    refresh_time();
+    if (now >= power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS)
+    {
+        power.operation = NC_INVALID;
+        event_id("power-timeout", 0);
+        return;
+    }
+    if (now < power_due())
     {
         return;
     }
@@ -1835,9 +1856,10 @@ static int wait_timeout(void)
     {
         timeout = poll_until(timeout, now, greeter.next);
     }
-    if (power.operation && power.next != UINT64_MAX && !s && !greeter.pid && !greeter.kill.sid && worker.fd < 0)
+    if (power.operation && power.next != UINT64_MAX)
     {
-        timeout = poll_until(timeout, now, power.next);
+        timeout = poll_until(timeout, now, power_due());
+        timeout = poll_until(timeout, now, power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS);
     }
     return timeout;
 }

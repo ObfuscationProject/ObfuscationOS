@@ -226,10 +226,20 @@ in the child after use; no record or error contains one.
    outstanding check. The child collector reaps it. Enrollment can be
    writing the account store and is allowed to finish. A reserved login
    gets `END` and the same client error. A late `START` reply cannot
-   launch the desktop. They end any graphical session and then ask PID1
-   (`/run/init.sock`), which stops the services and seals the root. If PID1
-   refuses five times the login screen comes back. Where the kernel cannot switch
-   the machine off, `SHUTDOWN` halts it instead.
+   launch the desktop. Sessiond ends the graphical session and greeter
+   before asking PID1 on `/run/init.sock`, subject to the deadline below.
+
+**Shutdown bound.** From first acceptance, sessiond allows at most 40 s for
+local teardown, including compositor replies, enrollment and survivors.
+It then asks PID1 even with work outstanding and keeps its sweep records.
+PID1 stops services, quiesces remaining processes and seals the root.
+Sessiond budgets another 12 s for the handoff, including five attempts,
+one-second exchanges and the fallback from unsupported power-off to halt.
+Repeated power requests never reset the clock. Within 52 s sessiond has
+either handed off or stopped trying. On failure login can resume once
+cleanup and guard recovery permit. These are monotonic event-loop deadlines,
+assuming sessiond runs and kernel calls return. PID1's own shutdown
+and the hardware power switch have separate timing.
 
 ### Failures
 
@@ -242,6 +252,10 @@ in the child after use; no record or error contains one.
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
+
+The hosted process and dispatch models exercise death, delay and refusal
+at guard registration, discovery, escalation, account checks, display
+transitions and PID1 handoff. They also advance time with no more input.
 
 The 30 s deadline for `START`, `LOCK`, `UNLOCK` or `END` belongs to the
 transition. Disconnecting, failing to reconnect or replaying a request
