@@ -83,7 +83,12 @@ int device_request(int, unsigned long number, void* record)
     switch (number)
     {
         case OK_SEAT_IOC_ACQUIRE:
+            break;
         case OK_WINDOW_IOC_CONNECT:
+#ifdef OK_WINDOW_UAPI_VERSION_2
+            assert(static_cast<ok_window_connect*>(record)->version == 2);
+#endif
+            break;
         case OK_WINDOW_IOC_SET_SCREEN:
             break;
         case OK_DISPLAY_IOC_GET_INFO:
@@ -166,6 +171,12 @@ int device_request(int, unsigned long number, void* record)
             break;
         case OK_DISPLAY_IOC_PRESENT:
             assert(!pending);
+#ifdef OK_WINDOW_UAPI_VERSION_2
+            assert(
+                static_cast<ok_display_present*>(record)->scene
+                == (retiring ? 100 + offered : (scene == recovered + 1 && !refused ? 999 : scene))
+            );
+#endif
             if (retiring)
             {
                 if (++offered <= std::size(waits))
@@ -321,7 +332,14 @@ ssize_t device_read(int fd, void* data, std::size_t size)
         // Always another SCENE, even if the compositor reads again.
         assert(fd == windows && !pending && !display_event && reads != scene);
         reads = scene;
-        static_cast<ok_window_event*>(data)->type = OK_WINDOW_EVENT_SCENE;
+#ifdef OK_WINDOW_UAPI_VERSION_2
+        auto* e = static_cast<ok_window_event_v2*>(data);
+#else
+        auto* e = static_cast<ok_window_event*>(data);
+#endif
+        assert(size == sizeof(*e));
+        e->size = size;
+        e->type = OK_WINDOW_EVENT_SCENE;
     }
     return static_cast<ssize_t>(size);
 }

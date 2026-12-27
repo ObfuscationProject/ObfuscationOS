@@ -107,7 +107,11 @@ public:
         damage_.add_everything();
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ok_window_connect connect{};
+#ifdef OK_WINDOW_UAPI_VERSION_2
+        connect.version = OK_WINDOW_UAPI_VERSION_2;
+#else
         connect.version = OK_WINDOW_UAPI_VERSION;
+#endif
         connect.role = OK_WINDOW_ROLE_COMPOSITOR;
         if (windows_ < 0)
         {
@@ -195,13 +199,17 @@ public:
             bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
             {
+#ifdef OK_WINDOW_UAPI_VERSION_2
+                ok_window_event_v2 event{};
+#else
                 ok_window_event event{};
+#endif
                 const auto count = read(windows_, &event, sizeof(event));
                 if (count < 0 && (errno == EAGAIN || errno == EINTR))
                 {
                     continue;
                 }
-                if (count != static_cast<ssize_t>(sizeof(event)))
+                if (count != static_cast<ssize_t>(sizeof(event)) || event.size != sizeof(event))
                 {
                     return;
                 }
@@ -339,6 +347,9 @@ private:
         ok_display_present present{};
         present.handle = handle_;
         present.flags = OK_DISPLAY_PRESENT_EVENT;
+#ifdef OK_WINDOW_UAPI_VERSION_2
+        present.scene = record.serial;
+#endif
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
             if (errno == EAGAIN)

@@ -53,6 +53,9 @@ A later compositor finds every window where it was.
    to draw its next picture. It does not prove that the previous picture was
    visible. It can arrive while that picture still awaits a mapping.
 
+On the v2 connection every display `PRESENT` carries the serial returned
+by the corresponding `GET_SCENE`. ABI 102 leaves that word reserved.
+
 If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
 1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
 The compositor keeps every rectangle it overwrote and repaints their union
