@@ -107,6 +107,11 @@ static void failed(gr_app* app, enum gr_message message)
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
+    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
+    {
+        gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
+        return;
+    }
     if (app->running == SC_USERS)
     {
         app->retry_users = 1;
@@ -140,11 +145,6 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
     }
     if (reply->kind == SC_ERROR)
     {
-        if (app->running == SC_ENROLL_LOGIN && strcmp(reply->text, "name"))
-        {
-            gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
-            return;
-        }
         failed(
             app,
             !strcmp(reply->text, "denied") ? GR_DENIED
@@ -189,6 +189,10 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
                 app->session = reply->id;
                 memcpy(app->lock_user, app->running == SC_ENROLL_LOGIN ? app->name : app->users[app->user], SC_NAME);
                 enter(app, GR_OPENING, GR_NOTHING);
+            }
+            else if (app->running == SC_ENROLL_LOGIN)
+            {
+                failed(app, GR_NO_SERVICE);
             }
             break;
         case SC_UNLOCK:

@@ -55,6 +55,8 @@ reply is discarded and never enables enrollment. Escape can dismiss a
 discovery error without cancelling the next retry. A `created` event
 during discovery or idle enrollment requests a fresh snapshot, so console
 registration replaces the form. A pending graphical check keeps its own reply.
+If the enrollment reply is lost or malformed, the greeter clears both
+passwords and asks for the accounts again before offering either form.
 
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong

@@ -360,6 +360,28 @@ static void test_greeter(const gui_font_data* fonts)
     reply(&app, "END");
     CHECK(app.mode == GR_LOGIN && !strcmp(app.users[0], "ada"));
 
+    /* Enrollment may have committed before the connection broke. */
+    const enum sc_kind interrupted[] = {SC_CLOSED, SC_BAD, SC_OK};
+
+    for (size_t i = 0; i < sizeof(interrupted) / sizeof(interrupted[0]); ++i)
+    {
+        gr_begin(&app, 0, 0, NULL);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
+        gr_sent(&app, 0);
+        gr_reply(&app, &(struct sc_reply){.kind = interrupted[i]});
+        CHECK(app.mode == GR_STARTING && !app.busy && wiped(&app) && !app.again.length);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "USER uid=0 name=ann");
+        reply(&app, "END");
+        CHECK(app.mode == GR_LOGIN);
+    }
+
     /* The console can also win while the graphical request is in flight. */
     gr_begin(&app, 0, 0, NULL);
     CHECK(asks(&app, SC_USERS, &call));
