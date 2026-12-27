@@ -4,6 +4,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include "../pci/window.hpp"
+#include "net_events.hpp"
 #include "net_queue.hpp"
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
@@ -618,7 +619,8 @@ void note_transmit_progress()
 // transmit and posts the kernel's network event source, whose loop then
 // serves the TX ledger and RX queue; it no longer polls them. An interrupt
 // another device raised on a shared line does neither.
-bool interrupt_attempted{}, interrupt_bound{};
+constinit std::atomic<u32> interrupt_attempted{0};
+constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
 // the copied RX queue. A ring operation holds it for memory work and device
@@ -635,7 +637,7 @@ void serve_interrupt(void*, interrupt::IrqLine)
         return;
     }
     signalled.raise();
-    interrupt::post_event(interrupt::EventSource::network);
+    network_events.post();
 }
 
 u16 used_index(Queue& queue)
@@ -803,17 +805,19 @@ Status VirtioNetDevice::start()
     // The link binds its line as it starts, so the kernel loop serves the
     // device only after an interrupt from its first pass on. One post covers
     // frames the device used while its rings still suppressed interrupts.
-    attach_interrupt();
-    if (interrupt_bound)
+    if (network_events.bound())
     {
         // On a start after stop(), discover() set the INTx disable bit again and
-        // the queue setup above set the rings' no-interrupt flags, while the
-        // line stays bound, so attach_interrupt() returned early: clear them.
+        // the queue setup above set the rings' no-interrupt flags.
         transport.enable_interrupts();
         rx.ring.available.flags = 0;
         tx.ring.available.flags = 0;
         barrier();
-        interrupt::post_event(interrupt::EventSource::network);
+        network_events.post();
+    }
+    else
+    {
+        attach_interrupt();
     }
     return Status::success();
 }
@@ -939,7 +943,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     {
         note_transmit_progress();
     }
-    if (reaped && !interrupt_bound)
+    if (reaped && !network_events.bound())
     {
         transport.acknowledge(); // Bound: the bottom half reads the ISR.
     }
@@ -948,11 +952,11 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
 
 void VirtioNetDevice::attach_interrupt()
 {
-    if (interrupt_attempted || !interrupt::platform_irqs_started())
+    if (interrupt_attempted.load(std::memory_order_relaxed) || !interrupt::platform_irqs_started()
+        || interrupt_attempted.exchange(1, std::memory_order_relaxed))
     {
         return;
     }
-    interrupt_attempted = true;
     if (detail::polling_selected)
     {
         return;
@@ -971,8 +975,7 @@ void VirtioNetDevice::attach_interrupt()
     rx.ring.available.flags = 0;
     tx.ring.available.flags = 0;
     barrier();
-    interrupt_bound = true;
-    interrupt::drive_events(interrupt::EventSource::network);
+    network_events.publish();
 }
 
 Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
@@ -1018,7 +1021,7 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     const auto signalled_now = [] { return signalled.take(); };
     const auto wait = [] { return detail::wait_for_device_line(bound_line); };
     auto status =
-        interrupt_bound
+        network_events.bound()
             ? detail::wait_until(
                   detail::network_transmit,
                   ready,
@@ -1041,7 +1044,7 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     // still retire the link.
     if (status)
     {
-        interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
+        interrupt::count_device_wait(interrupt::DeviceWait::transmit, network_events.bound());
     }
     return status;
 }
@@ -1132,7 +1135,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
         }
         ++adopted;
     }
-    if (adopted && !interrupt_bound)
+    if (adopted && !network_events.bound())
     {
         transport.acknowledge();
     }

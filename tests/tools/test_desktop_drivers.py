@@ -19,6 +19,9 @@ class DesktopDrivers(unittest.TestCase):
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_network_events(self):
+        self.run_driver("virtio_net_events")
+
     def test_ps2(self):
         self.run_driver("ps2_queue")
 
