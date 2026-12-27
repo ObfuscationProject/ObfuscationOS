@@ -4,6 +4,7 @@
 #define OS_SEAT_SCANOUT_H
 
 #include <ok/uapi/display.h>
+#include "present.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,6 +19,7 @@ struct scanout
     struct ok_display_buffer_request buffer;
     uint32_t* pixels;
     uint32_t index;
+    int retry_restore;
 };
 
 static inline int scanout_info(int fd, struct ok_display_info* info)
@@ -53,6 +55,14 @@ static inline uint32_t scanout_hint(const struct ok_display_info* info)
 static inline int scanout_set(int fd, uint32_t index)
 {
     return ioctl(fd, OK_DISPLAY_IOC_SET_MODE, (unsigned long)index);
+}
+
+/* An old-resource unref can still own the queue after SET_MODE. */
+static inline int scanout_restore(int fd, struct scanout* frame)
+{
+    int result = scanout_set(fd, frame->index);
+    frame->retry_restore = result && present_retryable(errno);
+    return result;
 }
 
 static inline void scanout_drop(int fd, struct scanout* frame)

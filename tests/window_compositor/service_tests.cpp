@@ -42,7 +42,7 @@ unsigned offered, retries;
 bool resizing, busy, startup, trials;
 gui_display_client client{};
 unsigned shown = 7, phase;
-unsigned switches, screens, drops, frames, mode;
+unsigned switches, screens, drops, frames, mode, rollbacks;
 
 int device_request(int, unsigned long number, unsigned long arg)
 {
@@ -59,6 +59,11 @@ int device_request(int, unsigned long number, unsigned long arg)
     else
     {
         assert(number == OK_DISPLAY_IOC_SET_MODE && (switches == 1 || switches == 2));
+        if (switches == 1 && !rollbacks++)
+        {
+            errno = EAGAIN;
+            return -1;
+        }
         if (switches == 2 && arg == 0)
         {
             errno = ENOMEM;
@@ -429,6 +434,12 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     {
         if (!pending)
         {
+            if (switches == 1)
+            {
+                assert(timeout == 25 && !(input.events & POLLIN));
+                elapsed += timeout;
+                return 0;
+            }
             // SET_SCREEN drains the readable scene before we can read it.
             assert(switches == 50 && (input.events & POLLIN));
             ++switches;

@@ -391,6 +391,10 @@ private:
 
     bool refresh(bool poll_host)
     {
+        if (frame_.retry_restore)
+        {
+            return true;
+        }
         ok_display_info info{};
         if (scanout_info(display_, &info) != 0)
         {
@@ -434,9 +438,15 @@ private:
         scanout next{};
         if (scanout_map(display_, &info, index, &next) != 0)
         {
-            if (scanout_set(display_, frame_.index) == 0)
+            damage_.add_everything();
+            if (!scanout_restore(display_, &frame_))
             {
-                damage_.add_everything();
+                return true;
+            }
+            if (frame_.retry_restore)
+            {
+                repaint_ = false;
+                scene_retry_.schedule(milliseconds());
                 return true;
             }
             for (;;)
@@ -466,6 +476,11 @@ private:
 
     bool change(unsigned index)
     {
+        if (frame_.retry_restore)
+        {
+            errno = EAGAIN;
+            return false;
+        }
         ok_display_info info{};
         if (scanout_info(display_, &info) || (index != info.active_mode && scanout_set(display_, index)))
         {
@@ -567,6 +582,23 @@ private:
         {
             return false;
         }
+        if (frame_.retry_restore && scanout_restore(display_, &frame_))
+        {
+            if (frame_.retry_restore)
+            {
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
+            if (errno == EACCES || !refresh(false))
+            {
+                return false;
+            }
+            if (frame_.retry_restore)
+            {
+                return true;
+            }
+            repaint_ = false;
+        }
         static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
         ok_window_scene record{};
         for (;;)
@@ -581,6 +613,10 @@ private:
                     if (lost_)
                     {
                         return false;
+                    }
+                    if (frame_.retry_restore)
+                    {
+                        return true;
                     }
                     if (repaint_)
                     {

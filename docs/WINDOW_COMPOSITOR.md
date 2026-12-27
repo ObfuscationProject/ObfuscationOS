@@ -29,9 +29,10 @@ event, it checks the actual active mode, maps a replacement before dropping
 the old buffer, and calls `SET_SCREEN` again. This lets the window service
 clamp the pointer, scale tablets, move windows back into reach and resize
 maximized windows across desktops. If mapping fails it requests the old
-mode again. If that too is refused, it walks down the list of smaller
-modes just as at startup. The next scene repaints the entire new canvas. An interrupted
-present gets no frame acknowledgement from a stale vblank.
+mode again. A late GPU answer delays this request and the next frame.
+If the old mode is unavailable, it walks down the list of smaller modes
+just as at startup. The next scene repaints the entire new canvas. An
+interrupted present gets no frame acknowledgement from a stale vblank.
 
 ## Settings
 
@@ -61,8 +62,8 @@ another trial. Keep reports a failed durable save separately.
 
 1. `SCENE` on `/dev/windows` says that something changed. The compositor
    services the display first and reads at most one scene event per poll. While
-   a present waits for vblank, it watches only for display events and the end of
-   the lease. Scene changes gather into one notification.
+   a present waits for vblank, it still handles display events, trial deadlines
+   and disconnects. Scene changes gather into one notification.
 2. `GET_SCENE` gives the visible windows from the bottom up, the pointer and what
    changed in each picture. The compositor asks for eight entries at first and
    doubles the capacity on `ENOSPC` up to the desktop limit. On `ENOMEM` it

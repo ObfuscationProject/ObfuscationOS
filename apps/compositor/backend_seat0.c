@@ -50,6 +50,7 @@ static int install(struct comp_server* server, const struct ok_display_info* inf
     int fd = seat0.display_fd;
     if (seat0.scanout.pixels && seat0.scanout.index == index)
     {
+        seat0.scanout.retry_restore = 0;
         return 0;
     }
     struct scanout next;
@@ -84,11 +85,11 @@ static int sync_mode(struct comp_server* server)
     {
         return -1;
     }
-    if (!install(server, &info, info.active_mode))
+    if (!seat0.scanout.retry_restore && !install(server, &info, info.active_mode))
     {
         return 0;
     }
-    if (seat0.scanout.pixels && !scanout_set(seat0.display_fd, seat0.scanout.index))
+    if (seat0.scanout.pixels && (!scanout_restore(seat0.display_fd, &seat0.scanout) || seat0.scanout.retry_restore))
     {
         server->present_pending = 0;
         comp_damage_all(server);
@@ -123,7 +124,7 @@ int backend_mode(struct comp_server* server, unsigned index)
         return 0;
     }
     /* A larger buffer can only be created after SET_MODE. */
-    if (scanout_set(fd, seat0.scanout.index) == 0)
+    if (!scanout_restore(fd, &seat0.scanout) || seat0.scanout.retry_restore)
     {
         server->present_pending = 0;
         comp_damage_all(server);
@@ -402,6 +403,15 @@ int backend_acquire(struct comp_server* server)
 
 int backend_present(struct comp_server* server)
 {
+    if (seat0.scanout.retry_restore && scanout_restore(seat0.display_fd, &seat0.scanout))
+    {
+        if (seat0.scanout.retry_restore || (errno != EACCES && !sync_mode(server)))
+        {
+            /* The fallback may have replaced the buffer we just drew. */
+            errno = EAGAIN;
+        }
+        return -1;
+    }
     struct ok_display_present request;
     memset(&request, 0, sizeof(request));
     request.size = sizeof(request);

@@ -91,8 +91,9 @@ a trial. The compositor owns a single 15-second monotonic deadline. Only
 that request object can keep the mode. Losing the object, locking, switching
 sessions or suspending the lease cancels it. A busy device can
 delay restoration. If allocation fails, the compositor leaves the current
-picture alone until another choice or lease acquisition. A new trial can
-supersede either failure.
+picture alone until another choice or lease acquisition. If a late GPU
+command delays the return to the mapped buffer, the compositor retries
+before presenting it. A new trial can supersede either failure.
 The holder checks the deadline again on Keep, even with a busy event loop.
 
 Before switching, the compositor records the previous dimensions in
@@ -182,7 +183,8 @@ never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
 repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
 A retiring display or outstanding GPU command can return `EAGAIN` on
-`PRESENT`. Busy activation (`EBUSY`) gets the same treatment. The compositor keeps damage and callbacks and retries after 25 ms,
+`PRESENT`. Busy activation (`EBUSY`) gets the same treatment.
+The compositor keeps damage and callbacks and retries after 25 ms,
 doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.
