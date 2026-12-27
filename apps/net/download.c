@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -210,22 +211,55 @@ int net_download(
     }
     struct sink sink = {.fd = -1, .left = limit};
     np_sha256_init(&sink.hash);
-    char temporary[512];
+    char directory[512], temporary[512];
     if (output)
     {
         const char* slash = strrchr(output, '/');
         size_t prefix = slash ? (size_t)(slash - output) + 1 : 0;
-        if (prefix + sizeof(".fetch-XXXXXX") > sizeof(temporary))
+        struct stat st;
+        mode_t mode = 0600;
+        if (!lstat(output, &st))
+        {
+            if (!S_ISREG(st.st_mode))
+            {
+                error_line(output, EINVAL);
+                close(fd);
+                return 1;
+            }
+            mode = st.st_mode & 0777;
+        }
+        else if (errno != ENOENT)
+        {
+            error_line(output, errno);
+            close(fd);
+            return 1;
+        }
+        if (prefix + sizeof(".fetch-XXXXXX/body") > sizeof(temporary))
         {
             close(fd);
             return 1;
         }
-        memcpy(temporary, output, prefix);
-        strcpy(temporary + prefix, ".fetch-XXXXXX");
-        sink.fd = mkstemp(temporary);
+        /* Keep the partial file private even when the final mode is public. */
+        memcpy(directory, output, prefix);
+        strcpy(directory + prefix, ".fetch-XXXXXX");
+        mode_t mask = umask(0);
+        if (mkdtemp(directory))
+        {
+            strcpy(temporary, directory);
+            strcat(temporary, "/body");
+            sink.fd = open(temporary, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
+            if (sink.fd < 0)
+            {
+                int saved = errno;
+                rmdir(directory);
+                errno = saved;
+            }
+        }
+        int saved = errno;
+        umask(mask);
         if (sink.fd < 0)
         {
-            error_line(output, errno);
+            error_line(output, saved);
             close(fd);
             return 1;
         }
@@ -288,6 +322,7 @@ int net_download(
         {
             unlink(temporary);
         }
+        rmdir(directory);
     }
     uint64_t elapsed = net_now_ms() - started;
     if (status != NP_HTTP_DONE)

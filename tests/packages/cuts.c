@@ -51,20 +51,20 @@ static int missing(const char* path)
     return lstat(path, &st) && errno == ENOENT;
 }
 
-int __real_mkstemp(char* path);
+char* __real_mkdtemp(char* path);
 
-int __wrap_mkstemp(char* path)
+char* __wrap_mkdtemp(char* path)
 {
     if (deny_space('I'))
     {
-        return -1;
+        return NULL;
     }
-    int fd = __real_mkstemp(path);
-    if (fd >= 0)
+    char* result = __real_mkdtemp(path);
+    if (result)
     {
         checkpoint('I');
     }
-    return fd;
+    return result;
 }
 
 int __real_open(const char* path, int flags, ...);

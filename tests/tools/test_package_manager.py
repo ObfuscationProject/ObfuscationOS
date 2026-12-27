@@ -188,7 +188,7 @@ class HostedPackages(unittest.TestCase):
         import build_packages
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
-                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkstemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
+                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
                         "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)

@@ -34,3 +34,13 @@ class FetchOutput(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if ok else 1, result)
                 self.assertEqual(dest.read_bytes(), b"new" if ok else b"old")
                 self.assertEqual(set(base.iterdir()), {dest, binary, base / "data"})
+            for mode in (0o755, 0o640, 0o444, None):
+                if mode is None:
+                    dest.unlink()
+                else:
+                    dest.chmod(mode)
+                subprocess.run([binary, "-o", dest, URL + "/data"], env=dict(os.environ, HTTP_PEER=work),
+                               umask=0o077, check=True, capture_output=True)
+                self.assertEqual(dest.stat().st_mode & 0o7777, mode if mode is not None else 0o600)
+                self.assertEqual(dest.read_bytes(), b"new")
+                self.assertEqual(set(base.iterdir()), {dest, binary, base / "data"})
