@@ -32,3 +32,61 @@ The picture model applies only the submitted rectangles to a separate
 screen. It compares that screen and the full mapped buffer with an
 independent per-pixel calculation over 5,000 changes of content, order,
 visibility, geometry and position, with refused presents and clock wrap.
+
+## Protocol and policy
+
+The two servers compile the same compositor surface, xdg, seat, output and
+text-input handlers. OK_WAYLAND_BRIDGE selects the program side. Each
+Wayland connection has a separate program descriptor and protocol state.
+This keeps focus, pointer grabs and serials local even when different
+descriptors become readable in the opposite order. Only the keymap and
+display are common. The bridge never takes a seat lease.
+
+The initial empty commit gets an xdg configure. Only the acknowledged
+first picture maps a window. Up to 64 outstanding configures per role pair
+Wayland serials with the native configure they describe. An acknowledgement
+consumes the named entry and all earlier entries. Unknown, repeated and
+previous-mapping serials are errors. A commit takes the last acknowledgement
+into PRESENT. Initial pictures carry zero. CONFIGURE requests a new size,
+without stretching the old pixels. CLOSE asks the client to exit.
+DISMISSED sends popup_done and retires the popup and its descendants.
+A null buffer unmaps the role. A new mapping starts with a fresh handshake.
+
+The default extent is the bounding box of the mapped tree. Committed
+set_window_geometry crops that box, removing client shadow margins.
+An empty intersection or a picture over 8192 on either axis ends the
+connection. Pointer coordinates include the crop origin. Popup offsets
+are relative to parent geometry, with anchor, gravity and offset. The
+service limits each offset to ±8192. Program connections cannot see the
+screen or absolute positions, so output is nominal 1024 × 768 at 60 Hz
+and slide adjustment is unavailable. Native frames are mandatory. Clients
+without xdg-decoration can draw another frame inside. Maximization and
+limits go to the service. Fullscreen is declined as on today's desktop.
+
+The bridge snapshots only damaged shm pixels before releasing the buffer,
+including for synchronized children. Size and format changes take a fresh
+snapshot. Images have a per-client 128 MiB budget including cached deltas.
+Aligned four-byte ARGB and XRGB pixels, scale one and normal transform
+are required. A callback moves to the in-flight list only on acceptance.
+A callback-only commit requests a one-pixel present. Hidden pictures
+can wait indefinitely for FRAME. Releasing a buffer never answers a
+callback. Closing a window discards its in-flight callbacks.
+
+The shared seat sends the staged US XKB map and repeat settings.
+The service supplies modifiers and focus. Only a press on the target
+can request a native move or resize. Loss cancels presses and re-enters
+the reported focus with the recovered masks. The pointer hits the top
+child at the local point and stays there through the last button.
+A null cursor with the latest enter serial hides it. A custom bitmap
+uses the native arrow because v1 accepts only shapes. Cursor callbacks
+finish locally. Text-input v3 follows keyboard focus. ABI 102 has no
+native input-method transport, so applications get the keys directly.
+No shell, input-method grab or virtual keyboard is exported.
+
+The in-process client uses socket pairs, real protocol dispatch and
+descriptor passing. Its test supplies peer credentials because some
+sandboxes deny SO_PEERCRED. It checks two outstanding configures, delayed
+callbacks, popup placement and dismissal, XKB, input, cursor and loss.
+Another 1,000 randomized parent and synchronized child commits poison
+undamaged shm pixels and compare the cropped native picture with the
+client's own committed pixels.

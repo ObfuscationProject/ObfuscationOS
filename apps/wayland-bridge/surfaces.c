@@ -1,0 +1,505 @@
+#include "bridge.h"
+#include "xdg-shell-server-protocol.h"
+
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define IMAGE_LIMIT (128u << 20)
+
+static void refund(pixman_image_t* image, void* data)
+{
+    struct bridge_peer* peer = data;
+    peer->bytes -= (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image);
+}
+
+int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image)
+{
+    struct bridge_peer* peer = peer_of(surface->server);
+    size_t size = (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image);
+    if (size > IMAGE_LIMIT - peer->bytes)
+    {
+        return 0;
+    }
+    peer->bytes += size;
+    pixman_image_set_destroy_function(image, refund, peer);
+    return 1;
+}
+
+int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm)
+{
+    unsigned width = wl_shm_buffer_get_width(shm), height = wl_shm_buffer_get_height(shm);
+    int pitch = wl_shm_buffer_get_stride(shm);
+    if (width > OK_WINDOW_MAX_EDGE || height > OK_WINDOW_MAX_EDGE || width * height > IMAGE_LIMIT / 4
+        || pitch < (int)width * 4 || pitch % 4 || (uintptr_t)wl_shm_buffer_get_data(shm) % 4)
+    {
+        wl_resource_post_error(surface->resource, WL_SURFACE_ERROR_INVALID_SIZE, "unsupported shm layout");
+        return 0;
+    }
+    return 1;
+}
+
+int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height)
+{
+    if (pixman_region32_n_rects(&surface->pending_damage) > 512)
+    {
+        wl_client_post_implementation_error(wl_resource_get_client(surface->resource), "too many damage rectangles");
+        return 0;
+    }
+    int64_t right = (int64_t)*x + *width, bottom = (int64_t)*y + *height;
+    if (*x < 0)
+    {
+        *x = 0;
+    }
+    if (*y < 0)
+    {
+        *y = 0;
+    }
+    *width = (int)(right > OK_WINDOW_MAX_EDGE ? OK_WINDOW_MAX_EDGE : right) - *x;
+    *height = (int)(bottom > OK_WINDOW_MAX_EDGE ? OK_WINDOW_MAX_EDGE : bottom) - *y;
+    return *width > 0 && *height > 0;
+}
+
+void bridge_merge_cache(struct comp_surface* surface)
+{
+    pixman_image_t* delta = surface->cached_image;
+    if (!delta || !surface->image || delta == surface->image || pixman_image_get_width(delta) != surface->width
+        || pixman_image_get_height(delta) != surface->height
+        || pixman_image_get_format(delta) != pixman_image_get_format(surface->image))
+    {
+        return;
+    }
+    int count;
+    pixman_box32_t* boxes = pixman_region32_rectangles(&surface->cached_damage, &count);
+    for (int i = 0; i < count; ++i)
+    {
+        int x = boxes[i].x1, y = boxes[i].y1;
+        pixman_image_composite32(
+            PIXMAN_OP_SRC,
+            delta,
+            NULL,
+            surface->image,
+            x,
+            y,
+            0,
+            0,
+            x,
+            y,
+            boxes[i].x2 - x,
+            boxes[i].y2 - y
+        );
+    }
+    pixman_image_unref(delta);
+    surface->cached_image = surface->image;
+}
+
+int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positioner* p)
+{
+    const int values[] =
+        {p->width, p->height, p->anchor_x, p->anchor_y, p->anchor_width, p->anchor_height, p->offset_x, p->offset_y};
+    for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i)
+    {
+        if (values[i] < -COMP_MAX_SIZE || values[i] > COMP_MAX_SIZE)
+        {
+            return 0;
+        }
+    }
+    return parent->surface->mapped && parent->native.window;
+}
+
+void bridge_configure(struct comp_xdg_surface* xdg)
+{
+    struct bridge_role* role = &xdg->native;
+    if (role->count == sizeof(role->sent) / sizeof(role->sent[0]))
+    {
+        bridge_fail(peer_of(xdg->surface->server));
+        return;
+    }
+    role->sent[role->count].wayland = xdg->last_configure;
+    role->sent[role->count++].native = role->offered;
+}
+
+int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial)
+{
+    struct bridge_role* role = &xdg->native;
+    for (unsigned i = 0; i < role->count; ++i)
+    {
+        if (role->sent[i].wayland == serial)
+        {
+            role->acknowledged = role->sent[i].native;
+            role->count -= i + 1;
+            memmove(role->sent, role->sent + i + 1, role->count * sizeof(role->sent[0]));
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void bridge_commit(struct comp_surface* surface)
+{
+    if (!surface->xdg)
+    {
+        return;
+    }
+    struct bridge_role* role = &surface->xdg->native;
+    if (role->pending.width)
+    {
+        role->geometry = role->pending;
+        role->pending.width = 0;
+    }
+    if (role->window)
+    {
+        role->window->picture.native.serial = role->acknowledged;
+    }
+}
+
+int comp_surface_visible(struct comp_surface* surface)
+{
+    return surface->mapped;
+}
+
+void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height)
+{
+    struct comp_surface* root = comp_surface_root(surface);
+    if (root && root->xdg && root->xdg->native.window)
+    {
+        picture_damage(&root->xdg->native.window->picture, (gui_rect){x, y, width, height});
+    }
+}
+
+void comp_damage_window(struct comp_surface* surface)
+{
+    bridge_damage(surface, surface->x, surface->y, surface->width, surface->height);
+}
+
+void comp_surface_map(struct comp_surface* root)
+{
+    struct bridge_peer* peer = peer_of(root->server);
+    struct bridge_role* role = &root->xdg->native;
+    if (role->dismissed)
+    {
+        return;
+    }
+    if (peer->windows >= OK_WINDOW_MAX_WINDOWS || peer->bridge->windows >= 128)
+    {
+        bridge_fail(peer);
+        return;
+    }
+    struct bridge_window* window = calloc(1, sizeof(*window));
+    if (!window)
+    {
+        bridge_fail(peer);
+        return;
+    }
+    ++peer->windows;
+    ++peer->bridge->windows;
+    role->window = window;
+    window->root = root;
+    wl_list_init(&window->presenting);
+    root->mapped = 1;
+    wl_list_insert(peer->session.stack.prev, &root->stack_link);
+}
+
+static void finish_callbacks(struct wl_list* list, int done, uint32_t time)
+{
+    struct wl_resource *callback, *next;
+    wl_resource_for_each_safe(callback, next, list)
+    {
+        if (done)
+        {
+            wl_callback_send_done(callback, time);
+        }
+        wl_resource_destroy(callback);
+    }
+}
+
+static void dismiss(struct comp_surface* root)
+{
+    if (root->xdg->popup)
+    {
+        xdg_popup_send_popup_done(root->xdg->popup);
+    }
+    comp_surface_unmap(root);
+    root->xdg->native.dismissed = 1;
+}
+
+void comp_surface_unmap(struct comp_surface* surface)
+{
+    if (!surface->xdg)
+    {
+        return;
+    }
+    struct bridge_role* role = &surface->xdg->native;
+    struct bridge_window* window = role->window;
+    *role = (struct bridge_role){0};
+    if (!window)
+    {
+        return;
+    }
+    struct bridge_peer* peer = peer_of(surface->server);
+    struct comp_surface* other;
+    wl_list_for_each(other, &peer->server.surfaces, link)
+    {
+        if (other->mapped && other->xdg && other->xdg->parent == surface)
+        {
+            dismiss(other);
+        }
+    }
+    bridge_forget(surface);
+    surface->mapped = 0;
+    comp_surface_map_children(surface);
+    comp_seat_surface_gone(surface->server, surface);
+    wl_list_remove(&surface->stack_link);
+    wl_list_init(&surface->stack_link);
+    finish_callbacks(&window->presenting, 0, 0);
+    picture_finish(&window->picture);
+    if (window->picture.native.window)
+    {
+        ioctl(peer->fd, OK_WINDOW_IOC_DESTROY_WINDOW, (unsigned long)window->picture.native.window);
+    }
+    --peer->windows;
+    --peer->bridge->windows;
+    free(window);
+}
+
+static int geometry(struct comp_surface* root, gui_rect* r)
+{
+    *r = picture_bounds(root);
+    struct bridge_box box = root->xdg->native.geometry;
+    if (box.width)
+    {
+        int64_t right = (int64_t)box.x + box.width, bottom = (int64_t)box.y + box.height;
+        int x = r->x > box.x ? r->x : box.x, y = r->y > box.y ? r->y : box.y;
+        if (right > r->x + r->width)
+        {
+            right = r->x + r->width;
+        }
+        if (bottom > r->y + r->height)
+        {
+            bottom = r->y + r->height;
+        }
+        if (x >= right || y >= bottom)
+        {
+            return -1;
+        }
+        *r = (gui_rect){x, y, (int)right - x, (int)bottom - y};
+    }
+    return r->width > (int)OK_WINDOW_MAX_EDGE || r->height > (int)OK_WINDOW_MAX_EDGE ? -1 : 0;
+}
+
+static int create_window(struct bridge_window* window, int fd, gui_rect box)
+{
+    struct comp_xdg_surface* xdg = window->root->xdg;
+    struct ok_window_create request =
+        {.size = sizeof(request), .kind = OK_WINDOW_KIND_TOPLEVEL, .width = box.width, .height = box.height};
+    if (xdg->popup)
+    {
+        if (!xdg->parent || !xdg->parent->xdg || !xdg->parent->xdg->native.window)
+        {
+            return -1;
+        }
+        request.kind = OK_WINDOW_KIND_POPUP;
+        request.parent = xdg->parent->xdg->native.window->picture.native.window;
+        request.x = xdg->popup_x;
+        request.y = xdg->popup_y;
+    }
+    if (ioctl(fd, OK_WINDOW_IOC_CREATE_WINDOW, &request))
+    {
+        return -1;
+    }
+    window->picture.native.window = request.window;
+    return 0;
+}
+
+static int attributes(struct bridge_window* window, int fd)
+{
+    struct comp_xdg_surface* xdg = window->root->xdg;
+    if (!xdg->toplevel)
+    {
+        return 0;
+    }
+    struct ok_window_set* old = &window->attributes;
+    struct ok_window_set set = {
+        .size = sizeof(set),
+        .window = window->picture.native.window,
+        .minimum_width = xdg->min_width,
+        .minimum_height = xdg->min_height,
+        .maximum_width = xdg->max_width,
+        .maximum_height = xdg->max_height,
+        .state = (xdg->minimized ? OK_WINDOW_STATE_MINIMIZED : 0) | (xdg->maximized ? OK_WINDOW_STATE_MAXIMIZED : 0)
+    };
+    strcpy(set.title, xdg->title);
+    strcpy(set.application, xdg->app_id);
+    if (strcmp(old->title, set.title))
+    {
+        set.fields |= OK_WINDOW_SET_TITLE;
+    }
+    if (strcmp(old->application, set.application))
+    {
+        set.fields |= OK_WINDOW_SET_APPLICATION;
+    }
+    if (set.minimum_width != old->minimum_width || set.minimum_height != old->minimum_height
+        || set.maximum_width != old->maximum_width || set.maximum_height != old->maximum_height)
+    {
+        set.fields |= OK_WINDOW_SET_LIMITS;
+    }
+    if (set.state != old->state)
+    {
+        set.fields |= OK_WINDOW_SET_STATE;
+    }
+    if (set.fields && ioctl(fd, OK_WINDOW_IOC_SET_WINDOW, &set))
+    {
+        return -1;
+    }
+    *old = set;
+    return 0;
+}
+
+void comp_window_minimize(struct comp_surface* surface)
+{
+    surface->xdg->minimized = 1;
+}
+
+void comp_window_set_maximized(struct comp_surface* surface, int maximized)
+{
+    surface->xdg->maximized = maximized;
+}
+
+void comp_title_changed(struct comp_xdg_surface* xdg)
+{
+}
+
+void comp_shell_toplevel_changed(struct comp_surface* surface)
+{
+}
+
+void comp_window_move(struct comp_surface* surface, int x, int y)
+{
+}
+
+void comp_schedule_repaint(struct comp_server* server)
+{
+}
+
+/* Only callbacks in this accepted picture belong to its FRAME. */
+static int callbacks(struct comp_surface* surface, struct wl_list* move_to)
+{
+    int any = !wl_list_empty(&surface->frames);
+    if (any && move_to)
+    {
+        wl_list_insert_list(move_to->prev, &surface->frames);
+        wl_list_init(&surface->frames);
+    }
+    struct comp_subsurface* child;
+    wl_list_for_each(child, &surface->children, link)
+    {
+        if (child->surface->mapped)
+        {
+            any |= callbacks(child->surface, move_to);
+        }
+    }
+    return any;
+}
+
+int bridge_paint(struct bridge_peer* peer, uint32_t now)
+{
+    int timeout = -1;
+    struct comp_surface* root;
+    wl_list_for_each(root, &peer->server.surfaces, link)
+    {
+        if (root->role == COMP_ROLE_CURSOR)
+        {
+            finish_callbacks(&root->frames, 1, now);
+        }
+    }
+    wl_list_for_each(root, &peer->session.stack, stack_link)
+    {
+        struct bridge_window* window = root->xdg->native.window;
+        struct picture* picture = &window->picture;
+        gui_rect box;
+        if (geometry(root, &box) || (!picture->native.window && create_window(window, peer->fd, box))
+            || attributes(window, peer->fd))
+        {
+            bridge_fail(peer);
+            break;
+        }
+        picture_place(picture, box);
+        if (!picture->native.pending.count && callbacks(root, NULL))
+        {
+            gui_native_damage(&picture->native, (gui_rect){0, 0, 1, 1});
+        }
+        int result = picture_present(picture, root, peer->fd, now);
+        if (result < 0)
+        {
+            bridge_fail(peer);
+            break;
+        }
+        if (result)
+        {
+            callbacks(root, &window->presenting);
+        }
+        int delay = gui_native_timeout(&picture->native, now);
+        if (delay >= 0 && (timeout < 0 || delay < timeout))
+        {
+            timeout = delay;
+        }
+    }
+    return timeout;
+}
+
+void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
+{
+    if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
+    {
+        peer->bridge->globals.quit = 1;
+        return;
+    }
+    if (!event->window)
+    {
+        bridge_input(peer, NULL, event);
+        return;
+    }
+    struct comp_surface* root;
+    wl_list_for_each(root, &peer->session.stack, stack_link)
+    {
+        struct comp_xdg_surface* xdg = root->xdg;
+        struct bridge_window* window = xdg->native.window;
+        if (window->picture.native.window != event->window)
+        {
+            continue;
+        }
+        switch (event->type)
+        {
+            case OK_WINDOW_EVENT_CONFIGURE:
+                xdg->native.offered = event->serial;
+                if (xdg->toplevel)
+                {
+                    window->attributes.state = event->values[2];
+                    xdg->maximized = !!(event->values[2] & OK_WINDOW_STATE_MAXIMIZED);
+                    xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
+                }
+                comp_xdg_request_size(root, event->values[0], event->values[1], 0);
+                break;
+            case OK_WINDOW_EVENT_CLOSE:
+                comp_xdg_close(root);
+                break;
+            case OK_WINDOW_EVENT_DISMISSED:
+                if (xdg->popup)
+                {
+                    dismiss(root);
+                }
+                break;
+            case OK_WINDOW_EVENT_FRAME:
+            case OK_WINDOW_EVENT_BUFFER_RELEASED:
+                if (gui_native_event(&window->picture.native, event) == GUI_NATIVE_FRAME)
+                {
+                    finish_callbacks(&window->presenting, 1, event->milliseconds);
+                }
+                break;
+            default:
+                bridge_input(peer, root, event);
+                break;
+        }
+        return;
+    }
+}

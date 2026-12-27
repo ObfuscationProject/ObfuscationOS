@@ -1,0 +1,38 @@
+/* The shared handlers call these only in the native server. */
+#ifndef OK_BRIDGE_PROTOCOL_H
+#define OK_BRIDGE_PROTOCOL_H
+
+struct comp_surface;
+struct comp_positioner;
+struct comp_xdg_surface;
+
+struct bridge_box
+{
+    int32_t x, y, width, height;
+};
+
+struct bridge_role
+{
+    struct bridge_window* window;
+    struct bridge_box pending, geometry;
+    uint32_t offered, acknowledged;
+
+    struct
+    {
+        uint32_t wayland, native;
+    } sent[64];
+
+    unsigned count;
+    int dismissed;
+};
+
+void bridge_configure(struct comp_xdg_surface* xdg);
+int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial);
+int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positioner* p);
+void bridge_commit(struct comp_surface* surface);
+void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height);
+int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
+int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image);
+int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height);
+void bridge_merge_cache(struct comp_surface* surface);
+#endif

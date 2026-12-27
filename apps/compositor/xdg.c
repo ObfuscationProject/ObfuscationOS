@@ -130,6 +130,9 @@ static void send_configure(struct comp_xdg_surface* xdg)
         xdg_popup_send_configure(xdg->popup, xdg->popup_x, xdg->popup_y, xdg->positioner.width, xdg->positioner.height);
     }
     xdg->last_configure = wl_display_next_serial(xdg->surface->server->display);
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_configure(xdg);
+#endif
     xdg_surface_send_configure(xdg->resource, xdg->last_configure);
     xdg->configured_once = 1;
 }
@@ -389,6 +392,15 @@ void comp_xdg_close(struct comp_surface* surface)
 void comp_xdg_request_size(struct comp_surface* surface, int32_t width, int32_t height, int resizing)
 {
     struct comp_xdg_surface* xdg = surface->xdg;
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg && xdg->popup && xdg->configured_once)
+    {
+        xdg->positioner.width = width;
+        xdg->positioner.height = height;
+        send_configure(xdg);
+        return;
+    }
+#endif
     if (!xdg || !xdg->toplevel || !xdg->configured_once)
     {
         return;
@@ -692,6 +704,13 @@ static void xdg_surface_get_popup(
         wl_resource_post_error(resource, XDG_WM_BASE_ERROR_INVALID_POSITIONER, "positioner without a size");
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (!bridge_positioner_valid(parent_xdg, p))
+    {
+        wl_resource_post_error(resource, XDG_WM_BASE_ERROR_INVALID_POSITIONER, "invalid popup placement");
+        return;
+    }
+#endif
     if (comp_surface_set_role(xdg->surface, COMP_ROLE_POPUP, resource, XDG_WM_BASE_ERROR_ROLE) != 0)
     {
         return;
@@ -705,6 +724,7 @@ static void xdg_surface_get_popup(
     xdg->parent = parent_xdg->surface;
     xdg->positioner = *p;
     place_popup(p, &xdg->popup_x, &xdg->popup_y);
+#ifndef OK_WAYLAND_BRIDGE
     /* Constraint adjustment: slide back onto the output. */
     struct comp_server* server = xdg->surface->server;
     int32_t ax = xdg->parent->x + xdg->popup_x, ay = xdg->parent->y + xdg->popup_y;
@@ -730,6 +750,7 @@ static void xdg_surface_get_popup(
             xdg->popup_y = -xdg->parent->y;
         }
     }
+#endif
     wl_resource_set_implementation(xdg->popup, &popup_implementation, xdg, popup_destroyed);
 }
 
@@ -747,7 +768,15 @@ static void xdg_surface_set_window_geometry(
     {
         wl_resource_post_error(resource, XDG_SURFACE_ERROR_INVALID_SIZE, "window geometry must be positive");
     }
+#ifdef OK_WAYLAND_BRIDGE
+    struct comp_xdg_surface* xdg = wl_resource_get_user_data(resource);
+    if (xdg)
+    {
+        xdg->native.pending = (struct bridge_box){x, y, width, height};
+    }
+#else
     (void)x, (void)y;
+#endif
 }
 
 static void xdg_surface_ack_configure(struct wl_client* client, struct wl_resource* resource, uint32_t serial)
@@ -758,6 +787,13 @@ static void xdg_surface_ack_configure(struct wl_client* client, struct wl_resour
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (!bridge_ack(xdg, serial))
+    {
+        wl_resource_post_error(resource, XDG_SURFACE_ERROR_INVALID_SERIAL, "unknown or consumed configure");
+        return;
+    }
+#else
     if (!xdg->last_configure || serial > xdg->last_configure)
     {
         wl_resource_post_error(resource, XDG_SURFACE_ERROR_INVALID_SERIAL, "unknown configure serial");
@@ -767,6 +803,7 @@ static void xdg_surface_ack_configure(struct wl_client* client, struct wl_resour
     {
         return; /* it was on its way when the surface unmapped */
     }
+#endif
     xdg->acked = 1;
     xdg->last_ack = serial;
 }
@@ -813,6 +850,13 @@ void comp_xdg_surface_destroyed(struct comp_surface* surface)
      * destruction finds no surface. */
     struct comp_xdg_surface* xdg = surface->xdg;
     comp_surface_unmap(surface);
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg->decoration)
+    {
+        wl_resource_set_user_data(xdg->decoration, NULL);
+        xdg->decoration = NULL;
+    }
+#endif
     xdg->surface = NULL;
     surface->xdg = NULL;
     if (xdg->toplevel)
@@ -876,7 +920,9 @@ int comp_xdg_commit(struct comp_surface* surface, int buffer_attached)
         /* The initial commit: answer with the first configure. */
         if (xdg->toplevel)
         {
+#ifndef OK_WAYLAND_BRIDGE
             xdg->activated = 1;
+#endif
             if (xdg->maximized)
             {
                 comp_window_set_maximized(surface, 1); /* the size depends on the decoration mode */
@@ -1039,7 +1085,11 @@ static void decoration_set_mode(struct wl_client* client, struct wl_resource* re
         wl_resource_post_error(resource, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "unknown decoration mode");
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    int ssd = 1; /* Native toplevels always have frames. */
+#else
     int ssd = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+#endif
     if (xdg->surface && xdg->surface->mapped && ssd != xdg->ssd)
     {
         comp_damage_window(xdg->surface);

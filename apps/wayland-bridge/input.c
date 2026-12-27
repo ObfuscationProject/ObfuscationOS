@@ -1,0 +1,265 @@
+/* The kernel has already chosen a window. Only its children need a hit test. */
+#include "bridge.h"
+#include "text_input.h"
+#include "xdg-shell-server-protocol.h"
+
+#include <string.h>
+#include <xkbcommon/xkbcommon.h>
+
+struct comp_surface* comp_surface_at(struct comp_server* server, int x, int y, int* sx, int* sy)
+{
+    struct comp_surface* root = peer_of(server)->pointer_root;
+    struct comp_surface* hit = root ? comp_tree_at(root, x, y) : NULL;
+    if (hit)
+    {
+        *sx = x - hit->x;
+        *sy = y - hit->y;
+    }
+    return hit;
+}
+
+void comp_cursor_changed(struct comp_server* server)
+{
+    struct bridge_peer* peer = peer_of(server);
+    struct comp_surface* root = peer->pointer_root;
+    if (!root || !root->xdg || !root->xdg->native.window)
+    {
+        return;
+    }
+    struct ok_window_set set = {
+        .size = sizeof(set),
+        .fields = OK_WINDOW_SET_CURSOR,
+        .window = root->xdg->native.window->picture.native.window,
+        .cursor =
+            server->seat.pointer_focus && server->seat.cursor_hidden ? OK_WINDOW_CURSOR_HIDDEN : OK_WINDOW_CURSOR_ARROW
+    };
+    ioctl(peer->fd, OK_WINDOW_IOC_SET_WINDOW, &set);
+}
+
+static void release_pointer(struct bridge_peer* peer)
+{
+    comp_seat_release_pointer(&peer->server);
+    peer->server.seat.buttons_down = 0;
+    peer->server.seat.last_button_serial = 0;
+    memset(peer->buttons, 0, sizeof(peer->buttons));
+    comp_cursor_changed(&peer->server);
+    peer->pointer_root = NULL;
+}
+
+void bridge_forget(struct comp_surface* surface)
+{
+    struct bridge_peer* peer = peer_of(surface->server);
+    if (peer->pointer_root == surface)
+    {
+        release_pointer(peer);
+    }
+    if (peer->server.seat.keyboard_focus == surface && !surface->destroying)
+    {
+        comp_seat_focus_keyboard(surface->server, NULL);
+    }
+}
+
+void comp_window_grab_begin(
+    struct comp_server* server,
+    struct comp_surface* surface,
+    enum comp_grab grab,
+    uint32_t edges
+)
+{
+    struct bridge_peer* peer = peer_of(server);
+    if (peer->pointer_root != surface || !peer->button || peer->serial != server->seat.last_button_serial)
+    {
+        return;
+    }
+    struct ok_window_action act = {
+        .size = sizeof(act),
+        .window = surface->xdg->native.window->picture.native.window,
+        .serial = peer->press,
+        .action = grab == COMP_GRAB_MOVE ? OK_WINDOW_ACTION_MOVE : OK_WINDOW_ACTION_RESIZE
+    };
+    if (edges & XDG_TOPLEVEL_RESIZE_EDGE_LEFT)
+    {
+        act.edges |= OK_WINDOW_EDGE_LEFT;
+    }
+    if (edges & XDG_TOPLEVEL_RESIZE_EDGE_RIGHT)
+    {
+        act.edges |= OK_WINDOW_EDGE_RIGHT;
+    }
+    if (edges & XDG_TOPLEVEL_RESIZE_EDGE_TOP)
+    {
+        act.edges |= OK_WINDOW_EDGE_TOP;
+    }
+    if (edges & XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM)
+    {
+        act.edges |= OK_WINDOW_EDGE_BOTTOM;
+    }
+    if (!ioctl(peer->fd, OK_WINDOW_IOC_ACT, &act))
+    {
+        release_pointer(peer);
+    }
+}
+
+static int modifiers(struct comp_seat* seat, uint32_t mask)
+{
+    static const char* const names[] = {
+        XKB_MOD_NAME_SHIFT,
+        XKB_MOD_NAME_CTRL,
+        XKB_MOD_NAME_ALT,
+        XKB_MOD_NAME_LOGO,
+        XKB_MOD_NAME_CAPS,
+        XKB_MOD_NAME_NUM,
+        XKB_MOD_NAME_ALT
+    };
+    uint32_t down = 0, locked = 0;
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+    {
+        unsigned flag = 1u << i;
+        if (mask & flag)
+        {
+            unsigned index = xkb_keymap_mod_get_index(seat->xkb_keymap, names[i]);
+            if (index < 32)
+            {
+                if (flag & (OK_WINDOW_MODIFIER_CAPS_LOCK | OK_WINDOW_MODIFIER_NUM_LOCK))
+                {
+                    locked |= 1u << index;
+                }
+                else
+                {
+                    down |= 1u << index;
+                }
+            }
+        }
+    }
+    int changed = seat->depressed != down || seat->locked != locked;
+    seat->depressed = down;
+    seat->locked = locked;
+    return changed;
+}
+
+static void point(struct bridge_peer* peer, struct comp_surface* root, int x, int y, uint32_t ms)
+{
+    if (peer->pointer_root != root)
+    {
+        if (peer->pointer_root)
+        {
+            release_pointer(peer);
+        }
+        peer->pointer_root = root;
+    }
+    struct picture* picture = &root->xdg->native.window->picture;
+    struct comp_seat* seat = &peer->server.seat;
+    seat->pointer_x = wl_fixed_from_int(x + picture->x);
+    seat->pointer_y = wl_fixed_from_int(y + picture->y);
+    comp_seat_pointer_update(&peer->server, ms);
+}
+
+static void button(struct bridge_peer* peer, const struct ok_window_event* event)
+{
+    struct comp_seat* seat = &peer->server.seat;
+    unsigned code = event->values[0];
+    int pressed = event->values[1];
+    if (code >= sizeof(peer->buttons) * 8 || !seat->pointer_focus)
+    {
+        return;
+    }
+    uint8_t bit = 1u << (code % 8);
+    uint8_t* byte = &peer->buttons[code / 8];
+    if (!!(*byte & bit) == pressed)
+    {
+        return;
+    }
+    uint32_t serial = wl_display_next_serial(peer->server.display);
+    if (pressed)
+    {
+        *byte |= bit;
+        seat->last_button_serial = serial;
+        ++seat->buttons_down;
+        peer->press = event->serial;
+        peer->serial = serial;
+        peer->button = 1;
+    }
+    else
+    {
+        *byte &= ~bit;
+        --seat->buttons_down;
+    }
+    seat->button_grab = seat->buttons_down != 0;
+    comp_seat_send_button(&peer->server, serial, event->milliseconds, code, pressed);
+    if (!seat->button_grab)
+    {
+        comp_seat_pointer_update(&peer->server, event->milliseconds);
+    }
+}
+
+static wl_fixed_t wheel(int64_t steps)
+{
+    return wl_fixed_from_int((int)(steps > 800000 ? 800000 : steps < -800000 ? -800000 : steps) * 10);
+}
+
+void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event)
+{
+    struct comp_server* server = &peer->server;
+    struct comp_seat* seat = &server->seat;
+    const int32_t* v = event->values;
+    uint32_t ms = event->milliseconds;
+    switch (event->type)
+    {
+        case OK_WINDOW_EVENT_SYNC_LOST:
+            release_pointer(peer);
+            peer->press = 0;
+            comp_seat_focus_keyboard(server, NULL);
+            modifiers(seat, event->modifiers);
+            comp_seat_focus_keyboard(server, root);
+            break;
+        case OK_WINDOW_EVENT_FOCUS:
+            modifiers(seat, event->modifiers);
+            comp_seat_focus_keyboard(server, v[0] ? root : NULL);
+            break;
+        case OK_WINDOW_EVENT_KEY:
+            if (root && seat->keyboard_focus == root && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
+            {
+                comp_seat_virtual_key(server, ms, v[0], v[1]);
+                if (v[1])
+                {
+                    peer->press = event->serial;
+                    peer->serial = wl_display_get_serial(server->display);
+                    peer->button = 0;
+                }
+                if (modifiers(seat, event->modifiers))
+                {
+                    comp_seat_sync_modifiers(server);
+                }
+            }
+            break;
+        case OK_WINDOW_EVENT_POINTER:
+            if (v[2])
+            {
+                point(peer, root, v[0], v[1], ms);
+            }
+            else if (peer->pointer_root == root)
+            {
+                release_pointer(peer);
+            }
+            break;
+        case OK_WINDOW_EVENT_BUTTON:
+            point(peer, root, v[2], v[3], ms);
+            button(peer, event);
+            break;
+        case OK_WINDOW_EVENT_WHEEL:
+            point(peer, root, v[2], v[3], ms);
+            if (v[0])
+            {
+                comp_seat_send_axis(server, ms, WL_POINTER_AXIS_VERTICAL_SCROLL, wheel(-(int64_t)v[0]));
+            }
+            if (v[1])
+            {
+                comp_seat_send_axis(server, ms, WL_POINTER_AXIS_HORIZONTAL_SCROLL, wheel(v[1]));
+            }
+            break;
+    }
+}
+
+/* Window v1 has no input-method role. The keyboard stays with the application. */
+void comp_input_method_update(struct comp_session* session, struct comp_text_input* input, int restarted)
+{
+}
