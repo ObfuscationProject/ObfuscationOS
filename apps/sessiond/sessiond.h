@@ -36,8 +36,15 @@ struct ac_result
     } users[OK_USERS_MAX + 1];
 };
 
-/* The child writes one snapshot or verdict. EOF without it is a failure. */
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* descriptor);
+/* Before mutation the child sends 'C' and waits for 'C' on permit. EOF without it is a failure. */
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    int* descriptor,
+    int* permit
+);
 
 /* process.c */
 
@@ -94,7 +101,7 @@ int pr_kill_step(struct pr_kill* kill, uint64_t now, unsigned* left);
 int pr_guard_start(pid_t* pid);
 int pr_guard_record(int guard, int32_t sid, int add);
 
-/* Close every descriptor from 3 up except keep. */
-void pr_close_from(int keep);
+/* Close every descriptor from 3 up except keep and other. */
+void pr_close_from(int keep, int other);
 
 #endif

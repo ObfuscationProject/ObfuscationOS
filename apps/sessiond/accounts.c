@@ -135,6 +135,15 @@ static int select_account(const char* name, struct candidate* c)
     return AC_GRANTED;
 }
 
+/* The parent may kill this child until it grants the whole transaction. */
+static int output, permission;
+
+static int may_commit(void)
+{
+    char answer;
+    return write(output, "C", 1) == 1 && read(permission, &answer, 1) == 1 && answer == 'C';
+}
+
 /* Finish what an interrupted console login left staged, now that its owner is
  * authenticated: the order of apps/login/main.c. */
 static int publish(const char* name, const struct candidate* checked)
@@ -146,7 +155,11 @@ static int publish(const char* name, const struct candidate* checked)
         && !memcmp(c.salt, checked->salt, sizeof(c.salt)))
     {
         result = 0;
-        if (c.publish && !c.administrator)
+        if (c.publish && !may_commit())
+        {
+            result = -1;
+        }
+        else if (c.publish && !c.administrator)
         {
             result = ok_users_store_recover(&users);
         }
@@ -247,7 +260,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size)
         {
             verdict = AC_CONFIGURED;
         }
-        else if (ok_account_store_commit(&store, &next) == 0)
+        else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
             next.state = OK_ACCOUNT_ACTIVE;
             if (ok_account_store_commit(&store, &next) == 0)
@@ -262,11 +275,25 @@ static int enroll(const char* name, const unsigned char* secret, size_t size)
     return verdict;
 }
 
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* descriptor)
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    int* descriptor,
+    int* permit
+)
 {
     int channel[2];
     if (pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0)
     {
+        return -1;
+    }
+    int gate[2];
+    if (pipe2(gate, O_CLOEXEC) < 0)
+    {
+        close(channel[0]);
+        close(channel[1]);
         return -1;
     }
     pid_t pid = fork();
@@ -274,19 +301,24 @@ pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret,
     {
         int error = errno;
         close(channel[1]);
+        close(gate[0]);
         if (pid < 0)
         {
             close(channel[0]);
+            close(gate[1]);
         }
         else
         {
             *descriptor = channel[0];
+            *permit = gate[1];
         }
         errno = error;
         return pid;
     }
     /* No connection, no guard pipe: nothing of sessiond stays open in here. */
-    pr_close_from(channel[1]);
+    output = channel[1];
+    permission = gate[0];
+    pr_close_from(output, permission);
     unsigned char copy[SS_SECRET];
     char account[SS_NAME] = {0};
     struct ac_result result = {0};

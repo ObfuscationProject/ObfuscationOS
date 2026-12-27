@@ -145,9 +145,14 @@ It closes every inherited descriptor, opens the console login's stores under
 their writer lock (`apps/login/lock.h`), releases the lock, derives, and
 checks the identity, salt and verifier again under the lock before granting
 access, and writes one result into a pipe. A separate child handles one
-uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds,
-checks and enrollment have three minutes. Expiry or shutdown closes the
-pipe and kills the worker. The normal child reap collects it. A check that ends without a result is
+uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
+Password checks and enrollment have three minutes. Expiry or
+shutdown cancels the client and kills a worker still reading, waiting or
+deriving. Before enrollment or authenticated recovery writes anything, the
+child requests permission over its result pipe. After granting it, sessiond
+drains the transaction even on expiry or shutdown, ignores a cancelled
+verdict and waits for completion before contacting PID1. The normal child
+reap collects it. A check that ends without a result is
 `failed`, never granted. A denial is reported a second after the check, and an
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same

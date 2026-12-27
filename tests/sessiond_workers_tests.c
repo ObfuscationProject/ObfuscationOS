@@ -4,6 +4,7 @@
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
+#include "../apps/login/store.h"
 
 static char replies[1024];
 static const char* seat_reply;
@@ -49,11 +50,11 @@ ssize_t __wrap_st_send(int fd, const void* bytes, size_t size)
     return (ssize_t)size;
 }
 
-void pr_close_from(int keep)
+void pr_close_from(int keep, int other)
 {
     for (int i = 3; i < 64; ++i)
     {
-        if (i != keep)
+        if (i != keep && i != other)
         {
             close(i);
         }
@@ -99,11 +100,20 @@ static void ask(enum ss_kind kind)
     request(&clients[0], &message, &peer);
 }
 
-static void verdict(struct account_worker* job)
+static void response(struct account_worker* job)
 {
     struct pollfd p = {.fd = job->fd, .events = POLLIN};
     assert(poll(&p, 1, 3000) == 1);
     worker_readable(job);
+}
+
+static void verdict(struct account_worker* job)
+{
+    response(job);
+    if (job->fd >= 0)
+    {
+        response(job);
+    }
     assert(clients[0].fd == -1);
 }
 
@@ -145,6 +155,36 @@ int main(void)
     verdict(&worker);
     assert(strstr(replies, "code=failed") && !login.id);
 
+    /* Deadline after permission: finish both writes, suppress the verdict. */
+    accounts_ready = 0;
+    unlink("account");
+    ask(SS_ENROLL);
+    response(&worker);
+    assert(worker.fd >= 0);
+    now = worker.deadline;
+    assert(expire_worker(&worker) && strstr(replies, "code=failed"));
+    assert(worker.fd >= 0 && !expire_worker(&worker));
+    verdict(&worker);
+    assert(!strstr(replies, "OKSESS1 OK"));
+    assert(!access("account", F_OK));
+
+    /* The same gate covers completion of a pending console enrollment. */
+    struct ok_account_store saved;
+    assert(!ok_account_store_open(&saved) && saved.account.state == OK_ACCOUNT_ACTIVE);
+    saved.account.state = OK_ACCOUNT_PENDING;
+    int account = open("account", O_WRONLY);
+    assert(account >= 0 && write(account, &saved.account, sizeof(saved.account)) == sizeof(saved.account));
+    close(account);
+    unlink("change");
+    ask(SS_AUTHENTICATE);
+    response(&worker);
+    assert(worker.fd >= 0);
+    now = worker.deadline;
+    assert(expire_worker(&worker) && worker.fd >= 0);
+    verdict(&worker);
+    assert(!login.id && strstr(replies, "code=failed"));
+    assert(!ok_account_store_open(&saved) && saved.account.state == OK_ACCOUNT_ACTIVE);
+
     close(creat("stall", 0600));
     ask(SS_AUTHENTICATE);
     pid_t pid = worker.pid;
@@ -154,6 +194,7 @@ int main(void)
     assert(expire_worker(&worker) && strstr(replies, "code=failed"));
     collect(pid);
 
+    unlink("waiting");
     ask(SS_USERS);
     assert(clients[0].state == WAIT_QUERY);
     clients[1].fd = 102;
@@ -165,10 +206,21 @@ int main(void)
         usleep(1000);
     }
     assert(!access("waiting", F_OK));
+    unlink("stall");
+    accounts_ready = 0;
+    unlink("account");
+    clients[2] = clients[0];
+    clients[2].fd = 104;
+    ask(SS_ENROLL);
+    response(&worker);
     clients[1].fd = 102;
     request_power(&clients[1], NC_REBOOT);
     assert(query.fd == -1 && strstr(replies, "code=shutdown"));
     collect(pid);
+    power_step();
+    assert(access("power", F_OK) && worker.fd >= 0);
+    verdict(&worker);
+    assert(!access("account", F_OK));
     power_step();
     assert(!access("power", F_OK));
     return 0;

@@ -37,11 +37,11 @@ struct guard_record
     int32_t sid, add;
 };
 
-void pr_close_from(int keep)
+void pr_close_from(int keep, int other)
 {
     for (int fd = 3; fd < DESCRIPTORS; ++fd)
     {
-        if (fd != keep)
+        if (fd != keep && fd != other)
         {
             close(fd);
         }
@@ -158,7 +158,7 @@ pid_t pr_spawn(const struct pr_launch* l, int guard)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(-1);
+    pr_close_from(-1, -1);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -524,7 +524,7 @@ int pr_guard_start(pid_t* pid)
     *pid = fork();
     if (!*pid)
     {
-        pr_close_from(channel[0]);
+        pr_close_from(channel[0], -1);
         guard_main(channel[0]);
     }
     int error = errno;

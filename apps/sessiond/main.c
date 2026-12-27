@@ -121,6 +121,7 @@ static int accounts_ready; /* an administrator exists: that never changes back *
 struct account_worker
 {
     int fd; /* -1: idle */
+    int permit, committing, detached;
     pid_t pid;
     uint64_t deadline;
     enum ss_kind kind;
@@ -996,18 +997,28 @@ static void cancel_worker(struct account_worker* job, const char* code)
     {
         return;
     }
+    if (job->detached)
+    {
+        return;
+    }
+    answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
+    if (job->committing)
+    {
+        job->detached = 1;
+        return;
+    }
+    close(job->permit);
     close(job->fd);
     job->fd = -1;
     if (job->pid > 0)
     {
         kill(job->pid, SIGKILL);
     }
-    answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
 }
 
 static int expire_worker(struct account_worker* job)
 {
-    if (job->fd < 0 || now < job->deadline)
+    if (job->fd < 0 || job->detached || now < job->deadline)
     {
         return 0;
     }
@@ -1114,13 +1125,29 @@ static void worker_readable(struct account_worker* job)
     {
         return;
     }
+    if (count == 1 && *(unsigned char*)&r == 'C' && job == &worker && !job->committing)
+    {
+        if (power.operation || now >= job->deadline || write(job->permit, "C", 1) != 1)
+        {
+            cancel_worker(job, power.operation ? "shutdown" : "failed");
+        }
+        else
+        {
+            job->committing = 1;
+        }
+        return;
+    }
     if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1])
     {
         r = (struct ac_result){.verdict = AC_FAILED};
     }
     close(job->fd);
     job->fd = -1;
-    worker_done(job, &r);
+    close(job->permit);
+    if (!job->detached)
+    {
+        worker_done(job, &r);
+    }
 }
 
 static void start_worker(struct client* c, struct ss_message* m, const char* name)
@@ -1132,12 +1159,13 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
         refuse(c, "busy");
         return;
     }
-    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &job->fd);
+    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &job->fd, &job->permit);
     if (pid < 0)
     {
         refuse(c, "failed");
         return;
     }
+    job->committing = job->detached = 0;
     job->pid = pid;
     job->deadline = now + (reading ? REQUEST_MS : SESSIOND_WORKER_MS);
     job->kind = m->kind;
