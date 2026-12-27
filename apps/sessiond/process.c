@@ -612,7 +612,8 @@ int pr_guard_start(pid_t* pid)
         return -1;
     }
     int directory = open("/proc", flags);
-    *pid = directory < 0 ? -1 : fork();
+    /* A delayed reader must not stall sessiond during shutdown. */
+    *pid = directory < 0 || fcntl(channel[1], F_SETFL, O_NONBLOCK) < 0 ? -1 : fork();
     if (!*pid)
     {
         proc_fd = directory;

@@ -171,6 +171,7 @@ static struct
 {
     pid_t pid;
     int fd;
+    uint64_t retry;
 } guard = {.fd = -1};
 
 static struct
@@ -296,22 +297,38 @@ static void announce(const char* name, const struct ss_session* s)
 
 /* The guard */
 
+static void retire_guard(void)
+{
+    /* Keep the writer until reap. EOF would start a partial orphan sweep. */
+    kill(guard.pid, SIGKILL);
+    guard.retry = now + BACKOFF_MS;
+}
+
+static void guard_forget(int32_t sid)
+{
+    if (!guard.retry && pr_guard_record(guard.fd, sid, 0) < 0)
+    {
+        retire_guard();
+    }
+}
+
 static int guard_start(void)
 {
     guard.fd = pr_guard_start(&guard.pid);
     if (guard.fd < 0)
     {
+        guard.pid = 0;
+        guard.retry = now + BACKOFF_MS;
         return -1;
     }
     struct ss_session* s = ss_find_graphical(&table);
-    if (s)
+    int32_t sid = greeter.pid ? greeter.pid : greeter.kill.sid;
+    if ((s && pr_guard_record(guard.fd, s->sid, 1) < 0) || (sid && pr_guard_record(guard.fd, sid, 1) < 0))
     {
-        pr_guard_record(guard.fd, s->sid, 1);
+        retire_guard();
+        return -1;
     }
-    if (greeter.pid || greeter.kill.sid)
-    {
-        pr_guard_record(guard.fd, greeter.pid ? greeter.pid : greeter.kill.sid, 1);
-    }
+    guard.retry = 0;
     return 0;
 }
 
@@ -585,7 +602,7 @@ static void start_session(const char* display)
         memcpy(home, "/home/", 6);
         memcpy(home + 6, login.name, strlen(login.name) + 1);
     }
-    if (ss_count(&table) == SS_SESSIONS)
+    if (guard.retry || ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -684,7 +701,7 @@ static void greeter_step(void)
         {
             return;
         }
-        pr_guard_record(guard.fd, sid, 0);
+        guard_forget(sid);
     }
     if (greeter.pid)
     {
@@ -698,7 +715,7 @@ static void greeter_step(void)
         pr_kill_begin(&greeter.kill, greeter.pid, now);
         return;
     }
-    if ((want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
+    if (!guard.retry && (want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
         && control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0)
     {
         greeter.asked = 1;
@@ -712,7 +729,7 @@ static void start_greeter(const char* display)
     enum wanted want = greeter_wanted(&id);
     const char* step = 0;
     greeter.asked = 0;
-    if (greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
+    if (guard.retry || greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
     {
         return;
     }
@@ -1021,7 +1038,7 @@ static void worker_done(const struct ac_result* r)
     }
     else
     {
-        login.id = s || power.operation ? 0 : ss_reserve(&table);
+        login.id = s || power.operation || guard.retry ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
@@ -1334,6 +1351,11 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         refuse(c, "shutdown");
         return;
     }
+    if (guard.retry && (m->kind == SS_CREATE || m->kind == SS_AUTHENTICATE))
+    {
+        refuse(c, "busy");
+        return;
+    }
     switch (m->kind)
     {
         case SS_CREATE:
@@ -1589,11 +1611,8 @@ static void reap_children(void)
         {
             close(guard.fd);
             guard.fd = -1;
-            if (guard_start() < 0)
-            {
-                perror("sessiond: guard");
-                _Exit(1);
-            }
+            guard.pid = 0;
+            guard.retry = now + BACKOFF_MS;
         }
         else
         {
@@ -1604,6 +1623,17 @@ static void reap_children(void)
             }
             graphical.leader_alive = 0;
             end_session(s, "leader-exit");
+        }
+    }
+    if (guard.retry && now >= guard.retry)
+    {
+        if (guard.pid)
+        {
+            retire_guard();
+        }
+        else
+        {
+            guard_start();
         }
     }
 }
@@ -1645,7 +1675,7 @@ static void graphical_step(void)
         }
         return; /* keeps the session, and so the screen, closed */
     }
-    pr_guard_record(guard.fd, s->sid, 0);
+    guard_forget(s->sid);
     ended(s);
 }
 
@@ -1748,7 +1778,11 @@ static int wait_timeout(void)
     }
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    if (guard.retry)
+    {
+        timeout = poll_until(timeout, now, guard.retry);
+    }
+    else if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
     {
         timeout = poll_until(timeout, now, greeter.next);
     }

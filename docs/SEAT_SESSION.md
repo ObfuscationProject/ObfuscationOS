@@ -239,6 +239,13 @@ The guard starts orphan cleanup only on pipe EOF. If the pipe wait cannot
 allocate, it keeps the healthy desktop and retries after 50 ms. A broken
 channel or partial record makes the guard exit for replacement.
 
+If the guard dies, sessiond remains the owner of every session and continues
+teardown. It suspends admission and greeter launches until a replacement
+has accepted all current SIDs, including sweeps in progress. It retries
+creation or replay every 250 ms. A failed replay retires the child before
+closing its pipe so it cannot mistake partial replay for an orphaned desktop.
+Guard writes are nonblocking.
+
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 ### Limits

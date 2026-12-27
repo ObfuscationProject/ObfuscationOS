@@ -40,6 +40,19 @@ static int model_accept(void)
 static int model_guard(pid_t* pid);
 static uint64_t ticks = 1000, elapsed;
 static int timed_out, killed;
+static int recovering, refused_start, refused_add, replay, retired, busy;
+
+static int model_record(int fd, int32_t sid, int add)
+{
+    if (recovering)
+    {
+        assert(fd == 102 && add && sid == (replay ? 104 : 106));
+        return ++replay == refused_add ? -1 : 0;
+    }
+    return 0;
+}
+
+#define pr_guard_record model_record
 static pid_t exited;
 
 static int model_clock(uint64_t* sample)
@@ -51,6 +64,7 @@ static int model_clock(uint64_t* sample)
 static ssize_t model_send(int fd, const void* data, size_t size)
 {
     (void)fd;
+    busy += size == 24 && !memcmp(data, "OKSESS1 ERROR code=busy\n", size);
     timed_out = size == 27 && !memcmp(data, "OKSESS1 ERROR code=timeout\n", size);
     return (ssize_t)size;
 }
@@ -66,6 +80,11 @@ static pid_t model_wait(pid_t pid, int* status, int flags)
 
 static int model_kill(pid_t pid, int sig)
 {
+    if (pid == 103 && sig == SIGKILL)
+    {
+        ++retired;
+        return 0;
+    }
     assert(pid == 105 && sig == SIGKILL);
     ++killed;
     return 0;
@@ -96,7 +115,18 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
 
 static int model_guard(pid_t* pid)
 {
+    if (recovering && refused_start)
+    {
+        errno = refused_start;
+        *pid = -1;
+        return -1;
+    }
     *pid = 103;
+    if (recovering)
+    {
+        replay = 0;
+        return 102;
+    }
     greeter.pid = 104;
     control.fd = display[0];
     control.count = 1;
@@ -164,6 +194,49 @@ static void deadlines(void)
     assert(!greeter.pid && greeter.next == ticks + BACKOFF_MS);
 }
 
+static void guard_recovery(void)
+{
+    recovering = 1;
+    elapsed = 0;
+    control.fd = 108;
+    greeter.kill.sid = 104;
+    graphical.kill.sid = 106;
+    table.sessions[0] = (struct ss_session){.id = 2, .phase = SS_ENDING, .sid = 106, .leader = 106};
+    int errors[] = {ENFILE, EAGAIN, ENOMEM};
+    exited = guard.pid;
+    for (unsigned i = 0; i < sizeof(errors) / sizeof(*errors); ++i)
+    {
+        now = ticks;
+        refused_start = errors[i];
+        reap_children();
+        assert(guard.fd < 0 && !guard.pid && graphical.kill.sid == 106 && greeter.kill.sid == 104);
+        struct client c = {.fd = 109};
+        request(&c, &(struct ss_message){.kind = SS_CREATE}, &(struct ok_ucred){0});
+        assert(c.fd < 0 && busy == (int)i + 1);
+        assert(wait_timeout() == PROBE_MS);
+        ticks += BACKOFF_MS;
+    }
+    refused_start = 0;
+    for (int fail = 1; fail <= 2; ++fail)
+    {
+        now = ticks;
+        refused_add = fail;
+        reap_children();
+        assert(retired == fail && replay == fail && guard.pid == 103 && guard.fd == 102);
+        /* A partially restored guard must not see EOF. */
+        ticks += BACKOFF_MS;
+        exited = 103;
+        reap_children();
+        assert(!guard.pid && guard.fd < 0);
+        ticks += BACKOFF_MS;
+    }
+    now = ticks;
+    refused_add = 0;
+    reap_children();
+    assert(guard.pid == 103 && guard.fd == 102 && replay == 2);
+    recovering = 0;
+}
+
 int main(void)
 {
     run(ENOMEM);
@@ -172,5 +245,6 @@ int main(void)
     run(-POLLNVAL);
     run(-(POLLIN | POLLERR));
     deadlines();
+    guard_recovery();
     return 0;
 }
