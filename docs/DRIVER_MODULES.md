@@ -204,8 +204,9 @@ The five-second control deadline is independent of user dispatch. A one-shot
 timer posts if a running TX head stops making progress on a bound device.
 Like other module timers, it runs at the next servicing opportunity.
 
-STOP applies only to a running stream. RELEASE must return all outstanding
-periods before a new prepare. An uncertain response retires the device and
+STOP fences a running stream. The final position includes consumption
+through its reply. RELEASE must return every remaining period before a
+new prepare. Those buffers count as discarded. An uncertain response retires the device and
 the kernel requests reset. Probe and publication failures also reset.
 Unbinding synchronizes the line before reset. If reset cannot be confirmed,
 the module retains the DMA charge and storage.

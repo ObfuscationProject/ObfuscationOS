@@ -217,9 +217,13 @@ public:
         {
             return retire();
         }
+        // STOP fences consumption. RELEASE returns the remaining buffers unused.
+        if (!harvest(false))
+        {
+            return retire();
+        }
         state_ = State::idle;
         cancel();
-        // RELEASE must return every pending TX message before acknowledging.
         if (!command(release) || !harvest(true) || queue_[tx].pending() || !recycle())
         {
             return retire();

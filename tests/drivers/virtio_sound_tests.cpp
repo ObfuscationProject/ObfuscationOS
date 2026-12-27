@@ -51,7 +51,7 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{};
+    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{}, stop_race{};
     bool outstanding[6]{};
     std::vector<u32> commands;
     irq::IrqHandler handler{};
@@ -114,6 +114,10 @@ struct Model
                 s.maximum = fault == Fault::channels ? 1 : 2;
             }
             bytes += 32 * streams;
+        }
+        if (command == 0x105 && stop_race)
+        {
+            finish(2);
         }
         if (command == 0x103 && fault != Fault::incomplete)
         {
@@ -629,6 +633,35 @@ void service()
     assert(service.release(owner) && service.shutdown());
 }
 
+void stop_fence()
+{
+    model.clear();
+    Device device;
+    audio::Service service;
+    assert(device.load({}) && service.attach(device, "virtio-snd0"));
+    assert(service.change_session(1, true));
+    const auto owner = service.offer(&device, 7, 1).value();
+    assert(service.acquire(owner, 1) && service.configure(owner, audio::playback_format));
+    assert(service.prepare(owner));
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        assert(service.write(owner, service.epoch(), pcm));
+    }
+    assert(service.start(owner));
+    model.finish(4);
+    assert(service.service() && service.queued() == 4);
+    model.finish(0);
+    model.stop_race = true;
+    assert(service.drop(owner));
+    assert(service.progress().completed == 3 * 960 && service.progress().discarded == 2 * 960);
+    assert(device.position().completed == 3 * 960 && device.position().available == 0);
+    assert(service.prepare(owner) && !device.position().completed);
+    assert(service.write(owner, service.epoch(), pcm));
+    model.finish(0);
+    assert(!service.drop(owner) && service.state() == audio::State::lost);
+    assert(service.shutdown() && !model.charged);
+}
+
 void invalid_completions()
 {
     for (unsigned i = 0; i < 13; ++i)
@@ -739,6 +772,7 @@ int main()
     playback(false);
     playback(true);
     service();
+    stop_fence();
     invalid_completions();
     teardown();
 }
