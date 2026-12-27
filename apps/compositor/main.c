@@ -486,6 +486,8 @@ int main(int argc, char** argv)
     }
     while (!server.quit)
     {
+        /* Let clients handle input while the synchronous present runs. */
+        wl_display_flush_clients(server.display);
         if (server.lease_held && server.repaint_needed && !server.present_pending && !server.retry_waiting)
         {
             comp_repaint(&server);
@@ -494,7 +496,6 @@ int main(int argc, char** argv)
                 wl_event_source_timer_update(server.present_watchdog, 1000);
             }
         }
-        wl_display_flush_clients(server.display);
         if (server.quit)
         {
             break;

@@ -218,7 +218,9 @@ def scenario_session(work: Path, compositor: Path, client: Path) -> dict:
         session.send("key 30 1", "key 30 0")
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=B size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         frames["B"] = frame_checks(session.text(), "B", window)
-        session.send("rel 6 4")
+        # The next command releases present only once wlprobe has the motion.
+        session.send("block-present", "rel 6 4")
+        session.until(r"OK_FAKE presenting")
         session.until(r"OK_WL_CLIENT pointer=motion x=166 y=124")
         session.send("button 272 1", "button 272 0")
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=C size=\d+x\d+ digest=0x[0-9a-f]{8}\n")

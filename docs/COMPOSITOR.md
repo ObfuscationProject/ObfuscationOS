@@ -104,6 +104,10 @@ the hosted compositor without a guest (its header has the commands).
 
 ## Rendering
 
+The event loop flushes queued client messages before composing or
+presenting. A slow present can then overlap client input handling.
+Wayland still handles blocked writes through its event loop.
+
 Every commit copies only the damaged part of the client's buffer (all of it
 when its size changes) into the surface's image, so the client gets
 `wl_buffer.release` at once, and adds that part at the surface's position to

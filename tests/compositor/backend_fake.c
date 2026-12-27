@@ -24,6 +24,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -76,7 +77,7 @@ static int display_event(int fd, uint32_t mask, void* data)
     return 0;
 }
 
-static int lose_vblank, retiring;
+static int lose_vblank, retiring, block_present;
 
 static void emit_from(struct comp_server* server, unsigned device, uint32_t type, uint32_t code, int32_t value)
 {
@@ -149,6 +150,10 @@ static void command(struct comp_server* server, const char* text)
         {
             comp_selection_withhold(&server->shown->selection, a);
         }
+    }
+    else if (!strcmp(text, "block-present"))
+    {
+        block_present = 1;
     }
     else if (!strcmp(text, "retire"))
     {
@@ -325,6 +330,17 @@ int backend_present(struct comp_server* server)
         comp_log("OK_FAKE refused frame=%u pending=%d\n", server->frame_serial, server->present_pending);
         errno = EAGAIN;
         return -1;
+    }
+    if (block_present)
+    {
+        block_present = 0;
+        struct pollfd input = {.fd = fake.input, .events = POLLIN};
+        comp_log("OK_FAKE presenting\n");
+        if (poll(&input, 1, 10000) <= 0)
+        {
+            errno = ETIMEDOUT;
+            return -1;
+        }
     }
     ++fake.sequence;
     dump(server);
