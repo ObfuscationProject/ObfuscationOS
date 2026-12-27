@@ -82,6 +82,10 @@ int gui_shell_list_toplevels(gui_shell* shell)
         }
     }
     shell->listed = 1;
+    if (shell->handlers.toplevel_done)
+    {
+        shell->handlers.toplevel_done(shell->user);
+    }
     return 0;
 }
 

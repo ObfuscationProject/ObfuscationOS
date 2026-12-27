@@ -115,7 +115,7 @@ typedef struct dk_panel
     int open;    /* DK_HIT_MENU or DK_HIT_POWER while its popup is shown */
 } dk_panel;
 
-/* A task appeared or changed: 1 when the panel shows something new. */
+/* 1 changed, 0 unchanged, -1 the task did not fit. */
 int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_id, const char* title);
 int dk_panel_task_gone(dk_panel* panel, uint32_t id);
 enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, int y, int* task);
@@ -180,7 +180,7 @@ enum dk_leave
     DK_PROCEED,
     DK_OFFER_FORCE
 };
-enum dk_leave dk_leave_policy(int windows, int children, uint64_t now, uint64_t deadline);
+enum dk_leave dk_leave_policy(int windows, int processes, uint64_t now, uint64_t deadline);
 void dk_confirm_size(int* width, int* height);
 int dk_confirm_open(dk_confirm* confirm, const dk_fonts* fonts, enum dk_power what, int windows);
 void dk_confirm_close(dk_confirm* confirm);

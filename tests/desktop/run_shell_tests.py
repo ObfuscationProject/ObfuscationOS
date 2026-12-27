@@ -593,6 +593,9 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.settle()
     s.tap("tab")
     s.tap("ret")
+    s.until("desktop", r"frame=1 surface=confirm .*windows=-2 ", "the force decision")
+    s.tap("right")
+    s.tap("ret")
     s.until("desktop", r"OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
     if not d.ended.wait(20) or d.leader.returncode != 0:
         raise AssertionError("the leader did not end with status 0")

@@ -83,7 +83,7 @@ int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_
     {
         if (panel->task_count == DK_MAX_TASKS)
         {
-            return 0;
+            return -1;
         }
         index = panel->task_count++;
     }

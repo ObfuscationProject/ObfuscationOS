@@ -167,6 +167,7 @@ void gui_shell_output(const gui_shell* unused, int* width, int* height)
 
 int gui_shell_list_toplevels(gui_shell* unused)
 {
+    shell.handlers.toplevel_done(shell.user);
     return 0;
 }
 
@@ -274,11 +275,13 @@ static void change_task(void)
     {
         repaint_say("window %u goes", id);
         shell.handlers.toplevel_removed(shell.user, id);
+        shell.handlers.toplevel_done(shell.user);
         return;
     }
     const uint32_t state = (uint32_t)repaint_below(4);
     repaint_say("window %u in state %u", id, state);
     shell.handlers.toplevel(shell.user, id, 1, state, programs[repaint_below(4)], titles[repaint_below(5)]);
+    shell.handlers.toplevel_done(shell.user);
 }
 
 #endif

@@ -788,7 +788,12 @@ static void list_removed(void* data, struct ok_toplevel_list_v1* list, uint32_t 
 
 static void list_done(void* data, struct ok_toplevel_list_v1* list)
 {
-    (void)data, (void)list;
+    (void)list;
+    gui_shell* shell = data;
+    if (shell->handlers.toplevel_done)
+    {
+        shell->handlers.toplevel_done(shell->user);
+    }
 }
 
 static const struct ok_toplevel_list_v1_listener list_listener =

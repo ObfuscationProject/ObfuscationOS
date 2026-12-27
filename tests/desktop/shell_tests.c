@@ -643,6 +643,7 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
     /* The confirmation never says yes to a bare Enter. */
+    CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
     CHECK(dk_leave_policy(0, 1, 5000, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(-1, 0, 5001, 5000) == DK_OFFER_FORCE);

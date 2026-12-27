@@ -50,13 +50,15 @@ The desktop and greeter ignore an ordinary frame close. A task close
 asks just that program. The editor keeps dirty text until a fresh Ctrl+Q
 confirms a completed warning frame, even after several close requests.
 
-Log out, Restart and Shut down start on Cancel. With open windows the
-affirmative action asks each listed window to close once. Desktop keeps
-dispatching input. It proceeds only when the list is known empty and its
-launched programs have exited (except the input method). Starting another
-program or choosing another power operation cancels the wait. After five
-seconds, a refusal, hung program or unknown list cancels automatic
-teardown. A separate warning offers Force exit with Cancel selected.
+Log out, Restart and Shut down start on Cancel. The affirmative action
+asks each listed window to close once. Desktop keeps dispatching input
+but blocks launches while asking, waiting and requesting teardown.
+Until enumeration completes, or after overflow, the window count is
+unknown. The panel and direct children cannot establish session membership.
+Until the session manager can check a session job, the process count is
+unknown even with an empty panel. When the last window closes, or after
+five seconds, a separate warning offers Force exit with Cancel selected.
+Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work. On ABI 102

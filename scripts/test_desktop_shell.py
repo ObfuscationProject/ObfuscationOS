@@ -235,6 +235,7 @@ def lock(g: Guest) -> None:
 
 
 def power(g: Guest, item: int, name: str, confirm: bool) -> None:
+    forces = g.count(r"^OK_DESKTOP frame=1 surface=confirm .*windows=-2 ")
     menus, dialogs = (g.count(rf"^OK_DESKTOP frame=1 surface={surface} ") for surface in ("power", "confirm"))
     g.press_panel("power")
     # Its first frame, not "open=power": that comes before the menu is mapped
@@ -250,6 +251,11 @@ def power(g: Guest, item: int, name: str, confirm: bool) -> None:
     if confirm:
         g.tap("tab")
     g.tap("ret")
+    if confirm:
+        g.expect(r"^OK_DESKTOP frame=1 surface=confirm .*windows=-2 ", "the force decision",
+                 forces + 1)
+        g.tap("right")
+        g.tap("ret")
 
 
 def log_out(g: Guest) -> None:
