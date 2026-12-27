@@ -182,13 +182,13 @@ class MuslPollEvidenceTests(unittest.TestCase):
         pipes = b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n"
         seek = b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n"
         sleep = b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n"
-        poll = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n"
+        poll = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n"
         run = BOOT + FILES + HEAP + HEAP_VM + PROCESS + CAPACITY + LIMIT + paths + fds + pipes + seek + sleep + poll
         validate_execution(run * 2 + PARENT, require_poll=True)
         validate_execution((run * 2 + PARENT).replace(b"\n", b"\r\n"), require_poll=True)
         damaged = [run + run.replace(poll, b"") + PARENT, run * 2 + PARENT + poll,
                    run + run.replace(poll, poll[:-1]) + PARENT,
-                   run.replace(b"mask=unsupported", b"signals=pass") * 2 + PARENT]
+                   run.replace(b"mask=pass", b"mask=unsupported") * 2 + PARENT]
         damaged += [run.replace(marker, b"") * 2 + PARENT for marker in
                     (BOOT, FILES, HEAP, HEAP_VM, PROCESS, CAPACITY, LIMIT, paths, fds, pipes, seek, sleep)]
         for serial in damaged:
@@ -203,7 +203,7 @@ class MuslOpenEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n"]
         run=b"".join(markers);marker=markers[-1]
         validate_execution(run*2+PARENT,require_open=True)
@@ -223,7 +223,7 @@ class MuslPositionalEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n"]
         run=b"".join(markers);marker=markers[-1]
@@ -243,15 +243,15 @@ class MuslSelectEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n"]
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n"]
         run=b"".join(markers);marker=markers[-1]
         validate_execution(run*2+PARENT,require_select=True)
         validate_execution((run*2+PARENT).replace(b"\n",b"\r\n"),require_select=True)
         damaged=[run*2+PARENT+marker,run+run.replace(marker,marker[:-1])+PARENT,
-                 run.replace(b"mask=unsupported",b"mask=pass")*2+PARENT]
+                 run.replace(b"mask=pass",b"mask=unsupported")*2+PARENT]
         damaged += [run+run.replace(item,b"")+PARENT for item in markers]
         for serial in damaged:
             with self.subTest(serial=serial), self.assertRaises(RuntimeError):
@@ -266,10 +266,10 @@ class MuslDirectoryEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n",
             b"OK_MUSL_DIRECTORY_INODE name=musl-positional inode=1234\n",
             b"OK_MUSL_DIRECTORY opendir=pass readdir=pass cookies=pass shared=pass inode=pass copies=pass bounded=pass\n"]
         run = b"".join(markers)
@@ -304,10 +304,10 @@ class MuslUmaskEvidenceTests(unittest.TestCase):
             b"OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass exec=pass rollback=pass pressure=pass epipe=errno-only\n",
             b"OK_MUSL_SEEK seek=pass shared=pass errors=pass bounded=pass\n",
             b"OK_MUSL_SLEEP relative=pass absolute=pass resolution=pass time64=pass errors=pass peer=pass\n",
-            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n",
             b"OK_MUSL_OPEN open=pass creat=pass flags=pass cwd=pass copies=pass pressure=pass legacy=where-present\n",
             b"OK_MUSL_POSITIONAL pread=pass pwrite=pass offsets=pass shared=pass append=linux copies=pass bounded=pass\n",
-            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported\n",
+            b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass\n",
             b"OK_MUSL_DIRECTORY_INODE name=musl-positional inode=1234\n",
             b"OK_MUSL_DIRECTORY opendir=pass readdir=pass cookies=pass shared=pass inode=pass copies=pass bounded=pass\n"]
         umask = b"OK_MUSL_UMASK scalar=pass creation=pass existing=pass fork=pass exec=pass isolation=pass\n"

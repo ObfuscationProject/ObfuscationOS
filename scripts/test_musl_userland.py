@@ -111,7 +111,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl positional evidence requires two complete runs")
     if require_select:
-        marker = b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported"
+        marker = b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass"
         lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_SELECT ")]
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl select evidence requires two complete runs")
@@ -123,7 +123,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
             raise RuntimeError("musl open evidence requires two complete runs")
     require_sleep = require_sleep or require_poll
     if require_poll:
-        marker = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported"
+        marker = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass"
         lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_POLL ")]
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl poll evidence requires two complete runs")
@@ -564,10 +564,10 @@ def main():
                 record["directory_scope"] = "bounded RAM/ext4 inode providers and logical cookies; no mutation races, fdopendir/stat, SMP or physical hardware claim"
             if args.require_select:
                 record["select_checks"] = "pass"
-                record["select_scope"] = "bounded 32-FD sets and boot-CPU deadlines; null signal masks only; no sockets, signals or SMP"
+                record["select_scope"] = "bounded descriptor sets, deadlines and empty signal mask admission"
             if args.require_poll:
                 record["poll_checks"] = "pass"
-                record["poll_scope"] = "bounded boot-CPU readiness and deadlines; non-null masks unsupported; no signals, SMP or sockets"
+                record["poll_scope"] = "bounded readiness, deadlines and empty signal mask admission"
             if args.require_sleep:
                 record["sleep_checks"] = "pass"
                 record["sleep_scope"] = "monotonic deadlines; no signals, cancellation or absolute realtime"

@@ -88,3 +88,25 @@ int main(void)
     assert(!close(fd[1]));
 }
 ''')
+
+    def test_masked_poll_and_select(self):
+        self.run_model(r'''
+#define main guest_main
+#define OK_SDK_MAX_PROCESSES 64
+#define OK_SDK_MAX_PROCESS_FDS 64
+#include "tests/musl/fds.c"
+#undef main
+#include <assert.h>
+#include <sys/resource.h>
+
+int main(void)
+{
+    struct rlimit limit = {64, 64};
+    assert(!setrlimit(RLIMIT_NOFILE, &limit));
+    int fd = open("/dev/null", O_RDWR);
+    assert(fd >= 0 && fd < 31);
+    assert(!raw_poll_checks(RAW_PPOLL, sizeof(long) == 8));
+    assert(!raw_pselect_checks(RAW_PSELECT, sizeof(long) == 8, fd));
+    assert(!close(fd));
+}
+''')

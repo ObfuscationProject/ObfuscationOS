@@ -1071,7 +1071,7 @@ static int raw_poll_checks(long number, int wide)
     REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, (void*)-1, mask_size) == -1 && errno == EFAULT, 504);
     unsigned char mask[16] = {0};
     errno = 0;
-    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, mask, mask_size) == -1 && errno == ENOSYS, 505);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, mask, mask_size) == -1 && errno == EINVAL, 505);
     if (wide)
     {
         wide_time[0] = 0;
@@ -1082,6 +1082,7 @@ static int raw_poll_checks(long number, int wide)
         legacy[0] = 0;
         legacy[1] = 0;
     }
+    REQUIRE(syscall(number, 0, 0, time, mask, mask_size) == 0, 506);
     REQUIRE(syscall(number, 0, 0, time, 0, 123) == 0, 506);
     if (wide)
     {
@@ -1165,7 +1166,7 @@ int poll_probe_main(int argc, char** argv, char** envp)
     sigset_t mask = {0};
     timeout = (struct timespec){0, 0};
     errno = 0;
-    REQUIRE(ppoll(0, 0, &timeout, &mask) == -1 && errno == ENOSYS, 525);
+    REQUIRE(ppoll(0, 0, &timeout, &mask) == 0, 525);
     result = raw_poll_checks(
         RAW_PPOLL,
         sizeof(long) == 8
@@ -1236,7 +1237,7 @@ int poll_probe_main(int argc, char** argv, char** envp)
     entries[0] = (struct pollfd){fd, POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM, 99};
     REQUIRE(poll(entries, 1, 0) == 1 && entries[0].revents == entries[0].events && close(fd) == 0, 540);
     static const char marker[] =
-        "OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n";
+        "OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 541);
     return 0;
 }
@@ -1455,7 +1456,7 @@ static int raw_pselect_checks(long number, int wide, int fd)
     REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == -1 && errno == EFAULT, 716);
     pack[0] = (unsigned long)mask;
     errno = 0;
-    REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == -1 && errno == ENOSYS, 717);
+    REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == 0, 717);
     r = w = e = bit;
     REQUIRE(syscall(number, fd + 1, &r, &r, &r, time, 0) == 2 && r == 0, 718);
     char* page = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1561,7 +1562,7 @@ int select_probe_main(int argc, char** argv, char** envp)
     REQUIRE(pselect(fd + 1, &r, &w, &e, &precise, 0) == 2 && !FD_ISSET(fd, &e), 703);
     sigset_t mask = {0};
     errno = 0;
-    REQUIRE(pselect(0, 0, 0, 0, &precise, &mask) == -1 && errno == ENOSYS, 704);
+    REQUIRE(pselect(0, 0, 0, 0, &precise, &mask) == 0, 704);
     result = raw_pselect_checks(
         RAW_PSELECT,
         sizeof(long) == 8
@@ -1679,7 +1680,7 @@ int select_probe_main(int argc, char** argv, char** envp)
         754
     );
     static const char marker[] = "OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass "
-                                 "sets=pass errors=pass mask=unsupported\n";
+                                 "sets=pass errors=pass mask=pass\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 755);
     return 0;
 }

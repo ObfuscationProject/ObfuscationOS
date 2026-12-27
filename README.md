@@ -67,6 +67,9 @@ Their build records the matching scheduler limits in the probe manifest.
 The process gate checks child counts against that build's capacity.
 The cumulative descriptor probe ignores SIGPIPE for the broken-pipe
 errno check and restores the original disposition immediately afterwards.
+The poll and select gates require `mask=pass` for admission of an empty
+temporary signal mask. A valid mask with excessive `ppoll` descriptor
+count still yields `EINVAL`. Signal delivery has separate tests.
 
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate
