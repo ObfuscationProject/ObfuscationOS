@@ -1988,34 +1988,36 @@ static int check_public_paths(const struct okpkg_manifest* source, const struct 
     return 0;
 }
 
+/* Refused before the commit point. After a failed flush only recovery may judge the disk. */
+static int abandon_switch(const struct transaction* t)
+{
+    return uncertain || undo_switch(t) ? error("incomplete cleanup, run pkg recover") : -1;
+}
+
 static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
 {
     if (strcmp(t->from, "-")
         && (check_public_paths(target, &manifest_old) || check_public_paths(&manifest_old, target)))
     {
-        if (undo_switch(t))
-        {
-            error("incomplete cleanup, run pkg recover");
-        }
-        return -1;
+        return abandon_switch(t);
     }
     if (add_exports(target))
     {
-        return -1;
+        return abandon_switch(t);
     }
     fault("exports");
     if (prepare_previous(t))
     {
-        return -1;
+        return abandon_switch(t);
     }
     fault("prev");
     if (commit() || (serial && store_serial(serial)))
     {
-        return -1;
+        return abandon_switch(t);
     }
     if (point(t->name, "cur", t->to))
     {
-        return -1; /* the commit point */
+        return abandon_switch(t); /* the commit point */
     }
     if (commit())
     {
@@ -2247,11 +2249,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     free(blob);
     if (status || verify_generation(&manifest_new))
     {
-        if (uncertain || undo_switch(&t))
-        {
-            error("incomplete cleanup, run pkg recover");
-        }
-        return -1;
+        return abandon_switch(&t);
     }
     if (run_switch(&t, &manifest_new, index_loaded.serial))
     {

@@ -280,6 +280,10 @@ an old snapshot. Two rules follow.
 If `cur` itself is damaged, delete that link from the console and install the
 package again.
 
+A switch that fails before `cur` moves, for lack of space for example, is
+undone by the same command. Only a failed flush leaves its record for
+`pkg recover`, since nobody knows then what the disk holds.
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.

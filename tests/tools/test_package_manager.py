@@ -220,7 +220,7 @@ class HostedPackages(unittest.TestCase):
                                 env={**os.environ, **env}, timeout=120)
         if ok and result.returncode:
             self.fail(f"pkg {args} failed: {result.stdout}{result.stderr}")
-        if not ok and result.returncode == 0:
+        if ok is False and result.returncode == 0:
             self.fail(f"pkg {args} unexpectedly succeeded: {result.stdout}")
         return result
 
@@ -573,6 +573,19 @@ class HostedPackages(unittest.TestCase):
                     self.assert_consistent()
                 self.run_pkg("remove", "greet")
                 self.assertEqual(self.state()[2], ["greet"] if damage == "command" else [])
+
+    def test_refused_switch_leaves_nothing_pending(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        before = self.state()
+        for denial in range(1, 100):
+            refused = self.run_pkg("upgrade", repo=self.repo2, ok=None, PKG_DENY=f"B{denial}")
+            if not refused.returncode:
+                break
+            self.assertIn("result=ok", self.run_pkg("verify").stdout)
+            self.assertEqual(self.state(), before)
+        self.assertGreater(denial, 20)
+        self.assertEqual(self.state()[:2], ("2.0", "1.0"))
+        self.assert_consistent()
 
     def test_unnamed_trees_never_block(self):
         self.run_pkg("install", "greet", repo=self.repo1)
