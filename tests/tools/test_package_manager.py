@@ -320,6 +320,23 @@ class HostedPackages(unittest.TestCase):
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 
+    def test_root_lock(self):
+        import fcntl
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            for held in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                fcntl.flock(fd, held)
+                for cmd in (("recover",), ("install", "greet"), ("upgrade",), ("remove", "greet"),
+                            ("rollback", "greet"), ("bootstrap",)):
+                    self.assertIn("lock root", self.run_pkg(*cmd, repo=self.repo1, ok=False).stderr)
+                self.run_pkg("list", ok=held == fcntl.LOCK_SH)
+                self.assertFalse((self.root / "var").exists())
+        finally:
+            os.close(fd)
+        self.run_pkg("--fault", "journal", "install", "greet", repo=self.repo1, ok=False)
+        self.assertIn("recover", self.run_pkg("list", ok=False).stderr)
+        self.run_pkg("recover")
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):

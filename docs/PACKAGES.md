@@ -97,6 +97,11 @@ srv/repo2/
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
 installed package's commands run by name (`greet`).
 
+All managers take a nonblocking flock on the root directory before reading
+state, including bootstrap and recovery. Readers share it and refuse pending
+transactions. Writers hold it exclusively through final sync. Retry a busy
+root after the other manager exits.
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.

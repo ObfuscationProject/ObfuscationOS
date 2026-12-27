@@ -31,6 +31,7 @@
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1986,6 +1987,24 @@ int main(int argc, char** argv)
     const char* command = argv[i++];
     int rest = argc - i;
     char** args = argv + i;
+    /* The root inode exists even before bootstrap. Keep it locked until exit. */
+    int reader = !strcmp(command, "list") || !strcmp(command, "info") || !strcmp(command, "verify");
+    int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (lock < 0 || flock(lock, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB))
+    {
+        error("cannot lock root: %s", strerror(errno));
+        return 1;
+    }
+    if (reader)
+    {
+        struct transaction t;
+        int pending;
+        if (read_transaction(&t, &pending) || pending)
+        {
+            error("run pkg recover before reading package state");
+            return 1;
+        }
+    }
     int status;
     if (!strcmp(command, "list") && !rest)
     {
