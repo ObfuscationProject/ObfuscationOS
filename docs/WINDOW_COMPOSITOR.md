@@ -66,6 +66,10 @@ The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
 on the display backend. A software vblank alone cannot prevent tearing.
 
+The [Wayland bridge](../apps/wayland-bridge/README.md) submits ordinary
+program pictures to the same service. It combines subsurfaces before
+presentation. The scene requires no Wayland-specific drawing.
+
 ## Native client
 
 The probe and the [native toolkit](DESKTOP_APPS.md#native-programs) use

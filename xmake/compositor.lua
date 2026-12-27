@@ -10,9 +10,10 @@ for _, name in ipairs({"compositor_build", "compositor_manifest_sha256"}) do
     option_end()
 end
 
-task("compositor-build")
-    set_menu {usage = "xmake compositor-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --kernel-sdk=DIR --scanner=DIR --archives=DIR --out=DIR",
-        description = "Build libwayland, pixman, the compositor and wlprobe as static musl programs for one profile without executing them",
+local function wayland_build(name, description, bridge)
+task(name)
+    set_menu {usage = "xmake " .. name .. " --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --kernel-sdk=DIR --scanner=DIR --archives=DIR --out=DIR",
+        description = description,
         options = {
             {nil, "arch", "kv", nil, "Architecture profile"},
             {nil, "mode", "kv", nil, "debug or release"},
@@ -21,16 +22,17 @@ task("compositor-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
-            {nil, "kernel-sdk", "kv", nil, "Explicit Kernel SDK of the profile (the seat0 UAPI headers)"},
+            {nil, "kernel-sdk", "kv", nil, "Explicit Kernel SDK of the profile"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
-            {nil, "archives", "kv", nil, "Directory with the pinned wayland, wayland-protocols and pixman archives"},
+            {nil, "archives", "kv", nil, "Directory with the pinned compositor archives"},
             {nil, "out", "kv", nil, "New output directory"}
         }}
     on_run(function ()
         import("core.base.option")
         local args = {"-B", path.join(os.projectdir(), "tools/build_compositor.py"), "build"}
+        if bridge then table.insert(args, "--bridge") end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "kernel-sdk", "scanner", "archives", "out"}) do
-            assert(option.get(name), "compositor-build requires --%s", name)
+            assert(option.get(name), "Wayland build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
                                "softfp-manifest-sha256", "kernel-sdk", "scanner", "archives", "out"}) do
@@ -43,6 +45,32 @@ task("compositor-build")
                 table.insert(args, value)
             end
         end
+        os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    end)
+task_end()
+end
+
+wayland_build("compositor-build", "Build the static musl Wayland compositor and clients for one profile", false)
+wayland_build("wayland-bridge-build", "Build the optional Wayland bridge store package for one profile", true)
+
+task("wayland-bridge-host-test")
+    set_menu {usage = "xmake wayland-bridge-host-test --host=DIR --kernel-sdk=DIR --out=DIR [--sanitize]",
+        description = "Test the bridge with a pinned compositor host build and a modeled window service",
+        options = {
+            {nil, "host", "kv", nil, "tools/build_compositor.py host output"},
+            {nil, "kernel-sdk", "kv", nil, "Exported Kernel SDK"},
+            {nil, "out", "kv", nil, "Test output directory"},
+            {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local args = {"-B", path.join(os.projectdir(), "apps/wayland-bridge/test.py")}
+        for _, name in ipairs({"host", "kernel-sdk", "out"}) do
+            assert(option.get(name), "wayland-bridge-host-test requires --%s", name)
+            table.insert(args, "--" .. name)
+            table.insert(args, path.absolute(option.get(name)))
+        end
+        if option.get("sanitize") then table.insert(args, "--sanitize") end
         os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()

@@ -45,6 +45,10 @@
 #include <stdint.h>
 #include <wayland-server.h>
 
+#ifdef OK_WAYLAND_BRIDGE
+#include "bridge_protocol.h"
+#endif
+
 struct comp_server;
 struct xkb_context;
 struct xkb_keymap;
@@ -110,8 +114,12 @@ struct comp_surface
     struct comp_layer* layer;     /* an ok_layer_surface_v1 */
     struct comp_subsurface* sub;  /* this surface as a subsurface */
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
-    struct wl_list stack_link;    /* session->stack or session->layers[] while mapped, bottom to top */
-    int destroying;               /* its wl_surface is being destroyed: no events may name it */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_order, parent_plane;
+    int order_pending;
+#endif
+    struct wl_list stack_link; /* session->stack or session->layers[] while mapped, bottom to top */
+    int destroying;            /* its wl_surface is being destroyed: no events may name it */
 };
 
 struct comp_subsurface
@@ -120,6 +128,10 @@ struct comp_subsurface
     struct comp_surface* parent; /* NULL once the parent is gone */
     struct wl_resource* resource;
     struct wl_list link; /* parent->children */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_link;
+    int order_pending;
+#endif
     int32_t x, y, pending_x, pending_y;
     int position_pending;
     int sync;
@@ -141,6 +153,9 @@ struct comp_xdg_surface
     struct wl_resource* toplevel;
     struct wl_resource* popup;
     struct wl_resource* decoration; /* zxdg_toplevel_decoration_v1 */
+#ifdef OK_WAYLAND_BRIDGE
+    struct bridge_role native;
+#endif
     uint32_t last_configure, last_ack;
     uint32_t first_configure; /* of the current mapping: older acks are too late to count */
     int configured_once;
@@ -297,6 +312,9 @@ struct comp_seat
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;
+#ifdef OK_WAYLAND_BRIDGE
+    uint32_t enter_serial;
+#endif
     unsigned press_device; /* whose button that was, */
     uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
@@ -479,6 +497,7 @@ int comp_surface_set_role(
 );
 /* The toplevel or popup a surface belongs to (itself, or a subsurface's root). */
 struct comp_surface* comp_surface_root(struct comp_surface* surface);
+struct comp_surface* comp_tree_at(struct comp_surface* surface, int x, int y);
 /* Subsurface positions from their parents', after the parent moved. */
 void comp_surface_reposition(struct comp_surface* surface);
 /* Maps or unmaps the subsurfaces after `surface` was mapped or unmapped. */
@@ -613,6 +632,14 @@ void comp_seat_input(
 void comp_seat_focus_keyboard(struct comp_server* server, struct comp_surface* surface);
 void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* surface);
 void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms);
+void comp_seat_send_button(
+    struct comp_server* server,
+    uint32_t serial,
+    uint32_t time_ms,
+    uint32_t code,
+    uint32_t state
+);
+void comp_seat_send_axis(struct comp_server* server, uint32_t time_ms, uint32_t axis, wl_fixed_t value);
 /* Takes the pointer focus away from its client (a grab, a hidden session). */
 void comp_seat_release_pointer(struct comp_server* server);
 /* Forgets held keys and buttons: their releases go to nobody (a lost lease). */

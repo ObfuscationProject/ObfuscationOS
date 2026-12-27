@@ -8,10 +8,12 @@ xkeyboard-config subset the compositor's keymap includes.
       (host cc and expat). It only generates C; nothing it builds runs on a
       target.
 
-  build_compositor.py build --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
+  build_compositor.py build [--bridge] --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                             [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
                             --kernel-sdk DIR --scanner DIR --archives DIR --out NEW_DIR
-      Cross-build static musl libraries (libwayland-server.a,
+      With --bridge, validate the window SDK and build only the optional
+      wayland-bridge store package (apps/wayland-bridge/README.md).
+      Otherwise cross-build static musl libraries (libwayland-server.a,
       libwayland-client.a, libpixman-1.a, libxkbcommon.a) and the static
       Linux-personality executables stage/bin/compositor, wlprobe and wlgrow,
       and stage share/X11/xkb (STAGED_XKB) for one profile,
@@ -388,8 +390,53 @@ class Builder:
         return target
 
 
-def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, backend_flags: list[str]) -> dict:
-    """Build the three libraries and the programs; returns {name: path}."""
+BRIDGE_DIR = ROOT / "apps/wayland-bridge"
+BRIDGE = [BRIDGE_DIR / name for name in ("session.c", "server.c", "surfaces.c", "input.c", "clipboard.c", "picture.c")]
+BRIDGE += [ROOT / "apps/compositor" / name for name in
+           ("surface.c", "xdg.c", "seat.c", "text_input.c", "data_device.c", "output.c")]
+BRIDGE += [ROOT / "lib/gui/canvas.c"]
+BRIDGE_HEADERS = [BRIDGE_DIR / name for name in ("bridge.h", "bridge_protocol.h", "picture.h")]
+BRIDGE_HEADERS += [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h"]
+BRIDGE_PROTOCOLS = ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")
+BRIDGE_FLAGS = ["-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
+
+
+def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
+    import kernel_sdk
+    manifest = kernel_sdk.validate_sdk(sdk, arch, mode, compiler)
+    for name in ("input.h", "window.h"):
+        if f"include/ok/uapi/{name}" not in manifest["files"]:
+            raise ValueError(f"kernel SDK lacks a hashed bridge interface: {name}")
+    return manifest
+
+
+def bridge_inputs() -> dict:
+    files = [*BRIDGE, *BRIDGE_HEADERS, *APP_HEADERS, OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
+             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py"]
+    return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
+
+
+def bridge_package(out: Path, arch: str) -> Path:
+    import okpkg
+    root = out / "stage"
+    expected = {"bin/wayland-bridge", *("share/X11/xkb/" + name for name in STAGED_XKB)}
+    for entry in root.rglob("*"):
+        if entry.is_symlink() or (not entry.is_dir() and entry.relative_to(root).as_posix() not in expected):
+            raise ValueError(f"unexpected bridge package entry: {entry}")
+        entry.chmod(0o755 if entry.is_dir() or entry == root / "bin/wayland-bridge" else 0o644)
+    blob = okpkg.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
+                      "Wayland support for native window sessions")
+    info = okpkg.parse(blob)
+    if {e["path"] for e in info["entries"] if e["kind"] == "file"} != expected:
+        raise ValueError("incomplete bridge package")
+    package = out / okpkg.package_filename("wayland-bridge", "1.0")
+    package.write_bytes(blob)
+    return package
+
+
+def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | None, backend_flags: list[str]) -> dict:
+    """A seat backend builds the desktop stack. Without one, build the bridge."""
     wayland, pixman = trees["wayland"], trees["pixman"]
     winc = ["-I" + str(generated), "-I" + str(wayland / "src"), "-I" + str(wayland)]
     pinc = ["-I" + str(generated / "pixman"), "-I" + str(pixman / "pixman")]
@@ -398,7 +445,6 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     private = builder.objects("wayland-private", [wayland / s for s in WAYLAND_PRIVATE], wflags)
     protocol = builder.objects("wayland-protocol", [generated / "wayland-protocol.c"], wflags)
     server = builder.objects("wayland-server", [wayland / s for s in WAYLAND_SERVER], wflags)
-    client = builder.objects("wayland-client", [wayland / s for s in WAYLAND_CLIENT], wflags)
     xkb = trees["libxkbcommon"]
     xinc = ["-I" + str(generated / "xkbcommon"), "-I" + str(xkb), "-I" + str(xkb / "include"), "-I" + str(xkb / "src"),
             "-I" + str(xkb / "src/xkbcomp")]
@@ -407,15 +453,21 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     ftinc = ["-I" + str(generated), "-I" + str(trees["freetype"] / "include")]
     libraries = {
         "libwayland-server.a": builder.archive("libwayland-server.a", server + protocol + private + util),
-        "libwayland-client.a": builder.archive("libwayland-client.a", client + protocol + private + util),
         "libpixman-1.a": builder.archive("libpixman-1.a", builder.objects(
             "pixman", [pixman / "pixman" / s for s in PIXMAN], PIXMAN_CFLAGS + pinc)),
         "libxkbcommon.a": builder.archive("libxkbcommon.a", xkb_objects),
-        "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
-            "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc)),
     }
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
                                             "-I" + str(ROOT / "apps/wlprobe")] + ftinc
+    if backend is None:
+        sources = BRIDGE + [generated / f"{stem}-protocol.c" for stem in BRIDGE_PROTOCOLS]
+        objects = builder.objects("bridge", sources, app_flags + BRIDGE_FLAGS + backend_flags)
+        program = builder.link("wayland-bridge", objects, list(libraries.values()), ["-Wl,--gc-sections"])
+        return {"libraries": libraries, "programs": {"wayland-bridge": program}}
+    client = builder.objects("wayland-client", [wayland / s for s in WAYLAND_CLIENT], wflags)
+    libraries["libwayland-client.a"] = builder.archive("libwayland-client.a", client + protocol + private + util)
+    libraries["libfreetype.a"] = builder.archive("libfreetype.a", builder.objects(
+        "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc))
     protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
     text_protocols = [generated / f"{stem}-protocol.c" for stem in INPUT_PROTOCOL_STEMS]
     compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"] +
@@ -554,22 +606,28 @@ def command_build(args) -> int:
                   "profile": runtime["profile"]}
     scanner = admit_scanner(args.scanner)
     sdk = args.kernel_sdk.resolve()
-    sdk_manifest = json.loads((sdk / "manifest.json").read_text())
-    if sdk_manifest.get("arch") != args.arch or sdk_manifest.get("mode") != args.mode or not (sdk / "include/ok/uapi/display.h").is_file() or \
-            not (sdk / "include/ok/uapi/input.h").is_file():
-        raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
+    product = "wayland-bridge" if args.bridge else "compositor"
+    programs = (product,) if args.bridge else PROGRAMS
+    if args.bridge:
+        sdk_manifest = bridge_sdk(sdk, args.arch, args.mode, Path(toolchain["compiler"]))
+    else:
+        sdk_manifest = json.loads((sdk / "manifest.json").read_text())
+        if (sdk_manifest.get("arch") != args.arch or sdk_manifest.get("mode") != args.mode or
+                not all((sdk / "include/ok/uapi" / h).is_file() for h in ("display.h", "input.h"))):
+            raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
     out = new_output(args.out)
     validate_build_path(out)
     profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
-    manifest = {"schema_version": SCHEMA, "name": "compositor", "architecture": args.arch, "mode": args.mode,
-                "programs": list(PROGRAMS), "musl_manifest_sha256": digest(musl / "manifest.json"),
+    manifest = {"schema_version": SCHEMA, "name": product, "architecture": args.arch, "mode": args.mode,
+                "programs": list(programs), "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
                 "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), **build_inputs(),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner),
+                **(bridge_inputs() if args.bridge else build_inputs()),
                 "bison": bison_version(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
@@ -588,7 +646,7 @@ def command_build(args) -> int:
                 # enum-typed interface: the mix the linker warns about is benign.
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
             generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
-            result = build_stack(builder, prepared["trees"], out / "generated", SEAT0_BACKEND,
+            result = build_stack(builder, prepared["trees"], out / "generated", None if args.bridge else SEAT0_BACKEND,
                                  ["-I" + str(sdk / "include")])
             manifest["commands"] = builder.commands
             for name, path in result["libraries"].items():
@@ -597,6 +655,9 @@ def command_build(args) -> int:
                 manifest["elf"][name] = inspect_elf(path, args.arch)
                 manifest["files"][f"stage/bin/{name}"] = digest(path)
             manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
+            if args.bridge:
+                package = bridge_package(out, args.arch)
+                manifest["package"] = {"name": package.name, "sha256": digest(package)}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"
@@ -605,7 +666,7 @@ def command_build(args) -> int:
     finally:
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
     shutil.rmtree(out / "work")
-    print(f"[compositor] {args.arch}/{args.mode}: built {', '.join(PROGRAMS)}; manifest "
+    print(f"[{manifest['name']}] {args.arch}/{args.mode}: built {', '.join(programs)}; manifest "
           f"{digest(out / 'manifest.json')}")
     return 0
 
@@ -676,6 +737,7 @@ def main() -> int:
     scanner.add_argument("--out", type=Path, required=True)
     build = commands.add_parser("build")
     from kernel_sdk import ARCH_TRIPLES
+    build.add_argument("--bridge", action="store_true")
     build.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
     build.add_argument("--mode", choices=("debug", "release"), required=True)
     build.add_argument("--musl-build", type=Path, required=True)
