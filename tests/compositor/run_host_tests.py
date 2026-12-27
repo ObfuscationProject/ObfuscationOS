@@ -670,6 +670,12 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         third.expect("deactivate")
         third.send("quit")
         third.expect("exit")
+        # One popup for a surface: the second would outlive it.
+        twice = start("twice", "engine")
+        twice.send("popup 20 20")
+        twice.send("popup-again")
+        twice.expect("error=zwp_input_method_v2:0")
+        twice.end()
         b.send("quit")
         b.expect("exit")
         a.expect("ti-enter")
