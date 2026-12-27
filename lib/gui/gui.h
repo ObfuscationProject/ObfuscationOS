@@ -736,10 +736,12 @@ extern "C"
     /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
-    /* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+    /* The durable replacement of `path`: a private temporary file in the same
      * directory, written, fsync'ed and closed, renamed over PATH, then the
      * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
     int gui_durable_write(const char* path, const void* data, size_t length);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);
 

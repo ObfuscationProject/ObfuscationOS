@@ -278,6 +278,9 @@ class ReadTests(unittest.TestCase):
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
             subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
 
+    def test_overlapping_writers(self):
+        self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync")
+
     def test_whole_file(self):
         self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
 

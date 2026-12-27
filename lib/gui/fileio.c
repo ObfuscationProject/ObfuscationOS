@@ -101,24 +101,28 @@ static int write_all(int fd, const char* data, size_t length)
     return 0;
 }
 
-int gui_sync_parent(const char* path)
+static int open_parent(const char* path)
 {
-    char directory[512];
-    snprintf(directory, sizeof(directory), "%s", path);
-    char* slash = strrchr(directory, '/');
-    if (!slash)
+    const char* slash = strrchr(path, '/');
+    if (!slash || slash == path)
     {
-        snprintf(directory, sizeof(directory), ".");
+        return open(slash ? "/" : ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     }
-    else if (slash == directory)
+    char* directory = strndup(path, (size_t)(slash - path));
+    if (!directory)
     {
-        directory[1] = 0;
-    }
-    else
-    {
-        *slash = 0;
+        return -1;
     }
     int fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int saved = errno;
+    free(directory);
+    errno = saved;
+    return fd;
+}
+
+int gui_sync_parent(const char* path)
+{
+    int fd = open_parent(path);
     if (fd < 0)
     {
         return errno;
@@ -130,26 +134,52 @@ int gui_sync_parent(const char* path)
 
 int gui_durable_write(const char* path, const void* data, size_t length)
 {
-    char temporary[600];
-    if (snprintf(temporary, sizeof(temporary), "%s.okgui-tmp", path) >= (int)sizeof(temporary))
+    int replaced;
+    return gui_durable_write_result(path, data, length, &replaced);
+}
+
+int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
+{
+    *replaced = 0;
+    const char* slash = strrchr(path, '/');
+    const char* leaf = slash ? slash + 1 : path;
+    if (!*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
     {
-        return ENAMETOOLONG;
+        return EINVAL;
     }
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && errno == EEXIST)
-    {
-        /* A temporary left by an interrupted save. */
-        if (unlink(temporary))
-        {
-            return errno;
-        }
-        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    }
-    if (fd < 0)
+    int parent = open_parent(path);
+    if (parent < 0)
     {
         return errno;
     }
-    int error = write_all(fd, data, length);
+    /* Keep the temporary independent of the destination's path budget. */
+    char temporary[11];
+    unsigned pid = (unsigned)getpid() & 0xffffff;
+    int fd = -1, error = EEXIST;
+    for (unsigned attempt = 0; attempt < 128; ++attempt)
+    {
+        snprintf(temporary, sizeof(temporary), ".g%06x%02x", pid, attempt);
+        if (!strcmp(temporary, leaf))
+        {
+            continue;
+        }
+        fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd >= 0)
+        {
+            break;
+        }
+        error = errno;
+        if (error != EEXIST)
+        {
+            break;
+        }
+    }
+    if (fd < 0)
+    {
+        close(parent);
+        return error;
+    }
+    error = write_all(fd, data, length);
     if (!error && fsync(fd))
     {
         error = errno;
@@ -158,14 +188,19 @@ int gui_durable_write(const char* path, const void* data, size_t length)
     {
         error = errno;
     }
-    if (!error && rename(temporary, path))
+    if (!error && renameat(parent, temporary, parent, leaf))
     {
         error = errno;
     }
     if (error)
     {
-        unlink(temporary);
-        return error;
+        unlinkat(parent, temporary, 0);
     }
-    return gui_sync_parent(path);
+    else
+    {
+        *replaced = 1;
+        error = fsync(parent) ? errno : 0;
+    }
+    close(parent);
+    return error;
 }

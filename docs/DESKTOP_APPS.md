@@ -203,11 +203,14 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   its save path, selection and history. An initial failure leaves Save
   unavailable until a document opens. With unsaved changes, repeat Open
   or Reload for the same path to discard them. Editing cancels confirmation.
-- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
-  interrupted save is removed first), written, `fsync`ed and closed, renamed
-  over PATH, then the directory is opened and `fsync`ed. Success is reported
-  only after all of that; a failure keeps the document modified and shows
-  the errno.
+- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
+  The writer opens the destination directory once and uses `openat` to
+  create an exclusive temporary file with a short independent name. It
+  writes, syncs and closes the file, then uses `renameat` and syncs the
+  same directory. Long names need no room for an appended suffix. A
+  failure keeps the document modified and shows the errno.
+  An interrupted save may leave a temporary file. Later writers skip
+  occupied names and fail after 128 attempts.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
