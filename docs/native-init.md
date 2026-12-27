@@ -655,8 +655,12 @@ does not establish device or crash durability.
 The login executable validates real/effective/saved root credentials and its
 session (the pts checks in "getty, login and the pts"), and displays the
 selected `ObfuscationOS` name after protected store admission. Enrollment uses
-only trusted `getrandom` salt acquisition and publishes pending then active
-credentials. Authentication requires the verifier's explicit success value;
+only trusted `getrandom` salt acquisition and publishes active credentials at
+once, so that nothing which fails afterwards, such as a full disk, can keep the
+owner out. A pending record of an earlier version is activated by a login with
+its password. New passwords consist of printable ASCII characters: the greeter's
+US keyboard can type no others, and a password it cannot type would lock its
+owner out of the desktop. A password that was set earlier is not checked. Authentication requires the verifier's explicit success value;
 failed attempts use a monotonic delay. After authentication it closes the
 store, enters a held, validated `/root` dirfd, constructs a fixed session
 environment and executes `oksh` in its own process. The rest of this paragraph

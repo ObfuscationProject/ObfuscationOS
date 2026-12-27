@@ -83,6 +83,12 @@ int host_unlink(const char* path)
     return unlink(in(path));
 }
 
+/* Only a source can be absolute here. */
+int host_renameat(int from, const char* path, int to, const char* name)
+{
+    return renameat(from, *path == '/' ? in(path) : path, to, name);
+}
+
 int host_chdir(const char* path)
 {
     return chdir(in(path));
@@ -184,6 +190,17 @@ int ok_socket(int domain, int type, int protocol)
         AF_UNIX,
         SOCK_STREAM | (type & OK_SOCK_NONBLOCK ? SOCK_NONBLOCK : 0) | (type & OK_SOCK_CLOEXEC ? SOCK_CLOEXEC : 0),
         protocol
+    );
+}
+
+int ok_socketpair(int domain, int type, int protocol, int descriptors[2])
+{
+    (void)domain;
+    return socketpair(
+        AF_UNIX,
+        SOCK_STREAM | (type & OK_SOCK_NONBLOCK ? SOCK_NONBLOCK : 0) | (type & OK_SOCK_CLOEXEC ? SOCK_CLOEXEC : 0),
+        protocol,
+        descriptors
     );
 }
 
@@ -333,8 +350,14 @@ int ok_account_store_open(struct ok_account_store* store)
 {
     char path[256];
     memset(store, 0, sizeof(*store));
-    snprintf(path, sizeof(path), "%s/account", base());
+    snprintf(path, sizeof(path), "%s/account-next", base());
     int fd = open(path, O_RDONLY);
+    store->recovering = fd >= 0;
+    if (fd < 0)
+    {
+        snprintf(path, sizeof(path), "%s/account", base());
+        fd = open(path, O_RDONLY);
+    }
     if (fd < 0)
     {
         return errno == ENOENT ? 0 : -1;
@@ -347,22 +370,24 @@ int ok_account_store_open(struct ok_account_store* store)
 int ok_account_store_commit(struct ok_account_store* store, const struct ok_account* next)
 {
     char path[256];
-    if (next->state != store->account.state + 1)
-    {
-        return -1; /* unconfigured, pending, active */
-    }
-    snprintf(path, sizeof(path), "%s/fail-active", base());
-    if (next->state == OK_ACCOUNT_ACTIVE && !access(path, F_OK))
+    if (next->state != OK_ACCOUNT_ACTIVE || store->account.state == OK_ACCOUNT_ACTIVE)
     {
         return -1;
     }
-    snprintf(path, sizeof(path), "%s/account", base());
+    /* Cut between the staged record and its publication. */
+    snprintf(path, sizeof(path), "%s/fail-active", base());
+    const int cut = !access(path, F_OK);
+    snprintf(path, sizeof(path), cut ? "%s/account-next" : "%s/account", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || write(fd, next, sizeof(*next)) != (ssize_t)sizeof(*next))
     {
         return -1;
     }
     close(fd);
+    if (cut)
+    {
+        return -1;
+    }
     store->account = *next;
     return 0;
 }
@@ -383,8 +408,15 @@ int ok_users_store_confirm(struct ok_users_store* store)
 
 int ok_account_store_recover(struct ok_account_store* store)
 {
-    (void)store;
-    return -1;
+    char from[256], to[256];
+    snprintf(from, sizeof(from), "%s/account-next", base());
+    snprintf(to, sizeof(to), "%s/account", base());
+    if (!store->recovering || rename(from, to))
+    {
+        return -1;
+    }
+    store->recovering = 0;
+    return 0;
 }
 
 int ok_account_store_close(struct ok_account_store* store)

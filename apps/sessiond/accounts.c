@@ -236,7 +236,7 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
 static int enroll(const char* name, const unsigned char* secret, size_t size, struct ac_result* login)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
-    struct ok_account next = {.state = OK_ACCOUNT_PENDING};
+    struct ok_account next = {.state = OK_ACCOUNT_ACTIVE};
     int verdict = AC_FAILED;
     size_t used = 0;
     if (!ok_account_name_valid(name, strlen(name)) || !ok_account_name_available(name))
@@ -272,23 +272,19 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
         }
         else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
-            next.state = OK_ACCOUNT_ACTIVE;
-            if (ok_account_store_commit(&store, &next) == 0)
+            verdict = AC_GRANTED;
+            if (login)
             {
-                verdict = AC_GRANTED;
-                if (login)
+                /* A staged addition still needs normal authenticated recovery. */
+                if (ok_users_store_open(&users, next.name) < 0
+                    || (users.recovering && users.recovery_kind == OK_USERS_ADD))
                 {
-                    /* A staged addition still needs normal authenticated recovery. */
-                    if (ok_users_store_open(&users, next.name) < 0
-                        || (users.recovering && users.recovery_kind == OK_USERS_ADD))
-                    {
-                        verdict = AC_CONFIGURED;
-                    }
-                    else
-                    {
-                        login->uid = login->gid = 0;
-                        memcpy(login->name, next.name, sizeof(login->name));
-                    }
+                    verdict = AC_CONFIGURED;
+                }
+                else
+                {
+                    login->uid = login->gid = 0;
+                    memcpy(login->name, next.name, sizeof(login->name));
                 }
             }
         }

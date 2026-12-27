@@ -289,7 +289,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertNotIn('write:', self.lib.account_test_trace().decode())
 
     def test_complete_staging_recovers_chosen_identity(self):
-        for original, staged, state in ((SEED, configured(b'pending'), 1),
+        for original, staged, state in ((SEED, configured(b'pending'), 1), (SEED, configured(), 2),
                 (configured(b'pending'), configured(), 2), (configured(), configured(), 2)):
             with self.subTest(state=state):
                 self.reset(original, staged)
@@ -303,7 +303,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.close(store)
 
     def test_incomplete_conflicting_and_reversing_transactions_refuse(self):
-        for original, staged in ((SEED, b''), (SEED, configured()),
+        for original, staged in ((SEED, b''), (SEED, configured()[:-1]),
                 (SEED, configured(b'pending')[:-1]), (configured(), SEED),
                 (configured(), configured(b'pending')),
                 (configured(b'pending'), configured(name=b'other'))):
@@ -315,8 +315,9 @@ class AccountStoreTests(unittest.TestCase):
 
     def test_stale_writer_and_illegal_transition_cannot_replace_account(self):
         store = self.open()
-        active = self.account(b'active')
-        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(active)), -1)
+        illegal = self.account()
+        illegal.state = 0
+        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(illegal)), -1)
         self.assertFalse(self.next.exists())
         self.db.write_bytes(configured(name=b'other'))
         pending = self.account()
@@ -455,8 +456,7 @@ class AccountStoreTests(unittest.TestCase):
         self.close(reopened)
 
     def test_commit_keeps_enrollment_rules_and_cannot_rotate(self):
-        for original, next_raw in ((SEED, ACTIVE_B),
-                (ACTIVE_A.replace(b'state active', b'state pending'), ACTIVE_B),
+        for original, next_raw in ((ACTIVE_A.replace(b'state active', b'state pending'), ACTIVE_B),
                 (ACTIVE_A, ACTIVE_B), (ACTIVE_A, ACTIVE_A)):
             with self.subTest(original=original.splitlines()[1], candidate=next_raw.splitlines()[1]):
                 self.reset(original)
@@ -469,6 +469,24 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertEqual(self.db.read_bytes(), original)
                 self.assertFalse(self.next.exists())
                 self.close(store)
+
+    def test_enrollment_publishes_an_active_account_at_once(self):
+        """A full disk after the first publication must not lock its owner out."""
+        self.reset(SEED)
+        store = self.open()
+        candidate = self.parse(ACTIVE_B)
+        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(candidate)), 0)
+        self.assertEqual(self.lib.account_test_trace().count(b'rename:'), 2)  # draft to stage, stage to database
+        self.assertEqual(self.db.read_bytes(), ACTIVE_B)
+        self.assertFalse(self.next.exists())
+        self.close(store)
+        # Cut before the last rename: whoever knows the password completes it.
+        self.reset(SEED, ACTIVE_B)
+        store = self.open()
+        self.assertTrue(store.recovering)
+        self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), 0)
+        self.assertEqual(self.db.read_bytes(), ACTIVE_B)
+        self.close(store)
 
     def test_rotate_requires_active_nonrecovering_same_canonical_principal(self):
         cases = [(SEED, None, ACTIVE_B, None),

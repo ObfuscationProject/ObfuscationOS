@@ -28,7 +28,10 @@ static int same_account(const struct ok_account* left, const struct ok_account* 
 
 static int successor(const struct ok_account* current, const struct ok_account* next)
 {
-    return (current->state == OK_ACCOUNT_UNCONFIGURED && next->state == OK_ACCOUNT_PENDING)
+    /* Enrollment publishes an active account at once: a second publication could
+     * fail on a full disk and lock its owner out. Earlier systems published a
+     * pending one first, which a login with its password still activates. */
+    return (current->state == OK_ACCOUNT_UNCONFIGURED && next->state != OK_ACCOUNT_UNCONFIGURED)
            || (current->state == OK_ACCOUNT_PENDING && next->state == OK_ACCOUNT_ACTIVE
                && same_identity(current, next));
 }
