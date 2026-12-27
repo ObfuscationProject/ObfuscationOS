@@ -207,6 +207,8 @@ The probe retries both with the bounded delays used by
   or clock failure leaves the command on the queue. A later submission
   gets its normal polling budget after reclaim. Both compositors retry
   refused presents on EAGAIN. There is no hardware vblank.
+  With SDK shutdown callbacks, stop and module exit both require reset
+  acknowledgement before releasing either resource or its DMA mapping.
   A refused initial size query uses the default. A malformed reply
   or an outstanding initial query aborts startup.
   Startup reserves a module heap charge before exposing the queue.
@@ -233,7 +235,10 @@ The probe retries both with the bounded delays used by
   ownership to return and restores that mapping on late success, retrying
   failed rescue writes. Activation and unload stay busy during recovery.
   On SDKs exposing `settle_rescue_console` they also check the platform
-  descriptor. Older SDKs expose only the module's own transfer.
+  descriptor. Where the SDK supplies shutdown callbacks, capability and
+  preflight inspect ownership without issuing writes. Stop must finish
+  restoration before the module reports success. Older SDKs expose only
+  the module's own transfer and retire displays through module exit.
 - `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered

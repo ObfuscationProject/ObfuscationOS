@@ -9,6 +9,7 @@
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../virtio/transport.hpp"
+#include "shutdown.hpp"
 
 namespace
 {
@@ -463,6 +464,15 @@ public:
             return status;
         }
         return flush_resource(area);
+    }
+
+    Status settle(bool finish)
+    {
+        if (finish)
+        {
+            return reset();
+        }
+        return claimed_ && ready_ ? Status::success() : Status::unsupported("virtio-gpu is not active");
     }
 
     Status reset()
@@ -956,6 +966,10 @@ Status start(NativeModuleContext& context)
 
 Status init(NativeModuleContext& context)
 {
+    if (auto status = os::drivers::register_display_shutdown<gpu>(context); !status)
+    {
+        return status;
+    }
     return vio::start_module(context, [&] { return start(context); }, [] { return gpu.reset(); });
 }
 

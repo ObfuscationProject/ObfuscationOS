@@ -3,6 +3,7 @@
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../../drivers/virtio/transport.hpp"
+#include "display_shutdown.hpp"
 
 #include <cassert>
 #include <cstdlib>
@@ -476,12 +477,14 @@ int main()
             if (scenario == Failure::unload)
             {
                 assert(init(context) && !vio::pinned);
+                assert(display_shutdown && display_shutdown(TestPhase::capability));
                 delayed = resource_unref;
                 assert(gpu.set_mode(1));
                 const auto both = live;
                 assert(both == (1024 * 768 + 800 * 600) * 8);
                 vio::delay = 100;
-                assert(!exit(context) && !vio::withdrawn && live == both);
+                assert(display_shutdown(TestPhase::preflight) && !vio::resetting);
+                assert(!display_shutdown(TestPhase::stop) && !vio::withdrawn && live == both);
                 assert(!gpu.activate() && !gpu.flush(0, 0, 1, 1));
                 vio::delay = vio::reset_reads + 2;
                 assert(exit(context) && vio::withdrawn == 1 && !live);

@@ -1,4 +1,5 @@
 #include <ok/display/device.hpp>
+#include "display_shutdown.hpp"
 
 #include <cassert>
 
@@ -109,8 +110,10 @@ int main()
 {
     NativeModuleContext context{};
     assert(init(context));
+    assert(display_shutdown && display_shutdown(TestPhase::capability));
     display::platform_busy = true;
     assert(!ramfb.activate() && !writes);
+    assert(!display_shutdown(TestPhase::preflight) && !display::finished);
     display::platform_busy = false;
     assert(!ramfb.activate() && armed && target() == reinterpret_cast<uptr>(ramfb.framebuffer()));
     tick();
@@ -118,6 +121,7 @@ int main()
     transfer->control = 0;
     tick();
     assert(writes == 2 && target() == 42 && !exit(context));
+    assert(!display_shutdown(TestPhase::stop) && !display::finished);
     transfer->control = bswap32(dma_error);
     tick();
     assert(writes == 3 && target() == 42);
@@ -127,5 +131,8 @@ int main()
     display::platform_busy = true;
     assert(!exit(context) && display::finished);
     display::platform_busy = false;
+    assert(display_shutdown(TestPhase::preflight) && !display::finished);
+    assert(display_shutdown(TestPhase::stop) && display::finished);
+    assert(!ramfb.activate() && writes == 3);
     assert(exit(context));
 }

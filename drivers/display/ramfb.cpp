@@ -15,6 +15,7 @@
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../virtio/transport.hpp"
+#include "shutdown.hpp"
 
 namespace
 {
@@ -229,6 +230,10 @@ public:
 #if defined(OS_RAMFB_ABSENT)
         return Status::no_device("no ramfb");
 #else
+        if (stopped_)
+        {
+            return Status::no_device("ramfb shut down");
+        }
         if (pending_.load())
         {
             return Status::busy("ramfb recovery pending");
@@ -271,14 +276,19 @@ public:
         return Status::success();
     }
 
-    Status settle()
+    Status settle([[maybe_unused]] bool finish)
     {
 #if !defined(OS_RAMFB_ABSENT)
         if (pending_.load())
         {
             return Status::busy("ramfb recovery pending");
         }
-        return platform_transfer(true);
+        auto status = platform_transfer(finish);
+        if (finish && status)
+        {
+            stopped_ = true;
+        }
+        return status;
 #else
         return {};
 #endif
@@ -328,8 +338,8 @@ private:
 
     NativeModuleContext context_{};
     KernelTimer timer_{retry, this};
-    std::atomic<bool> pending_{};
-    bool restoring_{};
+    std::atomic<u32> pending_{};
+    bool restoring_{}, stopped_{};
     alignas(16) Config rescue_{};
     u16 selector_{0};
     alignas(16) DmaAccess dma_{};
@@ -342,6 +352,10 @@ constexpr std::string_view device_name{"ramfb0"};
 
 Status init(NativeModuleContext& context)
 {
+    if (auto status = os::drivers::register_display_shutdown<ramfb>(context); !status)
+    {
+        return status;
+    }
     if (auto status = ramfb.initialize(context); !status)
     {
         return status;
@@ -357,7 +371,7 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    if (auto status = ramfb.settle(); !status)
+    if (auto status = ramfb.settle(true); !status)
     {
         return status;
     }
