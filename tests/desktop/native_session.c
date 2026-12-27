@@ -716,7 +716,16 @@ int main(int argc, char** argv)
     focus(NONE);
     for (enum app id = DESKTOP; id < BRIDGE; ++id)
     {
-        deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
+        if (id == DESKTOP || id == GREETER)
+        {
+            deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+            assert(seat->app[id].root && ed->root);
+            deliver(id, event(OK_WINDOW_EVENT_DESKTOP_ENDED, 0, 0), 1);
+        }
+        else
+        {
+            deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
+        }
     }
     puts("PASS native session: eight programs, pinyin, Wayland, focus, candidates, stall, exit and close");
 }

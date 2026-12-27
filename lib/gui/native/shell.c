@@ -173,15 +173,8 @@ static void timer(void* user)
 
 static void closed(void* user)
 {
-    gui_shell* shell = user;
-    if (shell->base && shell->base->handlers.closed)
-    {
-        shell->base->handlers.closed(shell->base->user);
-    }
-    else
-    {
-        gui_shell_quit(shell, 1);
-    }
+    /* Closing a temporary shell frame is not a session request. */
+    (void)user;
 }
 
 gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user)
