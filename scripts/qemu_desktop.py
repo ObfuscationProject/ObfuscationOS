@@ -44,6 +44,12 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
     virtio-mmio slot left; `restart` lets the guest restart;
     `memory` a QEMU -m value in place of the profile's."""
     command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
+    # The x86 loader is an IDE disk. Only the root disk should persist writes.
+    for index, item in enumerate(command):
+        if item == f"file={kernel},format=raw,if=ide":
+            command[index] += ",snapshot=on"
+        elif item.startswith("rng-random,"):
+            command[index] = "rng-builtin," + item.split(",")[1]
     if memory:
         command[command.index("-m") + 1] = memory
     if "ramfb" in command:

@@ -166,6 +166,13 @@ def validate_build_path(path: Path) -> None:
         raise ValueError("upstream configure/make requires an absolute path using only letters, digits, /, -, _, ., +")
 
 
+def musl_inputs() -> dict:
+    root = Path(__file__).resolve().parents[1]
+    files = ("tools/musl_source.py", "tools/kernel_sdk.py", "tools/plan_ledger.py",
+             "ports/musl/port.json", "docs/plans/contracts/ledger.json")
+    return {name: digest(root / name) for name in files}
+
+
 def build_static(args) -> dict:
     inspection = inspect_archive(args.archive)
     if args.jobs < 1 or args.jobs > 64:
@@ -193,7 +200,7 @@ def build_static(args) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".musl-stage-", dir=output.parent))
     commands = []
-    manifest = {**inspection, "architecture": args.arch, "mode": args.mode, "compiler": {"triple": triple, "version": version},
+    manifest = {**inspection, "sources": musl_inputs(), "architecture": args.arch, "mode": args.mode, "compiler": {"triple": triple, "version": version},
                 # musl's inline LL/SC primitives require optimization. At -O0,
                 # LoongArch inserts stack stores between LL and SC and its
                 # clock initialization spins even under Linux user emulation.
@@ -224,8 +231,10 @@ def build_static(args) -> dict:
         build = work / "build"
         build.mkdir()
         stage = work / "sysroot"
-        flags = manifest["cflags"] + [f"-ffile-prefix-map={work}=/usr/src/musl-spike", f"-fdebug-prefix-map={work}=/usr/src/musl-spike"]
-        manifest["path_remapping"] = "Build/source/debug paths remapped to /usr/src/musl-spike; full reproducibility still requires comparing all generated artifacts."
+        maps = [f"-ffile-prefix-map={project}=/usr/src/os", f"-ffile-prefix-map={toolchain}=/usr/src/toolchain",
+                f"-ffile-prefix-map={work}=/usr/src/musl", f"-fdebug-prefix-map={work}=/usr/src/musl"]
+        flags = manifest["cflags"] + maps
+        manifest["path_remapping"] = "Build/source/debug paths remapped to /usr/src/musl; full reproducibility still requires comparing all generated artifacts."
         libgcc = Path(subprocess.check_output([str(compiler), *flags, "-print-libgcc-file-name"], text=True).strip())
         if not libgcc.is_file():
             raise ValueError("compiler runtime library missing")
@@ -245,7 +254,7 @@ def build_static(args) -> dict:
         if frontend:
             probe_input = work / "probe.o"
             frontend_flags = frontend["flags"] + ["-O2"] + (["-g"] if args.mode == "debug" else [])
-            frontend_flags += [f"-ffile-prefix-map={work}=/usr/src/musl-spike", f"-fdebug-prefix-map={work}=/usr/src/musl-spike"]
+            frontend_flags += maps
             run([frontend["path"], *frontend_flags, "-fno-pie", "-nostdinc", "-isystem", str(stage / "usr/include"),
                  "-c", str(probe), "-o", str(probe_input)], build, "probe-compile.log")
         run([str(compiler), *flags, *manifest["ldflags"], "-nostdinc", "-isystem", str(stage / "usr/include"), "-nostdlib", "-static", "-Wl,-e,_start",

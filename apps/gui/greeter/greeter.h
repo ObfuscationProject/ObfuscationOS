@@ -43,6 +43,7 @@ enum gr_message
     GR_POWER_FAILED,
     GR_NAME_TAKEN,
     GR_BUSY, /* another check or a session is running */
+    GR_TOO_LONG,
     GR_MESSAGES
 };
 
@@ -78,6 +79,7 @@ typedef struct gr_app
     struct tm now;
 
     int wanted; /* enum sc_request, -1: nothing to send */
+    int retry;  /* the start failed: the next gr_tick asks for the state again */
     enum sc_request running;
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;

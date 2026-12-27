@@ -15,6 +15,7 @@
  */
 #define _GNU_SOURCE
 #include "gui.h"
+#include "reports.h"
 
 #include <errno.h>
 
@@ -44,7 +45,11 @@ int main(int argc, char** argv)
         gui_hex(hex, value, size);
         static const char* const kinds[] = {"app", "platform", "reserved"};
         const int kind = gui_name_kind_of(argv[2]);
-        printf("%s\nOK_SETTINGS name id=%s kind=%s value=%s\n", value, argv[2], kind < 0 ? "none" : kinds[kind], hex);
+        puts(value);
+        if (gui_reports_enabled())
+        {
+            printf("OK_SETTINGS name id=%s kind=%s value=%s\n", argv[2], kind < 0 ? "none" : kinds[kind], hex);
+        }
         return 0;
     }
     if (!strcmp(argv[1], "names"))
@@ -90,7 +95,7 @@ int main(int argc, char** argv)
         "OK_SETTINGS names=%s locale=%s path=%s result=%d\n",
         style == GUI_NAMES_PLAIN ? "plain" : "fun",
         locale_set ? (locale == GUI_LOCALE_ZH ? "zh" : "en") : "auto",
-        path,
+        gui_reports_enabled() ? path : "-",
         error
     );
     return error ? 1 : 0;

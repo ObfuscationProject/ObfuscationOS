@@ -26,9 +26,10 @@ static int repeats(const gui_key* key)
     {
         case GUI_KEY_CHAR:
             return !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT));
+        case GUI_KEY_DELETE:
+            return !(key->mods & GUI_MOD_SHIFT); /* Shift+Delete cuts. */
         case GUI_KEY_BACKSPACE:
         case GUI_KEY_TAB:
-        case GUI_KEY_DELETE:
         case GUI_KEY_LEFT:
         case GUI_KEY_RIGHT:
         case GUI_KEY_UP:
@@ -85,5 +86,10 @@ int gui_repeat_fire(gui_repeat* repeat, uint32_t mods, uint64_t now, gui_key* ke
     /* From now, not from the deadline: a late client does not catch up. */
     repeat->due = now + (uint64_t)(1000 / repeat->rate);
     gui_key_translate(repeat->code, mods, 2, key);
+    if (!repeats(key))
+    {
+        gui_repeat_stop(repeat);
+        return 0;
+    }
     return 1;
 }

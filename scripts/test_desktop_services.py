@@ -15,9 +15,8 @@ credentials, sockets, sessions and seat lease. Not covered: anything drawn.
     the greeter (72) may open none of the seat's nodes.
  2. The greeter enrolls the first administrator; a second enrollment and a
     wrong password are refused, the right one starts session 1 (root's).
-    The console login, whose enrollment prompt was open all along, answers
-    that the account exists, comes back with a login prompt and logs the
-    administrator in; its session is registered with sessiond.
+    The idle console notices the new account, switches to the login prompt
+    and logs the administrator in. The session is registered with sessiond.
  3. A user's program is refused on the seat nodes, as a seatd client and for
     every request that is not its own.
  4. Lock (the compositor confirms first), a wrong and the right password.
@@ -199,10 +198,8 @@ def main() -> int:
             guest.wait(r'OK_SESSIOND event=greeter-exit ', 'the greeter leaving')
             step('first-account-and-login', session=session)
 
-            guest.wait(r'Account name: ', 'the enrollment prompt of the console')
-            start = guest.send('mallory')
-            guest.wait(r'The first account exists already\.', 'the refused enrollment', start)
-            guest.wait(r'Login: ', 'the login prompt after it', start)
+            guest.wait(r'Account name: [\s\S]*?The first account exists already\.[\s\S]*?Login: ',
+                       'the automatic return to login on the idle console')
             step('console-enrollment-refused')
             guest.logins_from = len(guest.serial)
 

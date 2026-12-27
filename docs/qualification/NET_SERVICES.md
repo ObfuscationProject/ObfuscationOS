@@ -13,7 +13,7 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 
 | Program | Does |
 | --- | --- |
-| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf`. Runs the DHCPv4 client when `dhcp yes`, else (or without a lease) falls back to the static configuration, and applies the result to the kernel interface (address and prefix, then the default route). Publishes `/run/netd/state` (read by `ip` and `sntp`) and `/run/netd/resolv.conf`. `-1` configures once; otherwise it stays to renew the lease at T1/T2, deconfigures an expired or refused lease (static fallback) and retries DHCP every `dhcp-retry-s`; `-n N` exits after N renewals. |
+| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf`. Runs the DHCPv4 client when `dhcp yes`, else (or without a lease) falls back to the static configuration, and applies the result to the kernel interface (address and prefix, then the default route). Publishes `/run/netd/state` (read by `ip` and `sntp`) and `/run/netd/resolv.conf`. `-1` configures once; otherwise it stays to renew the lease at T1/T2, deconfigures an expired or refused lease (static fallback) and retries DHCP every `dhcp-retry-s` (without any address after 5 s first, then twice as long each time); `-n N` exits after N renewals. |
 | `resolve [-4\|-6] [-s SERVER] NAME...` | Address literal, then `/etc/hosts`, then DNS A and AAAA over UDP to the servers of `/etc/resolv.conf` (or netd's file when it is absent), with the `timeout` and `attempts` options; CNAME chains, NXDOMAIN and NODATA are reported. |
 | `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
 | `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | iproute2-style views and changes through the kernel's interface ioctls (`apps/net/netcfg.c`): flags, MTU, hardware address, IPv4 address and prefix; changes need root, and `addr add` replaces the one address. IPv6 addresses are the source addresses the kernel selects (a connected UDP socket sends nothing). The kernel has no route listing call, so `ip route` shows the connected route and, when the kernel routes a non-local destination, the default route with netd's gateway. |
@@ -38,6 +38,8 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
 - **Images**: `xmake f --net_services_build=DIR
   --net_services_manifest_sha256=HEX` adds the programs to `/bin` and
   `/etc/netd.conf` of the full and release trees (`tools/stage_rootfs.py`).
+  The full tree keeps the test addresses in `config/netd.conf`. The release
+  stages `config/netd-product.conf` and gets its NTP server from DHCP.
   The rescue tree stays okcrt-only, and the console login product, whose
   admission is an exact inventory, refuses them. Default images are unchanged.
 - **Fixture**: `xmake net-services-fixture-image` is the `net_probe`

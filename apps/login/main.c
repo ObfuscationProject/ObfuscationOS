@@ -170,7 +170,7 @@ static int login_enrolled_elsewhere(void)
         result = -1;
     }
     ok_account_unlock(&lock);
-    if (result == 1 && ok_login_write(STDOUT_FILENO, "The first account exists already. Log in with it.\n") < 0)
+    if (result == 1 && ok_login_write(STDOUT_FILENO, "\nThe first account exists already. Log in with it.\n") < 0)
     {
         result = -1;
     }
@@ -195,7 +195,20 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
     }
     for (;;)
     {
-        status = ok_login_read_line(epoch, "Account name: ", (unsigned char*)next.name, sizeof(next.name), &name_size);
+        status = ok_login_read_enrollment(
+            epoch,
+            "Account name: ",
+            (unsigned char*)next.name,
+            sizeof(next.name),
+            &name_size,
+            0,
+            login_enrolled_elsewhere
+        );
+        if (status == OK_LOGIN_INPUT_ENROLLED)
+        {
+            result = LOGIN_ENROLLED_ELSEWHERE;
+            goto done;
+        }
         if (status == OK_LOGIN_INPUT_ERROR)
         {
             goto done;
@@ -217,7 +230,20 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
     }
     for (;;)
     {
-        status = ok_login_read_secret(epoch, "Password: ", password, sizeof(password), &password_size);
+        status = ok_login_read_enrollment(
+            epoch,
+            "Password: ",
+            password,
+            sizeof(password),
+            &password_size,
+            1,
+            login_enrolled_elsewhere
+        );
+        if (status == OK_LOGIN_INPUT_ENROLLED)
+        {
+            result = LOGIN_ENROLLED_ELSEWHERE;
+            goto done;
+        }
         if (status == OK_LOGIN_INPUT_ERROR)
         {
             goto done;
@@ -231,7 +257,20 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
             }
             continue;
         }
-        status = ok_login_read_secret(epoch, "Repeat password: ", repeated, sizeof(repeated), &repeated_size);
+        status = ok_login_read_enrollment(
+            epoch,
+            "Repeat password: ",
+            repeated,
+            sizeof(repeated),
+            &repeated_size,
+            1,
+            login_enrolled_elsewhere
+        );
+        if (status == OK_LOGIN_INPUT_ENROLLED)
+        {
+            result = LOGIN_ENROLLED_ELSEWHERE;
+            goto done;
+        }
         if (status == OK_LOGIN_INPUT_ERROR)
         {
             goto done;

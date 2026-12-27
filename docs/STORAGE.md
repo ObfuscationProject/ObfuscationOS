@@ -3,8 +3,10 @@
 The OS discovers an external Virtio block device, checks for ext4, and asks the
 kernel `Ext4FileSystem` to mount it. The OS selects root mount policy; filesystem
 parsing and VFS mechanisms stay in the Kernel SDK. Unsupported ext4 metadata is
-an error, never a reason to format the device. Missing disks or non-ext4 images
-use the embedded archive rescue root.
+an error, never a reason to format the device. The release desktop requires
+a usable ext4 disk with an executable `/init`. Boot stops with instructions
+to attach a writable disk if this fails. Only development builds fall back to
+an archive rescue root on missing disks or non-ext4 images.
 
 ## Format and platform scope
 

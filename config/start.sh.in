@@ -1,0 +1,44 @@
+#!/bin/sh
+# Start ObfuscationOS @VERSION@ for @ARCH@. Extra arguments go to QEMU.
+case $0 in
+    /*) directory=${0%/*}; directory=${directory:-/} ;;
+    */*) directory=./${0%/*} ;;
+    *) directory=. ;;
+esac
+CDPATH= cd -P "$directory" || exit 1
+QEMU=${QEMU:-@QEMU@}
+fail() {
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+version=$("$QEMU" --version 2>/dev/null) || fail "Cannot run $QEMU. Install @QEMU@ or set QEMU (see README.txt)."
+version=${version#*version }
+major=${version%%.*}
+minor=${version#*.}
+minor=${minor%%[!0-9]*}
+case "$major:$minor" in
+    *[!0-9:]*|:*|*:) fail "Cannot identify QEMU version. Install QEMU @MIN@ or newer." ;;
+esac
+if [ "$major" -lt @MAJOR@ ] || { [ "$major" -eq @MAJOR@ ] && [ "$minor" -lt @MINOR@ ]; }; then
+    fail "QEMU is too old. Install QEMU @MIN@ or newer."
+fi
+for image in kernel.bin disk.img; do
+    [ -f "$image" ] && [ -r "$image" ] || fail "Cannot read $image. Unpack the whole package."
+done
+if [ "${1-}" != -snapshot ] && [ ! -w disk.img ]; then
+    fail "disk.img must be writable. Use -snapshot for a temporary session."
+fi
+displays=$("$QEMU" -display help 2>&1)
+display=
+for backend in gtk sdl cocoa; do
+    if printf '%s\n' "$displays" | grep -Eq "^[[:space:]]*$backend[[:space:]]*$"; then
+        display=$backend
+        break
+    fi
+done
+[ -n "$display" ] || fail "Install a graphical QEMU with GTK, SDL or Cocoa (see README.txt)."
+if "$QEMU" -netdev help 2>&1 | grep -Eq '^[[:space:]]*user[[:space:]]*$'; then
+    exec "$QEMU" -display "$display" @ONLINE@ "$@"
+fi
+echo "This QEMU has no user networking. Starting offline." >&2
+exec "$QEMU" -display "$display" @OFFLINE@ "$@"

@@ -146,13 +146,14 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro embeds an immutable archive as a rescue root. A supported clean ext4
+The distro loads its drivers from an embedded archive. A supported clean ext4
 disk is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
-MIPS/MIPS64 PCI and ppce500 PPC PCI. The archive remains the rescue root when
-no supported disk is present.
+MIPS/MIPS64 PCI and ppce500 PPC PCI. A [release desktop](docs/RELEASES.md)
+embeds only drivers and stops if the disk cannot supply a usable ext4 root.
+Development images keep the archive rescue root when no supported disk is present.
 
-Supported FAT32/exFAT whole-volume media mounts at `/media` beneath the archive
+In development images, supported FAT32/exFAT whole-volume media mounts at `/media` beneath the archive
 root, with file read/write, create/delete and directory operations. See
 [FAT data media](docs/FAT_MEDIA.md) for fixed permissions, supported geometry,
 limits and the native QEMU/fsck test runner.

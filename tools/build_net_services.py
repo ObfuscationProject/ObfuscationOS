@@ -24,8 +24,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import ports  # noqa: E402
+
 PROGRAMS = ("netd", "ip", "resolve", "sntp", "fetch")
-LIBRARY = sorted((ROOT / "lib/netproto/src").glob("*.c"))
 COMMON = [ROOT / "apps/net/net.c"]
 # Interface configuration through the kernel's interface ioctls (netd, ip).
 NETCFG = [ROOT / "apps/net/netcfg.c", ROOT / "apps/net/netcfg_parse.c"]
@@ -41,12 +42,18 @@ def digest(path: Path) -> str:
     return sha256(path)
 
 
-def sources(program: str) -> list[Path]:
-    return [*LIBRARY, *COMMON, *EXTRA.get(program, []), ROOT / "apps/net" / f"{program}.c"]
+def program_sources() -> dict[str, list[Path]]:
+    library = ports.tree_files(ROOT / "lib/netproto/src", "*.c")
+    return {name: [*library, *COMMON, *EXTRA.get(name, []), ROOT / "apps/net" / f"{name}.c"] for name in PROGRAMS}
+
+
+def build_inputs(sources=None) -> dict:
+    sources = sources or program_sources()
+    files = [Path(__file__).resolve(), *HEADERS, *(path for group in sources.values() for path in group)]
+    return ports.target_inputs(ports.source_hashes(files))
 
 
 def build(args) -> dict:
-    import ports
     from build_musl_probe import admit_musl_build
     from mips64_softfp import admit as admit_softfp
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
@@ -72,20 +79,19 @@ def build(args) -> dict:
     if out.exists() or out.is_symlink():
         raise ValueError(f"output already exists; choose a new --out directory: {out}")
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
     (out / "objects").mkdir(parents=True)
     (out / "stage/bin").mkdir(parents=True)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
     commands: list[list[str]] = []
+    sources = program_sources()
     manifest = {"schema_version": SCHEMA, "name": "net-services", "architecture": args.arch, "mode": args.mode,
                 "programs": list(PROGRAMS), "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
-                "sources": {str(p.relative_to(ROOT)): digest(p) for p in [*LIBRARY, *COMMON, *NETCFG, *HEADERS,
-                                                                          *(ROOT / "apps/net" / f"{n}.c" for n in PROGRAMS)]},
-                "driver_sha256": digest(ROOT / "tools/musl_cc.py"), "linker_script_sha256": digest(ports.LINKER_SCRIPT),
+                **build_inputs(sources),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "commands": commands, "status": "building", "executed": False, "files": {}, "elf": {}}
     objects: dict[Path, Path] = {}
@@ -97,13 +103,13 @@ def build(args) -> dict:
                 log.flush()
                 subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
 
-            for source in sorted({s for program in PROGRAMS for s in sources(program)}):
+            for source in sorted({s for program in PROGRAMS for s in sources[program]}):
                 obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
                 run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
                 objects[source] = obj
             for program in PROGRAMS:
                 target = out / "stage/bin" / program
-                run([*driver, *[str(objects[s]) for s in sources(program)], "-o", str(target)])
+                run([*driver, *[str(objects[s]) for s in sources[program]], "-o", str(target)])
                 target.chmod(0o755)
                 manifest["elf"][program] = inspect_elf(target, args.arch)
                 manifest["files"][f"stage/bin/{program}"] = digest(target)
@@ -133,6 +139,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("net-services build lacks a program")
     files = manifest.get("files", {})
+    ports.check_inventory(build_dir, files)
     for program in PROGRAMS:
         name = f"stage/bin/{program}"
         target = build_dir / name
@@ -141,6 +148,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         data = target.read_bytes()[:9]
         if data[:4] != b"\x7fELF" or data[7] != 3:
             raise ValueError(f"net-services program is not marked Linux: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

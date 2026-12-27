@@ -78,7 +78,10 @@ Per-profile inputs:
 A `kconfig` build directory holds `manifest.json` (inputs, commands, `.config`
 hash, applet list, ELF identity, every staged file's hash) and `stage/`:
 `bin/<program>`, `share/<name>/{testsuite,.config,applets}` and
-`share/licenses/<name>/`. Image staging rechecks all of it (`ports.admit`).
+`share/licenses/<name>/`. BusyBox includes its upstream `LICENSE` and the
+supplementary file notices in `NOTICES`. Image staging checks the current
+recipe inputs and the admitted artifacts, then verifies the installed
+program and notices against the manifest.
 
 `xmake f --userland_build=DIR --userland_manifest_sha256=HEX` makes the
 admitted build the default `/bin` of the `full` and `release` rootfs profiles

@@ -127,6 +127,10 @@ function add_ok_user_toolchain()
         add_packages("systoolchain")
     end
     add_defines(spec.define)
+    if is_mode("release") then
+        add_cxflags("-ffile-prefix-map=" .. os.projectdir() .. "=/usr/src/os",
+                    "-ffile-prefix-map=" .. ok_user_kernel_sdk() .. "=/usr/src/sdk", {force = true})
+    end
 end
 
 function add_ok_user_include_dirs()

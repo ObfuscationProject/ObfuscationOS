@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Build and publish the alpha artifacts (docs/RELEASES.md).
+
+  snapshot    export tracked files at HEAD to a new build directory
+  sdk-record  bind a freshly exported SDK to its kernel revision
+  product     make the disk and record both image hashes (xmake rootfs-product)
+  package     one architecture's ZIP
+  sources     both repositories and the pinned third-party sources
+  sums        SHA256SUMS for the selected release set
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+import xml.etree.ElementTree as ET
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
+from qemu_desktop import desktop_command  # noqa: E402
+import release_records as records  # noqa: E402
+from release_records import (ARCHES, EPOCH, PREFIX, SOFTFP, VERSION, checked, check_record, commit, digest,
+                             encoded, pins, protocols, publishing, sha)
+
+NOTICES = ("busybox", "musl", "freetype", "harfbuzz", "pixman", "wayland", "libxkbcommon")
+PROTOCOLS = {"wayland": ("protocol/wayland.xml",),
+             "wayland-protocols": ("stable/xdg-shell/xdg-shell.xml", "unstable/text-input/text-input-unstable-v3.xml",
+                                   "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")}
+REPOSITORIES = {"kernel": "https://github.com/ObfuscationProject/ObfuscationKernel",
+                "os": "https://github.com/ObfuscationProject/ObfuscationOS"}
+NOTICE = re.compile(r"(COPYING|COPYRIGHT|LICENSE)[^/]*")
+
+
+def pinned(archives: Path, pin: dict) -> bytes:
+    data = (archives / pin["archive"]).read_bytes()
+    if sha(data) != pin["sha256"]:
+        raise SystemExit(f"{pin['archive']} differs from its source pin")
+    return data
+
+
+def copyright_text(xml: bytes, name: str) -> bytes:
+    blocks = ET.fromstring(xml).findall("copyright")
+    if not blocks or any(not block.text for block in blocks):
+        raise SystemExit(f"missing protocol copyright: {name}")
+    return ("\n".join(block.text.strip() for block in blocks) + "\n").encode()
+
+
+def licences(archives: Path, records: dict) -> dict[str, bytes]:
+    found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
+    for name in protocols():
+        found[f"wlroots/{name}.txt"] = copyright_text((ROOT / "protocols" / name).read_bytes(), name)
+    for name, pin in records.items():
+        data = pinned(archives, pin)
+        if name in NOTICES:
+            notice = (ROOT / "ports" / name / "NOTICES").read_bytes()
+            if not notice.strip():
+                raise SystemExit(f"empty notice: {name}")
+            found[f"{name}/NOTICES"] = notice
+        if name in ("noto-sans", "noto-sans-mono-cjk", "unihan", "jieba"):
+            found[f"{name}/LICENSE"] = (ROOT / "ports" / name / "LICENSE").read_bytes()
+            continue
+        required = set(PROTOCOLS.get(name, ()))
+        if name == SOFTFP:
+            required.update(("COPYING3", "COPYING.RUNTIME"))
+        if name == "freetype":
+            required.add("docs/FTL.TXT")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|*") as archive:
+            for member in archive:
+                relative = member.name.partition("/")[2]
+                if not member.isfile() or not (relative in required or NOTICE.fullmatch(relative)):
+                    continue
+                content = archive.extractfile(member).read()
+                if not content.strip():
+                    raise SystemExit(f"empty notice: {member.name}")
+                required.discard(relative)
+                key = f"{name}/{Path(relative).name}"
+                if relative.endswith(".xml"):
+                    found[key + ".txt"] = copyright_text(content, relative)
+                else:
+                    found[key] = content
+                if name == SOFTFP and not required:
+                    break
+        if required or not any(item.startswith(name + "/") and not item.endswith((".xml.txt", "/NOTICES")) for item in found):
+            raise SystemExit(f"no licence or missing notices for {name}: {sorted(required)}")
+    return found
+
+
+def sources_list(records: dict) -> str:
+    rows = ["Third-party inputs (see ports/ for patches and build recipes).",
+            "The MIPS64 binary128 supplement uses GCC soft-fp. See COPYING.RUNTIME for the GCC Runtime Library Exception.",
+            "Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.", ""]
+    for record in records.values():
+        rows += [f"{record['name']} {record['version']} ({record['license']})", f"  {record['url']}",
+                 f"  sha256 {record['sha256']}"]
+    for name, record in protocols().items():
+        rows += [f"wlroots 0.18.2 {name} ({record['license']})", f"  {record['url']}", f"  sha256 {record['sha256']}"]
+    for name, files in PROTOCOLS.items():
+        rows.extend(f"{name} {file} (see LICENSES/{name}/{Path(file).name}.txt)" for file in files)
+    return "\n".join(rows) + "\n"
+
+
+def machine(arch: str, network: bool) -> list[str]:
+    command = desktop_command(Path(f"qemu-system-{ARCHES[arch]}"), arch, Path("kernel.bin"), Path("disk.img"),
+                              network="user" if network else None, restart=True)
+    at = command.index("-display")
+    del command[at:at + 2]  # The launcher supplies an explicitly probed local display.
+    return command
+
+
+def render(name: str, arch: str, **values: str) -> str:
+    command = machine(arch, True)
+    ram = command[command.index("-m") + 1]
+    major, minor = ("10", "2") if arch == "ppc" else ("8", "2")
+    values.update(VERSION=VERSION, ARCH=arch, QEMU=command[0], RAM=ram[:-1] + " " + ram[-1] + "iB",
+                  MIN=f"{major}.{minor}", MAJOR=major, MINOR=minor)
+    text = (ROOT / "config" / name).read_text(encoding="utf-8")
+    return re.sub(r"@([A-Z_]+)@", lambda match: values[match[1]], text)
+
+
+def start_sh(arch: str) -> str:
+    return render("start.sh.in", arch, ONLINE=shlex.join(machine(arch, True)[1:]),
+                  OFFLINE=shlex.join(machine(arch, False)[1:]))
+
+
+def start_cmd(arch: str) -> str:
+    online, offline = machine(arch, True)[1:], machine(arch, False)[1:]
+    if any(re.search(r'[\s"%^&|<>!]', item) for item in online + offline):
+        raise SystemExit("a QEMU argument needs quoting in start.cmd")
+    return render("start.cmd.in", arch, ONLINE=" ".join(online), OFFLINE=" ".join(offline)).replace("\n", "\r\n")
+
+
+def readme(arch: str, commits: dict[str, str], qemu_version: str) -> str:
+    return render("release-readme.txt", arch, QEMU_VERSION=qemu_version,
+                  KERNEL=f"{REPOSITORIES['kernel']}/tree/{commits['kernel']}",
+                  OS=f"{REPOSITORIES['os']}/tree/{commits['os']}")
+
+
+def snapshot(args) -> Path:
+    head = commit(subprocess.check_output(["git", "-C", str(args.repo), "rev-parse", "HEAD"], text=True).strip())
+    payload = git_archive(args.repo, head)
+    args.out.mkdir(parents=True)
+    with tarfile.open(fileobj=io.BytesIO(payload)) as tree:
+        tree.extractall(args.out, filter="data")
+    marker = args.out / ".head"
+    marker.write_text(head + "\n")
+    return marker
+
+
+def git_archive(repository: Path, revision: str, prefix: str = "") -> bytes:
+    return subprocess.check_output(["git", "-C", str(repository), "archive", "--format=tar",
+                                    f"--prefix={prefix}", commit(revision)])
+
+
+def package_files(record: dict, notices: dict) -> dict:
+    arch = record["arch"]
+    if not isinstance(record.get("qemu_version"), str) or not record["qemu_version"].strip():
+        raise SystemExit("missing qualified QEMU version")
+    return {"BUILD.json": encoded(record),
+            "README.txt": readme(arch, record["commits"], record["qemu_version"]).encode(),
+            "start.sh": start_sh(arch).encode(), "start.cmd": start_cmd(arch).encode(),
+            "SOURCES.txt": sources_list(record["pins"]).encode(),
+            **{f"LICENSES/{name}": value for name, value in notices.items()}}
+
+
+def zip_entry(top: str, name: str) -> zipfile.ZipInfo:
+    entry = zipfile.ZipInfo(f"{top}/{name}", (2026, 1, 1, 0, 0, 0))
+    entry.create_system = 3
+    entry.external_attr = (0o100755 if name == "start.sh" else 0o100644) << 16
+    return entry
+
+
+def verify_package(path: Path, record: dict, files: dict) -> None:
+    with zipfile.ZipFile(path) as archive:
+        names = sorted([*files, *record["images"]])
+        expected = [zip_entry(path.stem, name) for name in names]
+        if archive.namelist() != [entry.filename for entry in expected]:
+            raise SystemExit(f"wrong ZIP inventory: {path.name}")
+        for name, entry, actual in zip(names, expected, archive.infolist()):
+            data = archive.read(actual)
+            matches = data == files[name] if name in files else sha(data) == record["images"][name]
+            if not matches or entry.external_attr != actual.external_attr:
+                raise SystemExit(f"ZIP mismatch in {path.name}: {name}")
+
+
+def package(args) -> Path:
+    record, images = checked(args)
+    record["qemu_version"] = args.qemu_version
+    files = package_files(record, licences(args.archives, record["pins"]))
+    out = args.out / f"{PREFIX}-{record['arch']}.zip"
+    with publishing(out) as temporary:
+        with zipfile.ZipFile(temporary, "x") as archive:
+            for name, data in sorted((files | images).items()):
+                archive.writestr(zip_entry(out.stem, name), data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+        verify_package(temporary, record, files)
+    return out
+
+
+def source_files(commits: dict, kernel_repo: Path, archives: Path) -> dict:
+    members = {}
+    for name, repository in (("kernel", kernel_repo), ("os", ROOT)):
+        label = REPOSITORIES[name].split("/")[-1]
+        revision = commit(commits[name])
+        members[f"{label}-{revision[:12]}.tar"] = git_archive(repository, revision, f"{label}/")
+    for pin in pins().values():
+        members[f"ports/{pin['archive']}"] = pinned(archives, pin)
+    return members
+
+
+def verify_sources(path: Path, members: dict) -> None:
+    with tarfile.open(path) as archive:
+        if archive.getnames() != [f"{path.stem}/{name}" for name in sorted(members)]:
+            raise SystemExit("unexpected source inventory")
+        for name, data in members.items():
+            entry = archive.getmember(f"{path.stem}/{name}")
+            if not entry.isfile() or archive.extractfile(entry).read() != data:
+                raise SystemExit(f"source archive mismatch: {name}")
+
+
+def sources(args) -> Path:
+    record, images = checked(args)
+    del images
+    top = f"{PREFIX}-sources"
+    out = args.out / f"{top}.tar"
+    members = source_files(record["commits"], args.kernel_repo, args.archives)
+    with publishing(out) as temporary:
+        with tarfile.open(temporary, "x", format=tarfile.PAX_FORMAT) as archive:
+            for name, data in sorted(members.items()):
+                entry = tarfile.TarInfo(f"{top}/{name}")
+                entry.size, entry.mode, entry.mtime = len(data), 0o644, EPOCH
+                archive.addfile(entry, io.BytesIO(data))
+        verify_sources(temporary, members)
+    return out
+
+
+def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> Path:
+    source = directory / f"{PREFIX}-sources.tar"
+    files = [source, *(directory / f"{PREFIX}-{arch}.zip" for arch in arches)]
+    if any(path.is_symlink() or not path.is_file() for path in files):
+        raise SystemExit("incomplete release: require the source tar and every selected ZIP")
+    os_revision = records.revision(ROOT)
+    notices = licences(archives, pins())
+    commits = None
+    for arch, path in zip(arches, files[1:]):
+        with zipfile.ZipFile(path) as archive:
+            record = json.loads(archive.read(f"{path.stem}/BUILD.json"))
+        check_record(record, arch)
+        if commits is None:
+            commits = record["commits"]
+            verify_sources(source, source_files(commits, kernel_repo, archives))
+        if record["commits"] != commits or commits["os"] != os_revision or "local" in record:
+            raise SystemExit(f"{path.name} differs from the release set")
+        verify_package(path, record, package_files(record, notices))
+    out = directory / "SHA256SUMS"
+    with publishing(out, replace=True) as temporary:
+        temporary.write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(files)))
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    snap = commands.add_parser("snapshot")
+    snap.add_argument("--repo", type=Path, default=ROOT)
+    snap.add_argument("--out", type=Path, required=True)
+    export = commands.add_parser("sdk-record")
+    export.add_argument("--kernel-repo", required=True, type=Path)
+    build = commands.add_parser("product")
+    build.add_argument("--build", type=Path, required=True)
+    build.add_argument("--mode", required=True, choices=("release",))
+    build.add_argument("--input", action="append", nargs=2, metavar=("DIRECTORY", "MANIFEST_SHA256"), required=True)
+    build.add_argument("--e2fsprogs", type=Path)
+    build.add_argument("--e2fsprogs-manifest-sha256")
+    for command in (build, export):
+        command.add_argument("--arch", required=True, choices=ARCHES)
+        command.add_argument("--sdk", type=Path, required=True)
+    one = commands.add_parser("package")
+    one.add_argument("--qemu-version", required=True, help="QEMU version used in qualification")
+    source = commands.add_parser("sources")
+    source.add_argument("--kernel-repo", required=True, type=Path)
+    for command in (one, source):
+        command.add_argument("--record", required=True, type=Path, help="rootfs-product's product.json")
+        command.add_argument("--arch", required=command is one, choices=ARCHES)
+        command.add_argument("--kernel", type=Path)
+        command.add_argument("--rootfs", type=Path)
+        command.add_argument("--sdk", type=Path)
+        command.add_argument("--archives", required=True, type=Path)
+        command.add_argument("--kernel-commit", type=commit, help="expected revision")
+        command.add_argument("--os-commit", type=commit, help="expected revision")
+    total = commands.add_parser("sums")
+    total.add_argument("--kernel-repo", required=True, type=Path)
+    total.add_argument("--archives", required=True, type=Path)
+    total.add_argument("--arch", action="append", choices=ARCHES, help="repeat for a subset, default all ten")
+    for command in (one, source, total):
+        command.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "sums":
+            made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)))
+        else:
+            made = {"snapshot": snapshot, "sdk-record": records.sdk_record, "product": records.product,
+                    "package": package, "sources": sources}[args.command](args)
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as e:
+        raise SystemExit(f"release failed: {e}") from e
+    print(f"[release] {made} {made.stat().st_size} bytes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
