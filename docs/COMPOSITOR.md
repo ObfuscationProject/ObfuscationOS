@@ -50,9 +50,10 @@ and mark an incomplete report through synchronization. A timestamp alone
 cannot distinguish a late harvest. A driver loss marker behind an earlier
 read also cannot retract records already delivered.
 
-A key or
-button held on two devices stays down until the last owner lets go. A
-cancelled grab sends pointer leave without a release action. Keyboard loss
+A key or button held on two devices stays down until the last owner lets
+go. A cancelled grab sends pointer leave and forgets its delivered buttons.
+Only a matching press in the current grab permits a release, even when
+a different device still holds a button from the previous grab. Keyboard loss
 renews focus, cancels repeat and keeps modifiers held by other keyboards.
 
 ## Processes

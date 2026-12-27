@@ -289,6 +289,13 @@ static void cursor_reset(struct comp_server* server)
     comp_cursor_changed(server);
 }
 
+static void cancel_buttons(struct comp_seat* seat)
+{
+    seat->button_grab = 0;
+    seat->last_button_serial = 0;
+    memset(seat->buttons_sent, 0, sizeof(seat->buttons_sent));
+}
+
 void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
 {
     struct comp_seat* seat = &server->seat;
@@ -330,7 +337,7 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
             }
         }
         seat->pointer_focus = under;
-        seat->button_grab = 0;
+        cancel_buttons(seat);
         if (!under || !previous
             || wl_resource_get_client(under->resource) != wl_resource_get_client(previous->resource))
         {
@@ -387,7 +394,7 @@ void comp_seat_release_pointer(struct comp_server* server)
         }
         seat->pointer_focus = NULL;
     }
-    seat->button_grab = 0;
+    cancel_buttons(seat);
     cursor_reset(server);
 }
 
@@ -414,11 +421,10 @@ void comp_seat_reset_input(struct comp_server* server)
     memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     update_modifiers(seat);
     seat->buttons_down = 0;
-    seat->button_grab = 0;
+    cancel_buttons(seat);
     comp_seat_discard_reports(server);
     memset(seat->owners, 0, sizeof(seat->owners));
     seat->keyboards_seen = 0;
-    seat->last_button_serial = 0;
 }
 
 void comp_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat)
@@ -445,12 +451,11 @@ void comp_input_lost(struct comp_server* server, unsigned device, uint32_t drive
         if (!input->owners[code] && code >= COMP_BTN_MISC && code < 0x160u)
         {
             --input->buttons_down;
-            cancel_pointer = 1;
+            cancel_pointer |= input->buttons_sent[code - COMP_BTN_MISC] || input->grab != COMP_GRAB_NONE;
         }
     }
     if (cancel_pointer)
     {
-        input->last_button_serial = 0;
         comp_seat_release_pointer(server);
         comp_window_grab_end(server, comp_now_ms());
     }
@@ -486,6 +491,7 @@ void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* sur
     if (seat->pointer_focus == surface)
     {
         seat->pointer_focus = NULL;
+        cancel_buttons(seat);
     }
     if (seat->grab_surface == surface)
     {
@@ -645,7 +651,6 @@ static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_
     uint32_t serial = next_serial(server);
     if (state == WL_POINTER_BUTTON_STATE_PRESSED)
     {
-        seat->last_button_serial = serial;
         int sx = 0, sy = 0;
         struct comp_surface* hit = comp_surface_at(server, px, py, &sx, &sy);
         struct comp_surface* root = comp_surface_root(hit);
@@ -675,11 +680,21 @@ static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_
             }
         }
         focus = seat->pointer_focus;
-        seat->button_grab = focus != NULL;
+        if (focus)
+        {
+            seat->last_button_serial = serial;
+            seat->buttons_sent[code - COMP_BTN_MISC] = 1;
+            ++seat->button_grab;
+        }
     }
-    else if (!seat->button_grab)
+    else
     {
-        return; /* its press went to nobody, or to a surface that is gone */
+        if (!seat->buttons_sent[code - COMP_BTN_MISC])
+        {
+            return;
+        }
+        seat->buttons_sent[code - COMP_BTN_MISC] = 0;
+        --seat->button_grab;
     }
     if (focus)
     {
@@ -694,9 +709,9 @@ static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_
             }
         }
     }
-    if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->buttons_down)
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->button_grab)
     {
-        seat->button_grab = 0;
+        cancel_buttons(seat);
         comp_seat_pointer_update(server, time_ms); /* what the drag ended over */
     }
 }

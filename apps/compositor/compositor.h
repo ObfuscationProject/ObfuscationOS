@@ -304,7 +304,8 @@ struct comp_seat
     wl_fixed_t pointer_x, pointer_y;                   /* output coordinates */
     struct comp_input_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
     uint32_t buttons_down;
-    int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
+    unsigned button_grab; /* presses delivered to this focus and held */
+    uint8_t buttons_sent[0x160u - COMP_BTN_MISC];
     uint32_t last_button_serial;
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];

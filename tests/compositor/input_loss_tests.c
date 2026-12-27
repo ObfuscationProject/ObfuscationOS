@@ -113,6 +113,31 @@ static void shift(struct comp_server* server, unsigned device, int value)
     sync_report(server, device);
 }
 
+static void cancelled_drag(struct comp_server* server)
+{
+    struct wl_resource resource = {0};
+    struct comp_session session = {0};
+    struct comp_surface surface = {.server = server, .session = &session, .resource = &resource};
+    server->seat.pointer_focus = &surface;
+    button(server, 4, 1);
+    comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 1, UINT64_MAX);
+    sync_report(server, 5);
+    assert(session.selection.next_serial == 2);
+    comp_input_lost(server, 5, 1, 0);
+    assert(!server->seat.button_grab && server->seat.buttons_down == 1);
+    sync_report(server, 5);
+    struct comp_session other = {0};
+    surface.session = &other;
+    server->seat.pointer_focus = &surface;
+    comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 1, UINT64_MAX);
+    sync_report(server, 5);
+    button(server, 4, 0);
+    assert(other.selection.next_serial == 1 && server->seat.button_grab);
+    comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 0, UINT64_MAX);
+    sync_report(server, 5);
+    assert(other.selection.next_serial == 2 && !server->seat.button_grab);
+}
+
 static void handover(struct comp_server* server)
 {
     server->lease_held = 1;
@@ -196,6 +221,7 @@ int main(int argc, char** argv)
     comp_frame_presented(&server, 10, 0);
     assert(server.lease_presented);
     handover(&server);
+    cancelled_drag(&server);
     int fds[2];
     assert(!pipe(fds));
     seat.fd = 1;
