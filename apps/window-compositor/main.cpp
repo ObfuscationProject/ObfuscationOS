@@ -7,9 +7,11 @@
 
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../../lib/gui/reports.h"
 #include "../seat/display_size.h"
 #include "../seat/present.h"
 #include "../seat/scanout.h"
+#include "broker.hpp"
 #include "controls.hpp"
 #include "pictures.hpp"
 #include "scene.hpp"
@@ -105,9 +107,24 @@ public:
         ok_seat_lease lease{};
         seat_ = open("/dev/seat0", O_RDWR | O_CLOEXEC);
         lease.version = OK_SEAT_UAPI_VERSION;
-        if (seat_ < 0 || request(seat_, OK_SEAT_IOC_ACQUIRE, lease) != 0)
+        if (seat_ < 0)
         {
             fail("seat");
+        }
+        if (!broker_.service())
+        {
+            if (request(seat_, OK_SEAT_IOC_ACQUIRE, lease) != 0)
+            {
+                fail("seat");
+            }
+        }
+        else
+        {
+            lease.size = sizeof(lease);
+            if (!broker_.take(seat_, lease))
+            {
+                fail("seatd");
+            }
         }
         open_display();
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
@@ -170,7 +187,8 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[2 + DisplayControls::watch_count] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
+            pollfd sources[3 + DisplayControls::watch_count] =
+                {{display_, POLLIN, 0}, {windows_, 0, 0}, {broker_.descriptor(), POLLIN, 0}};
             int timeout = -1;
             if (!presenting_ && !unmapped_ && scene_retry_.due)
             {
@@ -188,14 +206,14 @@ public:
             {
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
-            const auto count = controls_.watch(sources + 2, sources[1].events & POLLIN);
+            const auto count = controls_.watch(sources + 3, sources[1].events & POLLIN);
             const auto& trial = controls_.trial;
             if (trial.phase != display_idle)
             {
                 const int wait = display_wait(&trial, milliseconds());
                 timeout = timeout < 0 ? wait : std::min(timeout, wait);
             }
-            const int ready = poll(sources, 2 + count, timeout);
+            const int ready = poll(sources, 3 + count, timeout);
             if (ready < 0)
             {
                 if (errno == EINTR)
@@ -203,6 +221,10 @@ public:
                     continue;
                 }
                 fail("poll");
+            }
+            if (sources[2].revents && broker_.withdrawn())
+            {
+                return;
             }
             if ((sources[0].revents & POLLIN) && !read_display())
             {
@@ -225,7 +247,7 @@ public:
                 const auto now = milliseconds();
                 if (count)
                 {
-                    repaint_ |= controls_.dispatch(sources + 2, options_.users, shown_, now);
+                    repaint_ |= controls_.dispatch(sources + 3, options_.users, shown_, now);
                 }
                 if (trial.phase != display_idle
                     && (display_left(&trial, now) <= 0 || (controls_.owner && controls_.owner->fd < 0)))
@@ -266,6 +288,16 @@ public:
                 return;
             }
         }
+    }
+
+    // Every reason to end is the end of the lease: the successor starts clean.
+    void release_seat()
+    {
+        close(windows_);
+        const bool revoked = ioctl(seat_, OK_SEAT_IOC_RELEASE, 0UL) != 0;
+        close(display_);
+        close(seat_);
+        broker_.released(revoked);
     }
 
     void release_views()
@@ -835,6 +867,7 @@ private:
                 continue;
             }
             presenting_ = false;
+            broker_.shown();
             ok_window_frame frame{};
             frame.serial = serial_;
             frame.milliseconds = static_cast<std::uint32_t>(event.timestamp_ns / 1000000u);
@@ -909,6 +942,7 @@ private:
     std::size_t newest_{};
     bool presenting_{};
     std::uint64_t sequence_{};
+    Broker broker_{};
     std::uint32_t serial_{};
     Damage damage_{Rect{}};
 };
@@ -944,6 +978,7 @@ int run(int argc, char** argv)
             return 2;
         }
     }
+    options.trace |= gui_reports_enabled() != 0;
     // Too large for the stack, and made once.
     alignas(Compositor) static std::byte storage[sizeof(Compositor)];
     auto& compositor = *new (storage) Compositor(options);
@@ -953,6 +988,7 @@ int run(int argc, char** argv)
     }
     compositor.stop();
     compositor.release_views();
+    compositor.release_seat();
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }
