@@ -41,7 +41,14 @@ import okpkg  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
-POPCOUNT = ROOT / "ports/python/popcount.c"
+RUNTIME = ROOT / "ports/python/runtime.c"
+# Profiles whose compiler needs functions of RUNTIME, and options for one of its bugs.
+RUNTIME_ARCHES = ("mips", "mips64", "ppc", "rv32")
+ARCH_CFLAGS = {
+    # binutils 2.42 leaves a foreign thread variable untyped after an explicit
+    # %le_hi20_r relocation, and ld then refuses the variable's definition.
+    "loongarch64": "-mno-explicit-relocs",
+}
 # Written into every ZIP member: the package must not depend on the build time.
 ZIP_TIME = (2024, 2, 17, 0, 0, 0)
 # Extension modules whose libraries the system does not have. Their Python
@@ -68,7 +75,7 @@ def digest(path: Path) -> str:
 
 
 def build_inputs() -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/okpkg.py", ROOT / "tools/static_elf.py", POPCOUNT]
+    files = [Path(__file__).resolve(), ROOT / "tools/okpkg.py", ROOT / "tools/static_elf.py", RUNTIME]
     return ports.target_inputs(ports.source_hashes(files, ["python", "zlib"]))
 
 
@@ -224,7 +231,7 @@ def build_package(args) -> dict:
                 "archives": {name: ports.load()[name]["sha256"] for name in ("python", "zlib")},
                 "musl_manifest_sha256": digest(musl / "manifest.json"), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "configure": CONFIGURE, "configure_cache": CONFIGURE_CACHE,
-                "missing_modules": list(MISSING_MODULES),
+                "missing_modules": list(MISSING_MODULES), "arch_cflags": ARCH_CFLAGS.get(args.arch),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "commands": commands, "status": "building", "executed": False}
     try:
@@ -235,7 +242,7 @@ def build_package(args) -> dict:
         shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
         shim.chmod(0o755)
         prefix = f"{toolchain['bindir']}/{toolchain['triple']}-"
-        flags = "-g -O2" if args.mode == "debug" else "-O2"
+        flags = " ".join(filter(None, ["-g" if args.mode == "debug" else "", "-O2", ARCH_CFLAGS.get(args.arch)]))
         zlib = unpack("zlib", args.archives, out / "source")
         log.run(["env", f"CC={shim}", f"AR={prefix}ar", f"RANLIB={prefix}ranlib", f"CFLAGS={flags}",
                  "./configure", "--static"], zlib)
@@ -244,9 +251,9 @@ def build_package(args) -> dict:
         build = out / "build"
         build.mkdir()
         runtime_objects = []
-        if args.arch == "mips64":
-            runtime_objects = [out / "popcount.o"]
-            log.run([shim, "-O2", "-c", POPCOUNT, "-o", runtime_objects[0]], out)
+        if args.arch in RUNTIME_ARCHES:
+            runtime_objects = [out / "runtime.o"]
+            log.run([shim, "-O2", "-Wall", "-Wextra", "-Werror", "-c", RUNTIME, "-o", runtime_objects[0]], out)
         variables = {"CC": shim, "AR": f"{prefix}ar", "RANLIB": f"{prefix}ranlib", "READELF": f"{prefix}readelf",
                      "STRIP": f"{prefix}strip", "CFLAGS": flags, "LDFLAGS": "-static", "LINKFORSHARED": " ",
                      "MODULE_BUILDTYPE": "static", "ZLIB_CFLAGS": f"-I{zlib}", "ZLIB_LIBS": f"-L{zlib} -lz",
