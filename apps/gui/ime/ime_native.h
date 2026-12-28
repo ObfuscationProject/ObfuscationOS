@@ -16,7 +16,6 @@ struct ime_stream
 struct ime_service
 {
     int windows;
-    pid_t writer;
     ime_engine engine;
     uint64_t active;
     uint32_t window;
@@ -42,11 +41,14 @@ struct ime_service
     struct ti_request context;
     struct ti_reply proposal;
     int ready, waiting, claimed;
+    int switching; /* the panel asked for the other script */
 };
 
 void ime_answer(ime_engine* engine, const struct ti_request* context, gui_key key, struct ti_reply* reply);
 int ime_event(struct ime_service* service, const ti_event* event);
 int ime_receive(struct ime_service* service, struct ime_stream* stream, int fd);
 int ime_offer(struct ime_service* service, struct ime_stream* stream, int fd);
+/* The panel asked `count` times for the other script. */
+void ime_switch(struct ime_service* service, int count);
 void ime_drop(struct ime_service* service, struct ime_stream* stream);
 #endif

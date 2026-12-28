@@ -26,6 +26,7 @@
 #define _GNU_SOURCE
 #include "engine.h"
 #include "gui.h"
+#include "indicator.h"
 #include "input-method-unstable-v2-client-protocol.h"
 #include "panel.h"
 #include "store.h"
@@ -50,7 +51,6 @@
 #define DICTIONARY "/usr/share/okgui/pinyin.dat"
 #define DICTIONARY_LIMIT (4u << 20)
 #define SAVE_MS 2000
-#define PANEL_RETRY_MS 2000
 #define EXIT_TAKEN 3
 
 struct ime
@@ -89,10 +89,7 @@ struct ime
     int preedit_shown;
     ime_store store;
     uint64_t save_at; /* 0: nothing to save */
-    char panel_path[108], panel_line[96];
-    size_t panel_used;
-    int panel_fd, panel_label; /* the mode the panel knows, -1: none */
-    uint64_t panel_retry;
+    ime_indicator indicator;
     int trace;
     unsigned events, frames;
 };
@@ -150,54 +147,6 @@ static void learned_save(struct ime* ime)
         return;
     }
     gui_report("OK_IME saved entries=%d result=0\n", ime->learn.count);
-}
-
-/* ---- the panel's indicator: OKPANEL1 ------------------------------------------------------ */
-
-static void panel_drop(struct ime* ime)
-{
-    if (ime->panel_fd >= 0)
-    {
-        close(ime->panel_fd);
-    }
-    ime->panel_fd = -1;
-    ime->panel_label = -1;
-    ime->panel_used = 0;
-    ime->panel_retry = gui_now_ms() + PANEL_RETRY_MS;
-}
-
-/* Connects when it is time and tells the mode when the panel does not know it. */
-static void panel_sync(struct ime* ime)
-{
-    static const char* const labels[] = {"OKPANEL1 IM label=e88bb1\n", "OKPANEL1 IM label=e4b8ad\n"}; /* 英, 中 */
-    if (ime->panel_fd < 0)
-    {
-        if (!ime->panel_path[0] || gui_now_ms() < ime->panel_retry)
-        {
-            return;
-        }
-        struct sockaddr_un address = {.sun_family = AF_UNIX};
-        memcpy(address.sun_path, ime->panel_path, sizeof(address.sun_path));
-        ime->panel_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (ime->panel_fd < 0 || connect(ime->panel_fd, (struct sockaddr*)&address, sizeof(address)) != 0)
-        {
-            panel_drop(ime);
-            return;
-        }
-    }
-    if (ime->panel_label == ime->engine.chinese)
-    {
-        return;
-    }
-    const char* line = labels[ime->engine.chinese];
-    if (send(ime->panel_fd, line, strlen(line), MSG_NOSIGNAL) != (ssize_t)strlen(line))
-    {
-        panel_drop(ime);
-    }
-    else
-    {
-        ime->panel_label = ime->engine.chinese;
-    }
 }
 
 /* ---- the candidate window ------------------------------------------------------------------ */
@@ -325,7 +274,7 @@ static void publish(struct ime* ime, const char* commit)
 static void mode_changed(struct ime* ime)
 {
     gui_report("OK_IME mode=%s\n", ime->engine.chinese ? "chinese" : "english");
-    panel_sync(ime);
+    ime_indicator_sync(&ime->indicator, ime->engine.chinese, gui_now_ms());
 }
 
 static void toggle(struct ime* ime)
@@ -760,36 +709,6 @@ static void on_stop(int number)
     errno = saved;
 }
 
-static void panel_read(struct ime* ime)
-{
-    ssize_t got = recv(ime->panel_fd, ime->panel_line + ime->panel_used, sizeof(ime->panel_line) - ime->panel_used, 0);
-    if (got < 0 && (errno == EAGAIN || errno == EINTR))
-    {
-        return;
-    }
-    if (got <= 0)
-    {
-        panel_drop(ime);
-        return;
-    }
-    ime->panel_used += (size_t)got;
-    char* end;
-    while ((end = memchr(ime->panel_line, '\n', ime->panel_used)))
-    {
-        *end = 0;
-        if (!strcmp(ime->panel_line, "OKPANEL1 TOGGLE"))
-        {
-            toggle(ime);
-        }
-        ime->panel_used -= (size_t)(end + 1 - ime->panel_line);
-        memmove(ime->panel_line, end + 1, ime->panel_used);
-    }
-    if (ime->panel_used == sizeof(ime->panel_line))
-    {
-        panel_drop(ime);
-    }
-}
-
 /* The nearest of a deadline (0: none) and the wait so far. */
 static int sooner(int timeout, uint64_t deadline, uint64_t now)
 {
@@ -817,11 +736,11 @@ static int run(struct ime* ime)
         {
             draw(ime);
         }
-        panel_sync(ime);
+        ime_indicator_sync(&ime->indicator, ime->engine.chinese, gui_now_ms());
         struct pollfd fds[3] = {
             {.fd = wl_display_get_fd(ime->display), .events = POLLIN},
             {.fd = stop_pipe[0], .events = POLLIN},
-            {.fd = ime->panel_fd, .events = POLLIN}
+            {.fd = ime->indicator.fd, .events = POLLIN}
         };
         gui_pace_ask(&ime->pace, ime->display, &ime->repeat);
         if (wl_display_flush(ime->display) < 0)
@@ -837,9 +756,9 @@ static int run(struct ime* ime)
         int timeout = gui_pace_timeout(&ime->pace, &ime->repeat);
         timeout = sooner(timeout, ime->save_at, now);
         timeout = sooner(timeout, ime->draw_retry, now);
-        if (ime->panel_fd < 0 && ime->panel_path[0])
+        if (ime->indicator.fd < 0 && ime->indicator.path[0])
         {
-            timeout = sooner(timeout, ime->panel_retry, now);
+            timeout = sooner(timeout, ime->indicator.retry, now);
         }
         int ready = poll(fds, 3, timeout);
         if (ready > 0 && (fds[0].revents & (POLLIN | POLLERR | POLLHUP)))
@@ -865,9 +784,12 @@ static int run(struct ime* ime)
         {
             return 0;
         }
-        if (ready > 0 && fds[2].revents && fds[2].fd == ime->panel_fd)
+        if (ready > 0 && fds[2].revents && fds[2].fd == ime->indicator.fd)
         {
-            panel_read(ime);
+            for (int asked = ime_indicator_read(&ime->indicator, gui_now_ms()); asked > 0; --asked)
+            {
+                toggle(ime);
+            }
         }
         gui_key repeated;
         if (gui_pace_answered(&ime->pace) && gui_repeat_fire(&ime->repeat, ime->mods, gui_now_ms(), &repeated))
@@ -955,7 +877,7 @@ int main(int argc, char** argv)
 {
     static struct ime ime;
     const char *dictionary = DICTIONARY, *font_dir = NULL, *learned = NULL;
-    ime.panel_fd = ime.panel_label = ime.store.lock = -1;
+    ime.store.lock = -1;
     for (int index = 1; index < argc; ++index)
     {
         if (!strcmp(argv[index], "--dict") && index + 1 < argc)
@@ -1017,12 +939,7 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    const char* runtime = getenv("XDG_RUNTIME_DIR");
-    if (runtime
-        && snprintf(ime.panel_path, sizeof(ime.panel_path), "%s/panel.sock", runtime) >= (int)sizeof(ime.panel_path))
-    {
-        ime.panel_path[0] = 0;
-    }
+    ime_indicator_open(&ime.indicator, getenv("XDG_RUNTIME_DIR"));
     int status = connect_session(&ime);
     if (!status)
     {
@@ -1037,10 +954,7 @@ int main(int argc, char** argv)
         learned_save(&ime);
     }
     disconnect(&ime);
-    if (ime.panel_fd >= 0)
-    {
-        close(ime.panel_fd);
-    }
+    ime_indicator_close(&ime.indicator);
     gui_fontset_close(ime.panel.fonts);
     gui_fontset_close(ime.panel.small);
     gui_font_data_free(fonts);

@@ -84,15 +84,13 @@ def main():
             raise AssertionError("an engine without a window role must fail closed")
 
         flags += ["-DOK_GUI_NATIVE", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
-        run(build("manager", ["tests/desktop/native_ime_manager.c", *field], "-DTI_START_MS=800",
-                  "-Wl,--wrap=open,--wrap=ioctl,--wrap=setgroups"))
-        engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
-        engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
+        engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn", "store", "indicator")]
+        engine += ["lib/gui/keymap.c", "lib/gui/edit.c", "lib/gui/fileio.c", "lib/gui/report.c", *protocol]
         run(build("candidate", ["tests/desktop/native_ime_candidate.c", "lib/gui/textinput_popup.c",
                                 "lib/gui/canvas.c", *engine], "-Wl,--wrap=ioctl"))
         flags.append("-DOK_IME_HEADLESS")
         run(build("engine", ["tests/desktop/native_ime_engine.c", *engine]))
-        run(build("session", ["tests/desktop/native_ime_session.c", "lib/gui/fileio.c", *engine],
+        run(build("session", ["tests/desktop/native_ime_session.c", "lib/gui/canvas.c", *engine],
                   "-Wl,--wrap=accept4,--wrap=ti_peer"))
         widgets = ["lib/gui/" + name + ".c" for name in ("widget", "preedit", "secret", "canvas")]
         client = ["tests/desktop/native_ime_client.c", *widgets, *engine, *native.CLIENT]

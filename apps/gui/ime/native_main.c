@@ -1,16 +1,18 @@
 /* Native pinyin. Window events and private streams share one poll loop. */
 #define _GNU_SOURCE
 #include "ime_native.h"
-#include "textinput_start.h"
+#include "indicator.h"
+#include "store.h"
 
 #include <errno.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,119 +28,108 @@ static void stop(int number)
     stopping = 1;
 }
 
-static int load_words(char path[512], ime_learn* words, const ime_dict* dict, int* owner)
+/* The user's words. A slow disk must not hold a key, so a thread writes a copy;
+ * the store is the thread's while it runs. */
+struct words
 {
-    *owner = -1;
-    path[0] = 0;
+    ime_store store;
+    ime_learn copy;
+    const ime_dict* dict;
+    pthread_t thread;
+    atomic_int finished;
+    int running, error;
+};
+
+static void words_open(struct words* words, ime_learn* learn, const ime_dict* dict)
+{
     const char* home = getenv("HOME");
-    if (!home || *home != '/' || strlen(home) > 450)
-    {
-        return 1;
-    }
-    snprintf(path, 512, "%s/.config", home);
-    mkdir(path, 0700);
-    snprintf(path, 512, "%s/.config/okgui", home);
-    mkdir(path, 0700);
-    /* Snapshot children inherit the open even if the engine is killed. */
-    *owner = ti_lock(path, "pinyin-learned.lock");
-    if (*owner < 0)
-    {
-        path[0] = 0;
-        if (errno == EWOULDBLOCK || errno == EINTR)
-        {
-            return 0;
-        }
-        fprintf(stderr, "cannot lock learned words, persistence disabled (errno %d)\n", errno);
-        return 1;
-    }
-    snprintf(path, 512, "%s/.config/okgui/pinyin-learned", home);
-    size_t size;
-    char* data;
-    int error = gui_read_file(path, IME_LEARNED_FILE + 1, &data, &size);
-    int damaged = error == EFBIG;
-    if (!error)
-    {
-        damaged = ime_learn_parse(words, dict, data, size);
-        free(data);
-    }
-    if (damaged)
-    {
-        char aside[520];
-        snprintf(aside, sizeof(aside), "%s.bad", path);
-        error = rename(path, aside) ? errno : gui_sync_parent(aside);
-    }
-    if (error && (damaged || error != ENOENT))
-    {
-        fprintf(stderr, "cannot load learned words, persistence disabled (errno %d)\n", error);
-        path[0] = 0;
-    }
-    return 1;
-}
-
-static void save_words(const char* path, ime_engine* engine)
-{
-    if (!*path || !engine->learn->changed)
+    char path[sizeof(words->store.path)];
+    *words = (struct words){.store = IME_STORE_CLOSED, .dict = dict};
+    if (!home || *home != '/' || snprintf(path, sizeof(path), "%s/.config/okgui/pinyin-learned", home) >= 450)
     {
         return;
     }
-    size_t size;
-    char* data = ime_learn_format(engine->learn, engine->dict, &size);
-    if (!data || gui_durable_write(path, data, size))
+    int error = ime_store_open(&words->store, path, learn, dict);
+    if (words->store.aside)
     {
-        engine->learn->changed = 1;
+        gui_message("OK_IME learned=%s aside=%d\n", words->store.aside, words->store.unsynced ? EIO : 0);
     }
-    free(data);
-}
-
-static void collect_writer(struct ime_service* service, int wait)
-{
-    if (!service->writer)
+    if (error)
     {
-        return;
-    }
-    int status;
-    pid_t result;
-    do
-    {
-        result = waitpid(service->writer, &status, wait ? 0 : WNOHANG);
-    } while (result < 0 && errno == EINTR);
-    if (result)
-    {
-        service->writer = 0;
-        if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
-        {
-            service->engine.learn->changed = 1;
-            fprintf(stderr, "learned word save failed\n");
-        }
+        gui_message("OK_IME error=load errno=%d\n", error);
     }
 }
 
-/* fork snapshots both the dictionary and the words. Keep one dirty bit behind it. */
-static void schedule_write(struct ime_service* service, const char* path, struct pollfd fds[STREAMS + 2])
+static void words_result(struct words* words, ime_learn* learn, int count, int error)
 {
-    collect_writer(service, 0);
-    if (service->writer || !service->engine.learn->changed)
+    if (error)
+    {
+        /* Without a path the file is another's now and stays as it is. */
+        learn->changed = 1;
+        gui_message("OK_IME error=%s errno=%d\n", words->store.path[0] ? "save" : "conflict", error);
+        return;
+    }
+    gui_report("OK_IME saved entries=%d result=0\n", count);
+}
+
+static void* words_run(void* context)
+{
+    struct words* words = context;
+    words->error = ime_store_save(&words->store, &words->copy, words->dict);
+    atomic_store_explicit(&words->finished, 1, memory_order_release);
+    return NULL;
+}
+
+static void words_collect(struct words* words, ime_learn* learn, int wait)
+{
+    if (words->running && (wait || atomic_load_explicit(&words->finished, memory_order_acquire)))
+    {
+        pthread_join(words->thread, NULL);
+        words->running = 0;
+        words_result(words, learn, words->copy.count, words->error);
+    }
+}
+
+static int words_due(const struct words* words, const ime_learn* learn)
+{
+    return !words->running && learn->changed && words->store.path[0];
+}
+
+static void words_save(struct words* words, ime_learn* learn)
+{
+    if (!words_due(words, learn) || (!words->copy.entries && ime_learn_init(&words->copy)))
     {
         return;
     }
-    pid_t child = fork();
-    if (!child)
+    ime_learned* entries = words->copy.entries;
+    memcpy(entries, learn->entries, (size_t)learn->count * sizeof(*entries));
+    words->copy = *learn;
+    words->copy.entries = entries;
+    atomic_store_explicit(&words->finished, 0, memory_order_relaxed);
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before); /* the handler has to wake the event loop */
+    words->running = !pthread_create(&words->thread, NULL, words_run, words);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    if (words->running)
     {
-        for (int i = 0; i < STREAMS + 2; ++i)
-        {
-            if (fds[i].fd >= 0)
-            {
-                close(fds[i].fd);
-            }
-        }
-        save_words(path, &service->engine);
-        _exit(service->engine.learn->changed != 0);
+        learn->changed = 0;
     }
-    if (child > 0)
+}
+
+/* 0 when a word is not on the disk that should be. */
+static int words_close(struct words* words, ime_learn* learn)
+{
+    words_collect(words, learn, 1);
+    if (words_due(words, learn))
     {
-        service->writer = child;
-        service->engine.learn->changed = 0;
+        int count = learn->count;
+        words_result(words, learn, count, ime_store_save(&words->store, learn, words->dict));
     }
+    int lost = words_due(words, learn);
+    ime_store_close(&words->store);
+    ime_learn_free(&words->copy);
+    return !lost;
 }
 
 static int drain(struct ime_service* service)
@@ -165,41 +156,53 @@ static int drain(struct ime_service* service)
     }
 }
 
-static int serve(struct ime_service* service, int listener, const char* path)
+static int serve(struct ime_service* service, int listener, struct words* words)
 {
     static struct ime_stream streams[STREAMS];
     int64_t admitted[STREAMS] = {0};
-    struct pollfd fds[STREAMS + 2];
+    struct pollfd fds[STREAMS + 3];
     for (int i = 0; i < STREAMS; ++i)
     {
         fds[i] = (struct pollfd){.fd = -1, .events = POLLIN};
     }
     fds[STREAMS] = (struct pollfd){.fd = listener, .events = POLLIN};
     fds[STREAMS + 1] = (struct pollfd){.fd = service->windows, .events = POLLIN};
+    ime_learn* learn = service->engine.learn;
     int64_t save = 0;
+    int mode = service->engine.chinese;
+    ime_indicator panel;
+    ime_indicator_open(&panel, getenv("XDG_RUNTIME_DIR"));
     while (!stopping)
     {
         int64_t now = ti_now();
-        collect_writer(service, 0);
+        words_collect(words, learn, 0);
         if (save && now >= save)
         {
-            schedule_write(service, path, fds);
+            words_save(words, learn);
             save = 0;
         }
-        if (!save && *path && service->engine.learn->changed)
+        if (!save && words_due(words, learn))
         {
             save = now + SAVE_MS;
         }
+        if (mode != service->engine.chinese)
+        {
+            mode = service->engine.chinese;
+            gui_report("OK_IME mode=%s\n", mode ? "chinese" : "english");
+        }
+        ime_indicator_sync(&panel, mode, (uint64_t)now);
+        fds[STREAMS + 2] = (struct pollfd){.fd = panel.fd, .events = POLLIN};
         int timeout = save ? (int)(save - now) : SAVE_MS;
 #ifndef OK_IME_HEADLESS
         timeout = ti_popup_timeout(&service->popup, timeout);
 #endif
-        if (poll(fds, STREAMS + 2, timeout) < 0)
+        if (poll(fds, STREAMS + 3, timeout) < 0)
         {
             if (errno == EINTR)
             {
                 continue;
             }
+            ime_indicator_close(&panel);
             return 1;
         }
         short events = fds[STREAMS + 1].revents;
@@ -211,6 +214,10 @@ static int serve(struct ime_service* service, int listener, const char* path)
         ti_popup_draw(&service->popup, service->windows);
 #endif
         now = ti_now();
+        if (fds[STREAMS + 2].revents)
+        {
+            ime_switch(service, ime_indicator_read(&panel, (uint64_t)now));
+        }
         int vacant = -1;
         for (int i = 0; i < STREAMS; ++i)
         {
@@ -240,6 +247,7 @@ static int serve(struct ime_service* service, int listener, const char* path)
             {
                 if (errno != EINTR && errno != EAGAIN)
                 {
+                    ime_indicator_close(&panel);
                     return 1;
                 }
                 continue;
@@ -255,6 +263,7 @@ static int serve(struct ime_service* service, int listener, const char* path)
             }
         }
     }
+    ime_indicator_close(&panel);
     for (int i = 0; i < STREAMS; ++i)
     {
         if (fds[i].fd >= 0)
@@ -295,12 +304,8 @@ int main(int argc, char** argv)
         fprintf(stderr, "input method dictionary %s unusable (errno %d)\n", dictionary, errno);
         return 1;
     }
-    char path[512] = "";
-    int owner;
-    if (!load_words(path, &learn, &dict, &owner))
-    {
-        return 3;
-    }
+    static struct words words;
+    words_open(&words, &learn, &dict);
     struct sigaction action = {.sa_handler = stop};
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
@@ -315,7 +320,14 @@ int main(int argc, char** argv)
     }
     else
     {
-        result = serve(&service, listener, path);
+        gui_report(
+            "OK_IME ready syllables=%u characters=%u bytes=%lu learned=%d\n",
+            (unsigned)dict.syllables,
+            (unsigned)dict.characters,
+            (unsigned long)size,
+            learn.count
+        );
+        result = serve(&service, listener, &words);
     }
     if (listener >= 0)
     {
@@ -325,17 +337,7 @@ int main(int argc, char** argv)
     ti_popup_close(&service.popup, service.windows);
     gui_fontset_close(service.popup.fonts);
 #endif
-    collect_writer(&service, 1);
-    save_words(path, &service.engine);
-    if (*path && learn.changed)
-    {
-        fprintf(stderr, "final learned word save failed\n");
-        result = 1;
-    }
-    if (owner >= 0)
-    {
-        close(owner);
-    }
+    result |= !words_close(&words, &learn);
     close(service.windows);
     ime_engine_free(&service.engine);
     ime_learn_free(&learn);

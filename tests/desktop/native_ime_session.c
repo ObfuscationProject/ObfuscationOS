@@ -5,6 +5,7 @@
 #include "native_ime_dict.h"
 
 #include <fcntl.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #include <assert.h>
@@ -53,7 +54,32 @@ static void attach(int listener, int pair[2])
     assert(write(listener, &pair[1], sizeof(int)) == sizeof(int));
 }
 
-static void session(const char* path, ime_learn* learn)
+/* The panel's end of OKPANEL1. */
+static int panel_listen(void)
+{
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    snprintf(address.sun_path, sizeof(address.sun_path), "%s/panel.sock", getenv("XDG_RUNTIME_DIR"));
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(fd >= 0 && !bind(fd, (struct sockaddr*)&address, sizeof(address)) && !listen(fd, 1));
+    return fd;
+}
+
+static void panel_says(int fd, const char* expected)
+{
+    char line[64] = "";
+    size_t used = 0;
+    while (!used || line[used - 1] != '\n')
+    {
+        struct pollfd p = {.fd = fd, .events = POLLIN};
+        assert(poll(&p, 1, 5000) == 1 && read(fd, line + used, 1) == 1 && ++used < sizeof(line) - 1);
+    }
+    assert(!strcmp(line, expected));
+}
+
+#define ENGLISH "OKPANEL1 IM label=e88bb1\n"
+#define CHINESE "OKPANEL1 IM label=e4b8ad\n"
+
+static void session(ime_learn* learn)
 {
     int listener[2], desktop[2];
     assert(!pipe(listener) && !pipe2(desktop, O_NONBLOCK) && !pipe(decisions));
@@ -65,6 +91,7 @@ static void session(const char* path, ime_learn* learn)
     assert(write(desktop[1], &field, sizeof(field)) == sizeof(field));
     assert(write(stalled[0], &r, 1) == 1);
     assert(write(liar[0], &r, sizeof(r)) == sizeof(r));
+    int panel = panel_listen();
     pid_t child = fork();
     assert(child >= 0);
     if (!child)
@@ -75,9 +102,12 @@ static void session(const char* path, ime_learn* learn)
         close(client[0]);
         struct ime_service service = {.windows = desktop[0]};
         assert(!ime_engine_init(&service.engine, &dictionary, learn));
-        assert(!serve(&service, listener[0], path));
-        collect_writer(&service, 1);
-        save_words(path, &service.engine);
+        close(panel);
+        struct words words;
+        words_open(&words, learn, &dictionary);
+        assert(*words.store.path);
+        assert(!serve(&service, listener[0], &words));
+        assert(words_close(&words, learn));
         ime_engine_free(&service.engine);
         _exit(0);
     }
@@ -93,6 +123,9 @@ static void session(const char* path, ime_learn* learn)
     assert(poll(&refused, 1, 5000) == 1);
     struct ti_reply reply;
     assert(read(liar[0], &reply, sizeof(reply)) == 0);
+    int indicator = accept(panel, NULL, NULL);
+    assert(indicator >= 0);
+    panel_says(indicator, ENGLISH);
     unsigned keys[] = {57, 49, 23, 57};
     for (unsigned i = 0; i < 4; i++)
     {
@@ -130,6 +163,10 @@ static void session(const char* path, ime_learn* learn)
         );
         r.tag.kind = TI_CONTEXT_READY;
         ++r.tag.sequence;
+        if (i == 1) /* the context after the toggle confirmed it */
+        {
+            panel_says(indicator, CHINESE);
+        }
     }
     /* The final context confirms the choice. A subsequent offer is the barrier. */
     assert(write(client[0], &r, sizeof(r)) == sizeof(r));
@@ -138,6 +175,29 @@ static void session(const char* path, ime_learn* learn)
     assert(write(desktop[1], &field, sizeof(field)) == sizeof(field));
     struct pollfd pending = {.fd = client[0], .events = POLLIN};
     assert(poll(&pending, 1, 5000) == 1 && read(client[0], &reply, sizeof(reply)) == sizeof(reply));
+    /* A click on the indicator during the composition: the letters stay as typed. */
+    assert(!strcmp(reply.preedit, "n"));
+    r.tag.serial = field.serial;
+    ++r.tag.sequence;
+    r.tag.kind = TI_STAGED;
+    assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+    r.tag.kind = TI_CONTEXT_READY;
+    ++r.tag.sequence;
+    assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+    assert(write(indicator, "OKPANEL1 TOGGLE\n", 16) == 16);
+    assert(poll(&pending, 1, 5000) == 1 && read(client[0], &reply, sizeof(reply)) == sizeof(reply));
+    assert(ti_reply_valid(&reply, &r.tag) && reply.tag.kind == TI_POINTER && !reply.tag.serial);
+    assert(!strcmp(reply.commit, "n") && !*reply.preedit && !reply.chinese);
+    r.tag.serial = 0;
+    r.tag.kind = TI_POINTER_ACCEPTED;
+    ++r.tag.sequence;
+    assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+    panel_says(indicator, ENGLISH);
+    /* Without letters it is the engine's own matter. */
+    assert(write(indicator, "OKPANEL1 TOGGLE\n", 16) == 16);
+    panel_says(indicator, CHINESE);
+    close(indicator);
+    close(panel);
     close(decisions[0]);
     close(decisions[1]);
     close(desktop[1]);
@@ -151,90 +211,76 @@ static void session(const char* path, ime_learn* learn)
     close(listener[1]);
 }
 
-static void reload(char path[512], ime_learn* learn)
+static int reload(struct words* words, ime_learn* learn)
 {
-    int owner;
-    assert(load_words(path, learn, &dictionary, &owner) && owner >= 0);
-    close(owner);
+    words_open(words, learn, &dictionary);
+    int kept = *words->store.path != 0;
+    assert(words_close(words, learn));
+    return kept;
 }
 
-static void orphan_writer(char path[512], ime_learn* learn)
+/* Another engine of the user owns the file: these words stay in memory. */
+static void second_engine(ime_learn* learn)
 {
-    int owner, gate[2];
-    assert(load_words(path, learn, &dictionary, &owner) && owner >= 0 && !pipe(gate));
-    pid_t writer = fork();
-    assert(writer >= 0);
-    if (!writer)
-    {
-        close(gate[1]);
-        char c;
-        assert(read(gate[0], &c, 1) == 1);
-        _exit(0);
-    }
-    close(gate[0]);
-    close(owner);
-    assert(!load_words(path, learn, &dictionary, &owner) && !*path && owner < 0);
-    assert(write(gate[1], "x", 1) == 1);
-    close(gate[1]);
-    int status;
-    assert(waitpid(writer, &status, 0) == writer && WIFEXITED(status) && !WEXITSTATUS(status));
-    reload(path, learn);
+    struct words first, second;
+    words_open(&first, learn, &dictionary);
+    words_open(&second, learn, &dictionary);
+    assert(*first.store.path && !*second.store.path && first.store.lock >= 0);
+    assert(words_close(&second, learn) && words_close(&first, learn));
 }
 
 int main(void)
 {
     umask(077);
     assert(!setenv("HOME", getenv("XDG_RUNTIME_DIR"), 1));
-    char path[512] = "";
-    ime_learn learn;
-    assert(!ime_learn_init(&learn));
-    orphan_writer(path, &learn);
-    assert(*path && !learn.count);
-    session(path, &learn);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/.config/okgui/pinyin-learned", getenv("HOME"));
+    ime_learn learn, disk;
+    struct words words, other;
+    assert(!ime_learn_init(&learn) && !ime_learn_init(&disk));
+    second_engine(&learn);
+    assert(!learn.count);
+    session(&learn);
     struct stat st;
     assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
-    reload(path, &learn);
+
+    /* Words chosen while the thread writes are the next save's. */
+    words_open(&words, &learn, &dictionary);
     assert(learn.count == 1 && learn.entries[0].codes[0] == 0x4f60);
-    struct ime_service live = {.engine = {.dict = &dictionary, .learn = &learn}};
-    struct pollfd fds[STREAMS + 2];
-    for (int i = 0; i < STREAMS + 2; ++i)
-    {
-        fds[i].fd = -1;
-    }
+    unsigned saved = ++learn.entries[0].count;
     learn.changed = 1;
-    schedule_write(&live, path, fds);
-    assert(live.writer > 0 && !learn.changed);
-    unsigned saved = learn.entries[0].count++;
+    words_save(&words, &learn);
+    assert(words.running && !learn.changed);
+    ++learn.entries[0].count;
     learn.changed = 1;
-    collect_writer(&live, 1);
-    assert(!live.writer && learn.changed);
-    ime_learn disk;
-    assert(!ime_learn_init(&disk));
-    reload(path, &disk);
+    words_save(&words, &learn);
+    words_collect(&words, &learn, 1);
+    assert(!words.running && learn.changed);
+    size_t size;
+    char* data;
+    assert(!gui_read_file(path, IME_LEARNED_FILE, &data, &size) && !ime_learn_parse(&disk, &dictionary, data, size));
+    free(data);
     assert(disk.entries[0].count == saved);
-    save_words(path, &live.engine);
-    reload(path, &disk);
-    assert(disk.entries[0].count == saved + 1);
-    ime_learn_free(&disk);
-    char old[560];
-    snprintf(old, sizeof(old), "%s.okgui-tmp", path);
-    int other = open(old, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    assert(other >= 0 && write(other, "old", 3) == 3);
-    close(other);
-    assert(!gui_durable_write(path, "damaged", 7));
-    assert(!stat(old, &st) && st.st_size == 3);
-    reload(path, &learn);
-    assert(*path && !learn.count && access(path, F_OK) < 0 && errno == ENOENT);
+    assert(words_close(&words, &learn) && !learn.changed);
+    assert(reload(&other, &disk) && disk.entries[0].count == saved + 1);
+
+    /* A file somebody put there meanwhile is not ours to replace. */
+    words_open(&words, &learn, &dictionary);
+    assert(!gui_durable_write(path, "restored", 8));
+    learn.changed = 1;
+    words_save(&words, &learn);
+    words_collect(&words, &learn, 1);
+    assert(!*words.store.path && learn.changed && !stat(path, &st) && st.st_size == 8);
+    assert(words_close(&words, &learn));
+
+    /* It is damaged, too, and is put aside. */
+    assert(reload(&words, &learn) && !learn.count && access(path, F_OK) < 0 && errno == ENOENT);
     char aside[520];
     snprintf(aside, sizeof(aside), "%s.bad", path);
-    assert(!stat(aside, &st) && st.st_size == 7);
-    assert(!gui_durable_write(path, "x", 1));
-    assert(!truncate(path, IME_LEARNED_FILE + 1));
-    reload(path, &learn);
-    assert(*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
+    assert(!stat(aside, &st) && st.st_size == 8);
     assert(!mkdir(path, 0700));
-    reload(path, &learn);
-    assert(!*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
+    assert(!reload(&words, &learn) && !stat(aside, &st) && st.st_size == 8);
     ime_learn_free(&learn);
+    ime_learn_free(&disk);
     puts("native IME session passed");
 }
