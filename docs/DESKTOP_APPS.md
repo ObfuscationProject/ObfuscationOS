@@ -218,9 +218,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
   stops the master watch. The window stays responsive while a 50 ms timer
   checks for child exit with `waitpid(WNOHANG)`.
-- With a live child, Close or Ctrl+Q shows the editor's discard warning.
-  Only a new Ctrl+Q after the full instruction has been drawn and its
-  frame completed sends SIGHUP. Escape cancels without sending a byte.
+- With a live child, Close or Ctrl+Shift+Q shows a warning. Only a new
+  Ctrl+Shift+Q after the full instruction has been drawn and its frame
+  completed sends SIGHUP. Ctrl+Q alone goes to the program: it is the line
+  discipline's resume character after Ctrl+S. Escape cancels without sending a byte.
   On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X

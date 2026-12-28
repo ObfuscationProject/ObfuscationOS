@@ -200,6 +200,17 @@ tried again after 5 s; nothing is deleted during a shutdown. A launch holds a re
 from runtime preparation until publication transfers it to the session.
 On failure the reference lasts through child and session cleanup. A shared
 console session can end in either interval without removing a live directory.
+
+`/run/sessiond` (0700, root) holds what a successor has to know, one short
+file per session and one for an accepted shutdown, each written under another
+name and moved into place. A console session outlives sessiond: the next one
+registers it again under its number when its leader still runs, and removes the
+runtime directory of a user none of whose sessions is left. A graphical
+session has no leader in its record, because it ends with its sessiond. The
+answer to `SHUTDOWN` and `REBOOT` is a promise: it is recorded before `OK`,
+the next sessiond resumes the handoff with a new drain time, and the record
+goes when PID1 refused for good.
+
 Sessiond tracks a cancelled reservation separately until the compositor
 answers `END` with success or `unknown`, or dies. It repeats unanswered
 ends on reconnect. A new login and orderly shutdown wait for both the
@@ -391,10 +402,14 @@ one for the greeter (`OK_SYS_JOB_*` in `ok/uapi/syscall.h`).
 `apps/sessiond/members.c` is the only user. `pr_start` creates the job
 and forks the leader into it, so the program is a member before it runs
 its first instruction. It keeps the job from there through publication or
-failed launch cleanup. `pr_cancel_start` kills and seals it at once.
+failed launch cleanup. `pr_cancel_start` starts with KILL, for a program that
+showed nothing yet.
 `pr_signal_all` sends TERM and `pr_wait_empty` escalates without blocking.
 The event loop polls the job's descriptor while it ends and sees the last
-exit at once. A signal the kernel still delivers makes the next one wait,
+exit at once. Processes that are still there 5 s after the KILL are reported
+once, `event=unkillable` with the kind of session (`graphical`, `launch` or
+`greeter`), its number and their count; sessiond goes on waiting for them, and
+no other session of that kind starts meanwhile. A signal the kernel still delivers makes the next one wait,
 it is repeated on the next pass.
 
 The jobs are made with `OK_JOB_KILL_ON_CLOSE`. No other process can hold
@@ -418,7 +433,7 @@ sessiond asks `/proc/PID/stat` whether their leader is a zombie.
 | the control connection only | sessiond retries lock, unlock and end. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
-| sessiond | the kernel kills every process of the desktop and the greeter; PID1 restarts sessiond and with it the compositor |
+| sessiond | the kernel kills every process of the desktop and the greeter; PID1 restarts sessiond and with it the compositor. Console sessions go on and are taken over; an accepted shutdown is resumed |
 
 The hosted process and dispatch models exercise death, delay and refusal
 at job creation, launch, escalation, account checks, display

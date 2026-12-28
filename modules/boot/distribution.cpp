@@ -331,6 +331,7 @@ Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
         return Status::unsupported("shutdown kernel changed");
     }
     shutdown_started_ = true;
+    stop_unused_playback();
     const auto* source = kernel.posix().entropy_source();
     kernel.posix().set_entropy_source(nullptr);
     shutdown_failure_ = stop_entropy_shutdown(source);

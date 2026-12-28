@@ -720,6 +720,74 @@ class SessiondTests(unittest.TestCase):
         self.until(lambda: self.ask('LIST')[0].endswith('sessions=0 active=0'), 'the end of the session')
         self.assertFalse((self.base / 'root/run/user/0').exists())
 
+    def console(self, session):
+        leader = subprocess.Popen([sys.executable, '-c', 'import socket, sys, time\n'
+                                   's = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n'
+                                   's.sendall(b"OKSESS1 CREATE tty=console\\n")\nprint(s.recv(64), flush=True)\ntime.sleep(60)',
+                                   str(self.base / 'root/run/sessiond.sock')], start_new_session=True, stdout=subprocess.PIPE)
+        self.children.append(leader)
+        self.assertIn(b'CREATED id=%d' % session, leader.stdout.readline())
+        leader.stdout.close()
+        return leader
+
+    def restart(self, meanwhile=lambda: None, compositor=False):
+        self.sessiond.kill()
+        self.sessiond.wait()
+        meanwhile()
+        (self.base / 'out').write_text('')
+        self.start(compositor=compositor, administrator=False)
+
+    def test_a_successor_takes_over_the_consoles(self):
+        self.start(compositor=False)
+        lives, dies = self.console(1), self.console(2)
+        runtime = self.base / 'root/run/user/0'
+        (runtime / 'socket').write_text('in use')
+        other = self.base / 'root/run/user/1000'
+        other.mkdir()
+        kept = self.base / 'root/run/sessiond'
+        (kept / '7').write_text('1000 1000 0 graphical')  # its desktop ended with its sessiond
+        (kept / '8').write_text('1000 10')  # cut short
+        (kept / 'new').write_text('')
+
+        def end_one():
+            dies.kill()
+            dies.wait()
+        self.restart(end_one)
+        self.assertEqual(self.ask('LIST'), ['OKSESS1 LIST sessions=1 active=0',
+                                            f'SESSION id=1 uid=0 leader={lives.pid} sid={lives.pid} tty=console seat=0', 'END'])
+        self.assertIn('event=restored id=1\n', self.output())
+        self.assertEqual((runtime / 'socket').read_text(), 'in use')
+        self.assertFalse(other.exists())
+        self.assertEqual([path.name for path in kept.iterdir()], ['1'])
+        self.console(8)  # no number is given out twice
+        self.assertEqual(self.ask('TERMINATE id=1'), ['OKSESS1 OK'])
+        lives.wait(timeout=5)
+        self.until(lambda: self.ask('LIST')[0].endswith('sessions=1 active=0'), 'the end of the session')
+        self.assertEqual((runtime / 'socket').read_text(), 'in use')
+        self.assertEqual([path.name for path in kept.iterdir()], ['8'])
+
+    def test_a_successor_keeps_the_promise_to_power_off(self):
+        self.start()
+        self.greeter()
+        self.login('bob', '796f')
+        (self.base / 'power-answer').write_text('0')
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
+        self.sessiond.kill()  # its programs have seconds left to end
+        self.assertFalse((self.base / 'power').exists())
+        self.restart()
+        self.assertIn('event=power-resumed', self.output())
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=shutdown'])
+        self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
+        self.assertTrue((self.base / 'power').read_text().endswith(' REBOOT\n'))
+
+    def test_a_refused_shutdown_is_not_resumed(self):
+        self.start(compositor=False)
+        (self.base / 'power-answer').write_text('1')
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
+        self.until(lambda: self.ask('CREATE tty=console')[0].endswith('not-session-leader'), 'the last refusal')
+        self.restart()
+        self.assertNotIn('power-resumed', self.output())
+
     def test_deep_runtime_directory(self):
         """Nothing a session left behind reaches the next one, however deep it lies."""
         old = self.base / 'root/run/sessiond-old'

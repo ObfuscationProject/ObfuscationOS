@@ -69,6 +69,11 @@ DriverSlot<drivers::EthernetDriver> ethernet_slot;
 DriverSlot<drivers::usb::Host> usb_host_slot;
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
+// A sound output the kernel's playback service refused. Nobody uses it, but
+// its device has queues, so its stop is part of the shutdown verdict.
+constinit ok::audio::PlaybackDevice* unused_playback{};
+constinit ok::Status playback_stop{};
+
 void remember_host_probe(std::string_view module, ok::Status status)
 {
     if (module == drivers::usb::host_module && !status)
@@ -217,6 +222,37 @@ static void attach_playback()
     // The kernel registers the node after the distribution boot hooks.
     status = ok::audio::attach_module_playback("virtio-snd0");
     report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
+    if (status)
+    {
+        return;
+    }
+    auto device = ok::native_module_loader()
+                      .acquire_device(ok::ModuleDeviceClass::audio, "virtio-snd0", ok::audio::playback_interface);
+    if (device)
+    {
+        unused_playback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
+    }
+    else
+    {
+        playback_stop = device.status();
+    }
+}
+
+void stop_unused_playback()
+{
+    if (unused_playback)
+    {
+        playback_stop = unused_playback->reset();
+        if (playback_stop.code() == ok::StatusCode::busy)
+        {
+            playback_stop = unused_playback->reset(); // the interrupt's retirement was deferred
+        }
+    }
+}
+
+ok::Status unused_playback_status()
+{
+    return playback_stop;
 }
 
 ok::Status preload_driver_modules()

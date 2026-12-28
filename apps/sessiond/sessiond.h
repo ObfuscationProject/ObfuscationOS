@@ -77,7 +77,8 @@ pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exe
 /* One more program in a running session. EBUSY once the session ends. */
 pid_t pr_add(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
 int pr_permit(int exec_fd);
-void pr_cancel_start(enum pr_session session);
+/* KILL, and the session is ending. */
+void pr_cancel_start(enum pr_session session, uint64_t now);
 /* TERM for every process of the session. Waiting escalates to KILL. */
 void pr_signal_all(enum pr_session session, uint64_t now);
 int pr_ending(enum pr_session session);
@@ -100,6 +101,16 @@ int pr_runtime_remove(uint32_t uid);
 void pr_runtime_resume(void);
 void pr_runtime_step(uint64_t now);
 uint64_t pr_runtime_due(void);
+/* What a successor of this process has to know: which runtime directories
+ * belong to whom, and a shutdown that was promised. /run/sessiond, root's.
+ * A record without a leader is a graphical session's, which ends with us. */
+int pr_keep_session(uint32_t id, uint32_t uid, uint32_t gid, int32_t leader, const char* tty);
+void pr_forget_session(uint32_t id);
+/* An operation of ours, 0: none. */
+int pr_keep_power(uint32_t operation);
+/* Puts the console sessions that still run back into the table and takes away
+ * the directories of the others. Returns the kept operation. */
+uint32_t pr_restore(struct ss_table* table);
 /* The compositor's directory (display, 0711). */
 int pr_display_directory(void);
 

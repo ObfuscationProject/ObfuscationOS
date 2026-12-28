@@ -504,7 +504,8 @@ void comp_control_fini(struct comp_server* server);
 void comp_control_ready(struct comp_session* session);                /* EVENT ready */
 void comp_control_idle(struct comp_server* server, uint32_t seconds); /* EVENT idle */
 void comp_control_ended(struct comp_server* server, uint32_t id);     /* END's reply */
-/* Frame `serial` was presented, or (suspended) nothing of ours is on screen: LOCK's reply. */
+/* Frame `serial` was presented, or (suspended) the lease has ended: LOCK's reply
+ * when the picture before it is off the screen. */
 void comp_control_presented(struct comp_server* server, uint32_t serial);
 void comp_control_suspended(struct comp_server* server);
 

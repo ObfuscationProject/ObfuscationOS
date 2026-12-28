@@ -59,7 +59,7 @@ def main():
         run(build("selection", ["tests/desktop/native_ime_selection.c", "lib/gui/widget.c", "lib/gui/preedit.c",
                                 "lib/gui/utf8.c", "lib/gui/edit.c"],
                   "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
-        for backend in ([], ["-DOK_GUI_NATIVE"]):
+        for backend in ([], ["-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]):
             run(build("terminal", ["tests/desktop/native_ime_terminal.c", "apps/gui/terminal/select.c",
                                    "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/preedit.c"],
                       "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", *backend))

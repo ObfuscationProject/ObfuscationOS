@@ -144,7 +144,7 @@ static void start(void)
     fork_error = 0;
     assert(!pr_count_live(PR_DESKTOP) && pr_wait_empty(PR_DESKTOP, 0, 0, &left));
     pr_signal_all(PR_DESKTOP, 0);
-    pr_cancel_start(PR_DESKTOP);
+    pr_cancel_start(PR_DESKTOP, 0);
     assert(!signals && !pr_ending(PR_DESKTOP));
     live = 3;
     assert(pr_start(PR_DESKTOP, 0, 0) == 47 && pr_count_live(PR_DESKTOP) == 3);
@@ -203,11 +203,16 @@ static void refusals(void)
     live = 1;
     sent = 0;
     assert(pr_start(PR_DESKTOP, 0, 0) == 47);
-    pr_cancel_start(PR_DESKTOP);
-    assert(sent == SIGKILL && !pr_ending(PR_DESKTOP));
+    /* KILL at once, and survivors are reported like any session's. */
+    pr_cancel_start(PR_DESKTOP, 5);
+    assert(sent == SIGKILL && pr_ending(PR_DESKTOP));
+    sent = 0;
+    pr_signal_all(PR_DESKTOP, 6);
+    assert(!sent && !pr_wait_empty(PR_DESKTOP, 4 + KILL_MS, 0, &left) && !left);
+    assert(!pr_wait_empty(PR_DESKTOP, 5 + KILL_MS, 0, &left) && left == 1 && !sent);
+    assert(!pr_wait_empty(PR_DESKTOP, 6 + KILL_MS, 0, &left) && !left);
     live = 0;
-    pr_signal_all(PR_DESKTOP, 5);
-    assert(pr_wait_empty(PR_DESKTOP, 6, 0, &left));
+    assert(pr_wait_empty(PR_DESKTOP, 7 + KILL_MS, 0, &left));
     assert(closed == 4);
 }
 

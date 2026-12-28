@@ -350,6 +350,29 @@ void pr_runtime_resume(void)
 {
 }
 
+int pr_keep_session(uint32_t id, uint32_t uid, uint32_t gid, int32_t leader, const char* tty)
+{
+    (void)id, (void)uid, (void)gid, (void)leader, (void)tty;
+    return 0;
+}
+
+void pr_forget_session(uint32_t id)
+{
+    (void)id;
+}
+
+int pr_keep_power(uint32_t operation)
+{
+    (void)operation;
+    return 0;
+}
+
+uint32_t pr_restore(struct ss_table* sessions)
+{
+    (void)sessions;
+    return 0;
+}
+
 void pr_runtime_step(uint64_t time)
 {
     (void)time;

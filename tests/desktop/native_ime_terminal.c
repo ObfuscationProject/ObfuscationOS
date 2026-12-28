@@ -85,6 +85,14 @@ void term_view_damage(
 }
 
 #ifdef OK_GUI_NATIVE
+static char shown_title[128];
+
+void gui_window_set_document(gui_window* window, const char* name, const char* document)
+{
+    (void)window, (void)name;
+    snprintf(shown_title, sizeof(shown_title), "%s", document ? document : "");
+}
+
 /* The kernel's half: one live field, the errors it answers. */
 static uint64_t live, generation = 6;
 static int refusal, begins, writes, failure;
@@ -182,6 +190,23 @@ int main(void)
     timer(&term);
     assert(!interval && !term.queue_length && !term.pending_length && arrived("你b"));
 
+    /* A key without converted text is no second conversion: it goes behind. */
+    failure = EAGAIN;
+    assert(commit("你") && commit("") && term.pending_length);
+    assert(!send_bytes(&term, "\r", 1));
+    failure = 0;
+    timer(&term);
+    assert(!term.pending_length && arrived("你\r"));
+
+    /* Ctrl+Q lets a stopped terminal go on. Only Ctrl+Shift+Q asks to close. */
+    term.child = 1;
+    gui_key resume = {.sym = GUI_KEY_CHAR, .code = 16, .utf8 = "q", .mods = GUI_MOD_CTRL, .pressed = 1};
+    assert(!confirm_close(&term, &resume) && !term.asking);
+    resume.mods |= GUI_MOD_SHIFT;
+    assert(confirm_close(&term, &resume) && term.asking);
+    term.asking = 0;
+    term.child = 0;
+
     /* The program ended meanwhile: dropped, and never for the next one. */
     failure = EAGAIN;
     assert(commit("你"));
@@ -196,11 +221,15 @@ int main(void)
 
     /* Private: no field until the user leaves it. The history has none. */
     gui_key toggle = {.sym = GUI_KEY_CHAR, .utf8 = "P", .mods = GUI_MOD_CTRL | GUI_MOD_SHIFT, .pressed = 1};
-    assert(private_key(&term, &toggle) && !text_state(&term, &state) && document_of(&term));
+    assert(private_key(&term, &toggle) && !text_state(&term, &state) && !strcmp(shown_title, "Private input"));
+    strcpy(term.term.title, "a remote program");
+    name_window(&term);
+    assert(!strcmp(shown_title, "Private input"));
     toggle.pressed = 2;
     assert(private_key(&term, &toggle) && term.private_input);
     toggle.pressed = 1;
-    assert(private_key(&term, &toggle) && text_state(&term, &state) && !document_of(&term));
+    assert(private_key(&term, &toggle) && text_state(&term, &state) && !strcmp(shown_title, "a remote program"));
+    term.term.title[0] = 0;
     term.term.history_count = 1;
     scroll_view(&term, 1);
     assert(!text_state(&term, &state));
