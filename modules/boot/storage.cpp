@@ -1006,6 +1006,10 @@ ok::Status DistributionRuntime::shutdown_storage_seal(
     const ok::ShutdownStorageBarrier& barrier
 )
 {
-    return storage_seal(vfs, barrier);
+    if (auto status = storage_seal(vfs, barrier); !status)
+    {
+        return status;
+    }
+    return unused_playback_status();
 }
 } // namespace os::boot

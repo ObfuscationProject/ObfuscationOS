@@ -3,10 +3,79 @@
 
 #include <cassert>
 
+namespace
+{
+struct Output final : ok::audio::PlaybackDevice
+{
+    std::array<ok::Status, 2> answers{};
+    unsigned resets{};
+
+    ok::audio::Format capabilities() const override
+    {
+        return {};
+    }
+
+    ok::Status configure(ok::audio::Format) override
+    {
+        return {};
+    }
+
+    ok::Status submit(ok::audio::Token, std::span<const std::byte>) override
+    {
+        return {};
+    }
+
+    ok::Status start() override
+    {
+        return {};
+    }
+
+    ok::Result<ok::u32> reap(std::span<ok::audio::Completion>) override
+    {
+        return 0U;
+    }
+
+    ok::audio::Position position() const override
+    {
+        return {};
+    }
+
+    ok::Status stop(bool) override
+    {
+        return {};
+    }
+
+    ok::Status reset() override
+    {
+        return answers[resets++];
+    }
+};
+
+// Nobody plays on it, and the shutdown verdict still knows whether it stopped.
+void unused_output()
+{
+    using namespace os::boot;
+    stop_unused_playback();
+    assert(unused_playback_status());
+    Output output;
+    unused_playback = &output;
+    output.answers = {ok::Status::busy(), ok::Status{}};
+    stop_unused_playback();
+    assert(output.resets == 2 && unused_playback_status());
+    output.resets = 0;
+    output.answers = {ok::Status::io_error(), ok::Status{}};
+    stop_unused_playback();
+    assert(output.resets == 1 && unused_playback_status().code() == ok::StatusCode::io_error);
+    unused_playback = nullptr;
+    playback_stop = {};
+}
+} // namespace
+
 int main()
 {
     using namespace ok;
     using namespace os::boot;
+    unused_output();
     DriverSlot<int> slot;
     constexpr auto name = "virtio-rng";
     const Result<NativeModuleInfo> missing = Status::not_found();

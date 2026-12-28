@@ -547,6 +547,11 @@ drivers::BlockDriver* block_driver()
 {
     return &block_module;
 }
+
+ok::Status unused_playback_status()
+{
+    return {};
+}
 } // namespace os::boot
 
 namespace ok::arch

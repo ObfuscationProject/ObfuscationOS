@@ -34,6 +34,11 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver();
 // Under the BKL, without changing the loader or the retained references.
 ok::Status shutdown_driver_inventory();
 
+// A sound output that the kernel's playback service does not own. A failed
+// stop must not prevent the storage seal: the status is asked for after it.
+void stop_unused_playback();
+ok::Status unused_playback_status();
+
 // The drivers acquired so far (nullptr until then, or when absent).
 drivers::BlockDriver* block_driver();
 drivers::EntropyDriver* entropy_driver();

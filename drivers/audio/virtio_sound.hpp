@@ -721,8 +721,9 @@ Status load_module(const ok::NativeModuleContext& context)
             case ok::ModuleShutdownPhase::preflight:
                 return {};
             case ok::ModuleShutdownPhase::stop:
-                // The playback service stopped it before and reports a failure
-                // after the storage seal. Another try must not prevent the seal.
+                // Its owner, the playback service or the boot glue, stopped it
+                // before and reports a failure after the storage seal. Another
+                // try must not prevent the seal.
                 static_cast<void>(Device.reset());
                 return {};
         }

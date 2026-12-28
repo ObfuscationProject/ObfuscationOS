@@ -228,6 +228,13 @@ struct Rng final
 Rng* entropy = &rng;
 Status inventory{};
 
+unsigned playback_stops;
+
+void stop_unused_playback()
+{
+    ++playback_stops;
+}
+
 Status shutdown_driver_inventory()
 {
     return inventory;
@@ -308,7 +315,7 @@ int main()
     {
         assert(runtime.shutdown_stop_producers(kernel).code() == StatusCode::io_error);
     }
-    assert(!kernel.source && rng.stops == 1 && nic.stops == 1);
+    assert(!kernel.source && rng.stops == 1 && nic.stops == 1 && playback_stops == 1);
 
     DistributionRuntime failed_rng;
     kernel.source = &rng;
