@@ -237,7 +237,11 @@ static void ready(void* user, int fd, short revents)
         }
     }
     pump(g);
-    gui_layer_redraw(g->layer);
+    /* The account list is read again every few seconds and is mostly the same. */
+    if (g->app.ui.dirty)
+    {
+        gui_layer_redraw(g->layer);
+    }
 }
 
 #ifdef OK_GUI_NATIVE
