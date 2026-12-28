@@ -232,8 +232,8 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `TERMINATE id=N` | root | a console session: SIGTERM to its process group; the graphical one: as `LOGOUT` |
 | `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
-| `ENROLL user= secret=` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
-| `ENROLL_LOGIN user= secret=` | greeter | `CREATED id=N` or an enrollment or session error |
+| `ENROLL user= secret= [locale=en\|zh]` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
+| `ENROLL_LOGIN user= secret= [locale=]` | greeter | `CREATED id=N` or an enrollment or session error |
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
@@ -278,10 +278,18 @@ reap collects it. A check that ends without a result is
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists. `ENROLL_LOGIN` does the same
-work once. Only the worker that committed both pending and active under that
-lock can return the administrator for this connection. It checks the ordinary
-registry too. A staged addition requires a separate login for recovery. Losing
+the lock, requires that no administrator exists. It publishes two accounts in
+turn: the administrator, always `root`, and the ordinary user of the request
+(UID 1000), who cannot be called `root`. They share the salt and the verifier,
+hence the password, until one of them is changed: a second derivation would
+double the wait. If the user cannot be added, or the worker ends in between,
+the answer is `configured` or `failed`. Then `root` exists, and the user
+perhaps too: ask for `USERS` again. The login of `root` completes a staged
+addition; where the disk is too full for that, `:canceladd` on the console
+([native-users](native-users.md)) takes it back. With `locale=` the worker writes
+`/etc/okgui/settings.conf`, unless there is one; that failing changes no
+answer. `ENROLL_LOGIN` does the same work once and returns the user for this
+connection. Losing
 the connection before launch leaves no reusable grant. Sessiond rechecks
 the enrolling socket before forking and before publishing. A disconnect
 or incomplete `CREATED` send cancels the launch without a `created` event.
@@ -472,8 +480,9 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 ### Limits
 
-- The first administrator is uid 0 (`docs/native-users.md`), so the
-  administrator's desktop and every program in it run as root.
+- The administrator is uid 0 (`docs/native-users.md`). Logging in to the
+  desktop as `root` runs every program in it as root; the ordinary user of
+  the first start uses [`admin`](ADMIN.md) instead.
 - Nothing a user starts in the desktop outlives it. A program that calls
   `setsid`, such as a terminal's shell or a daemon, stays in the job and
   ends with it.

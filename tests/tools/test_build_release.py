@@ -490,7 +490,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"requires QEMU {minimum} or newer", text)
                 self.assertIn("Windows PowerShell   .\\start.cmd", text)
                 self.assertIn("Command Prompt       start.cmd", text)
-                self.assertIn("display and greeter are reserved", text)
+                self.assertIn("root, display and greeter are reserved", text)
                 ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
                 for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
                     self.assertIn(word, text)

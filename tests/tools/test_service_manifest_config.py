@@ -191,11 +191,13 @@ class ServiceManifestConfigTests(unittest.TestCase):
         records = parse((root / 'config/services-desktop.conf').read_bytes())
         index = {record['name']: number for number, record in enumerate(records)}
         self.assertEqual(list(index)[:2], ['console', 'devd'])
-        self.assertEqual(set(index), {'console', 'logd', 'timed', 'resolved', 'netd', 'devd', 'seatd', 'sessiond', 'compositor'})
+        self.assertEqual(set(index), {'console', 'logd', 'timed', 'resolved', 'netd', 'devd', 'seatd', 'sessiond', 'compositor',
+                                      'admind'})
         needs = {record['name']: {name for name in index if record['dependencies'] >> index[name] & 1} for record in records}
         # The console never waits for the desktop; the display follows the device policy.
         self.assertEqual(needs, {'console': set(), 'logd': set(), 'timed': set(), 'resolved': set(), 'netd': set(),
-                                 'devd': set(), 'seatd': {'devd'}, 'sessiond': {'seatd'}, 'compositor': {'sessiond'}})
+                                 'devd': set(), 'seatd': {'devd'}, 'sessiond': {'seatd'}, 'compositor': {'sessiond'},
+                                 'admind': set()})
         self.assertEqual({record['name']: (record['uid'], record['gid']) for record in records if record['uid']},
                          {'compositor': (71, 71)})
         policy = [line.split() for line in (root / 'config/devd-desktop.conf').read_text().splitlines() if line.startswith('node ')]

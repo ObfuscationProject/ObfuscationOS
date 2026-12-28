@@ -46,6 +46,7 @@ enum
     K_A = 30,
     K_LEFT = 105,
     K_RIGHT = 106,
+    K_UP = 103,
     K_DOWN = 108,
     K_U = 22
 };
@@ -79,6 +80,14 @@ static void test_client(void)
         > 300
     );
     CHECK(!strncmp(line, "OKSESS1 ENROLL_LOGIN ", 21));
+    CHECK(
+        sc_encode(SC_ENROLL_LOGIN, "ann", 0, "a", 1, line, sizeof(line))
+        && !strcmp(
+            line,
+            gui_names_locale() == GUI_LOCALE_ZH ? "OKSESS1 ENROLL_LOGIN user=ann secret=61 locale=zh\n"
+                                                : "OKSESS1 ENROLL_LOGIN user=ann secret=61 locale=en\n"
+        )
+    );
     CHECK(!sc_encode(SC_ENROLL_LOGIN, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
     CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
@@ -632,6 +641,12 @@ static void test_greeter(const gui_font_data* fonts)
     reply(&app, "USER uid=1001 name=bob");
     reply(&app, "END");
     CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
+    CHECK(app.user == 1); /* not the administrator, who was the only one before */
+    type(&app, "x");
+    gui_focus(&app.ui, app.user_list);
+    tap(&app, K_UP);
+    CHECK(app.user == 0 && wiped(&app));
+    gui_focus(&app.ui, app.secret_field);
     tap(&app, K_ENTER);
     CHECK(app.message == GR_EMPTY && !gr_take(&app, &call));
     for (unsigned i = 0; i <= GUI_SECRET_MAX; ++i)

@@ -51,7 +51,11 @@ size_t sc_encode(
     {
         used += (size_t)snprintf(out + used, capacity - used, " id=%u", id);
     }
-    if (used + (secretive ? 8 + 2 * secret_length : 0) + 2 > capacity)
+    /* The language of the first start becomes the system's. */
+    const char* locale = request != SC_ENROLL_LOGIN            ? ""
+                         : gui_names_locale() == GUI_LOCALE_ZH ? " locale=zh"
+                                                               : " locale=en";
+    if (used + (secretive ? 8 + 2 * secret_length : 0) + strlen(locale) + 2 > capacity)
     {
         return 0;
     }
@@ -61,6 +65,8 @@ size_t sc_encode(
         gui_hex(out + used + 8, secret, secret_length);
         used += 8 + 2 * secret_length;
     }
+    memcpy(out + used, locale, strlen(locale));
+    used += strlen(locale);
     out[used++] = '\n';
     out[used] = 0;
     return used;

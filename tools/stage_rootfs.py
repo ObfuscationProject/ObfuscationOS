@@ -53,6 +53,7 @@ APPS = (
     "devctl",
     "sessiond",
     "sessionctl",
+    "admind",
 )
 
 

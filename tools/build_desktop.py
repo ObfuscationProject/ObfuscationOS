@@ -66,7 +66,8 @@ LIB_PORTS = TEXT_PORTS + ("wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
-COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop")
+COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
+                   "admin")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin",)
 # What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
@@ -96,6 +97,9 @@ FILES_MAIN = ROOT / "apps/gui/files/main.c"
 LOGS_CORE = [ROOT / "apps/gui/logs/logs.c"]
 LOGS_MAIN = ROOT / "apps/gui/logs/main.c"
 SETTINGS_MAIN = ROOT / "apps/gui/settings/main.c"
+# The client of admind (docs/ADMIN.md): no window, but a program of the desktop image.
+ADMIN = [ROOT / "apps/admin/main.c", ROOT / "apps/admind/protocol.c", ROOT / "apps/admind/command.c"]
+ADMIN_HEADERS = [ROOT / "apps/admind/protocol.h", ROOT / "apps/admind/command.h"]
 PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
 PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
 TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
@@ -262,6 +266,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
     settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
+    admin = builder.objects("admin", ADMIN, app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
     tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
@@ -295,6 +300,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
         "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
         "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
+        "admin": builder.link("admin", admin, [], []),
     })
     if sdk is None:
         programs["wlime"] = builder.link("wlime", ime + ime_core, toolkit, system)
@@ -383,7 +389,7 @@ def source_hashes(native: bool = False) -> dict:
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
-                 *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
+                 *ADMIN, *ADMIN_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
                  NAMES, *ports.tree_files(SAMPLES), *ports.tree_files(ENTRIES), *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],
@@ -391,7 +397,7 @@ def source_hashes(native: bool = False) -> dict:
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
     files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
-             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),

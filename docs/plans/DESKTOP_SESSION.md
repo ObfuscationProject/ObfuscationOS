@@ -11,9 +11,9 @@ shut down on ten profiles; results in
 start it in [RUNNING_THE_DESKTOP](../RUNNING_THE_DESKTOP.md). What was built is
 described in [SEAT_SESSION](../SEAT_SESSION.md), [COMPOSITOR](../COMPOSITOR.md),
 [DESKTOP_SHELL](../DESKTOP_SHELL.md) and [DESKTOP_APPS](../DESKTOP_APPS.md); the
-text below is the plan as it was, kept for its reasons. One thing differs from
-what a finished product may want: the first account is the administrator (uid
-0), so its desktop runs as root.
+text below is the plan as it was, kept for its reasons. Since then
+the first start makes an ordinary account beside the administrator
+([ADMIN](../ADMIN.md)).
 
 ## What the kernel gives
 

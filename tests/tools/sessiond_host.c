@@ -88,10 +88,11 @@ int host_unlink(const char* path)
     return unlink(in(path));
 }
 
-/* Only a source can be absolute here. */
 int host_renameat(int from, const char* path, int to, const char* name)
 {
-    return renameat(from, *path == '/' ? in(path) : path, to, name);
+    char source[512];
+    snprintf(source, sizeof(source), "%s", *path == '/' ? in(path) : path); /* in() has one buffer */
+    return renameat(from, source, to, *name == '/' ? in(name) : name);
 }
 
 int host_chdir(const char* path)
@@ -315,7 +316,7 @@ int nc_exchange_until(const char* request, size_t size, struct nc_buffer* reply,
     return atoi(answer);
 }
 
-/* Account stand-ins use distinct tags for the two test credentials.
+/* Account stand-ins use one tag for the test password and one for the others.
  * test_account_store.py covers the stores and test_native_accounts.py PBKDF2. */
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
@@ -441,10 +442,17 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
         return -1;
     }
     memset(store, 0, sizeof(*store));
-    store->users.count = 1;
-    strcpy(store->users.entries[0].name, "bob");
-    store->users.entries[0].uid = store->users.entries[0].gid = 1000;
-    keep(store->users.entries[0].verifier, "ordinary");
+    snprintf(path, sizeof(path), "%s/users", base());
+    int fd = open(path, O_RDONLY);
+    if (fd >= 0)
+    {
+        const int whole = read(fd, &store->users, sizeof(store->users)) == (ssize_t)sizeof(store->users);
+        close(fd);
+        if (!whole)
+        {
+            return -1;
+        }
+    }
     store->observed = store->users;
     snprintf(path, sizeof(path), "%s/staged-add", base());
     if (!access(path, F_OK))
@@ -454,6 +462,48 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
         store->recovery_kind = OK_USERS_ADD;
     }
     return 0;
+}
+
+/* One file holds the published and the staged registry: `staged-add` says which. */
+int ok_users_store_stage_add(struct ok_users_store* store, const struct ok_user* user)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-add", base());
+    if (store->recovering || !access(path, F_OK))
+    {
+        return -1;
+    }
+    store->change_index = store->users.count;
+    store->users.entries[store->users.count++] = *user;
+    snprintf(path, sizeof(path), "%s/users", base());
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0 || write(fd, &store->users, sizeof(store->users)) != (ssize_t)sizeof(store->users) || close(fd))
+    {
+        return -1;
+    }
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    fd = open(path, O_WRONLY | O_CREAT, 0600);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    close(fd);
+    store->recovering = 1;
+    store->recovery_kind = OK_USERS_ADD;
+    return 0;
+}
+
+int ok_login_user_next_uid(const struct ok_users* users, uint32_t* uid)
+{
+    *uid = OK_USER_FIRST_UID + users->count;
+    return 0;
+}
+
+int ok_login_home_available(const struct ok_user* user)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
+    return access(path, F_OK) < 0 ? 0 : -1;
 }
 
 int ok_users_store_sync_add(struct ok_users_store* store)
@@ -466,6 +516,11 @@ int ok_users_store_sync_add(struct ok_users_store* store)
 int ok_users_store_recover(struct ok_users_store* store)
 {
     char path[256];
+    snprintf(path, sizeof(path), "%s/fail-stage-publish", base());
+    if (!access(path, F_OK))
+    {
+        return -1;
+    }
     snprintf(path, sizeof(path), "%s/staged-add", base());
     return store->recovering ? unlink(path) : -1;
 }
@@ -478,7 +533,14 @@ int ok_users_store_close(struct ok_users_store* store)
 
 int ok_users_find(const struct ok_users* users, const char* name, size_t size)
 {
-    return size == strlen(users->entries[0].name) && !memcmp(name, users->entries[0].name, size) ? 0 : -1;
+    for (uint32_t i = 0; i < users->count; ++i)
+    {
+        if (size == strlen(users->entries[i].name) && !memcmp(name, users->entries[i].name, size))
+        {
+            return (int)i;
+        }
+    }
+    return -1;
 }
 
 int ok_account_name_valid(const char* name, size_t size)
@@ -491,7 +553,7 @@ int ok_login_home_prepare(const struct ok_user* user)
 {
     char path[256];
     snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
-    return mkdir(path, 0700);
+    return mkdir(path, 0700) && errno != EEXIST ? -1 : 0; /* its own directory resumes, as the real one */
 }
 
 int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)
@@ -546,12 +608,7 @@ int ok_password_derive(
     {
         kill(getpid(), SIGKILL);
     }
-    keep(
-        result,
-        size == 2 && !memcmp(password, "hi", 2)   ? "admin"
-        : size == 2 && !memcmp(password, "yo", 2) ? "ordinary"
-                                                  : "other"
-    );
+    keep(result, size == 2 && !memcmp(password, "hi", 2) ? "right" : "other");
     return 0;
 }
 

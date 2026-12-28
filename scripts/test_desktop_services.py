@@ -13,15 +13,15 @@ credentials, sockets, sessions and seat lease. Not covered: anything drawn.
 
  1. The graph comes up; the display user's compositor gets the seat0 lease;
     the greeter (72) may open none of the seat's nodes.
- 2. The greeter enrolls the first administrator; a second enrollment and a
-    wrong password are refused, the right one starts session 1 (root's).
+ 2. The greeter enrolls the first account and the administrator; a second enrollment and a
+    wrong password are refused, the right one starts session 1 (that account's).
     The idle console notices the new account, switches to the login prompt
     and logs the administrator in. The session is registered with sessiond.
  3. A user's program is refused on the seat nodes, as a seatd client and for
     every request that is not its own.
  4. Lock (the compositor confirms first), a wrong and the right password.
  5. Logout ends every process of the session, one that ignores SIGTERM too.
- 6. The console login adds bob; bob gets a session as uid 1000 in /home/bob.
+ 6. The console login adds bob; bob gets a session as uid 1001 in /home/bob.
     Bob cannot touch the console's session, and cannot lock another's.
  7. A killed greeter comes back, a killed locked greeter does not unlock.
  8. A killed leader ends its session; a killed compositor ends the (locked)
@@ -46,7 +46,7 @@ from test_display_input import Qmp
 from test_getty_login import KDF_SECONDS
 from test_seat_broker import Guest as SeatGuest
 
-ADMIN, ADMIN_PASSWORD = 'ada', 'correct horse'
+ADMIN, FIRST, ADMIN_PASSWORD = 'root', 'ada', 'correct horse'  # made together, with one password
 USER, USER_PASSWORD = 'bob', 'battery staple'
 FAILURES = ('KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
 SEALED = 'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable'
@@ -152,7 +152,7 @@ def main() -> int:
             start = len(guest.serial)
             session = int(guest.ask(72, f'AUTHENTICATE user={user} secret={secret(password)}', r'CREATED id=(\d+)', login_s)[1])
             facts = started('wldesktop', start)
-            uid, home = (0, '/root') if user == ADMIN else (1000, f'/home/{user}')
+            uid, home = (0, '/root') if user == ADMIN else (1001, f'/home/{user}')
             expected = dict(uid=uid, gid=uid, OK_SESSION_ID=str(session), USER=user, HOME=home, cwd=home,
                             WAYLAND_DISPLAY=f'/run/wayland/session-{session}', XDG_RUNTIME_DIR=f'/run/user/{uid}')
             if any(facts[key] != value for key, value in expected.items()):
@@ -190,11 +190,12 @@ def main() -> int:
             guest.wait(r'name=wlgreeter reply OKSESS1 ERROR code=unconfigured', 'a login without accounts')
             guest.wait(r'OK_SESSIOND event=enroll result=ok', 'the enrollment', timeout=enroll_s)
             guest.wait(r'name=wlgreeter reply OKSESS1 ERROR code=configured', 'a second enrollment refused')
-            guest.wait(rf'name=wlgreeter reply USER uid=0 name={ADMIN}', 'the account list')
+            guest.wait(rf'name=wlgreeter reply USER uid=0 name={ADMIN}\s[\s\S]*?name=wlgreeter reply USER uid=1000 name={FIRST}\s',
+                       'the account list')
             guest.wait(r'name=wlgreeter reply OKSESS1 ERROR code=denied', 'the wrong password', timeout=login_s)
             session = int(guest.wait(r'name=wlgreeter reply OKSESS1 CREATED id=(\d+)', 'the first login', timeout=login_s)[1])
             desktop = started('wldesktop', 0)
-            if (desktop['uid'], desktop['OK_SESSION_ID'], desktop['HOME']) != (0, str(session), '/root'):
+            if (desktop['uid'], desktop['OK_SESSION_ID'], desktop['HOME']) != (1000, str(session), f'/home/{FIRST}'):
                 raise RuntimeError(f'the first session is {desktop}')
             guest.wait(r'OK_SESSIOND event=greeter-exit ', 'the greeter leaving')
             step('first-account-and-login', session=session)
@@ -217,16 +218,16 @@ def main() -> int:
             guest.run('sessionctl list', rf'SESSION id={console} uid=0 leader=\d+ sid=\d+ tty=console seat=0', 'the list')
             step('console-login-registered', session=console)
             # 3
-            nodes = guest.run('session-stand-in seat 1000', r'nodes uid=1000 seat=13 display=13 input=13[\s\S]*?seatd ([^\r\n]*)',
+            nodes = guest.run('session-stand-in seat 1001', r'nodes uid=1001 seat=13 display=13 input=13[\s\S]*?seatd ([^\r\n]*)',
                               'a user refused on the seat')
             if nodes[1] != 'OKSEAT1 ERROR code=permission':
                 raise RuntimeError(f'seatd answered a user: {nodes[1]}')
             for request in ('USERS', 'SHUTDOWN', f'LOCK id={session}', f'LOGOUT id={session}', f'UNLOCK id={session} secret=00',
                             f'TERMINATE id={console}', f'AUTHENTICATE user={ADMIN} secret={secret(ADMIN_PASSWORD)}'):
-                guest.ask(1000, request, 'ERROR code=permission')
+                guest.ask(1001, request, 'ERROR code=permission')
             step('unprivileged-refused')
             # 4
-            lock(session, 0, ADMIN)
+            lock(session, 1000, FIRST)
             guest.ask(0, f'UNLOCK id={session} secret={secret(ADMIN_PASSWORD)}', 'ERROR code=permission')
             guest.ask(72, f'UNLOCK id={session} secret=00', 'ERROR code=denied', login_s)
             if f'control OKCOMP1 UNLOCK id={session}' in guest.view():
@@ -257,14 +258,14 @@ def main() -> int:
             guest.wait(r'Account created\.', 'the second account', start, enroll_s)
             guest.wait(r'oksh> ', 'the console shell', start)
             console = int(guest.wait(r'event=created id=(\d+) uid=0 leader=\d+ sid=\d+ tty=console ', 'the registration', start)[1])
-            guest.ask(72, 'USERS', rf'USER uid=1000 name={USER}')
+            guest.ask(72, 'USERS', rf'USER uid=1001 name={USER}')
             session, desktop = login(USER, USER_PASSWORD)
-            guest.ask(1000, f'TERMINATE id={console}', 'ERROR code=permission')
-            guest.ask(1000, f'LOCK id={console}', 'ERROR code=permission')
+            guest.ask(1001, f'TERMINATE id={console}', 'ERROR code=permission')
+            guest.ask(1001, f'LOCK id={console}', 'ERROR code=permission')
             guest.ask(72, f'AUTHENTICATE user={ADMIN} secret={secret(ADMIN_PASSWORD)}', 'ERROR code=busy')
             step('second-user', session=session)
             # 7
-            locked = lock(session, 1000, USER)
+            locked = lock(session, 1001, USER)
             start = guest.send(f'session-stand-in kill {locked["pid"]}')
             greeter(start, 'lock', session, USER)
             guest.ask(0, 'STATE', rf'STATE accounts=ready greeter=1 active={session}')
@@ -278,7 +279,7 @@ def main() -> int:
             greeter(start, 'login')
             step('killed-leader')
             session, desktop = login(USER, USER_PASSWORD)
-            lock(session, 1000, USER)
+            lock(session, 1001, USER)
             compositor = int(re.findall(r'name=compositor started pid=(\d+)', guest.view())[-1])
             start = guest.send(f'session-stand-in kill {compositor}')
             guest.wait(r'OK_SESSIOND event=compositor-lost ', 'the lost compositor', start)
@@ -306,7 +307,7 @@ def main() -> int:
             begun_login = len(guest.serial)
             session, desktop = login(USER, USER_PASSWORD)
             guest.wait(r'OK_SESSIOND event=ready id=\d+', 'the session on the screen', begun_login)
-            guest.ask(1000, 'SHUTDOWN', 'ERROR code=permission')
+            guest.ask(1001, 'SHUTDOWN', 'ERROR code=permission')
             start = guest.send('touch /run/stand-in-power')
             ended(session, start)
             guest.wait(r'OK_SESSIOND event=power operation=poweroff result=accepted', "PID1's answer", start)

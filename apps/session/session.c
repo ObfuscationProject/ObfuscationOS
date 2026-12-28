@@ -193,6 +193,15 @@ static int arguments_of(const char* text, size_t size, size_t at, const struct f
     {
         return -1;
     }
+    if ((form->kind == SS_ENROLL || form->kind == SS_ENROLL_LOGIN) && at < size)
+    {
+        if (field(text, size, &at, "locale", &value, &n) || n != 2
+            || (memcmp(value, "en", 2) && memcmp(value, "zh", 2)))
+        {
+            return -1;
+        }
+        memcpy(m->locale, value, n);
+    }
     return at == size ? 0 : -1;
 }
 

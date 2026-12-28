@@ -167,11 +167,20 @@ ssize_t st_receive(int fd, void* data, size_t size)
     return (ssize_t)n;
 }
 
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* fd, int* permit)
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    const char* locale,
+    int* fd,
+    int* permit
+)
 {
     (void)name;
     (void)secret;
     (void)size;
+    (void)locale;
     assert(kind == SS_ENROLL_LOGIN || kind == SS_AUTHENTICATE);
     *fd = RESULT;
     *permit = -1;

@@ -86,8 +86,8 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | --- | --- | --- |
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
-| `ENROLL user=NAME secret=HEX` | greeter, only while unconfigured | `OK` |
-| `ENROLL_LOGIN user=NAME secret=HEX` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
+| `ENROLL user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `OK` |
+| `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
@@ -102,8 +102,9 @@ the complete `CREATED` line. EOF alone or a late reply fails the launch, and a
 desktop that reads EOF instead of `G` exits. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
 The server must send the complete `CREATED` line before publishing the session.
-When the requester is gone, no session starts. For `ENROLL_LOGIN` the account
-stays in place.
+When the requester is gone, no session starts. For `ENROLL_LOGIN` the accounts
+stay in place: the administrator `root` and the ordinary user NAME, made
+with one password.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error

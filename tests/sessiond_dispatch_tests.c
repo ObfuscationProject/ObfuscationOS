@@ -77,6 +77,7 @@ static pid_t model_start(
     const char* name,
     const unsigned char* secret,
     size_t size,
+    const char* locale,
     int* fd,
     int* permit
 )
@@ -85,6 +86,7 @@ static pid_t model_start(
     (void)name;
     (void)secret;
     (void)size;
+    (void)locale;
     *fd = account[0];
     *permit = -1;
     return 110;

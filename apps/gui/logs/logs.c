@@ -1,6 +1,8 @@
 /* The log viewer's core (logs.h). */
 #include "logs.h"
 
+#include <errno.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -278,7 +280,13 @@ static void refreshed(void* context, int start_error)
     }
     else
     {
-        snprintf(status, sizeof(status), gui_text("%s: not present", "%s：不存在"), source->paths[0]);
+        snprintf(
+            status,
+            sizeof(status),
+            r->errors[0] == EACCES ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
+                                   : gui_text("%s: not present", "%s：不存在"),
+            source->paths[0]
+        );
     }
     set_label(app->status, status);
     set_label(app->title, source->label);

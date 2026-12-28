@@ -119,8 +119,8 @@ greeter's own socket, with exclusive keyboard focus.
 | Mode | Screen |
 | --- | --- |
 | starting | "waiting for the login service"; one greeter-only `USERS` snapshot, retry on the next tick after failure |
-| enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` opens the session and both fields are wiped at send |
-| login | the accounts (more than one: a list), the password field |
+| enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` makes the user and the administrator `root`, opens the user's session, and both fields are wiped at send |
+| login | the accounts (more than one: a list, on the first ordinary user), the password field |
 | lock | the account that locked the session and its password field |
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
@@ -291,14 +291,13 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   the menu is shown, does not reach the menu.
 - Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
   show the time the kernel starts from, the root file system's last write,
-  until the clock is set. With networking, an administrator can run
-  `sntp SERVER` with a reachable NTP host or use bare `sntp` if DHCP supplied one.
-- The greeter's language button is not saved, and does not carry over into the
-  session it opens. There is no good place for it: the system's settings are
-  root's, and a file the greeter may write (uid 72) would have to outrank what
-  the administrator chose there. The administrator's language in Settings is
-  the greeter's.
-- The first account is the administrator, so its desktop runs as root. An
-  ordinary account is made on the serial console (`:useradd`).
+  until the clock is set. With networking, `admin sntp SERVER` sets it from a
+  reachable NTP host; `admin sntp` is enough if DHCP supplied one.
+- The greeter's language is saved once, as the system's, by the enrollment of
+  the first account. Later its button changes only the screen in front: a file
+  the greeter may write (uid 72) would have to outrank the administrator's.
+- The login and lock screens use the system's settings, not those of the user
+  who locked. `admin desktop-settings locale zh|en` changes the language.
+- A further account is made on the serial console (`:useradd`).
 - One output, one graphical session, no user switching.
 - No desktop icons, no search in the launcher, no calendar behind the clock.

@@ -3121,6 +3121,12 @@ int main(int argc, char** argv)
     /* The root inode exists even before bootstrap. Keep it locked until exit. */
     int reader = !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
                  || !strcmp(command, "verify");
+    /* `format` writes to the device it is given; that one has its own permission. */
+    if (!reader && strcmp(command, "format") && !*root && geteuid())
+    {
+        error("only the administrator can do that: put \"admin\" in front of the command");
+        return 1;
+    }
     int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (lock < 0 || flock(lock, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB))
     {

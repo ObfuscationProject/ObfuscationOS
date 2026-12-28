@@ -24,7 +24,8 @@ Start
      QEMU="/path/to/@QEMU@" sh ./start.sh
 3. A window opens. The first start asks for a name and a password, twice. The
    name takes 1 to 31 characters. Start with a-z or _ and continue with
-   a-z, 0-9, _ or -. The names display and greeter are reserved.
+   a-z, 0-9, _ or -.
+   The names root, display and greeter are reserved.
    The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
    characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
@@ -51,10 +52,12 @@ Use
 Installing programs
 -------------------
 
-Run `pkg search` to see the signed offline catalogue. As administrator use
-`pkg install NAME`, `pkg verify NAME`, `pkg upgrade`, `pkg rollback NAME` or
-`pkg remove NAME`. For a compatible signed repository use `pkg -r URL update`
-with its HTTP directory URL. Subsequent `pkg update` refreshes that index.
+Run `pkg search` to see the signed offline catalogue. `admin pkg install NAME`
+asks for the administrator's password and installs a program; `pkg verify NAME`
+checks it. `admin pkg upgrade`, `admin pkg rollback NAME` and
+`admin pkg remove NAME` work in the same way. For a compatible signed repository
+use `admin pkg -r URL update` with its HTTP directory URL. Subsequent
+`admin pkg update` refreshes that index.
 If recovery fails at boot, log in on the console and run `pkg recover`
 before using installed programs.
 
@@ -63,8 +66,8 @@ Known limits
 
 - It was tested in QEMU only, with one processor and the devices the scripts
   give it. Other devices, and real computers, are not supported yet.
-- The first account is the administrator (root). There is no other separation
-  between you and the system in it.
+- A program you start can do all that you can: read your files, and read what
+  you type in a terminal, the administrator's password included.
 - There is no web browser, no sound, no printing and no graphics acceleration.
 - The screen has one size, 1024x768.
 - The network is IPv4 and IPv6 over QEMU's own network. Programs cannot reach
@@ -72,7 +75,7 @@ Known limits
   networking the machine starts offline.
 - Writing much data at once can stop the picture for a moment.
 - On the ppc and loongarch64 machines the clock starts wrong. With working
-  networking, run `sntp SERVER` as administrator in Terminal, replacing
+  networking, run `admin sntp SERVER` in Terminal, replacing
   SERVER with a reachable NTP host name or address. Bare `sntp` uses a
   server supplied by DHCP, if available.
 
