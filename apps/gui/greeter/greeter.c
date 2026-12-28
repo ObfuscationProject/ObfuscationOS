@@ -686,10 +686,13 @@ static int build_form(gr_app* app, int preserve)
     if (app->mode != GR_POWER && app->mode != GR_OPENING && !app->confirm)
     {
         int edge = app->compact ? 16 : 32;
-        gui_widget* off = dark_button(app, app->width - edge, gui_text("Shut down", "关机"), "shutdown", shut_down);
-        if (!off || !dark_button(app, off->x - 12, gui_text("Restart", "重启"), "restart", restart))
+        if (app->mode != GR_LOCK) /* a session's own user ends it (docs/SEAT_SESSION.md) */
         {
-            return -1;
+            gui_widget* off = dark_button(app, app->width - edge, gui_text("Shut down", "关机"), "shutdown", shut_down);
+            if (!off || !dark_button(app, off->x - 12, gui_text("Restart", "重启"), "restart", restart))
+            {
+                return -1;
+            }
         }
         gui_widget* language = dark_button(app, app->width, gui_text("中文", "English"), NULL, switch_language);
         if (!language)
