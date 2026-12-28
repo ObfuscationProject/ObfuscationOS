@@ -2,6 +2,7 @@
 #include "sessiond_host.h"
 
 #include <ok/socket.h>
+#include <ok/syscall.h>
 #include "../../apps/init/native_control_client.h"
 #include "../../apps/login/home.h"
 #include "../../apps/login/lock.h"
@@ -11,7 +12,11 @@
 #include <poll.h>
 #include <sys/syscall.h>
 
+#include <assert.h>
+#include <dirent.h>
 #include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 static const char* base(void)
 {
@@ -593,8 +598,157 @@ static void notify_exit(int number)
     errno = saved;
 }
 
+/* Process jobs: one leader each, found again by its kernel session. */
+enum
+{
+    HOST_JOBS = 8
+};
+
+static struct
+{
+    int fd;
+    pid_t leader;
+} host_jobs[HOST_JOBS];
+
+/* Signals the live processes of the leader's session and counts them. */
+static unsigned host_members(pid_t leader, int sig)
+{
+    unsigned live = 0;
+    DIR* directory = opendir("/proc");
+    struct dirent* entry;
+    while (leader > 0 && directory && (entry = readdir64(directory)))
+    {
+        char path[300], line[512], state;
+        int pid = atoi(entry->d_name), parent, group, session;
+        if (pid <= 0)
+        {
+            continue;
+        }
+        snprintf(path, sizeof(path), "/proc/%s/stat", entry->d_name);
+        FILE* file = fopen(path, "r");
+        const char* end = file && fgets(line, sizeof(line), file) ? strrchr(line, ')') : NULL;
+        if (file)
+        {
+            fclose(file);
+        }
+        if (!end || sscanf(end + 1, " %c %d %d %d", &state, &parent, &group, &session) != 4 || state == 'Z'
+            || (pid != leader && session != leader))
+        {
+            continue;
+        }
+        ++live;
+        if (sig)
+        {
+            kill(pid, sig);
+        }
+    }
+    if (directory)
+    {
+        closedir(directory);
+    }
+    return live;
+}
+
+/* The descriptor is a pipe to a process that ends the job once it closes. */
+static long host_job_create(long flags)
+{
+    int channel[2];
+    if (flags != OK_JOB_KILL_ON_CLOSE)
+    {
+        return -EINVAL;
+    }
+    if (pipe2(channel, O_CLOEXEC) < 0)
+    {
+        return -errno;
+    }
+    pid_t child = fork();
+    if (!child)
+    {
+        if (fork())
+        {
+            _Exit(0);
+        }
+        setsid();
+        for (int fd = 0; fd < 1024; ++fd)
+        {
+            if (fd != channel[0])
+            {
+                close(fd);
+            }
+        }
+        pid_t leader = 0, next;
+        while (read(channel[0], &next, sizeof(next)) == sizeof(next))
+        {
+            leader = next;
+        }
+        while (host_members(leader, SIGKILL))
+        {
+            usleep(10000);
+        }
+        _Exit(0);
+    }
+    assert(child > 0 && waitpid(child, NULL, 0) == child);
+    close(channel[0]);
+    for (unsigned i = 0; i < HOST_JOBS; ++i)
+    {
+        /* Closing does not come through here: its number is free again. */
+        if (!host_jobs[i].leader || host_jobs[i].fd == channel[1])
+        {
+            host_jobs[i].fd = channel[1];
+            host_jobs[i].leader = -1;
+            return channel[1];
+        }
+    }
+    abort();
+}
+
+static long host_job(long number, long fd, long b, long c)
+{
+    for (unsigned i = 0; i < HOST_JOBS; ++i)
+    {
+        if (!host_jobs[i].leader || host_jobs[i].fd != fd)
+        {
+            continue;
+        }
+        if (number == OK_SYS_JOB_FORK)
+        {
+            pid_t pid = fork();
+            if (pid > 0)
+            {
+                host_jobs[i].leader = pid;
+                assert(write((int)fd, &pid, sizeof(pid)) == sizeof(pid));
+            }
+            else if (!pid)
+            {
+                close((int)fd);
+            }
+            return pid < 0 ? -errno : pid;
+        }
+        if (number == OK_SYS_JOB_SIGNAL)
+        {
+            assert(b == SIGTERM || b == SIGKILL);
+            host_members(host_jobs[i].leader, (int)b);
+            return 0;
+        }
+        assert(c == sizeof(struct ok_job_info));
+        *(struct ok_job_info*)b = (struct ok_job_info){.live = host_members(host_jobs[i].leader, 0)};
+        return 0;
+    }
+    return -EBADF;
+}
+
 long ok_syscall6(long number, long a, long b, long c, long d, long e, long f)
 {
+    if (number == OK_SYS_JOB_CREATE)
+    {
+        assert(!b && !c && !d && !e && !f);
+        return host_job_create(a);
+    }
+    if (number == OK_SYS_JOB_FORK || number == OK_SYS_JOB_SIGNAL || number == OK_SYS_JOB_QUERY)
+    {
+        assert(!d && !e && !f && (number == OK_SYS_JOB_QUERY || !c));
+        return host_job(number, a, b, c);
+    }
     if (number != 1036 || a || b || c || d || e || f)
     {
         return -EINVAL;

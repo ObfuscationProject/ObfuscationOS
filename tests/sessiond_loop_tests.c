@@ -46,7 +46,7 @@ enum
     LISTENER,
     RESULT,
     STARTUP,
-    GUARD,
+    JOBS = 110,
     COMPOSITOR = 450,
     DESKTOP,
     GREETER
@@ -57,6 +57,7 @@ static int incoming, ack, hung, offline, gone, replies, fail_start;
 static const char* input;
 static uint64_t clock_ms;
 static const char* scenario;
+static int job_leader[2]; /* 0: free, -1: empty */
 
 uid_t script_root(void)
 {
@@ -65,7 +66,11 @@ uid_t script_root(void)
 
 int script_close(int fd)
 {
-    (void)fd;
+    if (fd == JOBS || fd == JOBS + 1)
+    {
+        assert(job_leader[fd - JOBS]);
+        job_leader[fd - JOBS] = 0;
+    }
     return 0;
 }
 
@@ -204,28 +209,8 @@ int pr_console_term(int32_t sid)
     return script_kill(-sid, SIGTERM);
 }
 
-int pr_scan_count(struct pr_kill* state, uint64_t start)
-{
-    (void)start;
-    return state->sid != 0;
-}
-
 int pr_display_directory(void)
 {
-    return 0;
-}
-
-int pr_guard_start(pid_t* pid)
-{
-    *pid = 461;
-    return GUARD;
-}
-
-int pr_guard_record(int fd, int32_t sid, int add)
-{
-    (void)fd;
-    (void)sid;
-    (void)add;
     return 0;
 }
 
@@ -237,15 +222,7 @@ int script_kill(pid_t pid, int sig)
         offline = 1;
         return 0;
     }
-    if (sig == SIGKILL)
-    {
-        assert(pid == DESKTOP);
-        ++killed;
-        if (scenario && !strcmp(scenario, "model"))
-        {
-            reap = pid;
-        }
-    }
+    assert(sig != SIGKILL);
     return 0;
 }
 
@@ -260,14 +237,6 @@ pid_t script_waitpid(pid_t pid, int* status, int flags)
         return child;
     }
     return 0;
-}
-
-int pr_kill_step(struct pr_kill* state, uint64_t start, unsigned* left)
-{
-    (void)start;
-    state->sid = 0;
-    *left = 0;
-    return 1;
 }
 
 void ok_password_clear(void* memory, size_t size)
@@ -321,11 +290,50 @@ int nc_exchange_until(const char* request, size_t size, struct nc_buffer* reply,
     return 0;
 }
 
+long ok_syscall6(long number, long a, long b, long c, long d, long e, long f)
+{
+    assert(!d && !e && !f);
+    if (number == OK_SYS_JOB_CREATE)
+    {
+        assert(a == OK_JOB_KILL_ON_CLOSE && !b && !c);
+        int job = job_leader[0] ? 1 : 0;
+        assert(!job_leader[job]);
+        job_leader[job] = -1;
+        return JOBS + job;
+    }
+    const pid_t leader = job_leader[a - JOBS];
+    assert(leader > 0);
+    if (number == OK_SYS_JOB_QUERY)
+    {
+        /* Everything but the leader is gone at once. */
+        assert(c == sizeof(struct ok_job_info));
+        *(struct ok_job_info*)b = (struct ok_job_info){0};
+        return 0;
+    }
+    assert(number == OK_SYS_JOB_SIGNAL && !c && (b == SIGTERM || b == SIGKILL));
+    if (b == SIGKILL)
+    {
+        assert(leader == DESKTOP);
+        ++killed;
+    }
+    if (scenario && !strcmp(scenario, "model") && leader == DESKTOP && (b == SIGKILL || graphical.leader_alive))
+    {
+        reap = DESKTOP;
+    }
+    return 0;
+}
+
+long ok_syscall_ret(long result)
+{
+    return result;
+}
+
 pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
 {
+    assert(job_leader[fd - JOBS] == -1);
     if (!exec_fd)
     {
-        return GREETER;
+        return job_leader[fd - JOBS] = GREETER;
     }
     ++launches;
     if (!strcmp(scenario, "fork-failed"))
@@ -335,8 +343,7 @@ pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
     }
     *exec_fd = STARTUP;
     (void)launch;
-    (void)fd;
-    return DESKTOP;
+    return job_leader[fd - JOBS] = DESKTOP;
 }
 
 void pr_runtime_resume(void)
@@ -372,16 +379,6 @@ int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
     (void)gid;
     (void)step;
     return 0;
-}
-
-void pr_kill_begin(struct pr_kill* state, int32_t sid, uint64_t start)
-{
-    (void)start;
-    state->sid = sid;
-    if (scenario && !strcmp(scenario, "model") && sid == DESKTOP && graphical.leader_alive)
-    {
-        reap = DESKTOP;
-    }
 }
 
 static void deliver(int fd, const char* message)
@@ -718,7 +715,7 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 if (!strcmp(scenario, "fork-failed"))
                 {
                     assert(launches == 1 && !replies && !login.id && !ss_count(&table));
-                    assert(!sessions[PR_DESKTOP].sid && removed == 1 && ends == 1);
+                    assert(sessions[PR_DESKTOP].job < 0 && removed == 1 && ends == 1);
                     assert(control.ending == 1 && control.deadline == now + COMPOSITOR_MS);
                     exit(0);
                 }
@@ -884,7 +881,11 @@ static void run_model(uint32_t first, uint32_t seeds)
         memset(&control, 0, sizeof(control));
         memset(&login, 0, sizeof(login));
         memset(&graphical, 0, sizeof(graphical));
-        memset(sessions, 0, sizeof(sessions));
+        for (int i = 0; i < PR_SESSIONS; ++i)
+        {
+            sessions[i] = (struct owned){.job = -1};
+            job_leader[i] = 0;
+        }
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             clients[i].fd = -1;

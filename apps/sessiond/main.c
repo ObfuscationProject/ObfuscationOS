@@ -792,7 +792,7 @@ static void start_session(const char* display)
     {
         code = "cancelled";
     }
-    else if (pr_service_retry() || ss_count(&table) == SS_SESSIONS)
+    else if (ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -895,7 +895,7 @@ static void greeter_step(void)
         pr_signal_all(PR_GREETER, now);
         return;
     }
-    if (!pr_service_retry() && (want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
+    if ((want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
         && control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0)
     {
         greeter.asked = 1;
@@ -909,7 +909,7 @@ static void start_greeter(const char* display)
     enum wanted want = greeter_wanted(&id);
     const char* step = 0;
     greeter.asked = 0;
-    if (pr_service_retry() || greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
+    if (greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
     {
         return;
     }
@@ -1408,7 +1408,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         login.phase = LAUNCH_REQUESTED;
         login.deadline = now + COMPOSITOR_MS;
         login.requester = job->client;
-        login.id = s || control.ending || power.operation || pr_service_retry() ? 0 : ss_reserve(&table);
+        login.id = s || control.ending || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
@@ -1940,11 +1940,6 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         refuse(c, "shutdown");
         return;
     }
-    if (pr_service_retry() && (m->kind == SS_CREATE || m->kind == SS_AUTHENTICATE || m->kind == SS_ENROLL_LOGIN))
-    {
-        refuse(c, "busy");
-        return;
-    }
     switch (m->kind)
     {
         case SS_CREATE:
@@ -2210,7 +2205,6 @@ static void reap_children(void)
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         refresh_time();
-        pr_watch_service(pid, now);
         if (pid == worker.pid)
         {
             worker.pid = 0; /* The verdict may still be in the pipe. */
@@ -2246,7 +2240,6 @@ static void reap_children(void)
             end_session(s, "leader-exit");
         }
     }
-    pr_watch_service(0, now);
 }
 
 static void console_sessions(void)
@@ -2426,11 +2419,7 @@ static int wait_timeout(void)
     }
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (pr_service_retry())
-    {
-        timeout = poll_until(timeout, now, pr_service_retry());
-    }
-    else if (!greeter.pid && !pr_ending(PR_GREETER) && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    if (!greeter.pid && !pr_ending(PR_GREETER) && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
     {
         timeout = poll_until(timeout, now, greeter.next);
     }
@@ -2534,11 +2523,6 @@ int main(int argc, char** argv, char** environment)
         perror("sessiond: child events");
         return 1;
     }
-    if (pr_watch_service(0, now) < 0)
-    {
-        perror("sessiond: session ownership");
-        return 1;
-    }
     if (ready >= 0)
     {
         ssize_t count;
@@ -2562,7 +2546,7 @@ int main(int argc, char** argv, char** environment)
     emit(&t);
     for (;;)
     {
-        struct pollfd wait[8 + CLIENTS];
+        struct pollfd wait[8 + PR_SESSIONS + CLIENTS];
         struct client* owner[CLIENTS];
         unsigned count = 0;
         refresh_time();
@@ -2597,6 +2581,14 @@ int main(int argc, char** argv, char** environment)
         if (listing.fd >= 0)
         {
             wait[used++] = (struct pollfd){.fd = listing.fd, .events = POLLIN};
+        }
+        for (int session = 0; session < PR_SESSIONS; ++session)
+        {
+            const int fd = pr_empty_descriptor((enum pr_session)session);
+            if (fd >= 0)
+            {
+                wait[used++] = (struct pollfd){.fd = fd, .events = POLLIN};
+            }
         }
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)

@@ -125,11 +125,9 @@ class SessiondTests(unittest.TestCase):
         (include / 'dirent.h').write_text('')
         cls.program = out / 'sessiond'
         cls.wait_model = out / 'wait-model'
-        # The hosted sweep sees every PID on the shared test machine.
-        capacity = max(96, 2 * sum(name.isdecimal() for name in os.listdir('/proc')))
         flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500',
-                 f'-DOK_SDK_MAX_PROCESSES={capacity}', '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
+                 '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
@@ -142,7 +140,7 @@ class SessiondTests(unittest.TestCase):
 
         cls.process_model = out / 'process-model'
         subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_process_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[5:]), str(out / 'host.o'),
+                        *(str(ROOT / source) for source in SOURCES[3:]), str(out / 'host.o'),
                         '-o', str(cls.process_model)], check=True)
 
         cls.dispatch_model = out / 'dispatch-model'
@@ -191,7 +189,7 @@ class SessiondTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
             child.wait()
-        # sessiond's guard ends its sessions; none may be left behind.
+        # A job ends with its descriptor, so sessiond leaves no process behind.
         left = [pid for pid in self.started() if self.wait_gone(pid, 9)]
         for pid in left:
             os.kill(pid, signal.SIGKILL)

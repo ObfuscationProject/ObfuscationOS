@@ -73,18 +73,14 @@ enum pr_session
 pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
 int pr_permit(int exec_fd);
 void pr_cancel_start(enum pr_session session);
-/* Start TERM for the whole session. Waiting escalates to KILL. */
+/* TERM for every process of the session. Waiting escalates to KILL. */
 void pr_signal_all(enum pr_session session, uint64_t now);
 int pr_ending(enum pr_session session);
-/* A negative count means that membership is still uncertain. */
-int pr_count_live(enum pr_session session, uint64_t now);
+int pr_count_live(enum pr_session session);
 /* Nonblocking. Release ownership only after emptiness and collection. */
 int pr_wait_empty(enum pr_session session, uint64_t now, int leader_alive, unsigned* left);
-
-/* Arrange cleanup on service death. Pass each collected PID, or 0 on a timer.
- * A nonzero retry deadline suspends new starts. */
-int pr_watch_service(pid_t reaped, uint64_t now);
-uint64_t pr_service_retry(void);
+/* Readable when an ending session has no process left. -1: nothing to watch. */
+int pr_empty_descriptor(enum pr_session session);
 
 /* Externally registered consoles retain their process-group semantics. */
 int pr_console_term(int32_t sid);

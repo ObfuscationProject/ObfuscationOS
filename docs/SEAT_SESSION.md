@@ -156,23 +156,24 @@ ACQUIRE succeeds (and would report EBUSY if it had not).
 
 ## sessiond
 
-Before starting the guard, sessiond opens a native child event descriptor
+Before anything else starts, sessiond opens a native child event descriptor
 (syscall 1036, version 1). It polls for exits alongside the listener,
 clients, both account pipes, desktop startup, seat activation and compositor
 control. Only `waitpid` collects status. An idle login screen needs no timer.
 The wait includes launch, first surface and outstanding control deadlines
-even across reconnects. Console sessions and termination sweeps probe
-nonchildren at most 100 ms apart. Poll allocation pressure backs off for
+even across reconnects. Console leaders are not its children and are probed
+at most 100 ms apart, as is a job that is ending. Poll allocation pressure backs off for
 up to 50 ms within the next deadline, then tries one nonblocking pass.
 Five seconds after SIGKILL, survivors still keep the session registered.
-A replacement greeter waits for the old greeter's session to disappear.
+A replacement greeter waits for the old greeter's job to empty.
 
 | Source | Holds |
 | --- | --- |
 | `apps/session/session.c` | the session table and the `OKSESS1` wire format (pure) |
 | `apps/session/compositor_protocol.c` | sessiond's side of `OKCOMP1` (pure) |
 | `apps/sessiond/accounts.c` | the account stores and password checks, in a child |
-| `apps/sessiond/process.c` | credentials, environment, ending a kernel session, the guard |
+| `apps/sessiond/members.c` | the process jobs of the desktop and the greeter |
+| `apps/sessiond/process.c` | credentials and environment of a new member, console leaders |
 | `apps/sessiond/runtime.c` | runtime directories and their deletion in small steps |
 | `apps/sessiond/main.c` | the event loop and the policy |
 
@@ -328,25 +329,16 @@ the process job interface.
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
-   then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
+   then SIGTERM and after 3.5 s SIGKILL to every process of the job
    (the desktop gives its programs 2 s and then exits by itself).
    Every `END`, including cancellation before publication, has a 30 s
    deadline. If it expires sessiond kills the compositor and continues
    collection. Neither disconnects nor retries extend that deadline.
-   Both sessiond and its guard enumerate `/proc` and check `getsid()` across
-   process groups. Before admission each reserves an independently positioned
-   directory description. Neither waits for a process slot or a fresh open
-   description to signal the programs holding those resources. A failed or incomplete
-   scan keeps the session registered for another pass. Only a complete
-   empty scan allows cleanup. A zombie is no longer alive, even when its
-   parent never waits. Discovery and cached checks exclude a confirmed
-   `Z` in `/proc/PID/stat`. Unknown state keeps a matching PID eligible for
-   signals and retry. Sessiond still collects its own children with `waitpid`.
-   Each sweep saves its own directory cookie after four batches. The member
-   array bounds simultaneous members only. The last PID in the kernel's
-   `/proc/loadavg` bounds a walk under churn. Before declaring emptiness at
-   that boundary the scanner samples again and covers the new range too.
-   A missing bound requires actual directory EOF.
+   The kernel counts and signals the members, whatever session, process
+   group or user they moved to and whoever their parent is. A stopped
+   process counts, a zombie does not. SIGKILL also seals the job, so no
+   fork can escape it. Cleanup starts once the job is empty and sessiond
+   has collected the leader with `waitpid`.
 6. `SHUTDOWN` and `REBOOT` answer pending authentication and unlock checks
    with `ERROR code=shutdown`, discard buffered results and cancel workers
    without a commit permit. A permitted transaction continues to drain. A reserved login
@@ -361,7 +353,7 @@ If a permitted account transaction is still outstanding then, sessiond
 stops the shutdown attempt and records `power-commit-pending`. It keeps
 draining the writer and discards its verdict. A new shutdown request can
 succeed after the transaction completes. With other work outstanding,
-sessiond asks PID1 at the drain deadline and keeps its sweep records.
+sessiond asks PID1 at the drain deadline and keeps the jobs.
 PID1 stops services, quiesces remaining processes and seals the root.
 Sessiond budgets another 12 s for the handoff, including five attempts,
 one-second exchanges and the fallback from unsupported power-off to halt.
@@ -377,26 +369,27 @@ timing.
 
 ### Process ownership
 
-Sessiond owns two independent sets of processes, one for the graphical
-session and one for the greeter. `pr_start` retains ownership from fork
-through publication or failed launch cleanup. `pr_cancel_start` targets
-the unconfirmed child. `pr_signal_all` begins termination and
-`pr_wait_empty` advances escalation without blocking. Ownership ends
-only after the scan reports empty and sessiond collects the leader.
-`pr_count_live` observes members without signalling them and returns a
-negative result for an incomplete walk. `pr_watch_service` arranges cleanup
-if sessiond exits and handles replacement on child exits and retry timers.
-Console sessions are registered externally and keep group termination.
+Sessiond owns two kernel process jobs, one for the graphical session and
+one for the greeter (`OK_SYS_JOB_*` in `ok/uapi/syscall.h`).
+`apps/sessiond/members.c` is the only user. `pr_start` creates the job
+and forks the leader into it, so the program is a member before it runs
+its first instruction. It keeps the job from there through publication or
+failed launch cleanup. `pr_cancel_start` kills and seals it at once.
+`pr_signal_all` sends TERM and `pr_wait_empty` escalates without blocking.
+The event loop polls the job's descriptor while it ends and sees the last
+exit at once. A signal the kernel still delivers makes the next one wait,
+it is repeated on the next pass.
 
-The sole implementation in `apps/sessiond/members.c` uses the scanner and
-guard in `process.c` through `scanner.h`. A scan is an observation across
-several calls. Successive forks can escape the final walk, an unreadable
-zombie can hold it open, and a stopped child can retain the guard writer
-before creating its session. The SID check and signal are separate calls.
+The jobs are made with `OK_JOB_KILL_ON_CLOSE`. No other process can hold
+their descriptors: fork and exec leave them out and sockets do not pass
+them. If sessiond dies, however that happens, the kernel kills both
+sessions. The programs then get no SIGTERM. A desktop shell can be
+replaced inside the job while applications go on, but the leader-exit
+policy below still ends the session with its leader.
 
-The planned kernel job will replace that implementation. Sessiond will
-retain the job across shell replacement so applications can continue
-running. The current leader-exit policy below still applies.
+Account workers, the compositor and console sessions are in neither job.
+Console sessions are registered from outside and keep group termination:
+sessiond asks `/proc/PID/stat` whether their leader is a zombie.
 
 ### Wayland failures
 
@@ -408,27 +401,16 @@ running. The current leader-exit policy below still applies.
 | the control connection only | sessiond retries lock, unlock and end. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
-| sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
+| sessiond | the kernel kills every process of the desktop and the greeter; PID1 restarts sessiond and with it the compositor |
 
 The hosted process and dispatch models exercise death, delay and refusal
-at guard registration, discovery, escalation, account checks, display
+at job creation, launch, escalation, account checks, display
 transitions and PID1 handoff. They also advance time with no more input.
 
 The 30 s deadline for `START`, `LOCK`, `UNLOCK` or `END` belongs to the
 transition. Disconnecting, failing to reconnect or replaying a request
 does not extend it. Expiry triggers the compositor failure path even with
-no open socket, so an unanswered `END` still leads to a session sweep.
-
-The guard starts orphan cleanup only on pipe EOF. If the pipe wait cannot
-allocate, it keeps the healthy desktop and retries after 50 ms. A broken
-channel or partial record makes the guard exit for replacement.
-
-If the guard dies, sessiond remains the owner of every session and continues
-teardown. It suspends admission and greeter launches until a replacement
-has accepted all current SIDs, including pending launches and sweeps in progress. It retries
-creation or replay every 250 ms. A failed replay retires the child before
-closing its pipe so it cannot mistake partial replay for an orphaned desktop.
-Guard writes are nonblocking.
+no open socket, so an unanswered `END` still ends the session.
 
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
@@ -460,11 +442,9 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 - The first administrator is uid 0 (`docs/native-users.md`), so the
   administrator's desktop and every program in it run as root.
-- A program that calls `setsid` leaves the session. Before signalling even
-  a cached PID, the scanner rechecks its SID. It drops departures and retries
-  uncertain lookups without signalling. A concurrent `setsid` can still race
-  the separate signal syscall. A terminal's shell leaves on purpose and is
-  hung up when the terminal closes its pty.
+- Nothing a user starts in the desktop outlives it. A program that calls
+  `setsid`, such as a terminal's shell or a daemon, stays in the job and
+  ends with it.
 - The kernel's UNIX socket and stream buffer tables are system-wide. Their last
   32 slots are kept for callers below uid 1000, so an ordinary user's programs
   cannot keep the lock screen from reaching sessiond; an administrator's

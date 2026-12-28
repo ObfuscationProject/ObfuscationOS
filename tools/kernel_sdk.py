@@ -1335,6 +1335,14 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     return capacity
 
 
+# The session service owns the desktop's processes through these.
+NATIVE_PROCESS_JOBS_DEFINES = {
+    "OK_SYS_JOB_CREATE": "1037ULL", "OK_SYS_JOB_FORK": "1038ULL", "OK_SYS_JOB_SIGNAL": "1039ULL",
+    "OK_SYS_JOB_QUERY": "1040ULL", "OK_NATIVE_PROCESS_JOBS_VERSION": "1U", "OK_JOB_KILL_ON_CLOSE": "1U",
+    "OK_JOB_SEALED": "2U", "OK_JOB_SENDING": "4U",
+}
+
+
 def validate_uapi_version(header: Path) -> None:
     """Check real unconditional version directives, excluding comment decoys."""
     source = header.read_text()
@@ -1352,6 +1360,7 @@ def validate_uapi_version(header: Path) -> None:
             raise ValueError(f"kernel SDK UAPI version requires UAPI 0.23.0: invalid {component.lower()} version")
     require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U",
                                       "OK_SYS_FORK": "57ULL", "OK_SYS_WAIT4": "61ULL", "OK_SYS_POLL": "7ULL"}, "native child events")
+    require_uapi_defines(directives, NATIVE_PROCESS_JOBS_DEFINES, "native process jobs")
     names, numbers = set(), set()
     for line in directives:
         if not re.match(r"#\s*define OK_SYS_", line):

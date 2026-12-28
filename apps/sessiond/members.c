@@ -1,117 +1,87 @@
-/* Session ownership via kernel session IDs and a guard for service death. */
-#include "scanner.h"
+/* Session ownership through kernel process jobs. The kernel ends a job when
+ * its descriptor closes, so no session outlives sessiond. */
+#include <ok/syscall.h>
+#include "launch.h"
 
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
 
+/* The leader (wldesktop) gives its programs 2 s of their own before it exits:
+ * this is longer, or both would end at once and the leader be killed on its
+ * way out. */
 enum
 {
-    RETRY_MS = 250
+    TERM_MS = 3500,
+    KILL_MS = 5000
 };
 
-static struct
+static struct owned
 {
-    pid_t pid;
-    int fd;
-    uint64_t retry;
-} guard = {.fd = -1};
+    int job; /* -1: none */
+    int ending, asked, killed, empty, reported;
+    uint64_t started;
+} sessions[PR_SESSIONS] = {{.job = -1}, {.job = -1}};
 
-static struct
+static int job_signal(int job, int sig)
 {
-    int32_t sid;
-    struct pr_kill scan;
-    int ending;
-} sessions[PR_SESSIONS];
-
-static void retire_guard(uint64_t now)
-{
-    /* Keep the writer until reap. EOF would start a partial orphan sweep. */
-    kill(guard.pid, SIGKILL);
-    guard.retry = now + RETRY_MS;
-}
-
-uint64_t pr_service_retry(void)
-{
-    return guard.retry;
-}
-
-int pr_watch_service(pid_t reaped, uint64_t now)
-{
-    if (reaped)
-    {
-        if (reaped == guard.pid)
-        {
-            close(guard.fd);
-            guard.fd = -1;
-            guard.pid = 0;
-            guard.retry = now + RETRY_MS;
-        }
-        return 0;
-    }
-    if (now < guard.retry)
-    {
-        return 0;
-    }
-    if (guard.fd >= 0)
-    {
-        if (guard.retry)
-        {
-            retire_guard(now);
-        }
-        return 0;
-    }
-    guard.fd = pr_guard_start(&guard.pid);
-    if (guard.fd < 0)
-    {
-        guard.pid = 0;
-        guard.retry = now + RETRY_MS;
-        return -1;
-    }
-    for (unsigned i = 0; i < PR_SESSIONS; ++i)
-    {
-        int32_t sid = sessions[i].sid;
-        if (sid && pr_guard_record(guard.fd, sid, 1) < 0)
-        {
-            retire_guard(now);
-            return -1;
-        }
-    }
-    guard.retry = 0;
-    return 0;
+    return (int)ok_syscall_ret(ok_syscall6(OK_SYS_JOB_SIGNAL, job, sig, 0, 0, 0, 0));
 }
 
 pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd)
 {
-    if (guard.fd < 0 || guard.retry || sessions[session].sid)
+    if (sessions[session].job >= 0)
     {
         errno = EBUSY;
         return -1;
     }
-    pid_t pid = pr_spawn(launch, guard.fd, exec_fd);
-    if (pid > 0)
+    int job = (int)ok_syscall_ret(ok_syscall6(OK_SYS_JOB_CREATE, OK_JOB_KILL_ON_CLOSE, 0, 0, 0, 0, 0));
+    if (job < 0)
     {
-        /* Keep the same owner from fork through publication or rollback. */
-        sessions[session].sid = pid;
+        return -1;
     }
+    pid_t pid = pr_spawn(launch, job, exec_fd);
+    if (pid < 0)
+    {
+        int error = errno;
+        close(job);
+        errno = error;
+        return -1;
+    }
+    /* Keep the same owner from fork through publication or rollback. */
+    sessions[session].job = job;
     return pid;
 }
 
 void pr_cancel_start(enum pr_session session)
 {
-    /* The launcher is still our unreaped child. */
-    if (sessions[session].sid > 0)
+    if (sessions[session].job >= 0)
     {
-        kill(sessions[session].sid, SIGKILL);
+        job_signal(sessions[session].job, SIGKILL);
+    }
+}
+
+/* A repeated KILL is harmless. TERM waits for the last one's dispatch. */
+static void ask(enum pr_session session, uint64_t now)
+{
+    int job = sessions[session].job;
+    if (now - sessions[session].started >= TERM_MS)
+    {
+        sessions[session].killed |= job_signal(job, SIGKILL) == 0;
+    }
+    else if (!sessions[session].asked)
+    {
+        sessions[session].asked = job_signal(job, SIGTERM) == 0 || (errno != EBUSY && errno != EINTR);
     }
 }
 
 void pr_signal_all(enum pr_session session, uint64_t now)
 {
-    if (sessions[session].sid && !sessions[session].ending)
+    if (sessions[session].job >= 0 && !sessions[session].ending)
     {
         sessions[session].ending = 1;
-        pr_kill_begin(&sessions[session].scan, sessions[session].sid, now);
+        sessions[session].started = now;
+        ask(session, now);
     }
 }
 
@@ -120,45 +90,52 @@ int pr_ending(enum pr_session session)
     return sessions[session].ending;
 }
 
-int pr_count_live(enum pr_session session, uint64_t now)
+int pr_count_live(enum pr_session session)
 {
-    /* A count must not mark new members as already sent TERM. */
-    static struct pr_kill counts[PR_SESSIONS];
-    struct pr_kill* count = &counts[session];
-    int32_t sid = sessions[session].sid;
-    if (!sid)
+    struct ok_job_info info;
+    int job = sessions[session].job;
+    if (job < 0)
     {
         return 0;
     }
-    if (count->sid != sid || !count->retry)
-    {
-        *count = (struct pr_kill){.sid = sid};
-    }
-    return pr_scan_count(count, now);
+    long result = ok_syscall6(OK_SYS_JOB_QUERY, job, (long)&info, sizeof(info), 0, 0, 0);
+    return ok_syscall_ret(result) < 0 ? -1 : (int)info.live;
 }
 
 int pr_wait_empty(enum pr_session session, uint64_t now, int leader_alive, unsigned* left)
 {
-    struct pr_kill* scan = &sessions[session].scan;
-    int32_t sid = sessions[session].sid;
     *left = 0;
     if (!sessions[session].ending)
     {
-        return !sid;
+        return sessions[session].job < 0;
     }
-    if (!pr_kill_step(scan, now, left) || leader_alive)
+    int live = pr_count_live(session);
+    sessions[session].empty = !live;
+    if (live)
     {
-        if (!scan->sid)
+        if (!sessions[session].killed)
         {
-            scan->sid = sid;
+            ask(session, now);
+        }
+        if (live > 0 && !sessions[session].reported && now - sessions[session].started >= TERM_MS + KILL_MS)
+        {
+            sessions[session].reported = 1;
+            *left = (unsigned)live;
         }
         return 0;
     }
-    if (!guard.retry && pr_guard_record(guard.fd, sid, 0) < 0)
+    if (leader_alive)
     {
-        retire_guard(now);
+        return 0;
     }
-    sessions[session].sid = 0;
-    sessions[session].ending = 0;
+    /* Only this descriptor could add a process to the empty job. */
+    close(sessions[session].job);
+    sessions[session] = (struct owned){.job = -1};
     return 1;
+}
+
+int pr_empty_descriptor(enum pr_session session)
+{
+    /* Readable for good once empty: watch it only until that was seen. */
+    return sessions[session].ending && !sessions[session].empty ? sessions[session].job : -1;
 }

@@ -2,7 +2,6 @@
 #include "../apps/init/native_control_client.h"
 #include "../apps/lib/child_events.h"
 #include "../apps/seat/seat_transport.h"
-#include "../apps/sessiond/scanner.h"
 #include "../apps/sessiond/sessiond.h"
 
 #include <assert.h>
@@ -48,7 +47,7 @@ static int model_accept(void)
     return -1;
 }
 
-static int model_guard(pid_t* pid);
+static void model_ready(void);
 static uint64_t ticks = 1000, elapsed;
 static int timed_out, killed, cancelled, resumed, shutdown_reply;
 static int attempts, refusal, refuse_send;
@@ -92,20 +91,7 @@ static pid_t model_start(
 }
 
 #define ac_start model_start
-static int recovering, refused_start, refused_add, replay, retired, busy;
-static int failures[3];
-
-static int model_record(int fd, int32_t sid, int add)
-{
-    if (recovering)
-    {
-        assert(fd == 102 && add && sid == (replay ? 104 : 106));
-        return ++replay == refused_add ? -1 : 0;
-    }
-    return 0;
-}
-
-#define pr_guard_record model_record
+static int busy;
 static pid_t exited;
 
 static int model_clock(uint64_t* sample)
@@ -144,11 +130,6 @@ static int model_kill(pid_t pid, int sig)
         ++*(sig == SIGKILL ? &cancelled : &resumed);
         return 0;
     }
-    if (pid == 103 && sig == SIGKILL)
-    {
-        ++retired;
-        return 0;
-    }
     assert(pid == 105 && sig == SIGKILL);
     ++killed;
     return 0;
@@ -171,6 +152,26 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
     return read(fd, bytes, size);
 }
 
+enum
+{
+    GREETER_JOB = 204,
+    DESKTOP_JOB = 206
+};
+
+/* No job ever gets empty. */
+static long model_job(long number, long job, long b, long c, long d, long e, long f)
+{
+    assert((job == GREETER_JOB || job == DESKTOP_JOB) && !d && !e && !f);
+    if (number == OK_SYS_JOB_QUERY)
+    {
+        assert(c == sizeof(struct ok_job_info));
+        *(struct ok_job_info*)b = (struct ok_job_info){.live = 1};
+        return 0;
+    }
+    assert(number == OK_SYS_JOB_SIGNAL && (b == SIGTERM || b == SIGKILL) && !c);
+    return 0;
+}
+
 #undef poll
 #define poll model_poll
 #define st_peer(fd, peer) ((void)(fd), *(peer) = (struct ok_ucred){0}, 0)
@@ -179,35 +180,24 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
 #define st_clock model_clock
 #define waitpid model_wait
 #define kill model_kill
-#define pr_kill_begin(k, id, time) ((void)(time), (k)->sid = (id))
-#define pr_kill_step(k, time, left) (*(left) = 0, !(k)->sid)
 #define ok_accept4(fd, address, length, flags) ((void)(fd), model_accept())
-#define pr_guard_start model_guard
 #define child_events_open() 101
 #define pr_display_directory() 0
-#define pr_runtime_resume() ((void)0)
+#define pr_runtime_resume() model_ready()
 #define st_listen_at(path) 100
+#define ok_syscall6 model_job
 #include "../apps/sessiond/members.c"
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
 
-static int model_guard(pid_t* pid)
+static void own(enum pr_session session, int job)
 {
-    if (recovering && refused_start)
-    {
-        assert(refused_start == ENFILE || refused_start == EAGAIN || refused_start == ENOMEM);
-        ++failures[refused_start == ENFILE ? 0 : refused_start == EAGAIN ? 1 : 2];
-        errno = refused_start;
-        *pid = -1;
-        return -1;
-    }
-    *pid = 103;
-    if (recovering)
-    {
-        replay = 0;
-        return 102;
-    }
+    sessions[session] = (struct owned){.job = job};
+}
+
+static void model_ready(void)
+{
     if (batch)
     {
         control.fd = 109;
@@ -218,9 +208,10 @@ static int model_guard(pid_t* pid)
         {
             clients[i] = (struct client){.fd = 120 + i, .deadline = now + REQUEST_MS};
         }
-        return 102;
+        return;
     }
-    sessions[PR_GREETER].sid = greeter.pid = 104;
+    own(PR_GREETER, GREETER_JOB);
+    greeter.pid = 104;
     control.fd = display[0];
     control.count = 1;
     control.queue[0].request = CP_END;
@@ -230,14 +221,12 @@ static int model_guard(pid_t* pid)
     worker.deadline = now + 1000;
     worker.permit = -1;
     clients[0] = (struct client){.fd = client[0], .state = WATCHING};
-    return 102;
 }
 
 static void run(int error)
 {
-    guard.pid = 0;
-    guard.fd = -1;
-    memset(sessions, 0, sizeof(sessions));
+    own(PR_GREETER, -1);
+    own(PR_DESKTOP, -1);
     scenario = error;
     polls = accepted = accounts_ready = 0;
     assert(!pipe2(display, O_NONBLOCK) && !pipe2(account, O_NONBLOCK) && !pipe2(client, O_NONBLOCK));
@@ -304,72 +293,6 @@ static void deadlines(void)
     assert(!greeter.pid && greeter.next == ticks + BACKOFF_MS);
 }
 
-static void guard_recovery(void)
-{
-    recovering = 1;
-    memset(sessions, 0, sizeof(sessions));
-    elapsed = 0;
-    control.fd = 108;
-    sessions[PR_DESKTOP].sid = 106;
-    pr_signal_all(PR_DESKTOP, now);
-    sessions[PR_GREETER].sid = 104;
-    pr_signal_all(PR_GREETER, now);
-    assert(pr_ending(PR_GREETER));
-    table.sessions[0] = (struct ss_session){.id = 2, .phase = SS_ENDING, .sid = 106, .leader = 106};
-    int errors[] = {ENFILE, EAGAIN, ENOMEM};
-    exited = guard.pid;
-    reap_children();
-    assert(!guard.pid && guard.retry == ticks + BACKOFF_MS);
-    ticks = guard.retry;
-    for (unsigned i = 0; i < sizeof(errors) / sizeof(*errors); ++i)
-    {
-        now = ticks;
-        refused_start = errors[i];
-        reap_children();
-        assert(failures[i] == 1);
-        assert(
-            guard.fd < 0 && !guard.pid && sessions[PR_DESKTOP].scan.sid == 106 && sessions[PR_GREETER].scan.sid == 104
-        );
-        struct client c = {.fd = 109};
-        request(&c, &(struct ss_message){.kind = SS_CREATE}, &(struct ok_ucred){0});
-        assert(c.fd < 0 && busy == (int)i + 1);
-        assert(wait_timeout() == PROBE_MS);
-        ticks += BACKOFF_MS;
-    }
-    refused_start = 0;
-    for (int fail = 1; fail <= 2; ++fail)
-    {
-        now = ticks;
-        refused_add = fail;
-        reap_children();
-        assert(retired == fail && replay == fail && guard.pid == 103 && guard.fd == 102);
-        /* A partially restored guard must not see EOF. */
-        ticks += BACKOFF_MS;
-        exited = 103;
-        reap_children();
-        assert(!guard.pid && guard.fd < 0);
-        ticks += BACKOFF_MS;
-    }
-    now = ticks;
-    refused_add = 0;
-    reap_children();
-    assert(guard.pid == 103 && guard.fd == 102 && replay == 2);
-    for (int failed = 0; failed < 2; ++failed)
-    {
-        ss_init(&table);
-        sessions[PR_DESKTOP].ending = failed;
-        sessions[PR_DESKTOP].scan.sid = failed ? 106 : 0;
-        login.pid = failed ? 0 : 106;
-        exited = guard.pid;
-        reap_children();
-        now = ticks = pr_service_retry();
-        reap_children();
-        assert(!pr_service_retry() && replay == 2);
-    }
-    login.pid = 0;
-    recovering = 0;
-}
-
 static void lost_display(void)
 {
     struct ss_session* s = &table.sessions[0];
@@ -377,8 +300,8 @@ static void lost_display(void)
     {
         *s = (struct ss_session){.id = 7, .phase = SS_RUNNING, .sid = 107, .leader = 107};
         memset(&graphical, 0, sizeof(graphical));
-        memset(sessions, 0, sizeof(sessions));
-        sessions[PR_DESKTOP].sid = s->sid;
+        own(PR_GREETER, -1);
+        own(PR_DESKTOP, DESKTOP_JOB);
         elapsed = killed = 0;
         now = ticks;
         uint64_t finish = now + COMPOSITOR_MS;
@@ -419,7 +342,7 @@ static void lost_display(void)
         ++ticks;
         expire_control();
         assert(killed == 1);
-        assert(!control.ending && sessions[PR_DESKTOP].scan.sid == 107);
+        assert(!control.ending && pr_ending(PR_DESKTOP) && sessions[PR_DESKTOP].asked);
         assert(!compositor_expired());
         control_close();
         control.pid = 0;
@@ -481,7 +404,8 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
     memset(&power, 0, sizeof(power));
     memset(&graphical, 0, sizeof(graphical));
     memset(&greeter, 0, sizeof(greeter));
-    memset(sessions, 0, sizeof(sessions));
+    own(PR_GREETER, -1);
+    own(PR_DESKTOP, -1);
     memset(&control, 0, sizeof(control));
     control.fd = 109;
     control.pid = 105;
@@ -492,7 +416,8 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
     if (starting)
     {
         /* Authentication succeeded but START has no answer yet. */
-        sessions[PR_GREETER].sid = greeter.pid = 104;
+        own(PR_GREETER, GREETER_JOB);
+        greeter.pid = 104;
         clients[0] = (struct client){.fd = 111, .state = WAIT_WORKER};
         worker.client = clients;
         worker.kind = SS_AUTHENTICATE;
@@ -502,7 +427,7 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
     else
     {
         *s = (struct ss_session){.id = 7, .phase = SS_RUNNING, .sid = 107, .leader = 107};
-        sessions[PR_DESKTOP].sid = s->sid;
+        own(PR_DESKTOP, DESKTOP_JOB);
         graphical.leader_alive = 1;
         if (phase == SS_LOCKING)
         {
@@ -511,7 +436,8 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
         if (phase == SS_LOCKED || phase == SS_UNLOCKING)
         {
             s->phase = SS_LOCKED;
-            sessions[PR_GREETER].sid = greeter.pid = 104;
+            own(PR_GREETER, GREETER_JOB);
+            greeter.pid = 104;
             if (phase == SS_UNLOCKING)
             {
                 clients[0] = (struct client){.fd = 111, .state = WAIT_WORKER};
@@ -581,7 +507,7 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
     assert(first_request == start + 40000 && ticks <= start + 52000);
     assert(attempts == (refusal ? POWER_TRIES + (refusal == 2) : 1));
     assert(refusal ? power.operation == NC_INVALID : power.next == UINT64_MAX);
-    assert(s->id ? !control.ending && sessions[PR_DESKTOP].scan.sid == 107 : sessions[PR_GREETER].scan.sid == 104);
+    assert(s->id ? !control.ending && sessions[PR_DESKTOP].killed : sessions[PR_GREETER].killed);
 }
 
 static void power_budget(void)
@@ -600,7 +526,8 @@ static void power_budget(void)
     /* Recovery and enrollment both need the service to survive publication. */
     ss_init(&table);
     memset(&greeter, 0, sizeof(greeter));
-    memset(sessions, 0, sizeof(sessions));
+    own(PR_GREETER, -1);
+    own(PR_DESKTOP, -1);
     memset(&graphical, 0, sizeof(graphical));
     attempts = refusal = 0;
 
@@ -635,8 +562,6 @@ static void power_budget(void)
 static void dispatch_budget(void)
 {
     polls = attempts = refusal = accounts_ready = 0;
-    guard.pid = 0;
-    guard.fd = -1;
     batch = 1;
     elapsed = 250;
     uint64_t start = ticks;
@@ -660,7 +585,6 @@ int main(void)
     full_table();
     lost_display();
     power_during_check();
-    guard_recovery();
     power_budget();
     dispatch_budget();
     return 0;

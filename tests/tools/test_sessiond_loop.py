@@ -16,7 +16,7 @@ class SessionLoopTests(unittest.TestCase):
             binary = Path(directory) / 'workers'
             subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
                             '-fdata-sections', '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include',
-                            '-DOK_SDK_MAX_PROCESSES=96', '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
+                            '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
                             '-D_GNU_SOURCE=', '-Wl,--wrap=st_send,--wrap=st_receive',
                             '-Wl,--wrap=st_connect', 'apps/sessiond/accounts.c',
                             'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c',
@@ -57,7 +57,7 @@ class SessionLoopTests(unittest.TestCase):
         binary = Path(directory) / 'loop'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-ffunction-sections', '-fdata-sections',
                         '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
-                        '-DOK_SDK_MAX_PROCESSES=96', 'tests/sessiond_loop_tests.c', 'tests/compositor/seat_client_tests.c', 'tests/seat_loop_model.c',
+                        'tests/sessiond_loop_tests.c', 'tests/compositor/seat_client_tests.c', 'tests/seat_loop_model.c',
                         'apps/seat/seat_broker.c', 'apps/session/session.c',
                         'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
         return binary

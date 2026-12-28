@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (module_exports, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
+from kernel_sdk import (module_exports, NATIVE_PROCESS_JOBS_DEFINES, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
                         scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
                         ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
@@ -95,6 +95,7 @@ UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <
                '#define OK_UAPI_VERSION_PATCH 0\n'
                '#define OK_SYS_FORK 57ULL\n#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
                '#define OK_SYS_CHILD_EVENTS 1036ULL\n#define OK_NATIVE_CHILD_EVENTS_VERSION 1U\n' +
+               ''.join(f'#define {name} {value}\n' for name, value in NATIVE_PROCESS_JOBS_DEFINES.items()) +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
                                           PERSISTENT_SYNC_DEFINITIONS + POWER_DEFINITIONS + METADATA_DEFINITIONS) + '#endif\n')
@@ -1645,6 +1646,19 @@ class KernelSdkTests(unittest.TestCase):
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
                 self.save()
                 with self.subTest(symbol=symbol, replacement=replacement), self.assertRaisesRegex(ValueError, "child events"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+
+    def test_process_job_contract(self):
+        name = "include/ok/uapi/syscall.h"
+        header = self.sdk / name
+        for symbol, value in NATIVE_PROCESS_JOBS_DEFINES.items():
+            line = f"#define {symbol} {value}\n"
+            self.assertIn(line, UAPI_HEADER)
+            for replacement in ("", line * 2, "// " + line, line.replace(value, "9" + value)):
+                header.write_text(UAPI_HEADER.replace(line, replacement))
+                self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
+                self.save()
+                with self.subTest(symbol=symbol, replacement=replacement), self.assertRaisesRegex(ValueError, "process jobs"):
                     validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_reject_wrong_hashed_uapi_version(self):

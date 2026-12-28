@@ -2,7 +2,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../session/compositor_protocol.h"
-#include "scanner.h"
+#include "launch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -24,8 +24,7 @@
 enum
 {
     STEP_MS = 20,
-    RETRY_MS = 5000,
-    NAME = 11
+    RETRY_MS = 5000
 };
 
 static struct
@@ -129,9 +128,11 @@ static int retire(int from, const char* name)
 {
     for (unsigned tries = 0; tries < 64; ++tries)
     {
-        char to[NAME];
-        snprintf(to, sizeof(to), "%u", (unsigned)retired.next++);
-        if (renameat(from, name, retired.fd, to) == 0)
+        struct text_line to;
+        text_reset(&to);
+        text_u64(&to, retired.next++);
+        to.bytes[to.size] = 0;
+        if (renameat(from, name, retired.fd, to.bytes) == 0)
         {
             return 0;
         }

@@ -29,18 +29,12 @@ static void check_launch(const char* scenario)
     int timeout = unmapped || !strcmp(scenario, "mapped");
     int replay = !strcmp(scenario, "replay");
     int success = !strcmp(scenario, "success") || timeout || replay;
-    int client[2], compositor[2], records[2];
+    int client[2], compositor[2];
     extern int host_pipe_transport;
     host_pipe_transport = 1;
     assert(!st_clock(&now));
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, client));
     assert(!pipe(compositor));
-    /* Reserve the scanner as at service startup. Capture registrations here. */
-    pid_t child;
-    int writer = pr_guard_start(&child);
-    assert(writer >= 0 && !close(writer) && waitpid(child, NULL, 0) == child);
-    assert(!pipe(records));
-    guard.fd = records[1];
     control.fd = compositor[1];
     control.pid = 450;
     login.phase = LAUNCH_REQUESTED;
@@ -59,12 +53,7 @@ static void check_launch(const char* scenario)
         assert(console);
         ended(console);
         assert(!stat("/run/user/0", &runtime));
-        int live = -1;
-        for (int pass = 0; pass < 64 && live < 0; ++pass)
-        {
-            live = pr_count_live(PR_DESKTOP, now);
-        }
-        assert(live >= 1 && !pr_ending(PR_DESKTOP));
+        assert(pr_count_live(PR_DESKTOP) >= 1 && !pr_ending(PR_DESKTOP));
     }
     if (success || lost)
     {
@@ -162,9 +151,7 @@ static void check_launch(const char* scenario)
         assert(stat("/run/user/0", &runtime) < 0 && errno == ENOENT);
         power_step();
         assert(power.next == accepted);
-        int32_t changes[4];
-        assert(read(records[0], changes, sizeof(changes)) == sizeof(changes));
-        assert(changes[0] == changes[2] && changes[1] == 1 && changes[3] == 0);
+        assert(sessions[PR_DESKTOP].job < 0);
         assert(control.count == 1 && control.queue[0].request == CP_END && control.queue[0].id == 1);
         compositor_line(&(struct cp_message){.kind = CP_OK});
         power_step();

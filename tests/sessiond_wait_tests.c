@@ -45,7 +45,6 @@ static void shutdown_during_start(void)
 
 int main(void)
 {
-    assert(PR_MEMBERS == OK_SDK_MAX_PROCESSES);
     int last = OK_SDK_MAX_PROCESS_FDS - 1;
     assert(dup2(1, last) == last);
     pr_close_from(-1, -1);
@@ -101,9 +100,15 @@ int main(void)
     login.phase = LAUNCH_SHOWING;
     login.deadline = 0;
     assert(wait_timeout() == -1);
+    assert(pr_empty_descriptor(PR_DESKTOP) == -1);
+    sessions[PR_DESKTOP] = (struct owned){.job = 12};
+    assert(pr_empty_descriptor(PR_DESKTOP) == -1);
     sessions[PR_DESKTOP].ending = 1;
-    assert(wait_timeout() == PROBE_MS);
-    sessions[PR_DESKTOP].ending = 0;
+    assert(wait_timeout() == PROBE_MS && pr_empty_descriptor(PR_DESKTOP) == 12);
+    /* An empty job stays readable. Its leader may still need collection. */
+    sessions[PR_DESKTOP].empty = 1;
+    assert(pr_empty_descriptor(PR_DESKTOP) == -1);
+    sessions[PR_DESKTOP] = (struct owned){.job = -1};
     table.sessions[0].phase = SS_ENDING;
     control.ending = 1;
     control.deadline = now + 18;
