@@ -34,7 +34,7 @@ def main():
           "-DOK_HOSTED_GUI_TEST", "-I" + str(sdk / "include"), "-Ilib/gui", "-Iapps/gui/session"]
     sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie"] if (
         build["sanitize"] or comp["sanitize"]) else []
-    with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory:
         work = Path(directory)
         model = work / "layers"
         layers = [ROOT / "lib/gui/native" / (name + ".c")

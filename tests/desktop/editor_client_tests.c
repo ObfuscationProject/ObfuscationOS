@@ -370,8 +370,7 @@ int main(int argc, char** argv)
     static struct app app;
     editor_io io = {0};
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
-    char path[512];
-    assert(snprintf(path, sizeof(path), "%s/editor-XXXXXX", getenv("TMPDIR")) < (int)sizeof(path));
+    char path[] = "./editor-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0 && !ftruncate(fd, EDITOR_MAX_DOCUMENT));
     app.ed.io.context = &app.ed;

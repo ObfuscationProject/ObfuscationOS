@@ -42,7 +42,7 @@ def main():
     if args.model_sockets:
         print("Modeling bind, SO_PEERCRED and send, using socketpair for streams", flush=True)
         flags += ["-DMODEL_SOCKETS", "tests/desktop/native_ime_socket.c", "-Wl,--wrap=send"]
-    with tempfile.TemporaryDirectory(prefix="im", dir=os.environ["TMPDIR"]) as tmp:
+    with tempfile.TemporaryDirectory(prefix="im", dir=os.environ.get("TMPDIR")) as tmp:
         def build(name, sources, *options):
             binary = Path(tmp) / name
             subprocess.run([os.environ.get("CC", "cc"), *flags, *sources, *options, "-o", binary],

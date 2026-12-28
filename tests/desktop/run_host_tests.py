@@ -1136,6 +1136,9 @@ def main() -> int:
         result["status"] = "failed"
         result["error"] = repr(error)
         print(f"FAIL scope=model desktop host tests: {error}")
+        if log.is_file():
+            print("--- the end of the log")
+            print("\n".join(line[-400:] for line in log.read_text(errors="replace").splitlines()[-12:]))
         status = 1
     finally:
         for process in Session.started:  # a failed scenario leaves its session behind
