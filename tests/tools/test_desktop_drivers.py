@@ -28,6 +28,12 @@ class DesktopDrivers(unittest.TestCase):
             with self.subTest(driver=driver):
                 self.run_driver("pci_attach", "-fno-access-control", "-DTEST_" + driver)
 
+    def test_rng_queue(self):
+        self.run_driver("virtio_rng_queue", "-fno-access-control")
+
+    def test_block_queue(self):
+        self.run_driver("virtio_block_queue", "-fno-access-control")
+
     def test_block_module(self):
         self.run_driver("virtio_block_module")
 
@@ -45,6 +51,8 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_hid_shutdown(self):
         self.run_driver("usb_hid_shutdown")
+        self.run_driver("usb_hid_shutdown", "-DTEST_PARTIAL_HID")
+        self.run_driver("usb_hid_shutdown", "-DTEST_BUSY_HID")
 
     def test_distribution_shutdown(self):
         self.run_driver("distribution_shutdown")
@@ -63,6 +71,7 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_ps2(self):
         self.run_driver("ps2_queue")
+        self.run_driver("ps2_queue", "-DTEST_MALTA")
 
     def test_dispatch(self):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])

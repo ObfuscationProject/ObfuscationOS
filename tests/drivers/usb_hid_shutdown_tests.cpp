@@ -19,12 +19,14 @@ struct ModelHost final : usb::Host
         .endpoint = 0x81
     };
     bool stopped{}, missing{};
-    unsigned polls{};
+    unsigned polls{}, passes{};
+    bool stall{};
 
     Status service() override
     {
         assert(!stopped);
-        return {};
+        assert(++passes < 2'000'000);
+        return stall ? Status::would_block() : Status{};
     }
 
     u64 generation() const override
@@ -84,14 +86,31 @@ struct ModelHost final : usb::Host
 };
 } // namespace
 
+unsigned published{}, refuse_node{};
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
+{
+    assert(name == usb::input_devices[0] && published == 1);
+    --published;
+    return {};
+}
+
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,
-    ModuleDeviceClass,
+    ModuleDeviceClass kind,
     std::string_view,
     std::string_view,
     void*
 )
 {
+    if (kind == ModuleDeviceClass::input)
+    {
+        if (refuse_node == published + 1)
+        {
+            return Status::busy();
+        }
+        ++published;
+    }
     return {};
 }
 
@@ -104,6 +123,17 @@ int main()
     refuse_registration = false;
     assert(init(context) && registered_shutdown && registered_shutdown(capability));
     ModelHost host;
+#if defined(TEST_PARTIAL_HID)
+    refuse_node = 2;
+    assert(!hid.bind(host, 3) && !published);
+    assert(registered_shutdown(stop));
+    return 0;
+#elif defined(TEST_BUSY_HID)
+    host.stall = true;
+    assert(!hid.bind(host, 3) && !published && host.passes);
+    assert(registered_shutdown(stop));
+    return 0;
+#endif
     assert(hid.bind(host, 3));
     host.missing = true;
     assert(!registered_shutdown(capability));
@@ -117,5 +147,8 @@ int main()
         && out[0].origin == display::InputOrigin::poll
     );
     host.stopped = true;
-    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3 && !hid.bind(host, 3));
+    assert(
+        registered_shutdown(stop) && registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3
+        && !hid.bind(host, 3)
+    );
 }

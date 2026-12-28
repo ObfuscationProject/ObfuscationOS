@@ -5,6 +5,7 @@
 #include <cassert>
 #undef OK_NATIVE_MODULE
 #define OK_NATIVE_MODULE(name, version, init, exit)
+#define shutdown block_shutdown
 #define init block_init
 #define shutdown block_shutdown
 #include "../../drivers/virtio/block_module.cpp"
@@ -147,6 +148,10 @@ int main()
     NativeModuleContext context{};
     for (auto load : {block_init, rng_init})
     {
+        refuse_registration = true;
+        stopped = 0;
+        assert(load(context).code() == StatusCode::denied && !stopped);
+        refuse_registration = false;
         for (bool fail : {false, true})
         {
             broken_probe = fail;
@@ -157,6 +162,7 @@ int main()
                 registered_shutdown = nullptr;
                 assert(!load(context) && registered_shutdown);
                 assert(stopped == 1 && pinned == stuck);
+                assert(!registered_shutdown(ModuleShutdownPhase::capability));
             }
         }
     }

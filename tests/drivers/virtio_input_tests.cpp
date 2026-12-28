@@ -61,26 +61,32 @@ struct TestInput
         }
     }
 
+    inline static u8 bytes{};
+
     TestConfig configuration()
     {
-        return missing_config ? TestConfig{}
-                              : TestConfig{
-                                    {reinterpret_cast<uptr>(config),
-                                     sizeof(config),
-                                     reinterpret_cast<uptr>(&generation),
-                                     word_generation}
-                                };
+        if (missing_config)
+        {
+            return {};
+        }
+        if (!tablet)
+        {
+            config[2] = bytes;
+            config[12] = 100;
+        }
+        return {{reinterpret_cast<uptr>(config), sizeof(config), reinterpret_cast<uptr>(&generation), word_generation}};
     }
 
-    ok::Status setup(u16, u16, const void* descriptors, const void*, const void*)
+    ok::Status setup_dma(u16, u16, u64 descriptors, u64, u64)
     {
-        ring = reinterpret_cast<Ring<64>*>(const_cast<void*>(descriptors));
+        ring = reinterpret_cast<Ring<64>*>(descriptors);
         return ok::Status::success();
     }
 
-    void notify(u16)
+    bool notify(u16)
     {
         ++kicks;
+        return true;
     }
 
     inline static usize acks{};
@@ -132,9 +138,18 @@ ok::Status negotiate(TestInput& device)
 }
 } // namespace os::drivers::virtio
 
-ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+unsigned withdrawn{};
+bool refuse_withdraw{};
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
 {
-    std::abort(); // Nothing here unloads.
+    assert(name.size() && name.back() == '3' - int(withdrawn));
+    if (refuse_withdraw && withdrawn == 1)
+    {
+        return Status::busy();
+    }
+    ++withdrawn;
+    return {};
 }
 
 namespace ok::arch
@@ -156,10 +171,15 @@ namespace ok::interrupt
 InputIrq::Handler handler;
 InputIrq* binding;
 usize records_added{}, wakes{}, removals{};
+bool busy{};
 
 Status unbind_input_irq(InputIrq& irq)
 {
     assert(&irq == binding);
+    if (busy)
+    {
+        return Status::busy();
+    }
     ++removals;
     binding = nullptr;
     return {};
@@ -233,7 +253,16 @@ int main()
     assert(!input.initialize(context, 0) && !input.activate());
     vio::TestInput::stuck = false;
     assert(input.reset() && devices[1].reset() && !charges);
+    for (auto size : {19, 129})
+    {
+        vio::TestInput::bytes = size;
+        assert(!input.initialize(context, 0) && input.reset() && !charges);
+    }
+    vio::TestInput::bytes = 20;
+    assert(input.initialize(context, 0) && input.axis(0).value().maximum == 100 && input.reset());
+    vio::TestInput::bytes = 0;
     assert(input.initialize(context, 0) && input.activate());
+    assert(!input.axis(0));
     display::InputSample records[64]{};
     assert(!input.poll(records) && !interrupt::binding);
     interrupt::refuse_arm = false;
@@ -317,6 +346,11 @@ int main()
     interrupt::fire();
     assert(!input.poll(records) && input.losses == 3 && input.poll(records) == 5 && !input.poll(records));
     assert(!input.activate());
+    interrupt::busy = vio::TestInput::stuck = true;
+    assert(!input.reset() && interrupt::binding && charges);
+    interrupt::busy = false;
+    assert(!input.reset() && !interrupt::binding && charges);
+    vio::TestInput::stuck = false;
     assert(input.reset() && !charges);
     assert(input.initialize(context, 0) && input.activate());
     assert(input.poll(records) == 63);
@@ -333,13 +367,16 @@ int main()
     vio::TestInput::stuck = true;
     assert(!registered_shutdown(stop));
     assert(!interrupt::binding && interrupt::removals == before + 1 && charges == max_devices);
+    assert(!exit(context) && !withdrawn && charges == max_devices);
     for (auto& device : devices)
     {
         assert(!device.activate() && !device.poll(records));
-        vio::TestInput::stuck = false;
-        assert(device.reset());
     }
-    assert(!charges);
+    vio::TestInput::stuck = false;
+    refuse_withdraw = true;
+    assert(!exit(context) && !charges && withdrawn == 1 && published == max_devices - 1);
+    refuse_withdraw = false;
+    assert(exit(context) && withdrawn == max_devices && !published && !charges);
 
     vio::tablet = true;
     for (bool mmio : {false, true})

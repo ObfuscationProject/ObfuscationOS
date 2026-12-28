@@ -14,6 +14,7 @@
 
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_services.hpp>
+#include "../module_lifecycle.hpp"
 #include "../pci/pci.hpp"
 #include "../virtio/io.hpp"
 #include "../virtio/poll.hpp"
@@ -107,6 +108,7 @@ struct Device
     alignas(64) Ring control{};
     alignas(64) Ring interrupt{};
     alignas(64) u8 reports[buffers][report_bytes]{};
+    u64 outstanding[buffers]{};
     usize ready_head{0}, ready_count{0}, spare_count{0};
     u8 ready[buffers]{}, ready_length[buffers]{}, spare[spares]{};
     alignas(64) u8 descriptor[256]{};
@@ -155,7 +157,7 @@ class Xhci final : public usb::Host
 public:
     Status initialize(const NativeModuleContext& context)
     {
-        if (memory_)
+        if (memory_ || uncertain_ || pci_.pending_window())
         {
             return Status::busy("xHCI rings still charged");
         }
@@ -167,13 +169,31 @@ public:
         {
             return status;
         }
-        if (auto status = pci_.configure_bars([&] { return prepare(context); }); !status)
+        // Charge the PCI transaction until the coherent allocation takes over.
+        auto prepared = os::drivers::start_driver<os::drivers::StartupCharge::provisional>(
+            context,
+            [&] { return pci_.configure_bars([&] { return prepare(context); }); },
+            [&]
+            {
+                if (uncertain_ || pci_.pending_window())
+                {
+                    return Status::io_error("xHCI probe rollback incomplete");
+                }
+                return Status{};
+            }
+        );
+        if (!prepared)
         {
-            base_ = operational_ = runtime_ = doorbells_ = 0;
-            bar0_ = 0;
-            return status;
+            if (memory_)
+            {
+                return unwind(prepared);
+            }
+            return prepared;
         }
-        pci_.update_command(0, 4);
+        if (auto status = pci_.command(0x406); !status)
+        {
+            return unwind(status);
+        }
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_->dcbaa));
         init_ring(memory_->command);
@@ -213,18 +233,50 @@ public:
     {
         running_ = false;
         // A failed reset keeps both the charge and the module image alive.
-        const auto reset = halt_reset();
-        pci_.disable();
-        if (reset && native_module_dma_free_coherent(buffer_))
+        if (!memory_ || uncertain_)
         {
-            memory_ = nullptr;
-            buffer_ = {};
+            return Status::busy("xHCI rollback unavailable");
         }
+        // Decode may be off on retry. Retire MMIO before restoring any BAR.
+        if (operational_)
+        {
+            if (auto status = halt_reset(); !status)
+            {
+                return status;
+            }
+            operational_ = runtime_ = doorbells_ = 0;
+        }
+        if (base_)
+        {
+            if (auto status = pci_.disable(); !status)
+            {
+                return status;
+            }
+            if (auto status = pci_.restore_window(); !status)
+            {
+                return status;
+            }
+            base_ = 0;
+        }
+        if (auto status = native_module_dma_free_coherent(buffer_); !status)
+        {
+            return status;
+        }
+        memory_ = nullptr;
+        buffer_ = {};
         return failure.code() == StatusCode::not_found ? Status::io_error("xHCI publication failed") : failure;
     }
 
     Status shutdown(ModuleShutdownPhase phase)
     {
+        if (phase == ModuleShutdownPhase::stop && stopped_)
+        {
+            return {};
+        }
+        if (!running_ || uncertain_)
+        {
+            return Status::unsupported("xHCI is inactive");
+        }
         // Live requests may still select another function on the shared PCI ports.
         if (phase != ModuleShutdownPhase::capability
             && (pci_.config32(0x10) != bar0_ || ((bar0_ & 4) && pci_.config32(0x14))
@@ -232,7 +284,7 @@ public:
         {
             return Status::unsupported("xHCI PCI ownership changed");
         }
-        if (!running_ || !base_ || pci_.bar(0) != base_ || operational_ != base_ + Io::read8(base_)
+        if (!base_ || pci_.bar(0) != base_ || operational_ != base_ + Io::read8(base_)
             || (read32(operational_) & 3) != 1 || (read32(operational_ + 4) & (1 | 4 | (1u << 11) | (1u << 12))))
         {
             return Status::unsupported("xHCI controller is no longer running");
@@ -244,7 +296,16 @@ public:
                 return {};
             case ModuleShutdownPhase::stop:
                 running_ = false;
-                return halt_reset();
+                if (auto status = halt_reset(); !status)
+                {
+                    return status;
+                }
+                if (auto status = pci_.disable(); !status)
+                {
+                    return status;
+                }
+                stopped_ = true;
+                return {};
         }
         return Status::unsupported();
     }
@@ -469,7 +530,10 @@ public:
         device.ready_head = (device.ready_head + 1) % buffers;
         if (device.ready_count > spares)
         {
-            post(device, buffer);
+            if (!post(device, buffer))
+            {
+                return Status::fault("USB report transfer still owned");
+            }
             ring_doorbell(device.slot, device.dci);
         }
         else
@@ -502,13 +566,21 @@ private:
                 }
             ))
         {
-            pci_.disable_bus_master();
+            uncertain_ = true;
+            if (auto status = pci_.disable_bus_master(); !status)
+            {
+                return status;
+            }
             return Status::io_error("xHCI did not halt");
         }
         write32(operational_, 2);
         if (!wait([&] { return (read32(operational_) & 2) == 0 && (read32(operational_ + 4) & (1u << 11)) == 0; }))
         {
-            pci_.disable_bus_master();
+            uncertain_ = true;
+            if (auto status = pci_.disable_bus_master(); !status)
+            {
+                return status;
+            }
             return Status::io_error("xHCI did not reset");
         }
 
@@ -709,18 +781,33 @@ private:
         return device.info.max_packet < report_bytes ? device.info.max_packet : report_bytes;
     }
 
-    void post(Device& device, u8 buffer)
+    bool post(Device& device, u8 buffer)
     {
-        enqueue(
+        const auto next = dma(&device.interrupt.trbs[device.interrupt.index]);
+        for (auto address : device.outstanding)
+        {
+            if (address == next || device.outstanding[buffer])
+            {
+                reject(device);
+                scan_ = true;
+                return false;
+            }
+        }
+        device.outstanding[buffer] = enqueue(
             device.interrupt,
             dma(device.reports[buffer]),
             static_cast<u32>(packet_length(device)),
             (trb_normal << 10) | (1u << 5) | (1u << 2)
         );
+        return true;
     }
 
     void post_interrupts(Device& device)
     {
+        for (auto& address : device.outstanding)
+        {
+            address = 0;
+        }
         device.spare_count = 0;
         for (u8 i = in_flight; i < buffers; ++i)
         {
@@ -728,7 +815,10 @@ private:
         }
         for (u8 i = 0; i < in_flight; ++i)
         {
-            post(device, i);
+            if (!post(device, i))
+            {
+                return;
+            }
         }
         device.interrupt_running = true;
         ring_doorbell(device.slot, device.dci);
@@ -756,27 +846,21 @@ private:
                 scan_ = true;
                 return;
             }
-            // Which buffer: the completed TRB's parameter names it.
-            u64 buffer = 0;
-            for (const auto& entry : device.interrupt.trbs)
-            {
-                if (dma(&entry) == trb)
-                {
-                    buffer = little(entry.parameter);
-                    break;
-                }
-            }
+            // A ring address identifies a transfer only while it is outstanding.
             u8 index = 0;
-            while (index < buffers && dma(device.reports[index]) != buffer)
+            while (index < buffers && device.outstanding[index] != trb)
             {
                 ++index;
             }
-            if (!buffer || index == buffers || device.ready_count == buffers)
-            {
-                return;
-            }
             const auto length = packet_length(device);
             const auto remaining = status & 0xffffff;
+            if (!trb || index == buffers || device.ready_count == buffers || remaining > length)
+            {
+                reject(device);
+                scan_ = true;
+                return;
+            }
+            device.outstanding[index] = 0;
             if (remaining < length)
             {
                 const auto tail = (device.ready_head + device.ready_count++) % buffers;
@@ -790,7 +874,10 @@ private:
                 }
                 index = device.spare[--device.spare_count];
             }
-            post(device, index);
+            if (!post(device, index))
+            {
+                return;
+            }
             ring_doorbell(device.slot, device.dci);
             return;
         }
@@ -1289,7 +1376,7 @@ private:
     Memory* memory_{};
     Pci pci_{};
     u32 bar0_{};
-    bool running_{};
+    bool running_{}, uncertain_{}, stopped_{};
     Step step_{Step::idle};
     Device* active_{nullptr};
     Completion completion_{};
@@ -1321,22 +1408,24 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    if (auto status = host.initialize(context); !status)
-    {
-        return status;
-    }
-    const auto published = native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::generic,
-        os::drivers::usb::host_device,
-        os::drivers::usb::host_interface,
-        static_cast<usb::Host*>(&host)
+        [&]() -> Status
+        {
+            if (auto status = host.initialize(context); !status)
+            {
+                return status;
+            }
+            const auto published = native_module_publish_device(
+                context,
+                ModuleDeviceClass::generic,
+                os::drivers::usb::host_device,
+                os::drivers::usb::host_interface,
+                static_cast<usb::Host*>(&host)
+            );
+            return published ? published : host.unwind(published);
+        }
     );
-    return published ? published : host.unwind(published);
 }
 } // namespace
 

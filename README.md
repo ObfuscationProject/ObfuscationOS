@@ -203,7 +203,12 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro loads its drivers from an embedded archive. A supported clean ext4
+The distro loads its drivers from an embedded archive. The ABI 103 SDK
+requires playback UAPI v1 alongside global UAPI 0.23.0. Sound hardware
+is optional. See [Virtio playback](docs/qualification/AUDIO_PLAYBACK.md)
+for maintenance image and capture checks.
+
+A supported clean ext4
 disk is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
 MIPS/MIPS64 PCI and ppce500 PPC PCI. A [release desktop](docs/RELEASES.md)

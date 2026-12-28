@@ -5,7 +5,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
-#include "reset.hpp"
+#include "../module_lifecycle.hpp"
 #include "rng.hpp"
 
 namespace
@@ -43,9 +43,11 @@ public:
 
 Entropy entropy;
 
+driver::EntropySource* published_rng_owner{};
+
 Status shutdown(ModuleShutdownPhase phase)
 {
-    if (!entropy.source_)
+    if (!entropy.source_ || entropy.source_ != published_rng_owner)
     {
         return Status::unsupported("missing virtio-rng owner");
     }
@@ -53,7 +55,7 @@ Status shutdown(ModuleShutdownPhase phase)
     {
         case ModuleShutdownPhase::capability:
         case ModuleShutdownPhase::preflight:
-            return entropy.shutdown_capability();
+            return {};
         case ModuleShutdownPhase::stop:
             return entropy.stopped_ ? Status{} : Status::busy("virtio-rng reset was not acknowledged");
     }
@@ -62,11 +64,7 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    return os::drivers::virtio::start_module(
+    return os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
         context,
         [&]() -> Status
         {
@@ -75,7 +73,7 @@ Status init(NativeModuleContext& context)
             {
                 return source.status();
             }
-            entropy.source_ = source.value();
+            published_rng_owner = entropy.source_ = source.value();
             return native_module_publish_device(
                 context,
                 ModuleDeviceClass::entropy,

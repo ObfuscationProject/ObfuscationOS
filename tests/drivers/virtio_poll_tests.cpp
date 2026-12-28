@@ -158,10 +158,6 @@ int main()
         return count / 1000;
     };
     assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
-    count = 0;
-    auto pending = [] { return false; };
-    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5 : 4; };
-    assert(poll_until(block_request, pending, backwards, 0, 10).message() == block_request.regressed);
     auto frozen = [&]() -> Result<u64>
     {
         assert(++count <= PollLimit::max_stalled);
@@ -270,6 +266,21 @@ int main()
         retired = true;
         assert(complete(0) && polled == 3 && irq.bound());
     }
+    // A clock can regress while remaining ahead of the start.
+    count = 0;
+    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5
+                                                   : count == 2 ? 4
+                                                                : 10; };
+    assert(poll_until(block_request, never, backwards, 0, 10).message() == block_request.regressed);
+    count = 0;
+    assert(wait_until(block_request, never, never, backwards, 0, 10, awake).message() == block_request.regressed);
+    count = 0;
+    assert(!poll_until(block_request, never, frozen, 0, 10));
+    const auto limit = count;
+    count = 0;
+    assert(poll_until(block_request, [&] { return count == limit; }, frozen, 0, 10));
+    count = 0;
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
     // A host stall: QEMU waits on a host fdatasync while the guest clock
     // (host time under TCG) runs on, and the vCPU resumes before the device
     // completes. The block request deadline outlasts the stall, which the

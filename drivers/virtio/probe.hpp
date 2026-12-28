@@ -1,35 +1,25 @@
 #pragma once
-
-#include <ok/arch/clock.hpp>
 #include "../pci/config.hpp"
-#include "poll.hpp"
+#include "reset.hpp"
 
 namespace os::drivers::detail
 {
+using virtio::reset_device;
+
 template <class Transport>
-ok::Status reset_device(
-    Transport& transport,
-    const WaitSubject& subject,
-    ok::u64 timeout,
-    ok::Result<ok::u64> started = ok::arch::monotonic_nanoseconds()
-)
+ok::Status abort_probe(Transport& transport, bool& claimed, const WaitSubject& subject, ok::u64 timeout)
 {
-    if (!started)
+    if (claimed)
     {
-        return started.status();
+        if (auto status = reset_device(transport, subject, timeout); !status)
+        {
+            return status;
+        }
+        claimed = false;
     }
-    transport.status(0);
-    return poll_until(
-        subject,
-        [&] { return transport.status() == 0; },
-        [] { return ok::arch::monotonic_nanoseconds(); },
-        started.value(),
-        timeout
-    );
+    return pci::rollback_probe(transport).status();
 }
 
-// Block and entropy keep their static queues on any failed reset. `claimed`
-// stays set while the device may still know them.
 template <class Transport, class Start>
 ok::Status probe_device(Transport& transport, bool& claimed, const WaitSubject& subject, ok::u64 timeout, Start start)
 {
@@ -37,27 +27,22 @@ ok::Status probe_device(Transport& transport, bool& claimed, const WaitSubject& 
     {
         return status;
     }
-    if (auto status = ok::arch::initialize_clock(); !status)
-    {
-        pci::rollback_probe(transport);
-        return status;
-    }
-    const auto started = ok::arch::monotonic_nanoseconds();
-    if (!started)
-    {
-        pci::rollback_probe(transport);
-        return started.status();
-    }
     claimed = true;
-    if (auto status = reset_device(transport, subject, timeout, started); !status)
+    auto status = ok::arch::initialize_clock();
+    if (status)
     {
-        return status;
+        status = reset_device(transport, subject, timeout);
     }
-    const auto status = start();
-    if (!status && reset_device(transport, subject, timeout))
+    if (status)
     {
-        claimed = false;
-        pci::rollback_probe(transport);
+        status = start();
+    }
+    if (!status)
+    {
+        if (auto restored = abort_probe(transport, claimed, subject, timeout); !restored)
+        {
+            return restored;
+        }
     }
     return status;
 }

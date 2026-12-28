@@ -676,7 +676,7 @@ def validate_native_job_control_profile(headers: Path, processes: int) -> None:
         'inline constexpr u32 native_job_control_serialized_boot_cpu = 1;',
         f'inline constexpr u32 native_job_control_process_capacity = {processes};',
         'inline constexpr u32 native_job_control_signal_max = 64;',
-        'inline constexpr u32 native_job_control_owed_kernel_records = 64;',
+        f'inline constexpr u32 native_job_control_owed_kernel_records = {processes};',
         'inline constexpr u32 native_job_control_sigaction_bytes = 24;',
         'inline constexpr u32 native_job_control_cld_stopped = 5;',
         'inline constexpr u32 native_job_control_cld_continued = 6;',
@@ -1472,6 +1472,59 @@ def validate_arm32_image(payload: bytes) -> None:
         raise ValueError("ARM image entry branch must land after the header inside the emitted image")
 
 
+NATIVE_AUDIO_PROFILE = "ok.audio.playback.v1"
+NATIVE_AUDIO_HEADERS = ("ok/audio/device.hpp", "ok/audio/service.hpp", "ok/audio/node.hpp",
+                        "ok/core/module_abi.hpp", "ok/uapi/audio.h", "ok/arch/pci_config.hpp",
+                        "ok/interrupt/platform.hpp", "ok/interrupt/irq_chip.hpp")
+NATIVE_AUDIO_DEFINES = {
+    "OK_AUDIO_UAPI_VERSION": "1U", "OK_AUDIO_POSITION_UNCERTAIN": "1U",
+    "OK_AUDIO_S16LE": "1U", "OK_AUDIO_RATE": "48000U", "OK_AUDIO_CHANNELS": "2U",
+    "OK_AUDIO_PERIOD_FRAMES": "960U", "OK_AUDIO_PERIOD_BYTES": "3840U",
+    "OK_AUDIO_PERIODS": "6U", "OK_AUDIO_TARGET": "5U", "OK_AUDIO_REFILL": "3U",
+    "OK_AUDIO_ACQUIRED": "1U", "OK_AUDIO_CONFIGURED": "2U", "OK_AUDIO_PREPARED": "3U",
+    "OK_AUDIO_RUNNING": "4U", "OK_AUDIO_DRAINING": "5U", "OK_AUDIO_XRUN": "6U",
+    **{"OK_AUDIO_IOC_" + request: f"0x6f41{i:04x}U" for i, request in enumerate(
+        ("GET_INFO", "ACQUIRE", "CONFIGURE", "PREPARE", "START", "GET_STATUS",
+         "DRAIN", "DROP", "RELEASE", "SESSION"), 1)},
+}
+_AUDIO_HEADER = "{ uint32_t size; uint32_t version; "
+_AUDIO_OWNER = _AUDIO_HEADER + "uint64_t session; uint64_t generation; "
+NATIVE_AUDIO_RECORDS = {
+    "ok_audio_info": _AUDIO_HEADER + "uint64_t session; uint32_t active; uint32_t format; uint32_t rate; "
+                     "uint32_t channels; uint32_t period_frames; uint32_t periods; uint32_t target; "
+                     "uint32_t refill; char name[48]; uint32_t reserved[2]; }",
+    "ok_audio_session": _AUDIO_HEADER + "uint64_t generation; uint32_t active; uint32_t reserved; }",
+    "ok_audio_lease": _AUDIO_OWNER + "uint32_t reserved[2]; }",
+    "ok_audio_config": _AUDIO_OWNER + "uint32_t format; uint32_t rate; uint32_t channels; "
+                       "uint32_t period_frames; uint32_t periods; uint32_t reserved; }",
+    "ok_audio_status": _AUDIO_OWNER + "uint64_t epoch; uint64_t submitted_frames; uint64_t completed_frames; "
+                       "uint64_t discarded_frames; uint64_t underruns; uint64_t missed_refills; uint64_t timestamp_ns; "
+                       "uint32_t state; uint32_t queued_periods; uint32_t available_periods; uint32_t latency_frames; "
+                       "uint32_t error; uint32_t flags; }",
+}
+
+
+def validate_native_audio_profile(headers: Path) -> None:
+    device = shared_file_contract_code((headers / "ok/audio/device.hpp").read_text())
+    declarations = " ".join(device.split())
+    for expected in ('constexpr std::string_view playback_interface{"' + NATIVE_AUDIO_PROFILE + '"};',
+                     "class PlaybackDevice", "constexpr u32 position_uncertain = 1;",
+                     "constexpr u32 position_underrun = 2;",
+                     "enum class Outcome : u32 { consumed, underrun, lost, missed_refill, };",
+                     "struct Position { u64 submitted; u64 completed; u64 timestamp_ns; "
+                     "u32 available; u32 latency_frames; u32 flags{}; };"):
+        if declarations.count(expected) != 1:
+            raise ValueError("kernel SDK audio playback contract mismatch: " + expected)
+    abi = (headers / "ok/core/module_abi.hpp").read_text()
+    abi = re.sub(r"/\*.*?\*/|//[^\n]*", " ", abi, flags=re.DOTALL)
+    if "enum class ModuleDeviceClass : u8 { generic, entropy, block, network, display, input, audio, };" not in " ".join(abi.split()):
+        raise ValueError("kernel SDK audio device class mismatch")
+    code, directives = uapi_contract_directives(headers / "ok/uapi/audio.h", "OK_UAPI_AUDIO_H",
+                                                ["#ifndef OK_UAPI_AUDIO_H", "#endif"], "audio")
+    require_uapi_defines(directives, NATIVE_AUDIO_DEFINES, "audio")
+    require_uapi_records(code, NATIVE_AUDIO_RECORDS, "audio")
+
+
 def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) -> dict:
     sdk = sdk.resolve()
     manifest_path = sdk / "manifest.json"
@@ -1639,6 +1692,9 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     required.update("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS)
     required.update("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS)
     required.update(NATIVE_MODULE_HEADERS)
+    if manifest.get("native_audio_profile") != NATIVE_AUDIO_PROFILE:
+        raise ValueError(f"kernel SDK requires native_audio_profile {NATIVE_AUDIO_PROFILE}")
+    required.update("include/" + name for name in NATIVE_AUDIO_HEADERS)
     required.add("module/exports.txt")
     if image_format == "bios-disk":
         required.add("boot/boot16.bin")
@@ -1679,6 +1735,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_native_group_signal_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_console_control_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_pty_profile(sdk / "include")
+    validate_native_audio_profile(sdk / "include")
     validate_native_tty_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_job_control_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_termination_profile(sdk / "include")

@@ -1,9 +1,10 @@
 // Native module "virtio-net": publishes the boot-lifetime Virtio NIC owner;
-// the consumer starts the link. Exit refuses while the link is active or quarantined, so an
+// the consumer starts the link. Exit refuses while the link is active, so an
 // unload never frees descriptor rings a started device still owns.
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "../module_lifecycle.hpp"
 #include "net.hpp"
 
 namespace
@@ -90,34 +91,36 @@ Status shutdown(ModuleShutdownPhase phase)
         case ModuleShutdownPhase::capability:
             return ethernet.shutdown_capability();
         case ModuleShutdownPhase::preflight:
-            return ethernet.shutdown_preflight();
+            return os::drivers::virtio_net_device().shutdown_owner();
         case ModuleShutdownPhase::stop:
-            return ethernet.active() ? Status::busy("virtio-net still active") : ethernet.shutdown_capability();
+            return ethernet.active() ? Status::busy("virtio-net still active")
+                                     : os::drivers::virtio_net_device().shutdown_owner();
     }
     return Status::unsupported();
 }
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::network,
-        os::drivers::ethernet_device,
-        os::drivers::ethernet_interface,
-        static_cast<os::drivers::EthernetDriver*>(&ethernet)
+        [&]() -> Status
+        {
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::network,
+                os::drivers::ethernet_device,
+                os::drivers::ethernet_interface,
+                static_cast<os::drivers::EthernetDriver*>(&ethernet)
+            );
+        }
     );
 }
 
 Status exit(NativeModuleContext& context)
 {
-    auto& link = os::drivers::virtio_net_device();
-    if (link.active() || !link.shutdown_preflight())
+    if (ethernet.active() || !os::drivers::virtio_net_device().shutdown_owner())
     {
-        return Status::busy("virtio-net link is active or quarantined");
+        return Status::busy("virtio-net link is active");
     }
     return native_module_withdraw_device(context, os::drivers::ethernet_device);
 }

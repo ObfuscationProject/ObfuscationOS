@@ -1,17 +1,12 @@
 // A register window that can ignore the block driver's queue-enable write.
-#include "drivers/virtio/transport.hpp"
+#include "drivers/virtio/io.hpp"
 
 #include <cassert>
 
-namespace os::drivers
-{
-namespace
+namespace os::drivers::virtio
 {
 using namespace ok;
 uptr refused{};
-
-template <typename T>
-void write(uptr, T);
 
 template <>
 void write<u16>(uptr address, u16 value)
@@ -30,14 +25,15 @@ void write<u32>(uptr address, u32 value)
         *reinterpret_cast<volatile u32*>(address) = virtio::little(value);
     }
 }
-} // namespace
-} // namespace os::drivers
+} // namespace os::drivers::virtio
 
 #include "drivers/virtio/block.cpp"
 
 int main()
 {
     using namespace os::drivers;
+    using virtio::refused;
+    using virtio::write;
     Queue queue{};
     alignas(8) ok::u8 registers[256]{};
     const auto base = reinterpret_cast<ok::uptr>(registers);
@@ -48,6 +44,7 @@ int main()
     assert(!mmio.setup(queue));
     mmio.legacy_ = true;
     assert(mmio.setup(queue));
+    mmio.status(0);
     mmio.legacy_ = false;
     refused = 0;
     assert(mmio.setup(queue));
@@ -57,6 +54,7 @@ int main()
     pci.common_ = base;
     pci.notify_ = base + 128;
     pci.notify_length_ = 2;
+    write<ok::u16>(base + 18, 1);
     write<ok::u16>(base + 24, queue_size);
     refused = base + 28;
     assert(!pci.setup(queue));

@@ -11,8 +11,8 @@
 namespace os::boot
 {
 
-// Loads the module unless it is already loaded. not_found from the module's
-// init means its device is absent (the loader has already unloaded it).
+// Only a live module can satisfy a repeated load. Sound uses no_device
+// for a discovery miss because not_found can also mean a missing file.
 ok::Status load_driver_module(std::string_view module);
 
 // Loads every driver module while the boot archive is still the root (the

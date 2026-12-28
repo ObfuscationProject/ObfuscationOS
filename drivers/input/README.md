@@ -7,14 +7,16 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 `ok.input.device.v2`; the kernel drains it into a bounded per-device queue
 (512 events, drops counted) during seat service and reads.
 
-At activation Virtio discards staged and device-side input, pending loss
-and any undelivered marker under the queue lock. An ordinary zero poll
-ends the seat's discard pass. Virtio checks the used ring even with an
-interrupt pending. During a lease, staging overflow invalidates the
-backlog. The driver reports loss to seat0 with a zero poll. A full
-device queue can hide dropped releases, so the driver also discards that
-batch and the backlog before reposting. This can cancel a burst even if
-no event was lost. The next records start with SYN_DROPPED.
+At activation Virtio discards staged input, a snapshot of device-side
+completions, pending loss and any undelivered marker under the queue lock.
+A zero poll confirms an empty backlog and ends the seat's discard of input
+from before the lease. Virtio checks the used ring even with an interrupt
+pending. Exhausting every posted buffer can hide missed releases, so the
+driver discards that batch and the backlog before reposting. This can cancel
+a burst even if no event was lost. An invalid event or staging overflow
+discards the backlog too. The next poll reports the loss to the seat and
+returns zero. The following polls deliver SYN_DROPPED and modifier releases
+before the input that came after the loss.
 
 The PS/2 controller reads up to 128 bytes per interrupt. A poll can read a
 second batch when only the other port has delivered input. If the controller
@@ -70,12 +72,13 @@ an unavailable pair. Returning the last loan leaves pending bytes for
 rescue, even if no interrupt arrived. Each handoff carries the remaining
 mouse payload and E0 or Pause tail lengths. The next owner skips those
 bytes on the corresponding port, even across another short loan. Malta uses polling only and configures
-its own three-byte stream.
-
+its own three-byte stream. It saves the firmware configuration byte before
+changing the controller and restores it on failed setup, stop or unload.
 Virtio input resets every claimed device on failed startup, including a
 failure to publish a later input. Each reset waits for status zero. If any
-device fails to stop, the loader retains the module and all its queues.
-Exit refuses unload on an IRQ unbind or reset failure.
+device fails to stop, the loader retains the module and each uncertain queue.
+Exit resets every device before withdrawing any names. Failed IRQ removal,
+reset or PCI restoration blocks unload. A retry skips already withdrawn names.
 
 After observing used-index progress the harvester orders DMA reads before
 loading the element or its eight-byte event. Each harvest covers one snapshot

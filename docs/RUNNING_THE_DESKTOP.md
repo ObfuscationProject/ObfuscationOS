@@ -113,6 +113,18 @@ The network needs a QEMU with user networking. The packaged QEMU has none, and
 the machine says at the start that it has no network. If the host has another
 QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
 
+Sound is opt-in. Both `xmake qemu-desktop` and `xmake qemu-distro` take
+`--sound=none` for a silent device, `--sound=sdl` to select an installed
+host backend or `--sound-wav=FILE` to capture stereo at 48 kHz. Use
+[QEMU 8.2 or newer](https://www.qemu.org/2023/12/20/qemu-8-2-0/) with the
+[Virtio sound model](https://www.qemu.org/docs/master/system/devices/virtio/virtio-snd.html)
+and the requested backend enabled. The RV32 and RV64 desktop requires
+`--no-network` with sound. Its eight MMIO slots otherwise fill before the
+sound device can attach. The default desktop retains networking and both
+rescue input devices. Playback currently needs the
+[direct acceptance probe](qualification/AUDIO_PLAYBACK.md) on a maintenance
+image. There is no desktop mixer yet.
+
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the
 console switches to the login prompt automatically.

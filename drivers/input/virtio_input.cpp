@@ -18,6 +18,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "../module_lifecycle.hpp"
 #include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
 #include "loss.hpp"
@@ -55,21 +56,19 @@ public:
         {
             return Status::busy("Virtio input still claimed");
         }
-        if (!discovered_)
-        {
-            if (auto status = vio::discover(transport_, virtio_input_device, instance); !status)
-            {
-                return status;
-            }
-            discovered_ = true;
-        }
-        claimed_ = true;
-        if (auto status = queue_.allocate(context); !status)
+        auto status =
+            queue_.claim(context, transport_, [&] { return vio::discover(transport_, virtio_input_device, instance); });
+        if (!status)
         {
             return status;
         }
-        capabilities_ = used_ = 0;
+        claimed_ = true;
         staging_.restart();
+        for (auto& axis : axes_)
+        {
+            axis = {};
+        }
+        capabilities_ = used_ = 0;
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -106,15 +105,20 @@ public:
         for (u16 index = 0; index < queue_size; ++index)
         {
             queue_->ring.descriptors[index] = {
-                vio::little(vio::physical(&queue_->events[index])),
+                vio::little(queue_.address(&queue_->events[index])),
                 vio::little(u32{sizeof(Event)}),
                 vio::little(vio::descriptor_write),
                 0
             };
             queue_->ring.available.ring[index] = vio::little(index);
         }
-        if (auto status =
-                transport_.setup(0, queue_size, queue_->ring.descriptors, &queue_->ring.available, &queue_->ring.used);
+        if (auto status = transport_.setup_dma(
+                0,
+                queue_size,
+                queue_.address(queue_->ring.descriptors),
+                queue_.address(&queue_->ring.available),
+                queue_.address(&queue_->ring.used)
+            );
             !status)
         {
             return fail(status);
@@ -122,12 +126,11 @@ public:
         available_ = queue_size;
         vio::barrier();
         queue_->ring.available.index = vio::little(available_);
-        if (!vio::start_device(transport_))
+        vio::barrier();
+        if (!vio::start_device(transport_) || !transport_.notify(0))
         {
-            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+            return fail(Status::fault("Virtio input activation failed"));
         }
-        os::drivers::pci::commit_probe(transport_);
-        transport_.notify(0);
         ready_ = true;
         return Status::success();
     }
@@ -157,8 +160,12 @@ public:
         staging_.discard();
         static_cast<void>(harvest(display::InputOrigin::poll));
         staging_.discard();
+        if (staging_.retired())
+        {
+            return Status::fault("Invalid Virtio input queue");
+        }
         loss_.clear(staging_.dropped());
-        return staging_.retired() ? Status::no_device("Virtio input queue retired") : Status::success();
+        return Status::success();
     }
 
     usize poll(std::span<display::InputSample> out) override
@@ -198,7 +205,8 @@ public:
     Status check(bool published)
     {
         const QueueLock::Guard guard(lock_);
-        if (published != claimed_ || ready_ != claimed_ || (claimed_ && (!queue_ || transport_.status() != 15)))
+        if (staging_.retired() || published != claimed_ || ready_ != claimed_
+            || (claimed_ && (!queue_ || transport_.status() != 15)))
         {
             return Status::unsupported("Virtio input owner is not ready");
         }
@@ -211,15 +219,13 @@ public:
             const QueueLock::Guard guard(lock_);
             ready_ = false;
         }
-        // Removal can wait for a bottom half that needs the queue lock.
+        // Removal can wait for a bottom half that needs the queue lock. The
+        // device stops even when its line cannot be given back.
         Status result{};
         if (interrupt_bound_)
         {
             result = interrupt::unbind_input_irq(irq_);
-            if (result)
-            {
-                interrupt_bound_ = false;
-            }
+            interrupt_bound_ = !result;
         }
         if (claimed_)
         {
@@ -238,11 +244,11 @@ public:
         {
             return status;
         }
-        if (os::drivers::pci::rollback_probe(transport_))
+        if (auto status = queue_.restore(transport_); !status)
         {
-            discovered_ = false;
+            return status;
         }
-        return queue_.release();
+        return {};
     }
 
 private:
@@ -372,7 +378,7 @@ private:
     display::InputAxis axes_[max_axes]{};
     interrupt::InputIrq irq_{*this, &VirtioInput::serve_interrupt};
     bool interrupt_bound_{false};
-    bool claimed_{false}, discovered_{false};
+    bool claimed_{false};
     bool ready_{false};
 };
 
@@ -380,22 +386,9 @@ VirtioInput devices[max_devices]{};
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
-// One stalled reset must not leave the other queues running.
-Status stop()
-{
-    Status result{};
-    for (auto& device : devices)
-    {
-        if (auto status = device.stop(); !status && result)
-        {
-            result = status;
-        }
-    }
-    return result;
-}
-
 Status shutdown(ModuleShutdownPhase phase)
 {
+    Status result{};
     switch (phase)
     {
         case ModuleShutdownPhase::capability:
@@ -413,62 +406,80 @@ Status shutdown(ModuleShutdownPhase phase)
             }
             return {};
         case ModuleShutdownPhase::stop:
-            return stop();
+            for (auto& device : devices)
+            {
+                if (auto status = device.stop(); !status && result)
+                {
+                    result = status;
+                }
+            }
+            return result;
     }
     return Status::unsupported();
 }
 
+Status reset_all()
+{
+    Status result{};
+    for (auto& device : devices)
+    {
+        if (auto status = device.reset(); !status && result)
+        {
+            result = status;
+        }
+    }
+    return result;
+}
+
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    if (auto status = arch::initialize_clock(); !status)
-    {
-        return status;
-    }
-    for (usize index = 0; index < max_devices; ++index)
-    {
-        // Each instance takes the next unclaimed device: the ones taken before
-        // it already have a status.
-        auto status = devices[index].initialize(context, 0);
-        if (!status && status.code() == StatusCode::not_found && published)
+    return os::drivers::DriverModule<shutdown>::load(
+        context,
+        [&]() -> Status
         {
-            break;
-        }
-        if (status)
-        {
-            status = native_module_publish_device(
-                context,
-                ModuleDeviceClass::input,
-                names[index],
-                display::input_interface,
-                static_cast<display::InputDevice*>(&devices[index])
-            );
-        }
-        if (!status)
-        {
-            // The loader withdraws what was published; stop every device
-            // before its queue memory is released.
-            for (usize started = 0; started <= index; ++started)
+            if (auto status = arch::initialize_clock(); !status)
             {
-                if (auto reset = devices[started].reset(); !reset)
-                {
-                    status = reset;
-                }
+                return status;
             }
+            for (usize index = 0; index < max_devices; ++index)
+            {
+                // Each instance takes the next unclaimed device: the ones taken before
+                // it already have a status.
+                auto status = devices[index].initialize(context, 0);
+                if (!status && status.code() == StatusCode::not_found && published)
+                {
+                    break;
+                }
+                if (status)
+                {
+                    status = native_module_publish_device(
+                        context,
+                        ModuleDeviceClass::input,
+                        names[index],
+                        display::input_interface,
+                        static_cast<display::InputDevice*>(&devices[index])
+                    );
+                }
+                if (!status)
+                {
+                    return status;
+                }
+                ++published;
+            }
+            return Status::success();
+        },
+        []
+        {
+            // The loader withdraws partial publications.
             published = 0;
-            return status;
+            return reset_all();
         }
-        ++published;
-    }
-    return Status::success();
+    );
 }
 
 Status exit(NativeModuleContext& context)
 {
-    if (auto status = stop(); !status)
+    if (auto status = reset_all(); !status)
     {
         return status;
     }
@@ -480,15 +491,7 @@ Status exit(NativeModuleContext& context)
         }
         --published;
     }
-    Status result{};
-    for (auto& device : devices)
-    {
-        if (auto status = device.reset(); !status && result)
-        {
-            result = status;
-        }
-    }
-    return result;
+    return Status::success();
 }
 } // namespace
 

@@ -18,6 +18,7 @@ namespace os::drivers
 
 // Module file names in the boot archive, descriptor names and device names.
 inline constexpr std::string_view module_directory{"/lib/modules/"};
+inline constexpr std::string_view sound_module{"virtio-snd"};
 inline constexpr std::string_view entropy_module{"virtio-rng"};
 inline constexpr std::string_view entropy_device{"virtio-rng0"};
 inline constexpr std::string_view entropy_interface{"os.driver.entropy.v2"};

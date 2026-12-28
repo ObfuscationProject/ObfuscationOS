@@ -13,6 +13,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "../module_lifecycle.hpp"
 #include "loss.hpp"
 
 namespace
@@ -58,8 +59,12 @@ void write_data(u8 value)
     outb(0x60, value);
 }
 
+#if defined(OS_PS2_HOSTED_PORTS) && defined(TEST_MALTA)
+constexpr bool lend_from_kernel = false;
+#else
 constexpr bool lend_from_kernel = true;
-constexpr bool owns_configuration = false;
+#endif
+constexpr bool owns_configuration = !lend_from_kernel;
 #elif defined(__mips__)
 // Malta's ISA I/O space through the PIIX4 bridge, uncached.
 uptr isa(u16 port)
@@ -195,7 +200,12 @@ public:
         {
             // No firmware set the controller up: scan code translation (set 1)
             // as the PC firmware does, both ports clocked, interrupts off.
-            if (!configure(0x40, 0x33))
+            if (!write_command(0x20) || !read_byte(original_))
+            {
+                return Status::io_error("i8042 configuration unavailable");
+            }
+            restore_pending_ = true;
+            if (!configure(static_cast<u8>((original_ | 0x40) & ~0x33)))
             {
                 return Status::io_error("i8042 did not take its configuration");
             }
@@ -207,6 +217,22 @@ public:
         ready_ = true;
         return Status::success();
 #endif
+    }
+
+    Status restore()
+    {
+        ready_ = false;
+#if !defined(OS_PS2_ABSENT)
+        if (restore_pending_)
+        {
+            if (!configure(original_) || !wait_input_clear())
+            {
+                return Status::io_error("i8042 configuration restore failed");
+            }
+            restore_pending_ = false;
+        }
+#endif
+        return {};
     }
 
     bool ready_{};
@@ -338,20 +364,22 @@ private:
         return true;
     }
 
-    // Configuration byte: set `set` bits, clear `clear` bits.
-    static bool configure(u8 set, u8 clear)
+    u8 original_{};
+    bool restore_pending_{}, awaiting_config_{};
+
+    bool configure(u8 config)
     {
-        u8 config = 0;
-        if (!write_command(0x20) || !read_byte(config))
+        if (!awaiting_config_ && !write_command(0x60))
         {
             return false;
         }
-        config = static_cast<u8>((config | set) & ~clear);
-        if (!write_command(0x60) || !wait_input_clear())
+        awaiting_config_ = true;
+        if (!wait_input_clear())
         {
             return false;
         }
         write_data(config);
+        awaiting_config_ = false;
         return true;
     }
 
@@ -616,7 +644,7 @@ Status shutdown(ModuleShutdownPhase phase)
                 }
                 if (!controller.bound_)
                 {
-                    return {};
+                    return controller.restore();
                 }
                 break;
             default:
@@ -638,31 +666,40 @@ constexpr std::string_view mouse_name{"ps2-mouse0"};
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    if (auto status = controller.probe(); !status)
-    {
-        return status;
-    }
-    if (auto status = native_module_publish_device(
-            context,
-            ModuleDeviceClass::input,
-            keyboard_name,
-            display::input_interface,
-            static_cast<display::InputDevice*>(&keyboard)
-        );
-        !status)
-    {
-        return status;
-    }
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::input,
-        mouse_name,
-        display::input_interface,
-        static_cast<display::InputDevice*>(&mouse)
+        [&]() -> Status
+        {
+            if (auto status = controller.probe(); !status)
+            {
+                return status;
+            }
+            if (auto status = native_module_publish_device(
+                    context,
+                    ModuleDeviceClass::input,
+                    keyboard_name,
+                    display::input_interface,
+                    static_cast<display::InputDevice*>(&keyboard)
+                );
+                !status)
+            {
+                return status;
+            }
+            auto published = native_module_publish_device(
+                context,
+                ModuleDeviceClass::input,
+                mouse_name,
+                display::input_interface,
+                static_cast<display::InputDevice*>(&mouse)
+            );
+            if (!published)
+            {
+                auto removed = native_module_withdraw_device(context, keyboard_name);
+                return removed ? published : removed;
+            }
+            return {};
+        },
+        [] { return controller.restore(); }
     );
 }
 

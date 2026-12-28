@@ -1,4 +1,28 @@
 // Exercise the driver's final inspection with RAM in place of the status register.
+#include "drivers/virtio/io.hpp"
+
+namespace ok::arch
+{
+inline bool clock_ready{};
+inline void (*at_reset)(){};
+} // namespace ok::arch
+
+namespace os::drivers::virtio
+{
+template <>
+inline void write<ok::u8>(uptr address, ok::u8 value)
+{
+    if (!value && ok::arch::at_reset)
+    {
+        ok::arch::at_reset();
+    }
+    if (value || ok::arch::clock_ready)
+    {
+        *reinterpret_cast<volatile ok::u8*>(address) = value;
+    }
+}
+} // namespace os::drivers::virtio
+
 #include "drivers/virtio/net.cpp"
 
 #include <cassert>
@@ -30,19 +54,13 @@ void pci_config_write(PciFunction, u16, u32)
     assert(false);
 }
 
-bool clock_ready{};
-void (*at_reset)(){};
-
 Result<u64> monotonic_nanoseconds()
 {
     if (!clock_ready)
     {
         return Status::fault();
     }
-    if (at_reset)
-    {
-        at_reset();
-    }
+
     return u64{1};
 }
 } // namespace ok::arch
@@ -86,6 +104,7 @@ int main()
     assert(device.shutdown_preflight().code() == StatusCode::fault);
     used.index = 0;
     transport.status(79);
+    assert(device.shutdown_capability());
     assert(!device.shutdown_preflight());
     transport.status(15);
     assert(tx.ownership.count() == 2 && !tx.ownership.consumed());

@@ -447,11 +447,25 @@ int main() {
 
     def test_xmake_profiles_stage_separate_trees(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
-        self.assertIn('stage_rootfs(batchcmds, "full", "rootfs")', targets)
-        self.assertIn('stage_rootfs(batchcmds, "rescue", "rootfs-rescue")', targets)
+        for name, profile, tree in (("rootfs-stage", "full", "rootfs"),
+                                    ("rootfs-rescue-stage", "rescue", "rootfs-rescue"),
+                                    ("product-boot-archive", "product-boot", "product-boot")):
+            target = targets.split(f'target("{name}")')[1].split("target_end()")[0]
+            self.assertIn(f'stage_rootfs(batchcmds, "{profile}", "{tree}")', target)
+            self.assertEqual('add_deps("app-audio-probe")' in target, profile == "full")
+        self.assertNotIn('os.audio', targets)
+        contracts = (ROOT / "xmake/contracts.lua").read_text()
+        self.assertIn('task("audio-contract-test")', contracts)
+        self.assertIn('"virtio_sound", "audio_probe", "audio_playback_harness"', contracts)
+        self.assertNotIn('OS_AUDIO_PLAYBACK', (ROOT / 'modules/boot/driver_modules.cpp').read_text())
+        self.assertIn('profile == "full" and maintenance and not login and session == nil', targets)
+        self.assertEqual(targets.count('["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"}'), 1)
+        self.assertIn('for name in pairs(driver_module_sources)', targets)
+        self.assertIn('if not fixture_modules[name] then', targets)
         self.assertIn('stage_rootfs(batchcmds, "release", "rootfs-release")', targets)
         simplefs = targets[targets.index('target("rootfs-simplefs")'):targets.index('target("boot-archive")')]
         self.assertIn('add_deps("rootfs-rescue-stage")', simplefs)
+        self.assertIn('lib_modules_virtio-snd.okmod', targets.split('local simplefs_omit =')[1].split('target(')[0])
         # Only the journalled product image packs the login tree; with
         # native_console_login unset (auto) every other tree keeps the
         # maintenance console, and only y puts login on all of them.

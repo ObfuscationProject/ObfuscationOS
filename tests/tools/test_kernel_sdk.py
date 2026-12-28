@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (module_exports, scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
+from kernel_sdk import (module_exports, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
+                        scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
                         ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
@@ -170,7 +171,7 @@ TERMIOS_UAPI = ('#ifndef OK_UAPI_TERMIOS_H\n#define OK_UAPI_TERMIOS_H\n#include 
                 '_Static_assert(sizeof(struct ok_termios) == 36, "size");\n#endif\n' +
                 ''.join('#define ' + n + ' ' + v + '\n' for n, v in TERMIOS_DEFINITIONS) + '#endif\n')
 
-JOB_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_job_control_profile = "bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1";\ninline constexpr u32 native_job_control_version = 1;\ninline constexpr u32 native_job_control_module_abi = 103;\ninline constexpr u32 native_job_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_job_control_process_capacity = %d;\ninline constexpr u32 native_job_control_signal_max = 64;\ninline constexpr u32 native_job_control_owed_kernel_records = 64;\ninline constexpr u32 native_job_control_sigaction_bytes = 24;\ninline constexpr u32 native_job_control_cld_stopped = 5;\ninline constexpr u32 native_job_control_cld_continued = 6;\ninline constexpr u32 native_job_control_stop_overlay = 1;\ninline constexpr u32 native_job_control_wait_untraced = 1;\ninline constexpr u32 native_job_control_wait_continued = 1;\ninline constexpr u32 native_job_control_group_wait = 1;\ninline constexpr u32 native_job_control_waitid_pgid = 1;\ninline constexpr u32 native_job_control_nowait = 1;\ninline constexpr u32 native_job_control_waitid_rv32_only = 1;\ninline constexpr u32 native_job_control_nocldstop = 1;\ninline constexpr u32 native_job_control_orphaned_stop_discard = 1;\ninline constexpr u32 native_job_control_orphan_hangup = 1;\ninline constexpr u32 native_job_control_same_session_continue = 1;\ninline constexpr u32 native_job_control_native_dfl_ign = 1;\ninline constexpr u32 native_job_control_init_protection = 1;\ninline constexpr u32 native_job_control_owed_kernel_signals = 1;\ninline constexpr u32 native_job_control_native_handlers = 0;\ninline constexpr u32 native_job_control_native_masks = 0;\ninline constexpr u32 native_job_control_native_child_sigchld = 0;\ninline constexpr u32 native_job_control_broadcast = 0;\ninline constexpr u32 native_job_control_ptrace = 0;\ninline constexpr u32 native_job_control_core_dump = 0;\ninline constexpr u32 native_job_control_smp = 0;\n} // namespace ok::user\n' % PROCESS_CAPACITY
+JOB_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_job_control_profile = "bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1";\ninline constexpr u32 native_job_control_version = 1;\ninline constexpr u32 native_job_control_module_abi = 103;\ninline constexpr u32 native_job_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_job_control_process_capacity = %d;\ninline constexpr u32 native_job_control_signal_max = 64;\ninline constexpr u32 native_job_control_owed_kernel_records = %d;\ninline constexpr u32 native_job_control_sigaction_bytes = 24;\ninline constexpr u32 native_job_control_cld_stopped = 5;\ninline constexpr u32 native_job_control_cld_continued = 6;\ninline constexpr u32 native_job_control_stop_overlay = 1;\ninline constexpr u32 native_job_control_wait_untraced = 1;\ninline constexpr u32 native_job_control_wait_continued = 1;\ninline constexpr u32 native_job_control_group_wait = 1;\ninline constexpr u32 native_job_control_waitid_pgid = 1;\ninline constexpr u32 native_job_control_nowait = 1;\ninline constexpr u32 native_job_control_waitid_rv32_only = 1;\ninline constexpr u32 native_job_control_nocldstop = 1;\ninline constexpr u32 native_job_control_orphaned_stop_discard = 1;\ninline constexpr u32 native_job_control_orphan_hangup = 1;\ninline constexpr u32 native_job_control_same_session_continue = 1;\ninline constexpr u32 native_job_control_native_dfl_ign = 1;\ninline constexpr u32 native_job_control_init_protection = 1;\ninline constexpr u32 native_job_control_owed_kernel_signals = 1;\ninline constexpr u32 native_job_control_native_handlers = 0;\ninline constexpr u32 native_job_control_native_masks = 0;\ninline constexpr u32 native_job_control_native_child_sigchld = 0;\ninline constexpr u32 native_job_control_broadcast = 0;\ninline constexpr u32 native_job_control_ptrace = 0;\ninline constexpr u32 native_job_control_core_dump = 0;\ninline constexpr u32 native_job_control_smp = 0;\n} // namespace ok::user\n' % (PROCESS_CAPACITY, PROCESS_CAPACITY)
 JOB_CONTROL_DEFINITIONS = (('OK_SIGHUP', '1'), ('OK_SIGINT', '2'), ('OK_SIGQUIT', '3'), ('OK_SIGCHLD', '17'), ('OK_SIGCONT', '18'), ('OK_SIGSTOP', '19'), ('OK_SIGTSTP', '20'), ('OK_SIGTTIN', '21'), ('OK_SIGTTOU', '22'), ('OK_SIGWINCH', '28'), ('OK_SIG_DFL', '0'), ('OK_SIG_IGN', '1'), ('OK_NATIVE_SIGNAL_ACTION_VERSION', '1'), ('OK_WNOHANG', '1'), ('OK_WUNTRACED', '2'), ('OK_WCONTINUED', '8'))
 JOB_CONTROL_UAPI = ('#ifndef OK_UAPI_JOB_CONTROL_H\n#define OK_UAPI_JOB_CONTROL_H\n#include <stdint.h>\n' +
                     ''.join('#define ' + n + ' ' + v + '\n' for n, v in JOB_CONTROL_DEFINITIONS) +
@@ -212,6 +213,18 @@ def nondeclaration_marker_sources(declaration):
         sources.append(declaration + "inline constexpr decltype(0) (" + field + ") = 0;\n")
         sources.append(declaration + "[[maybe_unused]] int (" + field + ") = 0;\n")
     return sources
+
+AUDIO_UAPI = ("#ifndef OK_UAPI_AUDIO_H\n#define OK_UAPI_AUDIO_H\n" +
+              "".join(f"#define {key} {value}\n" for key, value in NATIVE_AUDIO_DEFINES.items()) +
+              "".join(f"struct {key} {value};\n" for key, value in NATIVE_AUDIO_RECORDS.items()) + "#endif\n")
+AUDIO_DEVICE = """constexpr std::string_view playback_interface{"ok.audio.playback.v1"};
+constexpr u32 position_uncertain = 1;
+constexpr u32 position_underrun = 2;
+enum class Outcome : u32 { consumed, underrun, lost, missed_refill, };
+struct Position { u64 submitted; u64 completed; u64 timestamp_ns; u32 available; u32 latency_frames; u32 flags{}; };
+class PlaybackDevice {};
+"""
+
 
 # Linkage names from the x86_64 module objects.
 DRIVER_EXPORTS = ("_ZN2ok4arch15pci_config_readENS0_11PciFunctionEt",
@@ -283,6 +296,51 @@ class KernelSdkTests(unittest.TestCase):
                     validate_sdk(self.sdk, "x86_64", "debug")
             path.write_text(source)
             self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_playback_requires_profile_and_hashed_headers(self):
+        validate_sdk(self.sdk, "x86_64", "debug")
+        del self.manifest["native_audio_profile"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "native_audio_profile"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        for marker in (None, True, "ok.audio.playback.v2"):
+            self.manifest["native_audio_profile"] = marker
+            self.save()
+            with self.assertRaisesRegex(ValueError, "native_audio_profile"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+        self.manifest["native_audio_profile"] = "ok.audio.playback.v1"
+        for name in NATIVE_AUDIO_HEADERS:
+            relative = "include/" + name
+            digest = self.manifest["files"].pop(relative)
+            self.save()
+            with self.assertRaisesRegex(ValueError, relative):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][relative] = digest
+            self.save()
+            header = self.sdk / relative
+            original = header.read_bytes()
+            header.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_bytes(original)
+
+    def test_rehashed_stale_playback_contract(self):
+        for name, old, new in (("audio/device.hpp", "missed_refill,", ""),
+                               ("audio/device.hpp", "position_uncertain = 1", "position_uncertain = 2"),
+                               ("core/module_abi.hpp", "input, audio,", "input,"),
+                               ("uapi/audio.h", "uint32_t flags;", "uint32_t reserved;"),
+                               ("uapi/audio.h", "OK_AUDIO_UAPI_VERSION 1U", "OK_AUDIO_UAPI_VERSION 2U")):
+            relative = "include/ok/" + name
+            header = self.sdk / relative
+            original = header.read_text()
+            self.assertIn(old, original)
+            header.write_text(original.replace(old, new))
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "audio"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_text(original)
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
 
     def test_native_module_profile_is_required(self):
         validate_sdk(self.sdk, "x86_64", "debug")
@@ -799,9 +857,8 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in DIRECTORY_CREATE_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS),
-                     "include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
-                     "include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp",
-                     "include/ok/interrupt/platform.hpp", "include/ok/core/extension.hpp",
+                     *("include/" + name for name in NATIVE_AUDIO_HEADERS),
+                     "include/ok/core/module_loader.hpp", "include/ok/display/device.hpp", "include/ok/core/extension.hpp",
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -811,6 +868,10 @@ class KernelSdkTests(unittest.TestCase):
                        (f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n"
                         f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n").encode()
                        if name == "include/" + RESOURCES_HEADER else
+                       AUDIO_UAPI.encode() if name.endswith("uapi/audio.h") else
+                       AUDIO_DEVICE.encode() if name.endswith("audio/device.hpp") else
+                       b"enum class ModuleDeviceClass : u8 { generic, entropy, block, network, display, input, audio, };"
+                       if name.endswith("core/module_abi.hpp") else
                        INPUT_HEADER.encode() if name.endswith("display/device.hpp") else
                        EXTENSION_HEADER.encode() if name.endswith("core/extension.hpp") else
                        UAPI_HEADER.encode() if name.endswith("syscall.h") else
@@ -843,6 +904,7 @@ class KernelSdkTests(unittest.TestCase):
             path.write_bytes(content)
             files[name] = hashlib.sha256(content).hexdigest()
         self.manifest = {"schema": 1, "abi_version": 103, "kernel_version": "0.1.0",
+                         "native_audio_profile": "ok.audio.playback.v1",
                          "native_udp_profile": NATIVE_UDP_PROFILE, "linux_udp_profile": LINUX_UDP_PROFILE,
                          "native_udp_connected_profile": CONNECTED_UDP_PROFILE,
                          "native_tcp_profile": NATIVE_TCP_PROFILE, "linux_tcp_profile": LINUX_TCP_PROFILE,
@@ -1420,7 +1482,8 @@ class KernelSdkTests(unittest.TestCase):
             validate_sdk(self.sdk, "x86_64", "debug")
         for profile in (NATIVE_SESSIONS_PROFILE_HEADER, NATIVE_GROUP_SIGNAL_PROFILE_HEADER, NATIVE_JOB_CONTROL_PROFILE_HEADER):
             put(profile, (headers / profile).read_text().replace(f"process_capacity = {PROCESS_CAPACITY};",
-                                                                "process_capacity = 128;"))
+                                                                "process_capacity = 128;")
+                .replace(f"owed_kernel_records = {PROCESS_CAPACITY};", "owed_kernel_records = 128;"))
         put(RESOURCES_HEADER, children + f'#include "{FILE_LIMITS_HEADER}"\n')
         with self.assertRaisesRegex(ValueError, "hashed file limits"):
             validate_sdk(self.sdk, "x86_64", "debug")

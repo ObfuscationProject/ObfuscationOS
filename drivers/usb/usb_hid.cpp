@@ -8,6 +8,8 @@
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
 #include "../input/loss.h"
+#include "../module_lifecycle.hpp"
+#include "../virtio/poll.hpp"
 #include "hid_report.hpp"
 #include "usb.hpp"
 
@@ -596,9 +598,25 @@ public:
             {
                 break;
             }
+            const auto start = arch::monotonic_nanoseconds();
+            if (!start)
+            {
+                return start.status();
+            }
+            os::drivers::detail::PollLimit limit{start.value()};
             while (step_ != Step::idle)
             {
                 service();
+                if (step_ == Step::idle)
+                {
+                    break;
+                }
+                auto now = arch::monotonic_nanoseconds();
+                if (!now || limit.expired(now.value()) || now.value() - start.value() >= 5'000'000'000)
+                {
+                    // The host can still hold bytes_ until it resets.
+                    return Status::io_error("USB HID setup timed out");
+                }
             }
         }
         for (auto level : {Priority::attached, Priority::pending, Priority::spare})
@@ -620,6 +638,22 @@ public:
                     );
                     !status)
                 {
+                    for (usize i = 0; i < kinds; ++i)
+                    {
+                        if (!published_[i])
+                        {
+                            continue;
+                        }
+                        auto removed = native_module_withdraw_device(*context_, usb::input_devices[i]);
+                        if (removed)
+                        {
+                            published_[i] = false;
+                        }
+                        else
+                        {
+                            status = removed;
+                        }
+                    }
                     return status;
                 }
                 published_[slot] = true;
@@ -632,6 +666,18 @@ public:
 
     Status shutdown(ModuleShutdownPhase phase)
     {
+        if (phase == ModuleShutdownPhase::stop)
+        {
+            if (!stopped_)
+            {
+                stopped_ = true;
+                for (auto& device : devices)
+                {
+                    device.stop();
+                }
+            }
+            return {};
+        }
         // The class module can be loaded on a board without a host.
         if (!context_ || stopped_ || bound_ != (host_ != nullptr))
         {
@@ -644,20 +690,9 @@ public:
                 return Status::unsupported("USB HID host changed");
             }
         }
-        switch (phase)
-        {
-            case ModuleShutdownPhase::capability:
-            case ModuleShutdownPhase::preflight:
-                return {};
-            case ModuleShutdownPhase::stop:
-                stopped_ = true;
-                for (auto& device : devices)
-                {
-                    device.stop();
-                }
-                return {};
-        }
-        return Status::unsupported();
+        return phase == ModuleShutdownPhase::capability || phase == ModuleShutdownPhase::preflight
+                   ? Status{}
+                   : Status::unsupported();
     }
 
     u64 generation() const
@@ -861,18 +896,20 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    module_context = context;
-    hid.context_ = &module_context;
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::generic,
-        usb::hid_device,
-        usb::class_interface,
-        static_cast<usb::ClassDriver*>(&hid)
+        [&]() -> Status
+        {
+            module_context = context;
+            hid.context_ = &module_context;
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::generic,
+                usb::hid_device,
+                usb::class_interface,
+                static_cast<usb::ClassDriver*>(&hid)
+            );
+        }
     );
 }
 } // namespace

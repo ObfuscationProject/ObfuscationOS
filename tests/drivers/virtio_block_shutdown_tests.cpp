@@ -10,7 +10,7 @@ struct DiskModel
     inline static u8 state{}, error{};
     inline static u32 offered = feature_flush;
     inline static u64 sectors = 2048;
-    inline static bool old{}, stuck{}, defer{};
+    inline static bool old{}, stuck{}, defer{}, changed{};
     inline static unsigned acknowledgements{}, enabled{};
     inline static Queue* queue{};
 
@@ -44,6 +44,10 @@ struct DiskModel
 
     void features(u32, u32)
     {
+        if (changed)
+        {
+            state |= 64;
+        }
     }
 
     u64 capacity() const
@@ -81,12 +85,13 @@ struct DiskModel
         used.index = queue->available.index;
     }
 
-    void notify()
+    bool notify()
     {
         if (!defer)
         {
             complete();
         }
+        return true;
     }
 };
 } // namespace os::drivers
@@ -125,7 +130,10 @@ bool platform_irqs_started()
 Status bind_device_irq(DeviceBinding& irq, IrqLine line, IrqTrigger)
 {
     ++binds;
-    assert(irq.kind() == DeviceWait::block && irq.gate_.owned_by_current_cpu());
+    assert(
+        irq.kind() == DeviceWait::block
+        && static_cast<DeviceIrq<DeviceWait::block>&>(irq).request_gate().owned_by_current_cpu()
+    );
     if (refuse)
     {
         return Status::denied();
@@ -146,7 +154,10 @@ bool removing{};
 
 Status unbind_device_irq(DeviceBinding& irq)
 {
-    assert(irq.gate_.owned_by_current_cpu() && irq.bound() && binding == &irq);
+    assert(
+        static_cast<DeviceIrq<DeviceWait::block>&>(irq).request_gate().owned_by_current_cpu() && irq.bound()
+        && binding == &irq
+    );
     if (removing)
     {
         return Status::busy();
@@ -180,6 +191,15 @@ int main()
     using namespace ok::interrupt;
     using Disk = VirtioBlock<DiskModel>;
     using Model = DiskModel;
+    for (bool legacy_mode : {false, true})
+    {
+        Queue test{};
+        Disk invalid(test);
+        Model::old = legacy_mode;
+        Model::changed = true;
+        assert(!invalid.initialize() && !Model::state);
+    }
+    Model::old = Model::changed = false;
     Queue ring{};
     Disk disk(ring);
     assert(disk.initialize() && disk.capability_shutdown());
@@ -187,10 +207,10 @@ int main()
     assert(disk.capability_shutdown() && !disk.preflight_shutdown());
     --ring.used.index;
     ++Model::sectors;
-    assert(!disk.capability_shutdown());
+    assert(disk.capability_shutdown() && !disk.preflight_shutdown());
     --Model::sectors;
     Model::state |= 64;
-    assert(!disk.capability_shutdown());
+    assert(disk.capability_shutdown() && !disk.preflight_shutdown());
     Model::state = 15;
     assert(disk.flush() && binds == 1 && binding && Model::enabled == 1 && driven == 1);
     assert(Model::acknowledgements == 1);
@@ -213,7 +233,7 @@ int main()
     refuse = false;
     assert(fallback.flush() && binds == 3 && Model::enabled == 2 && binding->bound());
     Model::error = 1;
-    assert(!fallback.flush() && !fallback.capability_shutdown());
+    assert(!fallback.flush() && fallback.capability_shutdown() && !fallback.preflight_shutdown());
     Model::error = 0;
     for (auto offered : {0u, feature_readonly | feature_flush})
     {
@@ -239,5 +259,5 @@ int main()
     Disk sealing(final_queue);
     refuse = true;
     Model::defer = true;
-    assert(sealing.initialize() && !sealing.flush() && !sealing.capability_shutdown());
+    assert(sealing.initialize() && !sealing.flush() && sealing.capability_shutdown() && !sealing.preflight_shutdown());
 }

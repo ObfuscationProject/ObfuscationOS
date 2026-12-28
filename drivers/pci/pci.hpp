@@ -28,6 +28,10 @@ public:
             static_cast<void>(instance);
             return ok::Status::not_found("PCI is not used on this platform");
         }
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still claimed");
+        }
         usize seen = 0;
         for (u8 slot = 0; slot < 32; ++slot)
         {
@@ -61,21 +65,27 @@ public:
     template <class Probe>
     ok::Status configure_bars(Probe probe)
     {
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still claimed");
+        }
         bars_ = {};
         sizes_ = {};
         auto result = configure_window(
             [&](BarWindow space)
             {
-                if (auto status = place_bars(space); !status)
+                if (auto status = place_bars(space, bars_, sizes_); !status)
                 {
                     return status;
                 }
                 // Decode registers first. The host enables DMA after charging the rings.
-                update_command(0, 0x402);
+                if (auto status = command(0x402); !status)
+                {
+                    return status;
+                }
                 return probe();
             }
         );
-        commit_window();
         if (!result)
         {
             bars_ = {};
@@ -121,85 +131,20 @@ public:
     }
 
     // Flush posted writes before releasing the controller's memory.
-    void disable()
+    ok::Status disable()
     {
-        update_command(7, 0x400);
-        static_cast<void>(config32(4));
+        return command(0x400);
     }
 
+    using Configuration::command;
     using Configuration::config16;
     using Configuration::config32;
     using Configuration::disable_bus_master;
+    using Configuration::pending_window;
+    using Configuration::restore_window;
     using Configuration::update_command;
 
 private:
-    ok::Status place_bars(BarWindow space)
-    {
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return ok::Status::unsupported("unsupported PCI BAR type");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                if (bar == 5)
-                {
-                    return ok::Status::unsupported("PCI 64-bit BAR at the last slot");
-                }
-                config32(static_cast<u16>(offset + 4), 0xffffffff);
-                high_mask = config32(static_cast<u16>(offset + 4));
-                config32(static_cast<u16>(offset + 4), 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return ok::Status::unsupported("PCI BAR exceeds the 32-bit window");
-            }
-            if (!mask)
-            {
-                if (wide)
-                {
-                    ++bar;
-                }
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address)
-            {
-                return ok::Status::unsupported("PCI BARs exceed the platform window");
-            }
-            bars_[bar] = map(address);
-            sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return {};
-    }
-
-    static uptr map(uptr address)
-    {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<ok::i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
-    }
-
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> sizes_{};
 };

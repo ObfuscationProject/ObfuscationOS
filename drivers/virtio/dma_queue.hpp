@@ -1,5 +1,7 @@
 #pragma once
 #include <ok/core/module_services.hpp>
+#include "../pci/config.hpp"
+#include "io.hpp"
 
 #include <new>
 
@@ -27,6 +29,41 @@ public:
         return ok::Status::success();
     }
 
+    // Charge before the first PCI write. A failed restore must keep its owner.
+    template <class Bus, class Discover>
+    ok::Status claim(const ok::NativeModuleContext& context, Bus& bus, Discover discover)
+    {
+        if (auto status = allocate(context); !status)
+        {
+            return status;
+        }
+        auto result = discover();
+        if (!result && !pci::pending(bus))
+        {
+            if (auto status = release(); !status)
+            {
+                return status;
+            }
+        }
+        return result;
+    }
+
+    template <class Bus>
+    ok::Status restore(Bus& bus)
+    {
+        if (auto status = pci::rollback_probe(bus); !status)
+        {
+            return status.status();
+        }
+        virtio::barrier();
+        return release();
+    }
+
+    Queue& operator*() const
+    {
+        return *operator->();
+    }
+
     explicit operator bool() const
     {
         return buffer_.cpu != nullptr;
@@ -35,6 +72,11 @@ public:
     Queue* operator->() const
     {
         return static_cast<Queue*>(buffer_.cpu);
+    }
+
+    ok::u64 address(const void* field) const
+    {
+        return buffer_.bus + (reinterpret_cast<ok::uptr>(field) - reinterpret_cast<ok::uptr>(buffer_.cpu));
     }
 
     ok::Status release()

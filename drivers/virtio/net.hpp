@@ -52,6 +52,8 @@ public:
     }
 
     [[nodiscard]] ok::Status shutdown_capability() const;
+    // Once requests have drained or the last reference has gone.
+    [[nodiscard]] ok::Status shutdown_owner() const;
     [[nodiscard]] ok::Status shutdown_transmit_idle(ok::usize& pending);
     [[nodiscard]] ok::Status shutdown_preflight() const;
 
@@ -72,6 +74,6 @@ private:
     static void serve_interrupt(void*, ok::interrupt::IrqLine);
     ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};
     std::array<ok::u8, 6> mac_{};
-    bool active_{}, retired_{};
+    bool active_{}, retired_{}, restore_only_{};
 };
 } // namespace os::drivers

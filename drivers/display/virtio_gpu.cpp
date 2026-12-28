@@ -10,6 +10,7 @@
 
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
+#include "../module_lifecycle.hpp"
 #include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
 
@@ -208,20 +209,14 @@ public:
             return Status::busy("virtio-gpu needs a confirmed reset");
         }
         context_ = context;
-        if (!discovered_)
+        auto found =
+            memory_.claim(context, transport_, [&] { return vio::discover(transport_, virtio_gpu_device, 0); });
+        if (!found)
         {
-            if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
-            {
-                return status;
-            }
-            discovered_ = true;
+            return found;
         }
         claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        if (auto status = memory_.allocate(context); !status)
         {
             return status;
         }
@@ -269,12 +264,12 @@ private:
             return fail(status);
         }
         memory_->control.available.flags = vio::little(u16{1}); // Polled: no interrupts.
-        if (auto status = transport_.setup(
+        if (auto status = transport_.setup_dma(
                 0,
                 queue_size,
-                memory_->control.descriptors,
-                &memory_->control.available,
-                &memory_->control.used
+                memory_.address(memory_->control.descriptors),
+                memory_.address(&memory_->control.available),
+                memory_.address(&memory_->control.used)
             );
             !status)
         {
@@ -284,7 +279,6 @@ private:
         {
             return fail(Status::fault("Virtio device rejected DRIVER_OK"));
         }
-        os::drivers::pci::commit_probe(transport_);
         ready_ = true;
         return Status::success();
     }
@@ -586,15 +580,11 @@ public:
         }
         rebuilding_ = false;
         claimed_ = false;
-        if (os::drivers::pci::rollback_probe(transport_))
-        {
-            discovered_ = false;
-        }
         if (auto status = release_all(); !status)
         {
             return status;
         }
-        return memory_.release();
+        return memory_.restore(transport_);
     }
 
 private:
@@ -980,13 +970,13 @@ private:
         auto& ring = memory_->control;
         head_ = 2 * (available_ % (queue_size / 2));
         ring.descriptors[head_] = {
-            vio::little(vio::physical(memory_->request.data())),
+            vio::little(memory_.address(memory_->request.data())),
             vio::little(static_cast<u32>(request_bytes)),
             vio::little(vio::descriptor_next),
             vio::little(static_cast<u16>(head_ + 1))
         };
         ring.descriptors[head_ + 1] = {
-            vio::little(vio::physical(memory_->response.data())),
+            vio::little(memory_.address(memory_->response.data())),
             vio::little(static_cast<u32>(response_bytes)),
             vio::little(vio::descriptor_write),
             0
@@ -1068,7 +1058,7 @@ private:
     u32 pending_resource_{};
     usize active_{0};
     u64 retry_at_{};
-    bool discovered_{false}, claimed_{false}, resetting_{false}, ready_{false}, showing_{false};
+    bool claimed_{false}, resetting_{false}, ready_{false}, showing_{false};
     bool rebuilding_{false}, stopped_{false};
 };
 
@@ -1120,20 +1110,16 @@ Status start(NativeModuleContext& context)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    auto status = start(context);
-    if (!status)
-    {
-        static_cast<void>(remove_node(context));
-        if (auto reset = gpu.reset(); !reset)
+    return os::drivers::DriverModule<shutdown>::load(
+        context,
+        [&] { return start(context); },
+        [&]
         {
-            return reset;
+            const auto node = remove_node(context);
+            const auto stopped = gpu.reset();
+            return stopped ? node : stopped;
         }
-    }
-    return status;
+    );
 }
 
 Status exit(NativeModuleContext& context)

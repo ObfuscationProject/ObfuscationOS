@@ -1,6 +1,6 @@
 #pragma once
 
-// Modern (version 1) Virtio transports for the display and input driver
+// Modern (version 1) Virtio transports for the display, input and sound driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
 // Input can bind an interrupt after startup.
@@ -229,6 +229,7 @@ public:
         return ok::Status::not_found("virtio-mmio is unavailable on this platform");
 #endif
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
+        bool matched = false;
         usize seen = 0;
         for (usize i = 0; i < count; ++i)
         {
@@ -237,7 +238,9 @@ public:
             {
                 continue;
             }
-            if (read<u32>(candidate + 4) != 2 || read<u32>(candidate + 0x70) != 0)
+            matched = true;
+            const auto version = read<u32>(candidate + 4);
+            if ((version != 2 && !(version == 1 && device_id == 2)) || read<u32>(candidate + 0x70) != 0)
             {
                 continue; // Legacy, or claimed by the kernel or another module.
             }
@@ -245,9 +248,14 @@ public:
             {
                 continue;
             }
+            legacy_ = version == 1;
             base_ = candidate;
             slot_ = i;
             return ok::Status::success();
+        }
+        if (matched && !instance && device_id == 25)
+        {
+            return ok::Status::unsupported("matching Virtio device unavailable");
         }
         return ok::Status::not_found("no unclaimed virtio-mmio device of this type");
 #endif
@@ -281,23 +289,43 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
+        return setup_dma(number, size, physical(descriptors), physical(available), physical(used));
+    }
+
+    // A coherent allocation may use a CPU alias unrelated to its bus address.
+    ok::Status setup_dma(u16 number, u16 size, u64 descriptors, u64 available, u64 used)
+    {
         if (!base_ || number >= configured_.size() || configured_[number] || !size || (size & (size - 1)))
         {
             return ok::Status::invalid_argument("invalid virtio-mmio queue");
         }
         write<u32>(base_ + 0x30, number);
-        if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < size)
+        if (read<u32>(base_ + (legacy_ ? 0x40 : 0x44)) || read<u32>(base_ + 0x34) < size)
         {
             return ok::Status::unsupported("virtio-mmio queue unavailable or too small");
         }
         write<u32>(base_ + 0x38, size);
-        write_address(base_ + 0x80, descriptors);
-        write_address(base_ + 0x90, available);
-        write_address(base_ + 0xa0, used);
-        write<u32>(base_ + 0x44, 1);
-        if (read<u32>(base_ + 0x44) != 1)
+        if (legacy_)
         {
-            return ok::Status::fault("virtio-mmio queue activation failed");
+            const auto pfn = static_cast<u32>(descriptors >> 12);
+            write<u32>(base_ + 0x28, 4096);
+            write<u32>(base_ + 0x3c, 4096);
+            write<u32>(base_ + 0x40, pfn);
+            if (read<u32>(base_ + 0x40) != pfn)
+            {
+                return ok::Status::fault("legacy queue activation failed");
+            }
+        }
+        else
+        {
+            write_address(base_ + 0x80, descriptors);
+            write_address(base_ + 0x90, available);
+            write_address(base_ + 0xa0, used);
+            write<u32>(base_ + 0x44, 1);
+            if (read<u32>(base_ + 0x44) != 1)
+            {
+                return ok::Status::fault("virtio-mmio queue activation failed");
+            }
         }
         configured_[number] = true;
         return {};
@@ -313,14 +341,14 @@ public:
         return true;
     }
 
-    bool acknowledge()
+    u32 acknowledge()
     {
         const auto pending = read<u32>(base_ + 0x60);
         if (pending)
         {
             write<u32>(base_ + 0x64, pending);
         }
-        return pending != 0;
+        return pending;
     }
 
     [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
@@ -332,21 +360,33 @@ public:
     {
     }
 
+    ok::Status restore_window()
+    {
+        return {};
+    }
+
+    bool mask_interrupts()
+    {
+        return false; // MMIO has no function mask. Keep acknowledging through reset.
+    }
+
     [[nodiscard]] DeviceConfig configuration() const
     {
         return mmio_configuration(base_);
     }
 
 private:
-    void write_address(uptr address, const void* pointer)
+    void write_address(uptr address, u64 value)
     {
-        const auto value = physical(pointer);
         write<u32>(address, static_cast<u32>(value));
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
 
     std::array<bool, queue_capacity> configured_{};
     uptr base_{};
+
+protected:
+    bool legacy_{};
     usize slot_{};
 };
 
@@ -355,6 +395,11 @@ struct PciCapabilities
 {
     uptr common{}, notify{}, isr{}, device{};
     u32 multiplier{}, notify_length{}, device_length{};
+
+    bool has_capacity() const
+    {
+        return device && device_length >= 8 && !(device & 3);
+    }
 
     template <typename Read>
     ok::Status load(Read word, const std::array<uptr, 6>& bars, const std::array<u32, 6>& sizes)
@@ -393,17 +438,13 @@ struct PciCapabilities
                 const auto bar = byte(cap + 4);
                 const auto offset = word(cap + 8);
                 const auto size = word(cap + 12);
-                if (type >= 1 && type <= 4)
+                if (type >= 1 && type <= 4 && !regions[type].start && bar < 6 && bars[bar])
                 {
-                    if (bar >= 6 || !bars[bar] || offset > sizes[bar] || size > sizes[bar] - offset)
+                    if (offset > sizes[bar] || size > sizes[bar] - offset)
                     {
                         return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
                     }
                     const auto address = bars[bar] + offset;
-                    if (regions[type].start)
-                    {
-                        return ok::Status::invalid_argument("duplicate virtio-pci capability");
-                    }
                     for (const auto& other : regions)
                     {
                         if (size && other.length
@@ -442,23 +483,22 @@ struct PciCapabilities
         device_length = regions[4].length;
         return ok::Status::success();
     }
-
-    bool has_capacity() const
-    {
-        return device_length >= 8 && !(device & 3);
-    }
 };
 
 class PciTransport : private pci::Configuration
 {
 public:
-    using Configuration::commit_window;
+    using Configuration::pending_window;
     using Configuration::restore_window;
 
     // The `instance`-th unclaimed function with this modern Virtio PCI device
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
+        if (pending_window())
+        {
+            return ok::Status::busy("PCI function still owned");
+        }
         *this = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
@@ -466,6 +506,7 @@ public:
         static_cast<void>(instance);
         return ok::Status::not_found("virtio-pci is unavailable on this platform");
 #else
+        bool matched = false;
         usize seen = 0;
         for (u8 slot = 0; slot < 32; ++slot)
         {
@@ -474,10 +515,14 @@ public:
                 slot_ = slot;
                 function_ = function;
                 const auto id = config32(0);
-                if ((id & 0xffff) != 0x1af4 || (id >> 16) != pci_device_id)
+                const auto device = id >> 16;
+                const bool transitional =
+                    (pci_device_id == 0x1042 && device == 0x1001) || (pci_device_id == 0x1041 && device == 0x1000);
+                if ((id & 0xffff) != 0x1af4 || (device != pci_device_id && !transitional))
                 {
                     continue;
                 }
+                matched = true;
                 // Drivers of this distribution leave memory decoding, bus
                 // mastering and the INTx mask on (discover below does too).
                 if ((config32(4) & 0x406) == 0x406)
@@ -488,9 +533,7 @@ public:
                 // The kernel's rescue console drives Virtio PCI input here
                 // and leaves its BARs in the kernel window: a function with
                 // memory decoding on and a nonzero status is claimed.
-                PciTransport existing;
-                existing.slot_ = slot;
-                existing.function_ = function;
+                auto existing = *this;
                 if ((config32(4) & 2) && existing.adopt_bars() && existing.load_caps() && existing.status() != 0)
                 {
                     continue;
@@ -500,16 +543,30 @@ public:
                 {
                     continue;
                 }
-                const auto attached = configure_window([this](pci::BarWindow space) { return configure(space); });
-                if (!attached)
+                const auto status = configure_window(
+                    [&](pci::BarWindow space)
+                    {
+                        if (auto result = place_bars(space, bars_, bar_sizes_); !result)
+                        {
+                            return result;
+                        }
+                        if (auto result = load_caps(pci_device_id); !result)
+                        {
+                            return result;
+                        }
+                        return command(0x406);
+                    }
+                );
+                if (!status && !pending_window())
                 {
                     *this = {};
-                    return attached;
                 }
-                // Polled transport: memory decoding and bus mastering, INTx masked.
-                update_command(0, 0x406);
-                return ok::Status::success();
+                return status;
             }
+        }
+        if (matched && !instance && pci_device_id == 0x1059)
+        {
+            return ok::Status::unsupported("matching Virtio device unavailable");
         }
         return ok::Status::not_found("no unclaimed virtio-pci device of this type");
 #endif
@@ -542,6 +599,12 @@ public:
     }
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
+    {
+        return setup_dma(number, size, physical(descriptors), physical(available), physical(used));
+    }
+
+    // A coherent allocation may use a CPU alias unrelated to its bus address.
+    ok::Status setup_dma(u16 number, u16 size, u64 descriptors, u64 available, u64 used)
     {
         if (!common_ || number >= queue_notify_.size() || queue_notify_[number] || !size || (size & (size - 1))
             || number >= read<u16>(common_ + 18))
@@ -581,10 +644,10 @@ public:
         return true;
     }
 
-    // Reading the ISR deasserts INTx; true when this function had raised it.
-    bool acknowledge()
+    // Reading the ISR deasserts INTx. Bit zero identifies a queue interrupt.
+    u32 acknowledge()
     {
-        return read<u8>(isr_) != 0;
+        return read<u8>(isr_);
     }
 
     [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
@@ -596,6 +659,13 @@ public:
     void enable_interrupts()
     {
         update_command(0x400, 0);
+    }
+
+    bool mask_interrupts()
+    {
+        update_command(0, 0x400);
+        const auto command = config32(4);
+        return command != ~u32{} && (command & 0x400);
     }
 
     [[nodiscard]] DeviceConfig configuration() const
@@ -625,7 +695,7 @@ private:
             const auto base = value & ~u32{15};
             if (base)
             {
-                bars_[bar] = map_bar(base);
+                bars_[bar] = map(base);
                 bar_sizes_[bar] = 0x100000; // Bounded by the capability check below.
             }
             if (wide)
@@ -636,72 +706,13 @@ private:
         return true;
     }
 
-    ok::Status configure(pci::BarWindow space)
+    ok::Status load_caps(u16 id = 0)
     {
-        for (u8 bar = 0; bar < 6; ++bar)
-        {
-            const auto offset = static_cast<u16>(16 + bar * 4);
-            const auto original = config32(offset);
-            if (original & 1)
-            {
-                continue;
-            }
-            const bool wide = (original & 6) == 4;
-            if ((original & 6) != 0 && !wide)
-            {
-                return ok::Status::unsupported("unsupported virtio-pci BAR type");
-            }
-            u32 high_mask = 0xffffffff;
-            if (wide)
-            {
-                if (bar == 5)
-                {
-                    return ok::Status::unsupported("virtio-pci 64-bit BAR at the last slot");
-                }
-                const auto high_offset = static_cast<u16>(offset + 4);
-                config32(high_offset, 0xffffffff);
-                high_mask = config32(high_offset);
-                config32(high_offset, 0);
-            }
-            config32(offset, 0xffffffff);
-            const auto mask = config32(offset) & ~u32(15);
-            config32(offset, original);
-            if (high_mask != 0xffffffff)
-            {
-                return ok::Status::unsupported("virtio-pci BAR size exceeds the 32-bit window");
-            }
-            if (!mask)
-            {
-                if (wide)
-                {
-                    ++bar;
-                }
-                continue;
-            }
-            const u32 size = ~mask + 1;
-            const auto address = space.place(size);
-            if (!address)
-            {
-                return ok::Status::unsupported("virtio-pci BARs exceed the platform window");
-            }
-            bars_[bar] = map_bar(address);
-            bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(address) | (original & 15));
-            if (wide)
-            {
-                config32(static_cast<u16>(16 + (++bar) * 4), 0);
-            }
-        }
-        return load_caps();
-    }
-
-    ok::Status load_caps()
-    {
-        return load_caps([this](u16 offset) { return config32(offset); });
+        return load_caps([this](u16 offset) { return config32(offset); }, id);
     }
 
     template <typename Read>
-    ok::Status load_caps(Read word)
+    ok::Status load_caps(Read word, u16 id = 0)
     {
         common_ = notify_ = isr_ = device_ = 0;
         device_length_ = 0;
@@ -711,7 +722,7 @@ private:
         {
             return status;
         }
-        if (!caps.isr)
+        if (!caps.isr || (id == 0x1042 && !caps.has_capacity()) || (id == 0x1041 && caps.device_length < 6))
         {
             return ok::Status::unsupported("incomplete virtio-pci shared capabilities");
         }
@@ -725,20 +736,10 @@ private:
         return ok::Status::success();
     }
 
-    void write_address(uptr address, const void* pointer)
+    void write_address(uptr address, u64 value)
     {
-        const auto value = physical(pointer);
         write<u32>(address, static_cast<u32>(value));
         write<u32>(address + 4, static_cast<u32>(value >> 32));
-    }
-
-    static uptr map_bar(uptr address)
-    {
-#if defined(__mips__)
-        return static_cast<uptr>(static_cast<ok::i32>(address | 0xa0000000u));
-#else
-        return address;
-#endif
     }
 
     std::array<uptr, 6> bars_{};
@@ -764,26 +765,112 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
 }
 #endif
 
-// Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
-inline ok::Status negotiate(Transport& transport)
+// Static split rings used by the boot disk, entropy source and link.
+template <class Bus, u16 Id>
+struct StaticTransport : Bus
 {
-    if (auto status = reset_device(transport); !status)
+    ok::Status discover()
     {
-        return status;
+        if constexpr (std::is_same_v<Bus, MmioTransport>)
+        {
+            return Bus::discover(Id, 0);
+        }
+        else
+        {
+            return Bus::discover(0x1040 + Id, 0);
+        }
+    }
+
+    bool legacy() const
+    {
+        if constexpr (std::is_same_v<Bus, MmioTransport>)
+        {
+            return this->legacy_;
+        }
+        else
+        {
+            return false;
+        }
+    }
+
+    u64 capacity() const
+    {
+        std::array<u32, 2> words{};
+        return this->configuration().load(0, words) ? (u64{words[1]} << 32) | words[0] : 0;
+    }
+
+    template <class Queue>
+    ok::Status setup(u16 index, Queue& queue)
+    {
+        return Bus::setup(index, std::size(queue.descriptors), queue.descriptors, &queue.available, &queue.used);
+    }
+
+    template <class Queue>
+    ok::Status setup(Queue& queue)
+    {
+        return setup(0, queue);
+    }
+
+    bool notify(u16 index = 0)
+    {
+        return Bus::notify(index);
+    }
+};
+
+// One handshake after the caller's acknowledged reset. Only legacy block
+// omits the high feature bank and FEATURES_OK.
+template <class Bus>
+ok::Result<u32> negotiate_features(Bus& transport, u32 supported = 0, u32 required = 0, bool legacy = false)
+{
+    transport.status(status_acknowledge);
+    if (transport.status() != status_acknowledge)
+    {
+        return ok::Status::fault("Virtio acknowledgement failed");
     }
     transport.status(status_acknowledge | status_driver);
-    transport.features(0, 0);
+    if (transport.status() != (status_acknowledge | status_driver))
+    {
+        return ok::Status::fault("Virtio driver status rejected");
+    }
+    const u32 selected = supported ? (transport.features(0) & supported) : 0;
+    if ((selected & required) != required)
+    {
+        return ok::Status::unsupported("Virtio required feature missing");
+    }
+    transport.features(0, selected);
+    if (legacy)
+    {
+        if (transport.status() != (status_acknowledge | status_driver))
+        {
+            return ok::Status::fault("Legacy Virtio status changed");
+        }
+        return selected;
+    }
     if (!(transport.features(1) & 1))
     {
         return ok::Status::unsupported("Virtio device does not offer VERSION_1");
     }
     transport.features(1, 1);
+    if (transport.status() != (status_acknowledge | status_driver))
+    {
+        return ok::Status::fault("Virtio status changed during negotiation");
+    }
     transport.status(status_acknowledge | status_driver | status_features_ok);
-    if (!(transport.status() & status_features_ok))
+    if (transport.status() != (status_acknowledge | status_driver | status_features_ok))
     {
         return ok::Status::unsupported("Virtio feature negotiation failed");
     }
-    return ok::Status::success();
+    return selected;
+}
+
+template <class Bus>
+ok::Status negotiate(Bus& transport)
+{
+    if (auto status = reset_device(transport); !status)
+    {
+        return status;
+    }
+    return negotiate_features(transport).status();
 }
 
 } // namespace os::drivers::virtio

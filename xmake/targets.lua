@@ -201,6 +201,7 @@ end
 for _, name in ipairs(app_names) do
     define_app(name, false)
 end
+define_app("audio-probe", false)
 if login_product or not startup_acceptance then
     define_app("init", true)
 end
@@ -574,13 +575,13 @@ target_end()
 -- the console; it feeds only the journalled product image.
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
-local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng", "virtio-gpu", "ramfb", "virtio-input", "ps2", "xhci", "usb-hid"}
 local driver_module_sources = {
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
     ["ps2"] = {"drivers/input/ps2.cpp"},
     ["xhci"] = {"drivers/usb/xhci.cpp"},
@@ -591,10 +592,11 @@ local driver_module_sources = {
 -- profile, but never staged in the rescue tree (so no product image carries
 -- or preloads them). Fixture images stage them explicitly
 -- (xmake/module_files_fixture.lua).
-local fixture_module_names = {"files-fixture"}
-local all_module_names = {}
-for _, name in ipairs(driver_module_names) do table.insert(all_module_names, name) end
-for _, name in ipairs(fixture_module_names) do table.insert(all_module_names, name) end
+local fixture_modules = {["files-fixture"] = true}
+local module_names = {}
+for name in pairs(driver_module_sources) do table.insert(module_names, name) end
+table.sort(module_names)
+local maintenance = not login_everywhere and not startup_acceptance
 
 local function stage_rootfs(batchcmds, profile, out, login, session)
     local project = os.projectdir()
@@ -604,14 +606,19 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
         "--profile", profile,
     }
     if profile == "rescue" or profile == "product-boot" then
-        for _, name in ipairs(driver_module_names) do
-            table.insert(args, "--driver-module")
-            table.insert(args, path.join(build, "modules", name .. ".okmod"))
+        for _, name in ipairs(module_names) do
+            if not fixture_modules[name] then
+                table.insert(args, "--driver-module")
+                table.insert(args, path.join(build, "modules", name .. ".okmod"))
+            end
         end
     end
     if profile == "product-boot" then
         run_python(batchcmds, "stage_rootfs.py", args)
         return
+    end
+    if profile == "full" and maintenance and not login and session == nil then
+        table.insert(args, "--audio-probe")
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
@@ -728,6 +735,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
 end
 
 target("rootfs-stage")
+    if maintenance then add_deps("app-audio-probe") end
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
@@ -853,7 +861,7 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
-    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod"
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"
 
 target("rootfs-simplefs")
     set_kind("phony")
@@ -975,7 +983,7 @@ end
 -- Each driver module compiles against one validated SDK with the SDK's module
 -- flags; driver-modules merges each set of objects with `ld -r` and checks the
 -- result (descriptor name and ABI, imports against the kernel export list).
-for _, name in ipairs(all_module_names) do
+for _, name in ipairs(module_names) do
     target("module-" .. name)
         set_kind("object")
         set_default(false)
@@ -1007,13 +1015,13 @@ end
 target("driver-modules")
     set_kind("phony")
     set_default(false)
-    for _, name in ipairs(all_module_names) do
+    for _, name in ipairs(module_names) do
         add_deps("module-" .. name)
     end
     on_build(function (target)
         -- `project` is this file's project directory; alias the API.
         import("core.project.project", {alias = "project_api"})
-        for _, name in ipairs(all_module_names) do
+        for _, name in ipairs(module_names) do
             local objects = project_api.target("module-" .. name)
             local argv = {path.join(project, "tools", "kernel_sdk.py"), "module",
                 "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", objects:tool("cxx"),

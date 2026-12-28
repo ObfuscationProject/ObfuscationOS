@@ -266,6 +266,8 @@ task("qemu-distro")
             {nil, "qemu", "kv", nil, "Explicit QEMU executable override"},
             {nil, "timeout", "kv", "20", "QEMU timeout in seconds"},
             {nil, "display", "kv", "none", "QEMU display backend: none or sdl"},
+            {nil, "sound", "kv", nil, "Virtio sound backend on QEMU 8.2+ (none, sdl, ...)"},
+            {nil, "sound-wav", "kv", nil, "Capture Virtio sound in a WAV file"},
             {nil, "smp", "kv", "1", "QEMU vCPUs; above 1 requires the kernel's OK_SMP hardware report to fit them"},
             {nil, "persist", "k", nil, "Reuse the ext4 disk and preserve guest writes"},
             {nil, "require-native", "k", nil, "Select and require explicit native init/timer acceptance"},
@@ -352,6 +354,12 @@ task("qemu-distro")
             "--timeout", option.get("timeout") or "20",
             "--display", option.get("display") or "none",
         }
+        for _, name in ipairs({"sound", "sound-wav"}) do
+            if option.get(name) then
+                table.insert(args, "--" .. name)
+                table.insert(args, option.get(name))
+            end
+        end
         if option.get("interactive") then
             table.insert(args, "--interactive")
         end
@@ -580,6 +588,8 @@ task("qemu-desktop")
             {nil, "disk", "kv", nil, "The machine's disk (default build/<arch>/<mode>/desktop-disk.img)"},
             {nil, "qemu", "kv", nil, "Explicit QEMU executable, such as one with user networking"},
             {nil, "display", "kv", "sdl", "QEMU display backend"},
+            {nil, "sound", "kv", nil, "Virtio sound backend on QEMU 8.2+ (none, sdl, ...)"},
+            {nil, "sound-wav", "kv", nil, "Capture Virtio sound in a WAV file"},
             {nil, "no-network", "k", nil, "No network card"},
             {nil, "text-console", "k", nil, "A second window with the kernel's text console"}
         }
@@ -609,6 +619,12 @@ task("qemu-desktop")
         if option.get("memory") then
             table.insert(args, "--memory")
             table.insert(args, option.get("memory"))
+        end
+        for _, name in ipairs({"sound", "sound-wav"}) do
+            if option.get(name) then
+                table.insert(args, "--" .. name)
+                table.insert(args, option.get(name))
+            end
         end
         for _, flag in ipairs({"fresh", "no-network", "text-console"}) do
             if option.get(flag) then table.insert(args, "--" .. flag) end

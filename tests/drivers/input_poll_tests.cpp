@@ -41,26 +41,6 @@ void outb(u16, u8)
 
 namespace ok
 {
-Status arch::initialize_clock()
-{
-    return {};
-}
-
-Result<u64> arch::monotonic_nanoseconds()
-{
-    return Status::fault("unexpected clock read");
-}
-
-Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
-{
-    return Status::fault("unexpected allocation");
-}
-
-Status native_module_free(const NativeModuleContext&, void*, usize)
-{
-    return Status::fault("unexpected free");
-}
-
 Status native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,
@@ -126,6 +106,7 @@ int main()
     display::InputSample records[2];
     auto& device = devices[0];
     Queue queue{};
+    device.available_ = queue_size;
     device.queue_.buffer_.cpu = &queue;
     device.ready_ = device.interrupt_bound_ = true;
     u32 registers[64]{};

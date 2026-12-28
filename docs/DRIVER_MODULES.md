@@ -15,6 +15,7 @@ into `distro_image` or the fixture images.
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
+| `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
@@ -113,8 +114,7 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
-Module ABI 103, with public UAPI 0.23.0 (ObfuscationKernel
-`feat/next-batch`), changes the input device, display seat, scheduler and
+Module ABI 103, with public UAPI 0.23.0 and playback UAPI v1, changes the input device, display seat, scheduler and
 process layouts. Rebuild all modules against the matching SDK. The TCP
 profile has 192 streams, 160 connections, 32 listeners, a backlog of 64,
 16 KiB each for send and receive and a 1460-byte segment limit. The window
@@ -149,12 +149,24 @@ this is a runtime device boundary.
 
 ## Boot
 
+Boot finds each module through the same loader and checks its live state.
+The block, entropy, network, input, USB and playback entry points use
+`drivers/module_lifecycle.hpp` to register the phased callback before
+probing. Failed startup invokes the owner's rollback and cannot pass
+inventory, even if it published a device first. Static DMA needs a
+provisional charge. A coherent queue carries its own charge until release.
+Only the kernel walks the registered callbacks.
+
 1. The kernel mounts the boot archive as the root.
 2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`: each
    module is loaded from `/lib/modules/<name>.okmod` and reported as
-   `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. A module whose
-   init reports a missing device (`not_found`, `unsupported`) is unloaded by the
-   kernel and reported `absent`; any other failure stops the boot. Preload then
+   `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. Only live
+   modules satisfy a repeated load. Sound reports `absent` only for a
+   discovery miss (`no_device`), logged as `discovery=absent`. A missing
+   sound module, incompatible device or defunct owner reports `failed`.
+   Other drivers treat `not_found` and `unsupported` as absence. Other
+   failures of the three required driver probes stop boot. Display, input,
+   USB and sound failures are diagnostic. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
    code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
    kernel's publication IPI makes the other CPUs synchronize) and reports
@@ -181,6 +193,105 @@ this is a runtime device boundary.
 requires `virtio-blk` and `virtio-net` loaded, `virtio-rng` loaded or absent,
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
+
+## Virtio sound
+
+The SDK must supply `native_audio_profile=ok.audio.playback.v1` and
+the matching hashed playback, PCI and IRQ headers. The module joins the
+rescue and product boot archives and stays out of SimpleFS. Sound hardware
+is optional. The normal QEMU launcher adds it only on request.
+
+After the seat devices, before the code synchronization check, boot tries
+`virtio-snd`. A counted attachment prints
+`OK_AUDIO device=virtio-snd0 attached=pass`. The kernel registers
+`/dev/audio0` after the boot hooks. The user probe checks that it opens.
+A missing device, failed probe or unavailable node leaves boot running.
+The node starts closed to playback and owned by root with mode 0600.
+The driver adds one module and one publication to the 16 and 32 slots
+respectively. The kernel holds the attachment through shutdown.
+
+The playback module implements the split queue and message transport in
+[OASIS Virtio 1.2, sections 2.7, 4 and 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+Device 25 uses modern MMIO on Arm and RISC-V and PCI 1af4:1059 elsewhere.
+PCI discovery saves all six BAR words and the command register. A failed
+capability check rolls back immediately. After activation, probe failure
+or unload restores the window only after acknowledged reset and handler
+removal. An unconfirmed reset keeps the mapping. Sound and input charge
+their coherent storage before discovery. A failed PCI restore retains
+that charge even when queue setup never began. A link whose BAR restore
+failed refuses reactivation and unload. The link and xHCI keep their
+ownership records when PCI restore fails. After an acknowledged reset,
+a retry uses configuration space without touching the old MMIO window.
+One charged coherent allocation holds four 64-entry queues and all device
+buffers. Both transports take bus addresses directly, including when the
+CPU writes through an uncached alias. RX is configured and stays empty.
+
+A single PCM_INFO query covers up to 64 streams. Control replies may count
+just the four status bytes (QEMU 8.2.2) or up to the full writable buffer.
+The driver clears every record before submission and validates direction,
+channel range, formats and rates for every stream before selecting one.
+TX and event completions still require exact lengths. The first compatible
+output gets stereo S16LE at 48 kHz without requesting XRUN notifications.
+Configuration and prepare happen on the owner's PREPARE. Each of six TX
+chains carries a stream number, 3,840 unmodified PCM bytes and a status.
+The driver tracks tokens outside DMA memory and checks returned heads,
+lengths and status after observing the used index and ordering reads.
+Control and TX rotate descriptor heads and response words. The event
+queue keeps 32 spare heads, validates event type and index, and retires
+on invalid returns. A split-ring entry has no generation. After full
+reuse, a duplicate that also fabricates a valid fresh payload can be
+indistinguishable from a real completion.
+Five periods suffice for START. Latency describes buffering downstream.
+
+Only the kernel playback service consumes used entries. The line handler
+acknowledges and posts an audio event, and the service checks one batch,
+reposts event buffers and reports completions by token. It samples events
+again after TX and through RELEASE. The driver validates and recycles
+XRUN events but they have no epoch. They cannot end a drain, change
+the counters or terminate a later stream on the same ID. Consumption
+and exhaustion refer to device-published completions. A delayed last entry
+can allow refill or DRAIN. The interface cannot infer speaker position or
+physical continuity. A late refill sees EPIPE before publication. If all old
+heads complete across publication the driver reports a missed refill. A
+new head returned ahead of an old one does not establish exhaustion.
+The v1 underrun count stays zero. Clients use missed refills, XRUN and
+EPIPE for recovery. A new lease has no timing sample until PREPARE.
+POLLERR with POLLHUP or ENXIO from GET_STATUS indicates device loss.
+GET_STATUS never polls hardware. Only exit-report builds format the
+per-STOP interrupt and watchdog sample.
+Without a bound line or with `virtio_polling` enabled, the kernel polls
+on each pass.
+Control and reset waits have a five-second deadline. They also stop on
+a backwards clock or after 2²⁰ consecutive unchanged clock samples. A bound device
+requests a progress check within 30 ms while TX is outstanding. Each head
+still has a five-second failure deadline. While TX remains outstanding,
+a regressing sample or 2²⁰ consecutive service samples without clock
+progress retire the device. This counts service opportunities. A stopped
+timer cannot wake an IRQ-only sleeper by itself. The kernel bounds DRAIN
+independently of the module timer.
+Like other module timers, it runs at the next servicing opportunity.
+
+For a running stream the TX snapshot after STOP gives a lower bound.
+On a discarding stop any remaining heads set `position_uncertain`.
+RELEASE must return them all, but their fate is unknown. Neither the
+completed nor the discarded count includes them. An unstarted prefill
+can be discarded exactly. The probe requires exact status. After
+`OK_AUDIO_POSITION_UNCERTAIN` the next successful PREPARE starts exact
+with fresh frame totals. A failed command retires the device and the
+kernel requests reset. Probe and publication failures also reset.
+Teardown verifies the PCI function's INTx mask before synchronizing handler
+removal. If masking fails or is unavailable the handler stays bound until
+reset is acknowledged. Other handlers on the line remain active.
+A busy IRQ snapshot keeps the handler, mapping and charge. After IRQ
+retirement the playback service can retry once at committed shutdown.
+An acknowledged reset stays complete during that retry. A lost stream
+cannot resume.
+Module initialization registers shutdown before discovery. Capability
+and preflight leave the device untouched. Committed stop resets even an
+unattached device, and is harmless after service reset. Without reset
+acknowledgement the module retains the allocation and charge. A failed
+probe with such a charge leaves a defunct owner in the kernel inventory
+and prevents clean shutdown.
 
 ## Display and input (WT2.6)
 
@@ -333,7 +444,8 @@ The probe retries both with the bounded delays used by
 
   Both PS/2 and virtio-input report staging loss in the input stream as
   SYN_DROPPED (type 0, code 3). Its value is the cumulative driver drop
-  count for the device, including discarded backlog. Both discard staged
+  count for the device, including discarded backlog. Virtio reports the gap
+  to the seat with an empty poll before delivering the marker. Both discard staged
   records preceding the loss and follow the marker with releases of both
   Ctrl and Alt keys so the kernel rescue chord forgets its modifiers.
   The burst probe reports the last observed `driver_dropped` alongside
@@ -349,9 +461,12 @@ The probe retries both with the bounded delays used by
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
   that preserves latched status. Bus mastering starts only after the module
-  charges coherent memory for the rings and contexts. If halt or reset
-  times out, mastering stays disabled even when the saved firmware
-  command enabled it. Clean probe failures restore that bit too.
+  charges coherent memory for the rings and contexts. A provisional
+  charge covers the earlier PCI writes. The driver verifies DMA enable
+  before exposing any rings. If halt or reset times out, the driver
+  requests and verifies master disable and never restores DMA permission.
+  A rejected disable retains ownership. Clean probe failures restore
+  the firmware command.
   Failed startup or publication disables decoding and bus mastering
   with a readback. Releasing the rings also requires halt and reset.
   An unconfirmed reset retains the allocation and pins the image.
@@ -360,6 +475,11 @@ The probe retries both with the bounded delays used by
   PREPARE checks the controller through MMIO. PCI ownership checks wait
   for drained preflight so live requests can use the configuration ports.
   Once stopped, the host refuses every request and HID polls return nothing.
+  Each posted report buffer owns exactly one interrupt TRB. An unmatched
+  or duplicate return retires the endpoint. Disable Slot fences reuse.
+  HID bounds synchronous setup on both moving and frozen clocks and
+  withdraws earlier nodes when publication fails. Boot skips HID attachment
+  on a failed bind.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
@@ -745,7 +865,8 @@ module preflight freezes that inventory.
 
 After IRQ closure the distribution revokes the POSIX entropy source and
 resets the RNG. The RNG module requires that acknowledgement. Module stops
-can run in any order. Virtio input retires every claimed queue, even without
+run in descending loader slot order. A failed entropy reset still allows
+a known network owner to stop. Virtio input retires every claimed queue, even without
 a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
 restart after stop. Ramfb requires both firmware descriptors back
 and acknowledgement of any rescue write owed by the module. HID stops
@@ -758,14 +879,17 @@ through the final storage operations and leaves its reset to storage.
 PREPARE tries the network service gate on the calling CPU. A single
 hold covers the TCP owner check and live capability callbacks under the
 kernel lock. Contention can return `EBUSY` before teardown. Capability
-callbacks must never wait on a request gate.
-`os.driver.ethernet.v4` admits a healthy started link during PREPARE even
-with outstanding TX. COMMIT on any CPU samples the used index up to
+callbacks must never wait on a request gate. Block and entropy try their
+request gates for a short ownership and feature check. Device health,
+capacity readback and queue state wait for final preflight. The module
+callbacks check delegation to the original owners.
+`os.driver.ethernet.v4` admits a started link during PREPARE even with
+outstanding TX. COMMIT on any CPU samples the used index up to
 65536 times. Each sample restores credits for validated completions and
 reports the remaining owners even on error. The kernel can submit queued
 frames between samples. At the bound the kernel counts unconfirmed TX
 as abandoned. CPU 0 validates late completions on a copy of the ledger
-during final module and distribution preflight. A healthy NIC may still
+during final distribution preflight. A healthy NIC may still
 hold descriptors. The distribution resets it once. After acknowledgement
 the driver checks the retained used ring again before clearing the queues.
 The distribution keeps any stop error and the module verifies the NIC
@@ -795,21 +919,23 @@ Polling rejects a clock regression and bounds a stationary clock at
 commands. Completion wins a deadline tie. Interrupt waits also check for
 a missed completion every 16 unsignalled wakes.
 
-Modern block queues check activation by readback on PCI and MMIO.
-Block, RNG, GPU and input check the negotiated status before DRIVER_OK
-and require its acceptance before publication. NEEDS_RESET and FAILED
-abort startup. Legacy MMIO block omits FEATURES_OK.
+Every modern queue checks activation by readback on PCI and MMIO, and
+drivers check the negotiated status before DRIVER_OK and require its
+acceptance before publication. NEEDS_RESET and FAILED abort startup.
+Legacy MMIO block omits FEATURES_OK.
 
-The display and input transport supports split queues 0 through 3 on PCI
+Block, entropy, network, display, input and sound share a transport supporting split queues 0 through 3 on PCI
 and MMIO. Setup checks the device limit and queue availability. Only
 successful activation enables notification. PCI also checks the full
 notification write against its BAR capability. Reset invalidates all four
 destinations before the driver waits for status zero. The register model
 in `tests/drivers/virtio_transport_tests.cpp` exercises these checks.
 
-The shared, block, RNG and network transports check PCI capabilities
-before enabling the function. Operational regions must be distinct and
-nonoverlapping. Common registers require four-byte alignment and every
+PCI capabilities are checked before the function is enabled. PCI requires
+an ISR. Block and network also require space for capacity and the MAC
+address respectively. The first supported representation of each capability
+is used and reserved BAR values are ignored. Selected regions cannot
+overlap. Common registers require four-byte alignment and every
 notification address must be even. Block capacity needs at least eight
 bytes aligned for two 32-bit reads. Network MAC bytes need no alignment.
 
@@ -833,7 +959,8 @@ aligned 32-bit registers. Without them manual mode changes still work.
 The disk and RNG expose their static rings before publication. Neither
 posts a request until a consumer starts I/O. On probe or publication
 failure the module resets a claimed device and waits for status zero.
-A startup charge keeps the image resident on failed reset. This rollback precedes consumer ownership, so it also works for
+A temporary module allocation pins static rings through publication and
+remains charged on failed reset. Coherent queues carry their own charge. This rollback precedes consumer ownership, so it also works for
 read-only disks and legacy MMIO where clean shutdown is unavailable.
 
 ## Limits

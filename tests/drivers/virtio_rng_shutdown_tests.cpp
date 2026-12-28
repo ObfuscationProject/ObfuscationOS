@@ -1,6 +1,8 @@
 #include "drivers/virtio/rng_module.cpp"
 #include "module_shutdown_model.hpp"
 
+#include <cstdlib>
+
 namespace
 {
 struct Source final : driver::EntropySource
@@ -15,8 +17,26 @@ unsigned probes{}, stops{};
 Status health{}, reset_result{};
 } // namespace
 
+namespace ok
+{
+Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    return &probes;
+}
+
+Status native_module_free(const NativeModuleContext&, void*, usize)
+{
+    return {};
+}
+} // namespace ok
+
 namespace os::drivers
 {
+Status abort_virtio_rng_probe()
+{
+    std::abort();
+}
+
 Result<driver::EntropySource*> probe_virtio_rng()
 {
     ++probes;
@@ -26,11 +46,6 @@ Result<driver::EntropySource*> probe_virtio_rng()
 Status capability_virtio_rng_shutdown(const driver::EntropySource* owner)
 {
     return owner == &::source ? health : Status::unsupported();
-}
-
-Status abort_virtio_rng_probe()
-{
-    std::abort();
 }
 
 Status preflight_virtio_rng_shutdown(const driver::EntropySource*)
@@ -44,23 +59,6 @@ Status stop_virtio_rng_shutdown(const driver::EntropySource*)
     return reset_result;
 }
 } // namespace os::drivers
-
-namespace
-{
-bool pinned{};
-} // namespace
-
-ok::Result<void*> ok::native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
-{
-    pinned = true;
-    return &pinned;
-}
-
-ok::Status ok::native_module_free(const NativeModuleContext&, void*, usize)
-{
-    pinned = false;
-    return {};
-}
 
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,
@@ -88,7 +86,7 @@ int main()
     assert(!registered_shutdown(capability));
     entropy.source_ = &source;
     health = Status::fault();
-    assert(!registered_shutdown(preflight));
+    assert(registered_shutdown(preflight) && !entropy.shutdown_capability());
     health = {};
     assert(!registered_shutdown(stop) && !stops);
     reset_result = Status::fault();

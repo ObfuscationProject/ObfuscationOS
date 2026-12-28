@@ -11,9 +11,113 @@
 
 using namespace os::drivers::virtio;
 
+namespace ok::arch
+{
+std::array<u32, 64> registers{};
+bool ignore_mask{}, refuse_disable{}, huge{};
+u16 refuse_bar{};
+u32 refuse_value{};
+
+u32 pci_config_read(PciFunction f, u16 offset)
+{
+    assert(!(offset % 4));
+    if (f.slot != 2 || f.function)
+    {
+        return ~u32{};
+    }
+    const auto value = registers.at(offset / 4);
+    if (offset >= 16 && offset < 40 && value == ~u32{})
+    {
+        return offset == 16 ? (huge ? 4u : 0xfffff004u) : offset == 20 ? ~u32{} : 0;
+    }
+    return value;
+}
+
+void pci_config_write(PciFunction f, u16 offset, u32 value)
+{
+    assert(f.slot == 2 && !f.function && offset >= 16 && offset < 40 && !(registers[1] & 7));
+    if (offset != refuse_bar || value != refuse_value)
+    {
+        registers.at(offset / 4) = value;
+    }
+}
+
+void pci_config_update(PciFunction f, u16 offset, u32 clear, u32 set)
+{
+    assert(f.slot == 2 && !f.function && offset == 4 && !(set >> 16));
+    if (refuse_disable && clear == 7)
+    {
+        return;
+    }
+    registers[1] = (registers[1] & ~clear) | (ignore_mask ? set & ~0x400u : set);
+}
+} // namespace ok::arch
+
 namespace
 {
 Ring<8> ring;
+
+void rollback()
+{
+    using ok::arch::registers;
+    PciTransport pci;
+    registers[0] = 0x10591af4;
+    registers[1] = 0x00100043;
+    registers[4] = 0xabcdef04;
+    registers[5] = 0x12345678;
+    registers[1] |= 0x406;
+    assert(pci.discover(0x1059, 0).code() == ok::StatusCode::unsupported);
+    registers[0] = 0x10521af4;
+    assert(pci.discover(0x1052, 0).code() == ok::StatusCode::not_found);
+    registers[0] = 0x10591af4;
+    registers[1] = 0x00100043;
+    const auto before = registers;
+    assert(!pci.discover(0x1059, 0) && registers == before);
+    registers[0x34 / 4] = 0x40;
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const auto cap = (0x40 + i * 20) / 4;
+        registers[cap] = 9 | ((i == 3 ? 0 : 0x54 + i * 20) << 8) | (20u << 16) | ((i + 1) << 24);
+        registers[cap + 2] = i * 64;
+        registers[cap + 3] = 64;
+    }
+    const auto original = registers;
+    using namespace ok::arch;
+    huge = true;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    huge = false;
+    refuse_disable = true;
+    assert(!pci.discover(0x1059, 0) && pci.pending_window());
+    refuse_disable = false;
+    assert(pci.restore_window() && registers == original);
+    refuse_bar = 20;
+    refuse_value = 0;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    refuse_bar = 16;
+    refuse_value = pci_driver_slot(2) + pci_driver_slot_size - 4096 + 4;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    refuse_bar = 0;
+    assert(pci.discover(0x1059, 0));
+    refuse_bar = 20;
+    refuse_value = original[5];
+    assert(!pci.restore_window() && pci.pending_window() && !(registers[1] & 7));
+    assert(!pci.discover(0x1059, 0));
+    refuse_bar = 0;
+    assert(pci.restore_window() && registers == original);
+    ok::arch::ignore_mask = true;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    ok::arch::ignore_mask = false;
+    for (unsigned attempt = 0; attempt < 2; ++attempt)
+    {
+        assert(pci.discover(0x1059, 0) && !registers[5] && (registers[1] & 0x406) == 0x406);
+        pci.enable_interrupts();
+        ok::arch::ignore_mask = true;
+        assert(!pci.mask_interrupts());
+        ok::arch::ignore_mask = false;
+        assert(pci.mask_interrupts());
+        assert(pci.restore_window() && registers == original);
+    }
+}
 
 template <typename Bus>
 ok::Status setup(Bus& bus, u16 queue, u16 count = 8)
@@ -45,6 +149,14 @@ void configuration()
     assert(load());
     assert(!pci.configuration().load(0, values) && !pci.configuration().write8(0, 1));
     capability(0x68, 0x7c, 3, 72, 1);
+    // A reserved BAR, an I/O representation and a second supported capability.
+    space[0x34 / 4] = 0x90;
+    capability(0x90, 0xa4, 2, 0, 4);
+    space[0x94 / 4] = 7;
+    capability(0xa4, 0x40, 2, 0, 4);
+    space[0xa8 / 4] = 1;
+    assert(load() && pci.notify_ == base + 64);
+    space[0x34 / 4] = 0x40;
     capability(0x7c, 0, 4, 20, 12);
     assert(!load());
     capability(0x7c, 0, 4, 64, 4);
@@ -89,6 +201,20 @@ void configuration()
     write<u32>(base + 256, 0x12345678);
     write<u32>(base + 260, 9);
     assert(config.load(0, values) && values[0] == 0x12345678 && values[1] == 9 && values[2] == 0xaa000000);
+    for (u32 offset : {0, 52, 60, 64, 72})
+    {
+        capability(0x7c, 0, 4, offset, 12);
+        assert(!load());
+    }
+    capability(0x7c, 0, 1, 256, 56);
+    assert(load() && pci.common_ == base);
+    capability(0x7c, 0, 4, 256, 12);
+    capability(0x54, 0x68, 2, 63, 8);
+    assert(!load());
+    capability(0x54, 0x68, 2, 64, 8);
+    space[0x64 / 4] = 3;
+    assert(!load());
+    space[0x64 / 4] = 0;
     capability(0x7c, 0, 4, 504, 12);
     assert(!load());
     capability(0x7c, 0, 4, 256, 12);
@@ -188,7 +314,11 @@ void queues()
     pci.notify_multiplier_ = 0xffffffff;
     assert(!setup(pci, 2) && !pci.notify(2));
     pci.notify_multiplier_ = 2;
-    assert(setup(pci, 2));
+    constexpr u64 dma = 0x123456780000ull;
+    assert(pci.setup_dma(2, 8, dma, dma + 128, dma + 4096));
+    assert(read<u32>(base + 32) == 0x56780000 && read<u32>(base + 36) == 0x1234);
+    assert(read<u32>(base + 40) == 0x56780080 && read<u32>(base + 44) == 0x1234);
+    assert(read<u32>(base + 48) == 0x56781000 && read<u32>(base + 52) == 0x1234);
     assert(!setup(pci, 2));
     for (u16 number : {0, 1, 3})
     {
@@ -223,11 +353,17 @@ void queues()
     }
     mmio.status(0);
     assert(!mmio.notify(3));
+    write<u32>(base + 0x44, 0);
+    assert(mmio.setup_dma(3, 8, dma, dma + 128, dma + 4096));
+    assert(read<u32>(base + 0x80) == 0x56780000 && read<u32>(base + 0x84) == 0x1234);
+    assert(read<u32>(base + 0x90) == 0x56780080 && read<u32>(base + 0x94) == 0x1234);
+    assert(read<u32>(base + 0xa0) == 0x56781000 && read<u32>(base + 0xa4) == 0x1234);
 }
 } // namespace
 
 int main()
 {
+    rollback();
     startup();
     queues();
     configuration();

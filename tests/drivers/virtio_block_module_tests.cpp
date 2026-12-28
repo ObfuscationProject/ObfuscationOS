@@ -27,8 +27,26 @@ unsigned probes{};
 Status health{};
 } // namespace
 
+namespace ok
+{
+Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    return &probes;
+}
+
+Status native_module_free(const NativeModuleContext&, void*, usize)
+{
+    return {};
+}
+} // namespace ok
+
 namespace os::drivers
 {
+Status abort_virtio_block_probe()
+{
+    std::abort();
+}
+
 Result<driver::BlockDevice*> probe_virtio_block()
 {
     ++probes;
@@ -38,11 +56,6 @@ Result<driver::BlockDevice*> probe_virtio_block()
 Status capability_virtio_block_shutdown(const driver::BlockDevice& owner)
 {
     return &owner == &original ? health : Status::unsupported();
-}
-
-Status abort_virtio_block_probe()
-{
-    std::abort();
 }
 
 Status preflight_virtio_block_shutdown(const driver::BlockDevice&)
@@ -55,23 +68,6 @@ Status stop_virtio_block_shutdown(const driver::BlockDevice&)
     std::abort();
 }
 } // namespace os::drivers
-
-namespace
-{
-bool pinned{};
-} // namespace
-
-ok::Result<void*> ok::native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
-{
-    pinned = true;
-    return &pinned;
-}
-
-ok::Status ok::native_module_free(const NativeModuleContext&, void*, usize)
-{
-    pinned = false;
-    return {};
-}
 
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,
@@ -102,7 +98,7 @@ int main()
         assert(!registered_shutdown(phase));
         ::block.device_ = &original;
         health = Status::fault();
-        assert(!registered_shutdown(phase));
+        assert(registered_shutdown(phase) && !::block.shutdown_capability());
         health = {};
         assert(registered_shutdown(phase));
     }

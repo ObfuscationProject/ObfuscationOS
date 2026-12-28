@@ -45,7 +45,7 @@ struct TestTransport
         state = reject_start ? value & ~status_driver_ok : value;
     }
 
-    ok::Status setup(u16, u16, void*, void*, void*)
+    ok::Status setup_dma(u16, u16, u64, u64, u64)
     {
         return ok::Status::success();
     }

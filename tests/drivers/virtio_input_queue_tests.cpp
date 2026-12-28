@@ -309,6 +309,7 @@ int main()
             device.harvest(staging);
         }
         CHECK(device.dropped == 0 && staging.size() == 43 && staging.dropped() == 257);
+        CHECK(!staging.retired());
         CHECK(drain(staging).size() == 43);
         send_key(device, 0);
         device.harvest(staging);

@@ -12,6 +12,15 @@ from kernel_sdk import validate_sdk
 
 
 class NativePowerWrapperTests(unittest.TestCase):
+    def test_power_token_widths(self):
+        sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()
+        for abi in ('-m32', '-m64'):
+            with self.subTest(abi=abi):
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', abi,
+                                '-ffreestanding', '-fno-builtin', '-nostdinc', '-fsyntax-only',
+                                '-I', ROOT / 'sdk/include', '-I', ROOT / 'lib/okcrt/include',
+                                '-I', sdk / 'include', ROOT / 'lib/okcrt/src/power.c'], check=True)
+
     def test_actual_syscall6_marshalling_and_errno_with_explicit_sdk(self):
         self.assertIn('OK_TEST_KERNEL_SDK', os.environ, 'Set OK_TEST_KERNEL_SDK to the explicit exported SDK')
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()

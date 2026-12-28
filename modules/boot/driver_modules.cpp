@@ -2,6 +2,7 @@
 
 #include <ok/arch/arch.hpp>
 #include <ok/arch/code_publication.hpp>
+#include <ok/audio/device.hpp>
 #include <ok/core/fixed.hpp>
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
@@ -162,9 +163,10 @@ ok::Status cycle_entropy_module()
 ok::Status load_driver_module(std::string_view module)
 {
     auto& loader = ok::native_module_loader();
-    if (loader.info(module))
+    if (auto info = loader.info(module); info)
     {
-        return ok::Status::success();
+        // A failed reset can leave a defunct DMA owner in the inventory.
+        return info.value().state == ok::NativeModuleState::live ? ok::Status{} : ok::Status::busy();
     }
     ok::FixedString<96> path;
     if (auto status = path.assign(drivers::module_directory); !status)
@@ -183,10 +185,14 @@ ok::Status load_driver_module(std::string_view module)
 }
 
 // The end of a module's OK_DRIVER_MODULE line.
-static void report_load(ok::Status status)
+static void report_load(std::string_view module, ok::Status status)
 {
-    report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed");
-    if (status || absent(status))
+    report("OK_DRIVER_MODULE name=");
+    report(module);
+    // Only the sound driver distinguishes a missing file from absent hardware.
+    const bool missing = module == drivers::sound_module ? status.code() == ok::StatusCode::no_device : absent(status);
+    report(status ? " state=loaded\n" : missing ? " state=absent\n" : " state=failed");
+    if (status || missing)
     {
         return;
     }
@@ -198,6 +204,19 @@ static void report_load(ok::Status status)
         );
     }
     report("\n");
+}
+
+static void attach_playback()
+{
+    auto status = load_driver_module(drivers::sound_module);
+    report_load(drivers::sound_module, status);
+    if (!status)
+    {
+        return;
+    }
+    // The kernel registers the node after the distribution boot hooks.
+    status = ok::audio::attach_module_playback("virtio-snd0");
+    report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
 }
 
 ok::Status preload_driver_modules()
@@ -216,9 +235,7 @@ ok::Status preload_driver_modules()
             }
         }
 #endif
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        report_load(module, status);
         if (!status && !absent(status))
         {
             return status;
@@ -254,6 +271,7 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
+    attach_playback();
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py
@@ -289,8 +307,7 @@ ok::Status preload_driver_modules()
 
 ok::Status attach_seat_devices()
 {
-    // Optional devices: an absent device is not reported; a driver that
-    // failed is reported and the boot goes on with the rest.
+    // An absent or failed optional driver leaves the others available.
     for (const auto module :
          {drivers::gpu_module,
           drivers::ramfb_module,
@@ -301,9 +318,7 @@ ok::Status attach_seat_devices()
     {
         const auto status = load_driver_module(module);
         remember_host_probe(module, status);
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        report_load(module, status);
     }
     // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
     // the GPU wherever there is one.
@@ -356,6 +371,10 @@ ok::Status attach_seat_devices()
             report("OK_USB host=xhci0 devices=");
             ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
             report(status ? " hid=bound\n" : " hid=failed\n");
+            if (!status)
+            {
+                return ok::Status::success();
+            }
         }
     }
     for (const auto device : drivers::usb::input_devices)

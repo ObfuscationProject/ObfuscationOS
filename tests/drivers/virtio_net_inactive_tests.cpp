@@ -41,6 +41,11 @@ void pci_config_update(PciFunction, u16, u32, u32)
     std::abort();
 }
 
+Status initialize_clock()
+{
+    std::abort();
+}
+
 Result<u64> monotonic_nanoseconds()
 {
     ++clock_calls;
@@ -127,7 +132,7 @@ ok::Status ok::native_module_publish_device(
     return {};
 }
 
-static unsigned withdrawals{};
+unsigned withdrawals{};
 
 ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
 {
@@ -178,6 +183,7 @@ int main()
     }
     // A reset failure leaves the inactive link owning both rings.
     os::drivers::owner = &device;
+    check(!ok::registered_shutdown(ok::ModuleShutdownPhase::preflight));
     check(!exit(context) && !withdrawals);
     os::drivers::owner = nullptr;
     check(exit(context) && withdrawals == 1);

@@ -2,6 +2,9 @@
 #include <ok/display/seat.hpp>
 #include "apps/compositor/pointer_frame.h"
 #include "drivers/input/loss.h"
+#include "inactive_pci.hpp"
+#include "module_shutdown_model.hpp"
+#include "xhci_pin.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -131,6 +134,7 @@ struct Controller
 {
     static constexpr uptr base = 0x1000, op = base + 0x40, first_port = op + 0x400, bells = 0x3000;
     static constexpr u32 power = 1u << 9;
+    static inline bool ignore_halt{};
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
     static inline Peripheral kind[256]{};
     // As QEMU's, a keyboard or tablet keeps reports that found no transfer, or
@@ -216,7 +220,10 @@ struct Controller
         }
         else if (address == op)
         {
-            running = value & 1;
+            if (!ignore_halt)
+            {
+                running = value & 1;
+            }
             if (value & 2)
             {
                 event_index = dequeue = 0;
@@ -529,19 +536,32 @@ struct ModelPci
         return 0;
     }
 
-    void update_command(u16, u16 set)
+    bool pending_window() const
+    {
+        return false;
+    }
+
+    Status restore_window()
+    {
+        return {};
+    }
+
+    Status command(u16 set)
     {
         master = set & 4;
+        return {};
     }
 
-    void disable_bus_master()
+    Status disable_bus_master()
     {
         master = false;
+        return {};
     }
 
-    void disable()
+    Status disable()
     {
         master = false;
+        return {};
     }
 };
 
@@ -1591,6 +1611,18 @@ void reserved_nodes()
 void boot(std::string_view scenario)
 {
     Model::change(1, tablet);
+    if (scenario == "duplicate")
+    {
+        CHECK(controller.initialize({}) && driver->bind(controller, 3));
+        auto& device = controller.memory_->devices[0];
+        CHECK(device.live && device.interrupt_running);
+        const auto trb = controller.dma(&device.interrupt.trbs[0]);
+        controller.interrupt_complete(device.slot, device.dci, trb, code_success << 24);
+        CHECK(device.ready_count == 1);
+        controller.interrupt_complete(device.slot, device.dci, trb, code_success << 24);
+        CHECK(!device.live && !device.interrupt_running && !device.ready_count);
+        return;
+    }
     if (scenario == "retry")
     {
         Model::hold_descriptor = true;
@@ -1822,11 +1854,6 @@ static void comp_seat_input(comp_server* server, unsigned device, u32 type, u32 
 
 namespace ok
 {
-Status native_module_register_shutdown(const NativeModuleContext&, ModuleShutdown)
-{
-    return {};
-}
-
 Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize bytes, u64)
 {
     CHECK(bytes == sizeof(memory_));
@@ -1839,21 +1866,6 @@ Status native_module_dma_free_coherent(const DmaCoherentBuffer& buffer)
     return {};
 }
 
-u32 arch::pci_config_read(PciFunction, u16)
-{
-    std::abort();
-}
-
-void arch::pci_config_write(PciFunction, u16, u32)
-{
-    std::abort();
-}
-
-void arch::pci_config_update(PciFunction, u16, u32, u32)
-{
-    std::abort();
-}
-
 Status arch::initialize_clock()
 {
     return Status::success();
@@ -1863,6 +1875,11 @@ Result<u64> arch::monotonic_nanoseconds()
 {
     ticks += 1'000'000;
     return ticks;
+}
+
+Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    std::abort();
 }
 
 Status native_module_publish_device(
@@ -1900,7 +1917,7 @@ Status native_module_publish_device(
 int main(int argc, char** argv)
 {
     NativeModuleContext context{};
-    CHECK(ok_native_module_descriptor.init(context));
+    CHECK(ok_native_module_descriptor.init(context) && registered_shutdown);
     if (argc > 1 && std::string_view(argv[1]) != "limited")
     {
         boot(argv[1]);
@@ -1969,5 +1986,13 @@ int main(int argc, char** argv)
         reuse();
         native_loss();
     }
+    CHECK(registered_shutdown(ModuleShutdownPhase::capability));
+    CHECK(registered_shutdown(ModuleShutdownPhase::preflight) && Model::running);
+    CHECK(registered_shutdown(ModuleShutdownPhase::stop));
+    CHECK(!once(1) && !Model::accesses);
+    Model::ignore_halt = true;
+    CHECK(!controller.halt_reset() && Model::running);
+    Model::ignore_halt = false;
+    CHECK(controller.halt_reset() && !Model::running);
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
 }
