@@ -1,0 +1,19 @@
+{
+  "name": "python",
+  "version": "3.15.3",
+  "archive": "Python-3.15.3.tar.xz",
+  "url": "https://www.python.org/ftp/python/3.15.3/Python-3.15.3.tar.xz",
+  "sha256": "56662f9aa410e0477977b21dcda5f81884e5e0083c915e7259d2f4ccde4fb1a8",
+  "license": "PSF-2.0",
+  "depends": [
+    "musl",
+    "zlib"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_python.py"
+  },
+  "notes": "The interpreter as one static program and its library in one ZIP, packed as the installable package `python` (docs/PYTHON.md). Unpatched. The SHA-256 equals the digest in python.org's sigstore bundle."
+}
