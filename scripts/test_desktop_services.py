@@ -301,6 +301,8 @@ def main() -> int:
             while time.monotonic() < limit and any(guest.alive(desktop['pid'], desktop['child']).values()):
                 time.sleep(1)
             gone(desktop)
+            # The new sessiond reads the accounts for one client at a time.
+            guest.wait(r'name=wlgreeter reply OKSESS1 STATE accounts=ready greeter=1 active=0', "the greeter's answer", start)
             guest.ask(0, 'STATE', 'STATE accounts=ready greeter=1 active=0')
             step('killed-sessiond')
             # 10
