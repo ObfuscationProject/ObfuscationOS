@@ -287,6 +287,13 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         char reply[128];
         vt_take_response(&term, reply, sizeof(reply));
         term_view_draw(&view, &term, scroll, &select, &canvas, term.title[0] ? term.title : NULL);
+        const char* warning = strstr(script->lines[index], " warning=");
+        if (warning && atoi(warning + 9))
+        {
+            const char* message = atoi(warning + 9) == 1 + GUI_LOCALE_ZH ? "有未保存的修改：再按 Ctrl+Q 放弃"
+                                                                         : "Unsaved changes: Ctrl+Q again to discard";
+            gui_chrome_status(&chrome, &canvas, canvas.width, canvas.height, message);
+        }
         uint32_t digest = gui_canvas_digest(&canvas);
         int match = digest == guest;
         failures += !match;

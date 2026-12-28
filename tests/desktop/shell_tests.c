@@ -170,6 +170,17 @@ static void test_repeat(void)
     CHECK(gui_repeat_timeout(&repeat, 2950) == -1);
     gui_repeat_key(&repeat, &enter, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
+    gui_ui ui = {.menu_open = 1, .text_field = 1};
+    gui_key back = press(14, 0);
+    gui_repeat_input(&repeat, &ui, &back, 3000);
+    CHECK(repeat.held);
+    ui.menu_open = -1;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3400, &out));
+    gui_repeat_input(&repeat, &ui, &back, 3500);
+    ++ui.text_field;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3900, &out));
     gui_repeat_key(&repeat, &ctrl_a, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
 }
@@ -340,6 +351,7 @@ static void test_greeter_focus(const gui_font_data* fonts)
     gr_free(&app);
 }
 
+#ifndef OK_GUI_NATIVE
 int test_window_leave(gui_ui* ui);
 int test_layer_leave(gui_ui* ui);
 
@@ -350,13 +362,9 @@ static void clicked(gui_widget* widget, int index, void* user)
     ++*(int*)user;
 }
 
-static void test_greeter(const gui_font_data* fonts)
+/* A pointer that leaves takes its press with it. */
+static void test_leave(void)
 {
-    static gr_app app;
-    gr_call call;
-    CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
-    gr_begin(&app, 0, 0, NULL);
-    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
     gui_ui test;
     gui_ui_init(&test, NULL);
     int clicks = 0;
@@ -369,6 +377,19 @@ static void test_greeter(const gui_font_data* fonts)
     test.dirty = 0;
     CHECK(test_layer_leave(&test) && !button->pressed && test.drag < 0 && test.dirty && !clicks);
     gui_ui_free(&test);
+}
+#endif
+
+static void test_greeter(const gui_font_data* fonts)
+{
+    static gr_app app;
+    gr_call call;
+    CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
+#ifndef OK_GUI_NATIVE
+    test_leave();
+#endif
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);
@@ -418,12 +439,28 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
+    gui_text_state entry = {0};
+    gui_text_edit name = {.commit = "ann", .commit_length = 3, .preedit = ""};
+    CHECK(gr_text_state(&app, &entry));
     tap(&app, K_ENTER);
+    unsigned generation = app.ui.text_field;
+    CHECK(!gr_resize(&app, 640, 480) && app.ui.text_field != generation);
+    CHECK(gui_focused(&app.ui) == app.secret_field);
+    type(&app, "a");
+    CHECK(!app.name[0] && app.secret.length == 1);
+    tap(&app, K_ESC);
+    CHECK(!gr_text_state(&app, &entry));
+    gr_text_edit(&app, &name);
+    CHECK(wiped(&app) && !app.name[0]);
     tap(&app, K_ENTER);
-    CHECK(gui_focused(&app.ui) == app.again_field);
+    CHECK(!gr_resize(&app, 1024, 768));
+    CHECK(gui_focused(&app.ui) == app.again_field && !gr_text_state(&app, &entry));
+    gr_text_edit(&app, &name);
+    CHECK(wiped(&app) && !app.name[0]);
     tap(&app, K_ENTER);
     CHECK(app.message == GR_BAD_NAME && !gr_take(&app, &call) && gui_focused(&app.ui) == app.name_entry);
-    type(&app, "ann");
+    gr_text_edit(&app, &name);
+    CHECK(!strcmp(app.name, "ann") && gr_text_state(&app, &entry) && entry.length == 3);
     tap(&app, K_ENTER);
     for (int field = 0; field < 2; ++field)
     {
@@ -708,11 +745,18 @@ static void test_greeter(const gui_font_data* fonts)
     gui_canvas_init(&first, pixels, 640, 480, 640);
     gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
     char state[400], again[400];
+    CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
+    CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
     gr_begin(&app, 1, 7, "ann");
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
+    free(app.backdrop);
+    app.backdrop = NULL;
+    gr_draw(&app, &second);
+    CHECK(!app.backdrop && gui_canvas_digest(&first) != gui_canvas_digest(&second));
+    app.backdrop_wallpaper = -1;
     app.message = GR_DENIED;
     gr_draw(&app, &second);
     CHECK(gui_frame_digest(NULL, 1) == 0);
@@ -766,6 +810,7 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_hit(&panel, &fonts, 5, 5, &task) == DK_HIT_MENU);
     CHECK(dk_panel_hit(&panel, &fonts, 1020, 5, &task) == DK_HIT_POWER);
     CHECK(dk_panel_hit(&panel, &fonts, 500, 5, &task) == DK_HIT_NONE);
+    CHECK(DK_MAX_TASKS >= 256);
     CHECK(dk_panel_hit(&panel, &fonts, 5, OK_THEME_PANEL_HEIGHT, &task) == DK_HIT_NONE);
     CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 1);
     CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 0);
@@ -845,7 +890,21 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
     /* The confirmation never says yes to a bare Enter. */
+    CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
+    CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
+    CHECK(dk_leave_policy(0, 1, 5000, 5000) == DK_OFFER_FORCE);
+    CHECK(dk_leave_policy(-1, 0, 5001, 5000) == DK_OFFER_FORCE);
+    CHECK(dk_leave_policy(0, 0, 5001, 5000) == DK_PROCEED);
     dk_confirm confirm;
+    CHECK(!dk_confirm_open(&confirm, &fonts, DK_LOGOUT, -2));
+    CHECK(!strcmp(confirm.ui.widgets[1].text, gui_text("Force exit", "强制退出")));
+    dk_confirm_key(&confirm, &right);
+    dk_confirm_key(&confirm, &enter);
+    CHECK(!confirm.answer && confirm.ui.focus == 0);
+    confirm.presented = 1;
+    dk_confirm_key(&confirm, &enter);
+    CHECK(confirm.answer == -1);
+    dk_confirm_close(&confirm);
     CHECK(dk_confirm_open(&confirm, &fonts, DK_SHUTDOWN, 2) == 0);
     gui_widget *no = &confirm.ui.widgets[0], *yes = &confirm.ui.widgets[1];
     dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 1);

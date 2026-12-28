@@ -557,6 +557,7 @@ static void remember_field(gr_app* app)
 static int build_form(gr_app* app, int preserve)
 {
     gui_ui* ui = &app->ui;
+    const unsigned generation = ui->text_field;
     gui_action button = NULL;
     if (preserve)
     {
@@ -573,6 +574,7 @@ static int build_form(gr_app* app, int preserve)
     }
     app->allow_repeat = 0;
     gui_ui_init(ui, app->ui_fonts);
+    ui->text_field = generation + 1;
     ui->bold = app->bold;
     app->name_entry = app->secret_field = app->again_field = app->user_list = NULL;
     const int x = card_x(app) + PAD, width = card_width(app) - 2 * PAD;
@@ -767,22 +769,10 @@ static void close_fonts(gui_fontset** fonts)
 
 int gr_resize(gr_app* app, int width, int height)
 {
-    if (width <= 0 || height <= 0 || (size_t)width > SIZE_MAX / 4 / (size_t)height)
+    if (width <= 0 || height <= 0 || app->layout_failed)
     {
         errno = EINVAL;
         return -1;
-    }
-    const size_t bytes = (size_t)width * (size_t)height * 4;
-    const size_t old_bytes = (size_t)app->width * (size_t)app->height * 4;
-    /* Keep enough space for the previous layout on failure. */
-    if (bytes > old_bytes)
-    {
-        uint32_t* backdrop = realloc(app->backdrop, bytes);
-        if (!backdrop)
-        {
-            return -1;
-        }
-        app->backdrop = backdrop;
     }
     const int compact = height < 760;
     gui_fontset* clock =
@@ -801,19 +791,13 @@ int gr_resize(gr_app* app, int width, int height)
         gui_fontset_close(date);
         return -1;
     }
-    if (bytes < old_bytes)
-    {
-        uint32_t* smaller = realloc(app->backdrop, bytes);
-        if (smaller)
-        {
-            app->backdrop = smaller;
-        }
-    }
-    app->backdrop_wallpaper = -1;
     close_fonts(&app->clock);
     close_fonts(&app->date);
     app->clock = clock;
     app->date = date;
+    free(app->backdrop);
+    app->backdrop = NULL;
+    app->backdrop_wallpaper = -1;
     return 0;
 }
 
@@ -875,6 +859,21 @@ static void sync_fields(gr_app* app)
     }
 }
 
+int gr_text_state(gr_app* app, gui_text_state* out)
+{
+    return !app->layout_failed && !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
+           && gui_ui_text_state(&app->ui, out);
+}
+
+void gr_text_edit(gr_app* app, const gui_text_edit* edit)
+{
+    if (!app->layout_failed && !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
+        && gui_ui_text_edit(&app->ui, edit))
+    {
+        sync_fields(app);
+    }
+}
+
 void gr_key(gr_app* app, const gui_key* key)
 {
     int caps = (key->mods & GUI_MOD_CAPS) != 0;
@@ -883,7 +882,7 @@ void gr_key(gr_app* app, const gui_key* key)
         app->caps = caps;
         app->ui.dirty = 1;
     }
-    if (!key->pressed || app->busy || (key->pressed == 2 && !app->allow_repeat))
+    if (app->layout_failed || !key->pressed || app->busy || (key->pressed == 2 && !app->allow_repeat))
     {
         return;
     }
@@ -929,7 +928,7 @@ void gr_key(gr_app* app, const gui_key* key)
 
 void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed)
 {
-    if (app->busy)
+    if (app->layout_failed || app->busy)
     {
         return;
     }
@@ -1143,6 +1142,27 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
 
 static void draw_backdrop(gr_app* app, gui_canvas* canvas)
 {
+    /* The first canvas has the fitted layer size and already owns its picture. */
+    if (!app->backdrop && app->backdrop_wallpaper == -1)
+    {
+        app->backdrop_wallpaper = -2;
+        if ((size_t)app->width <= SIZE_MAX / 4 / (size_t)app->height)
+        {
+            app->backdrop = malloc((size_t)app->width * (size_t)app->height * 4);
+        }
+    }
+    if (!app->backdrop)
+    {
+        gui_fill(
+            canvas,
+            0,
+            0,
+            app->width,
+            app->height,
+            gui_wallpaper_light(app->wallpaper) ? OK_THEME_PAPER : OK_THEME_INK
+        );
+        return;
+    }
     if (app->backdrop_wallpaper != app->wallpaper)
     {
         gui_canvas cached;

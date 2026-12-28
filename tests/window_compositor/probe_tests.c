@@ -140,6 +140,14 @@ static void check_client(void)
     send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
     send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, -1);
     assert(!client->left_down && !program.mark);
+    struct gui_native resizing = *client;
+    struct ok_window_event edge = {.values = {OK_INPUT_BTN_LEFT, 0, 80, 59}};
+    gui_native_configure(&resizing, 90, 70, 13);
+    assert(gui_native_cancelled_release(&resizing, &edge));
+    gui_native_configure(&resizing, 51, 35, 14);
+    edge.values[2] = 79;
+    assert(!gui_native_cancelled_release(&resizing, &edge));
+
     // Loss, blur and leave all cancel a click, even with a late release.
     const uint32_t cancel[] = {OK_WINDOW_EVENT_SYNC_LOST, OK_WINDOW_EVENT_FOCUS, OK_WINDOW_EVENT_POINTER};
     for (unsigned i = 0; i < 3; ++i)
@@ -151,6 +159,31 @@ static void check_client(void)
         assert(!client->left_down);
         send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 0);
         assert(!program.mark && !show());
+    }
+    send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
+    struct ok_window_event unplug = {
+        .type = OK_WINDOW_EVENT_BUTTON,
+        .window = 7,
+        .serial = 12,
+        .values = {OK_INPUT_BTN_LEFT, 0, 10, 10},
+        .flags = OK_WINDOW_RELEASE_CANCELLED
+    };
+    handle(&unplug);
+    assert(!client->left_down && !program.mark && !show());
+    // BUTTON is queued ahead of the coalesced POINTER leave.
+    const int edges[][2] = {{-1, 0}, {0, -1}, {80, 59}, {79, 60}};
+    for (unsigned i = 0; i < sizeof(edges) / sizeof(*edges); ++i)
+    {
+        send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
+        struct ok_window_event outside = {
+            .type = OK_WINDOW_EVENT_BUTTON,
+            .window = 7,
+            .serial = 12,
+            .values = {OK_INPUT_BTN_LEFT, 0, edges[i][0], edges[i][1]}
+        };
+        handle(&outside);
+        assert(!client->left_down && !program.mark && !show());
+        send_event(OK_WINDOW_EVENT_POINTER, 0, 0);
     }
     send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
     struct ok_window_event stale =
@@ -229,6 +262,8 @@ static void check_client(void)
 
 int main(int argc, char** argv)
 {
+    assert(PROCESS_WINDOWS + REMAINING_WINDOWS == 247 && REMAINING_WINDOWS == 119);
+    assert(hoard_height(128 * LARGE_WIDTH) == 128 && hoard_height(2 * LARGE_WIDTH * LARGE_HEIGHT) == LARGE_HEIGHT);
     check_client();
     fflush(stdout);
     return probe_main(argc, argv);

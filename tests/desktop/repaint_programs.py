@@ -5,10 +5,10 @@
                       [--seeds N] [--steps N] [--trace]
 
 BUILD is an output of `tools/build_desktop.py host`. Its repaint_* programs are
-the shipped ones, from main() on, with tests/desktop/repaint_driver.h in place
-of the Wayland client: random keys, clicks, drags, wheel turns, compositions,
-pastes and ticks, while the files, processes, windows or accounts beside the
-program change too. After every frame the painted buffer and the screen must
+the shipped ones, from main() on. The Wayland build substitutes a test client.
+The native build drives the real client through a model of /dev/windows.
+Keys, clicks, drags, wheel turns, pastes and ticks arrive while the files,
+processes, windows or accounts beside the program change too. After every frame the painted buffer and the screen must
 equal a complete drawing. Every run has a directory of its own; the programs
 can write nowhere else, start nothing and signal nothing.
 
@@ -69,6 +69,8 @@ def run_one(build: Path, fonts: Path, out: Path, program: str, seed: int, steps:
            "OKGUI_SETTINGS": "settings", "OKGUI_NAMES": str(ROOT / "apps/gui/names/names.tsv"),
            "ASAN_OPTIONS": "detect_leaks=0", "UBSAN_OPTIONS": "print_stacktrace=1",
            "REPAINT_SEED": str(seed), "REPAINT_STEPS": str(steps), "REPAINT_SHARE": str(fonts), **env}
+    if (build / "stage/bin/native_tests").is_file():
+        env["OK_DESKTOP"] = "7"
     if trace:
         env["REPAINT_TRACE"] = "1"
     log = work / "output.txt"
@@ -88,7 +90,8 @@ def compare(build: Path, fonts: Path, out: Path, programs: tuple[str, ...], seed
             steps: int = STEPS, trace: bool = False) -> dict[str, int]:
     """Runs the seeds; the frames of each program. AssertionError names every failure."""
     frames, failures = dict.fromkeys(programs, 0), []
-    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+    jobs = 2 if (build / "stage/bin/native_tests").is_file() else 4
+    with ThreadPoolExecutor(min(jobs, os.cpu_count() or 1)) as pool:
         jobs = [(program, pool.submit(run_one, build, fonts, out, program, seed, steps, trace))
                 for program in programs for seed in range(first, first + seeds)]
         for program, job in jobs:

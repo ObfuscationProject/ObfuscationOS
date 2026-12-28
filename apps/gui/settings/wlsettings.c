@@ -100,6 +100,20 @@ static void after_event(struct app* app)
     }
 }
 
+#ifdef OK_GUI_NATIVE
+static int text_state(void* user, gui_text_state* out)
+{
+    return gui_ui_text_state(&((struct app*)user)->prefs.ui, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    struct app* app = user;
+    gui_ui_text_edit(&app->prefs.ui, edit);
+    after_event(app);
+}
+#endif
+
 static void key(void* user, const gui_key* key_event)
 {
     struct app* app = user;
@@ -274,8 +288,13 @@ int main(int argc, char** argv)
     gui_window_handlers handlers = {
         .display = display,
         .ready = display_ready,
+        .widgets = &app.prefs.ui,
         .draw = draw,
         .key = key,
+#ifdef OK_GUI_NATIVE
+        .text_state = text_state,
+        .text_edit = text_edit,
+#endif
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
         .wheel = wheel,

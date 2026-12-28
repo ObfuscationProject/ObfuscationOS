@@ -5,7 +5,8 @@
  * shell.c. A program runs from its own main(), gets random events, and paints
  * its own damage into the older of two buffers as it would on the screen;
  * after each frame both the buffer and the screen are compared with a complete
- * drawing. repaint_programs.py runs them.
+ * drawing. With the native build repaint_native.c supplies the service
+ * instead and runs the backend itself. repaint_programs.py runs them.
  *
  * REPAINT_SEED, REPAINT_STEPS: the events. REPAINT_TRACE: say every step.
  * REPAINT_SHARE: the only directory outside the working directory that the
@@ -19,6 +20,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef OK_GUI_SERVER_FRAME
+#include <sys/types.h>
+#define REPAINT_FD 30000
+int repaint_open(int flags);
+ssize_t repaint_read(void* data, size_t size);
+void repaint_world(void);
+void repaint_terminal(int fd);
+void repaint_tick(void);
+#else
 struct gui_window
 {
     gui_window_handlers handlers;
@@ -31,6 +41,8 @@ struct gui_window
     int quit, paste, focused, down, x, y;
     unsigned frames;
 };
+
+#endif
 
 extern unsigned repaint_step, repaint_stale; /* the frames that differed */
 extern char repaint_what[256];               /* the last event */

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef OK_GUI_SERVER_FRAME
 enum
 {
     OUTPUT_WIDTH = 1024,
@@ -41,8 +42,11 @@ struct gui_layer
 static struct gui_shell shell;
 static struct gui_layer layers[LAYERS];
 static unsigned layers_opened;
+#endif
 static time_t seconds = 1700000000;
+#ifndef OK_GUI_SERVER_FRAME
 static uint64_t milliseconds = 1;
+#endif
 
 /* The clock */
 
@@ -55,10 +59,13 @@ time_t __wrap_time(time_t* out)
     return seconds;
 }
 
+#ifndef OK_GUI_SERVER_FRAME
 uint64_t gui_now_ms(void)
 {
     return milliseconds;
 }
+
+#endif
 
 /* sessiond: `used` counts the lines of the answer so far. */
 
@@ -139,6 +146,7 @@ int __wrap_sc_read(struct sc_call* call, struct sc_reply* reply)
     return 1;
 }
 
+#ifndef OK_GUI_SERVER_FRAME
 /* The shell (shell.h) */
 
 gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user)
@@ -159,6 +167,7 @@ void gui_shell_output(const gui_shell* unused, int* width, int* height)
 
 int gui_shell_list_toplevels(gui_shell* unused)
 {
+    shell.handlers.toplevel_done(shell.user);
     return 0;
 }
 
@@ -266,13 +275,16 @@ static void change_task(void)
     {
         repaint_say("window %u goes", id);
         shell.handlers.toplevel_removed(shell.user, id);
+        shell.handlers.toplevel_done(shell.user);
         return;
     }
     const uint32_t state = (uint32_t)repaint_below(4);
     repaint_say("window %u in state %u", id, state);
     shell.handlers.toplevel(shell.user, id, 1, state, programs[repaint_below(4)], titles[repaint_below(5)]);
+    shell.handlers.toplevel_done(shell.user);
 }
 
+#endif
 static void write_file(const char* path, const char* text)
 {
     FILE* stream = fopen(path, "w");
@@ -302,6 +314,13 @@ static void change_files(void)
     }
 }
 
+#ifdef OK_GUI_SERVER_FRAME
+void repaint_tick(void)
+{
+    seconds += repaint_below(90);
+    change_files();
+}
+#else
 static void tick(void)
 {
     seconds += repaint_below(3) ? repaint_below(3) : repaint_below(90);
@@ -400,3 +419,4 @@ int gui_shell_run(gui_shell* unused)
     }
     repaint_end(frames);
 }
+#endif

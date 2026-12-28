@@ -225,8 +225,8 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
-| `LOGOUT id=N` | the session's user, root | `OK`; the end is an event |
-| `SHUTDOWN`, `REBOOT` | root, greeter, the session's user | `OK`, then the orderly path |
+| `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
+| `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
@@ -280,7 +280,19 @@ the account exists, it clears the form and returns to the login prompt
 without waiting for Enter or deriving another password. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
-### Lifecycle
+### Native window service
+
+The optional musl [native session service](NATIVE_IME.md#interface-and-session-startup)
+is a separate entry point in `apps/sessiond`. It discovers existing desktops
+before creating one, preserves locked and pending states and replaces shells
+by generation. It has no Wayland guard. Losing a manager, shell, compositor
+or lock request cannot authorize logout. The root parent keeps its application
+children across manager replacement. Only a completed explicit logout
+starts termination of those children. An interrupted owner cannot recover
+parentage from a desktop list. Descendants and complete membership await
+the process job interface.
+
+### Wayland lifecycle
 
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
@@ -386,7 +398,7 @@ The planned kernel job will replace that implementation. Sessiond will
 retain the job across shell replacement so applications can continue
 running. The current leader-exit policy below still applies.
 
-### Failures
+### Wayland failures
 
 | What dies | What happens |
 | --- | --- |

@@ -149,8 +149,16 @@ static void drop_change(editor* ed, editor_change* change)
     memset(change, 0, sizeof(*change));
 }
 
+static void clear_reservation(editor* ed)
+{
+    free(ed->reserved.removed);
+    free(ed->reserved.inserted);
+    ed->reserved = (editor_change){0};
+}
+
 static void forget_changes(editor* ed)
 {
+    clear_reservation(ed);
     for (int index = 0; index < ed->change_count; ++index)
     {
         drop_change(ed, &ed->changes[index]);
@@ -253,8 +261,21 @@ static int join_change(editor* ed, int kind, size_t from, size_t to, const char*
 /* -1: no memory to undo it with, and nothing changed. */
 static int record(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
+    /* A conversion that was prepared continues a typed run in its own memory. */
+    if (ed->ui.reserved && ed->reserved.kind == CHANGE_TYPED)
+    {
+        editor_change* last = &ed->changes[ed->change_at - 1];
+        memcpy(ed->reserved.inserted + last->inserted_length, text, length);
+        last->inserted_length += length;
+        ed->reserved.inserted[last->inserted_length] = 0;
+        free(last->inserted);
+        last->inserted = ed->reserved.inserted;
+        ed->reserved.inserted = NULL;
+        ed->history_bytes += length;
+        return 0;
+    }
     /* After an undo the history is sealed, so what is joined here is its end. */
-    if (join_change(ed, kind, from, to, text, length))
+    if (!ed->ui.reserved && join_change(ed, kind, from, to, text, length))
     {
         return 0;
     }
@@ -267,8 +288,21 @@ static int record(editor* ed, int kind, size_t from, size_t to, const char* text
         .marked = ed->marked,
         .kind = kind
     };
-    change.removed = copy_bytes(ed->data + from, to - from);
-    change.inserted = copy_bytes(text, length);
+    if (ed->reserved.removed && ed->reserved.removed_length == to - from && ed->reserved.inserted_length == length)
+    {
+        change.removed = ed->reserved.removed;
+        change.inserted = ed->reserved.inserted;
+        ed->reserved = (editor_change){0};
+        memcpy(change.removed, ed->data + from, to - from);
+        change.removed[to - from] = 0;
+        memcpy(change.inserted, text, length);
+        change.inserted[length] = 0;
+    }
+    else
+    {
+        change.removed = copy_bytes(ed->data + from, to - from);
+        change.inserted = copy_bytes(text, length);
+    }
     if (!change.removed || !change.inserted)
     {
         free(change.removed);
@@ -311,11 +345,13 @@ static void splice(editor* ed, size_t from, size_t to, const char* text, size_t 
 {
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
+    ++ed->ui.revision;
     ed->length = ed->length - (to - from) + length;
     if (ed->pending && !ed->request.save)
     {
         ed->edited_during_load = 1;
     }
+    ed->measured = 0;
     /* A drag still held selects from the caret on: the text of its press moved. */
     ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
@@ -638,17 +674,6 @@ void editor_redo(editor* ed)
     submit(ed, (struct editor_input){.operation = REDO});
 }
 
-static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
-{
-    (void)scroll;
-    if (edit->refused)
-    {
-        refuse(user, gui_text("Out of memory", "内存不足"));
-        return;
-    }
-    submit(user, (struct editor_input){.operation = EDIT, .edit = *edit});
-}
-
 static int text_key(gui_widget* scroll, const gui_key* key, void* user)
 {
     editor* ed = user;
@@ -691,15 +716,39 @@ static void text_paste(gui_widget* scroll, const char* text, size_t length, void
 static void text_state(gui_widget* scroll, gui_text_state* out, void* user)
 {
     (void)scroll;
-    const editor* ed = user;
-    size_t start = line_start(ed, ed->caret);
+    editor* ed = user;
+    /* A socket wake or a scroll can leave a very long line unchanged. */
+    if (!ed->measured || ed->measured_caret != ed->caret)
+    {
+        size_t start = line_start(ed, ed->caret);
+        ed->caret_x = gui_text_caret_x(ed->fonts, ed->data + start, line_end(ed, start) - start, ed->caret - start);
+        ed->caret_line = line_index(ed, ed->caret);
+        ed->measured_caret = ed->caret;
+        ed->measured = 1;
+    }
     out->text = ed->data;
     out->length = ed->length;
     out->caret = ed->caret;
     out->mark = ed->marked ? ed->mark : ed->caret;
-    out->x = TEXT_PAD + gui_text_caret_x(ed->fonts, ed->data + start, line_end(ed, start) - start, ed->caret - start);
-    out->y = TEXT_PAD + line_index(ed, ed->caret) * line_height(ed);
+    out->x = TEXT_PAD + ed->caret_x;
+    out->y = TEXT_PAD + ed->caret_line * line_height(ed);
     out->height = line_height(ed);
+}
+
+/* What an input method's edit replaces: the text around the caret it names, or
+ * else the selection. */
+static void edit_range(const editor* ed, const gui_text_edit* edit, size_t* from, size_t* to)
+{
+    editor_selection(ed, from, to);
+    if (edit->before || edit->after)
+    {
+        *from = gui_cluster_floor(ed->data, ed->length, edit->before < ed->caret ? ed->caret - edit->before : 0);
+        *to = gui_cluster_floor(
+            ed->data,
+            ed->length,
+            edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length
+        );
+    }
 }
 
 static void apply_edit(editor* ed, const gui_text_edit* edit)
@@ -714,16 +763,8 @@ static void apply_edit(editor* ed, const gui_text_edit* edit)
     if (edit->before || edit->after)
     {
         /* Refusing the insertion must also refuse its surrounding deletion. */
-        from = edit->before < ed->caret ? ed->caret - edit->before : 0;
-        to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
-        change(
-            ed,
-            CHANGE_OTHER,
-            gui_cluster_floor(ed->data, ed->length, from),
-            gui_cluster_floor(ed->data, ed->length, to),
-            clean,
-            used
-        );
+        edit_range(ed, edit, &from, &to);
+        change(ed, CHANGE_OTHER, from, to, clean, used);
     }
     else if (used) /* composing alone leaves the selection until there is something in its place */
     {
@@ -731,6 +772,109 @@ static void apply_edit(editor* ed, const gui_text_edit* edit)
     }
     free(clean);
     after_change(ed);
+}
+
+/* Everything a conversion needs is set aside before the input method is told
+ * that it was taken, so it then goes in and can be undone. */
+static int reserve_edit(editor* ed, const gui_text_edit* edit)
+{
+    if (!edit->commit_length && !edit->before && !edit->after)
+    {
+        return 1;
+    }
+    /* Earlier input goes first, and a document on its way has no place yet. */
+    if (ed->first_input || ed->applying || ed->ui.paste_target >= 0 || (ed->pending && !ed->path[0])
+        || (ed->queued.save && !ed->queued.data))
+    {
+        return 0;
+    }
+    size_t from, to;
+    edit_range(ed, edit, &from, &to);
+    const size_t removed = to - from;
+    if (edit->commit_length > EDITOR_MAX_DOCUMENT - (ed->length - removed)
+        || (edit->commit_length > removed && reserve(ed, edit->commit_length - removed)))
+    {
+        return 0;
+    }
+    clear_reservation(ed);
+    const editor_change* last = ed->change_at ? &ed->changes[ed->change_at - 1] : NULL;
+    const size_t prefix =
+        !removed && !ed->sealed && last && last->kind == CHANGE_TYPED && from == last->at + last->inserted_length
+            ? last->inserted_length
+            : 0;
+    ed->reserved = (editor_change){
+        .kind = prefix ? CHANGE_TYPED : CHANGE_OTHER,
+        .at = from,
+        .caret = ed->caret,
+        .mark = ed->mark,
+        .marked = ed->marked,
+        .removed_length = removed,
+        .inserted_length = edit->commit_length,
+        .removed = malloc(removed + 1),
+        .inserted = malloc(prefix + edit->commit_length + 1)
+    };
+    if (!ed->reserved.removed || !ed->reserved.inserted)
+    {
+        clear_reservation(ed);
+        return 0;
+    }
+    if (prefix)
+    {
+        memcpy(ed->reserved.inserted, last->inserted, prefix);
+    }
+    if (ed->pending && !ed->request.save)
+    {
+        ed->edited_during_load = 1; /* the document stays */
+    }
+    return 1;
+}
+
+static int apply_reserved(editor* ed, const gui_text_edit* edit)
+{
+    if (!edit->commit_length && !edit->before && !edit->after)
+    {
+        return 1;
+    }
+    size_t from, to;
+    edit_range(ed, edit, &from, &to);
+    const editor_change* kept = &ed->reserved;
+    if (!kept->removed || kept->at != from || kept->removed_length != to - from
+        || kept->inserted_length != edit->commit_length || kept->caret != ed->caret || kept->marked != ed->marked
+        || (ed->marked && kept->mark != ed->mark))
+    {
+        return 0;
+    }
+    change(ed, from == to ? CHANGE_TYPED : CHANGE_OTHER, from, to, edit->commit, edit->commit_length);
+    clear_reservation(ed);
+    after_change(ed);
+    return 1;
+}
+
+static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only)
+{
+    (void)scroll;
+    editor* ed = user;
+    if (!edit)
+    {
+        clear_reservation(ed);
+        apply_input(ed); /* what was asked for meanwhile */
+        return 1;
+    }
+    if (reserve_only)
+    {
+        return reserve_edit(ed, edit);
+    }
+    if (edit->prepared)
+    {
+        return apply_reserved(ed, edit);
+    }
+    if (edit->refused)
+    {
+        refuse(ed, gui_text("Out of memory", "内存不足"));
+        return 1;
+    }
+    submit(ed, (struct editor_input){.operation = EDIT, .edit = *edit});
+    return 1;
 }
 
 static int text_command(editor* ed, int command)
@@ -1054,7 +1198,7 @@ static void apply_input(editor* ed)
         if (!ed->first_input
             || (ed->pending && !ed->path[0] && ed->first_input->operation != CLOSE
                 && ed->first_input->operation != LOGOUT)
-            || ed->ui.paste_target >= 0 || (ed->queued.save && !ed->queued.data))
+            || ed->ui.paste_target >= 0 || ed->ui.reserved || (ed->queued.save && !ed->queued.data))
         {
             break;
         }
@@ -1168,6 +1312,8 @@ static void loaded(void* context, int start_error)
     ed->data = data;
     ed->length = length;
     ed->capacity = length + 1;
+    ed->measured = 0;
+    ++ed->ui.revision;
     if (missing)
     {
         snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
@@ -1504,6 +1650,10 @@ void editor_focus(editor* ed, int focused)
 
 void editor_key(editor* ed, const gui_key* key)
 {
+    if (ed->ui.reserved)
+    {
+        return;
+    }
     if (!key->pressed)
     {
         return;

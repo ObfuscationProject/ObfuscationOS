@@ -639,7 +639,7 @@ void check_empty()
     {
         if (inputs[index])
         {
-            once(index, 0); // The first poll reports loss to the seat.
+            once(index, 0); // The first poll after a loss returns nothing.
             const auto before = losses;
             const auto count = once(index);
             CHECK(count == losses - before);

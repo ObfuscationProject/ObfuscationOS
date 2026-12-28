@@ -117,7 +117,7 @@ static int queue_text(struct connection* c, const char* text, size_t size)
         /* A client that does not read its events loses the connection. */
         c->closing = 1;
         c->queued = c->sent = 0;
-        c->enable = c->enable ? SIZE_MAX : 0;
+        c->enable = c->enable ? (size_t)-1 : 0;
         return -1;
     }
     memcpy(c->output + c->queued, text, size);
@@ -158,7 +158,7 @@ static void apply(struct sb_actions* actions)
             struct sp_message m = {.kind = a->kind == SB_SEND_ENABLE ? SP_ENABLE : SP_DISABLE, .grant = a->grant};
             if (c && a->kind == SB_SEND_ENABLE)
             {
-                c->enable = queue(c, &m) < 0 ? SIZE_MAX : c->queued;
+                c->enable = queue(c, &m) < 0 ? (size_t)-1 : c->queued;
             }
             else if (c)
             {

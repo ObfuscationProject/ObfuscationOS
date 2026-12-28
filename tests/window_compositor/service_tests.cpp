@@ -107,7 +107,7 @@ void* device_map(void*, std::size_t length, int protection, int flags, int fd, o
     assert(!mapped && length == sizeof(picture) && protection == PROT_READ && flags == MAP_SHARED);
     assert(at == offset && fd == windows);
     ++attempts;
-    if (scene < recovered || scene == replaced || scene == locked)
+    if (end_at != OK_DISPLAY_IOC_PRESENT && (scene < recovered || scene == replaced || scene == locked))
     {
         errno = ENOMEM;
         return MAP_FAILED;
@@ -120,6 +120,7 @@ int device_unmap(void* address, std::size_t length)
 {
     if (address == screen)
     {
+        assert(length == sizeof(screen));
         return 0;
     }
     assert(mapped && address == picture && length == sizeof(picture));
@@ -143,7 +144,9 @@ int device_request(int, unsigned long number, void* record)
             released = true;
             return 0;
         case OK_SEAT_IOC_ACQUIRE:
+            break;
         case OK_WINDOW_IOC_CONNECT:
+            assert(static_cast<ok_window_connect*>(record)->version == 3);
             break;
         case OK_WINDOW_IOC_SET_SCREEN:
             if (resizing)
@@ -169,10 +172,11 @@ int device_request(int, unsigned long number, void* record)
         case OK_DISPLAY_IOC_CREATE_BUFFER:
             static_cast<ok_display_buffer_request*>(record)->handle = 1 + mode;
             static_cast<ok_display_buffer_request*>(record)->pitch = width * 4;
+            static_cast<ok_display_buffer_request*>(record)->length = sizeof(screen);
             break;
         case OK_WINDOW_IOC_GET_SCENE:
         {
-            assert(scene == completed && !pending);
+            assert(!pending);
             auto& next = *static_cast<ok_window_scene*>(record);
             if (trials)
             {
@@ -214,6 +218,8 @@ int device_request(int, unsigned long number, void* record)
             next.cursor = OK_WINDOW_CURSOR_HIDDEN;
             auto& item = *reinterpret_cast<ok_window_scene_window*>(next.windows);
             item = {};
+            item.size = sizeof(item);
+            item.flags = scene == narrow ? OK_WINDOW_SCENE_UNRESPONSIVE : 0;
             item.window = next.desktop;
             item.picture = scene < replaced ? 41 : (scene == replaced ? 42 : 43);
             item.offset = offset;
@@ -252,6 +258,7 @@ int device_request(int, unsigned long number, void* record)
         case OK_DISPLAY_IOC_PRESENT:
             if (trials)
             {
+                assert(static_cast<ok_display_present*>(record)->scene == frames);
                 pending = true;
                 static_cast<ok_display_present*>(record)->sequence = frames;
                 break;
@@ -259,13 +266,21 @@ int device_request(int, unsigned long number, void* record)
             if (resizing)
             {
                 auto& present = *static_cast<ok_display_present*>(record);
-                assert(present.handle == mode + 1 && frames == switches + 1);
+                assert(present.scene == frames && present.handle == mode + 1 && frames == switches + 1);
                 assert(screen[width * (120 - mode * 40) - 1] != 0xff999999);
                 present.sequence = frames;
                 pending = true;
                 break;
             }
-            assert(!pending);
+            assert(!pending && (retiring || scene == empty || mapped));
+            if (scene == narrow)
+            {
+                assert(screen[45 * width + 24] == OK_THEME_GAMBOGE);
+            }
+            assert(
+                static_cast<ok_display_present*>(record)->scene
+                == (retiring ? 100 + offered : (scene == recovered + 1 && !refused ? 999 : scene))
+            );
             if (retiring)
             {
                 if (++offered <= (busy ? busy : std::size(waits)))
@@ -347,7 +362,7 @@ int device_request(int, unsigned long number, void* record)
             }
             assert(pending && static_cast<ok_window_frame*>(record)->serial == scene);
             pending = false;
-            ++completed;
+            completed = scene;
             break;
         default:
             std::abort();
@@ -662,17 +677,15 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     }
     if (scene == locked || scene == failed_title)
     {
-        // Even an empty greeter frame must complete before its retry.
-        assert(completed == scene && timeout == 25);
+        assert(completed == (scene == locked ? recovered + 1 : scene) && timeout == 25);
         elapsed += timeout;
         return 0;
     }
     // A lock switches desktops immediately after the replacement fails.
     assert(timeout == (scene == 1 || scene == replaced ? 25 : -1));
     ++elapsed;
-    input.revents = output.revents = POLLIN;
-    display_event = OK_DISPLAY_EVENT_MODE_CHANGED;
-    return 2;
+    input.revents = POLLIN;
+    return 1;
 }
 
 ssize_t device_read(int fd, void* data, std::size_t size)
@@ -700,7 +713,10 @@ ssize_t device_read(int fd, void* data, std::size_t size)
         // Always another SCENE, even if the compositor reads again.
         assert(fd == windows && !pending && !display_event && reads != scene);
         reads = scene;
-        static_cast<ok_window_event*>(data)->type = OK_WINDOW_EVENT_SCENE;
+        auto* e = static_cast<ok_window_event*>(data);
+        assert(size == sizeof(*e));
+        e->size = size;
+        e->type = OK_WINDOW_EVENT_SCENE;
     }
     return static_cast<ssize_t>(size);
 }

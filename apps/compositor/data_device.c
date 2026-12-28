@@ -128,6 +128,13 @@ static void offer_receive(struct wl_client* client, struct wl_resource* resource
     }
     else
     {
+#ifdef OK_WAYLAND_BRIDGE
+        if (!source->resource)
+        {
+            bridge_receive(client, type, fd);
+            return;
+        }
+#endif
         wl_data_source_send_send(source->resource, type, fd);
     }
     /* A receive that is not passed on ends with the closed descriptor. */
@@ -242,6 +249,35 @@ static void replace_source(struct comp_selection* selection, struct comp_data_so
     }
     offer_to_focus(selection);
 }
+
+#ifdef OK_WAYLAND_BRIDGE
+/* The service owns this item. Reuse the ordinary offer lifetime. */
+void comp_selection_native(struct comp_selection* selection, const char* type)
+{
+    kill_offers(selection);
+    struct comp_data_source* source = selection->source;
+    if (source)
+    {
+        free(source->types[0]);
+        free(source);
+        selection->source = NULL;
+    }
+    if (type)
+    {
+        source = calloc(1, sizeof(*source));
+        if (!source || !(source->types[0] = strdup(type)))
+        {
+            free(source);
+            wl_client_post_no_memory(selection->focus);
+            return;
+        }
+        source->type_count = 1;
+        wl_list_init(&source->offers);
+        selection->source = source;
+    }
+    offer_to_focus(selection);
+}
+#endif
 
 /* wl_data_source */
 
@@ -405,6 +441,10 @@ static void device_set_selection(
         );
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_select(client, serial, source_resource, source ? source->types : NULL, source ? source->type_count : 0);
+    return;
+#endif
     selection->serial = serial;
     selection->serial_valid = 1;
     if (source)
@@ -540,6 +580,12 @@ void comp_selection_focus(struct comp_selection* selection, struct wl_client* cl
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_client* peer = client ? client : selection->focus;
+    selection->focus = client;
+    bridge_clipboard_focus(peer, client != NULL);
+    return;
+#endif
     kill_offers(selection);
     selection->focus = client;
     offer_to_focus(selection);

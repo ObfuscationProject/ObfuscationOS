@@ -96,7 +96,7 @@ def build(args) -> int:
                 "programs": list(PROGRAMS), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
                 "toolchain": toolchain, "frontend": frontend, "supplements": [wl.digest(Path(p)) for p in supplements],
                 "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"),
+                "kernel_sdk_abi": sdk_manifest["abi_version"], "window_version": kernel_sdk.WINDOW_VERSION,
                 "fonts_manifest_sha256": wl.digest(args.fonts / "manifest.json"), **build_inputs(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "status": "building", "executed": False, "files": {}, "elf": {}}
@@ -156,6 +156,7 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("window compositor build profile differs from the image profile")
     if manifest.get("status") != "built-not-executed":
         raise ValueError("window compositor build is not complete")
+    kernel_sdk.validate_window_build(manifest)
     wanted = {*(f"stage/bin/{name}" for name in PROGRAMS), *(f"stage/share/fonts/okgui/{name}" for name in FONTS)}
     if set(manifest.get("files", {})) != wanted:
         raise ValueError("window compositor build lacks a file or has another")

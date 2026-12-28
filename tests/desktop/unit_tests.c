@@ -324,11 +324,17 @@ static void test_widgets(gui_fontset* fonts)
     CHECK(actions == 20);
     press(&ui, 15, GUI_MOD_SHIFT);
     CHECK(gui_focused(&ui) == entry);
+    ui.menu_managed = 1;
     /* Menu: the anchor opens it, keys select, Enter activates and closes. */
     gui_ui_pointer_button(&ui, 110, 10, 0x110, 1);
     gui_ui_pointer_button(&ui, 110, 10, 0x110, 0);
     CHECK(ui.menu_open == (int)(menu - ui.widgets));
     actions = 0;
+    press(&ui, 108, 0);
+    press(&ui, 28, 0);
+    gui_ui_pointer_button(&ui, menu->x + 3, menu->y + 3, 0x110, 1);
+    CHECK(!actions && menu->visible && !menu->selected && ui.menu_pending);
+    ui.menu_pending = 0;
     gui_key held;
     gui_key_translate(28, 0, 2, &held);
     gui_ui_key(&ui, &held);
@@ -1225,9 +1231,11 @@ static void test_editor(gui_fontset* fonts)
     editor_paste_failed(&ed, EPERM);
     editor_request_quit(&ed);
     CHECK(!ed.quit && ed.quit_armed);
-    editor_request_quit(&ed);
+    ctrl(&ed, 16);
     CHECK(!ed.quit);
     ed.quit_shown = ed.quit_warning;
+    editor_request_quit(&ed);
+    CHECK(!ed.quit);
     ctrl(&ed, 16);
     CHECK(ed.quit);
     free(pixels);
@@ -2402,7 +2410,11 @@ static void test_close_during_write(gui_fontset* fonts)
     CHECK(!app.quit && strstr(app.status->text, "Waiting") && strstr(app.status->text, "Ctrl+Shift+Q"));
     press_mod(&app, 1, 0);
     CHECK(!app.quit && !strstr(app.status->text, "Waiting"));
+#ifdef OK_GUI_SERVER_FRAME
+    files_request_quit(&app);
+#else
     files_pointer_button(&app, app.width - 15, 15, 0x110, 1);
+#endif
     CHECK(!app.quit && strstr(app.status->text, "Waiting"));
     complete_work(&work);
     CHECK(app.quit && fake_index(&tree, "/root/new") >= 0);
@@ -2779,6 +2791,9 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     chrome.focused = 1;
     gui_chrome_status(&chrome, &canvas, W, H, "Saved (probably).");
     gui_chrome_draw(&chrome, &canvas, W, H, "notes.txt");
+#ifdef OK_GUI_SERVER_FRAME
+    CHECK(pixels[0] == OK_THEME_PAPER && gui_chrome_hit(W, 40, 10) == GUI_CHROME_NONE);
+#else
     CHECK(pixels[0] == OK_THEME_CINNABAR && pixels[2 * W] == OK_THEME_CINNABAR && pixels[3 * W] == OK_THEME_INK);
     CHECK(pixels[(H / 2) * W] == OK_THEME_INK && pixels[(H / 2) * W + 1] == OK_THEME_INK);
     CHECK(pixels[2 * W + W / 2] == OK_THEME_CINNABAR && pixels[3 * W + W / 2] == OK_THEME_AGED);
@@ -2801,6 +2816,7 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     chrome.focused = 0;
     gui_chrome_draw(&chrome, &canvas, W, H, NULL);
     CHECK(pixels[2 * W + W / 2] == OK_THEME_TITLE_INACTIVE && pixels[W / 2] == OK_THEME_INK);
+#endif
     gui_chrome_close(&chrome);
     /* Rounded boxes: square corners are cut, the shadow is offset. */
     gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
@@ -3442,10 +3458,10 @@ static void test_text_input(gui_fontset* fonts)
     edit = committing(ZHONG, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
-    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: the commit replaces the selection */
+    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: only the commit replaces the selection. */
     edit = composing("w");
     editor_text_edit(&ed, &edit);
-    CHECK(document_is(&ed, "one" ZHONG));
+    CHECK(document_is(&ed, "one" ZHONG) && ed.marked);
     edit = committing(WEN, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, WEN));

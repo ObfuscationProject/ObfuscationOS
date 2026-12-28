@@ -22,7 +22,6 @@
 #define _GNU_SOURCE
 #include "greeter.h"
 #include "shell.h"
-#include "wayland.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -236,6 +235,20 @@ static void ready(void* user, int fd, short revents)
     gui_layer_redraw(g->layer);
 }
 
+#ifdef OK_GUI_NATIVE
+static int text_state(void* user, gui_text_state* out)
+{
+    return gr_text_state(&((struct greeter*)user)->app, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    struct greeter* g = user;
+    gr_text_edit(&g->app, edit);
+    damage(g, gr_card_area(&g->app));
+}
+#endif
+
 static void key(void* user, const gui_key* event)
 {
     struct greeter* g = user;
@@ -291,8 +304,9 @@ static void wheel(void* user, int x, int y, int steps)
 static void draw(void* user, gui_canvas* canvas)
 {
     struct greeter* g = user;
-    if ((canvas->width != g->app.width || canvas->height != g->app.height)
-        && gr_resize(&g->app, canvas->width, canvas->height))
+    if (g->app.layout_failed
+        || ((canvas->width != g->app.width || canvas->height != g->app.height)
+            && gr_resize(&g->app, canvas->width, canvas->height)))
     {
         gui_shell_quit(g->shell, fail("resize"));
         return;
@@ -398,8 +412,13 @@ int main(int argc, char** argv)
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {
+        .widgets = &g.app.ui,
         .draw = draw,
         .key = key,
+#ifdef OK_GUI_NATIVE
+        .text_state = text_state,
+        .text_edit = text_edit,
+#endif
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
         .wheel = wheel,

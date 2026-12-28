@@ -109,8 +109,8 @@ return is complete. Both compositors use the trial in
    immediately unmaps pictures absent from the new scene, even when the same
    window has another of the same size.
 3. Each new picture is mapped read only at the offset supplied by the service.
-   If mapping fails, the compositor draws the empty frame, including its ink
-   interior on partial redraws. It retries that picture after 25 ms, doubling
+   If mapping fails, no display or frame completion is submitted. The
+   compositor keeps full damage and retries after 25 ms, doubling
    the delay up to 1 s. The earliest retry wakes an idle compositor to take a
    fresh scene. New scenes, including a lock, never wait for a mapping retry. A picture
    leaving the scene loses its retry along with its place in the cache.
@@ -125,10 +125,13 @@ return is complete. Both compositors use the trial in
    pictures leave what is below them visible. With more than 24 pieces to
    track, the remaining work can fall back to bottom-up drawing.
 6. The compositor presents the buffer and answers its vblank with `FRAME_DONE`,
-   even for an unchanged scene or a missing picture. This completes the whole
-   scene, releases buffers and lets a lock finish. `FRAME` tells a program
-   to draw its next picture. It does not prove that the previous picture was
-   visible. It can arrive while that picture still awaits a mapping.
+   even for an unchanged scene. Only the exact vblank sequence completes
+   the accepted scene. A failed scene copy forces a full repaint. A window
+   FRAME paces drawing and does not prove visibility or physical scanout.
+
+
+On the version 3 connection every display `PRESENT` carries the serial returned
+by the corresponding `GET_SCENE`.
 
 If `PRESENT` returns `EAGAIN` or `EBUSY`, the compositor waits 25 ms, doubling up to
 1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
@@ -149,29 +152,42 @@ The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
 on the display backend. A software vblank alone cannot prevent tearing.
 
+The [Wayland bridge](../apps/wayland-bridge/README.md) submits ordinary
+program pictures to the same service. It combines subsurfaces before
+presentation. The scene requires no Wayland-specific drawing.
+
 ## Native client
 
-The probe uses `lib/gui/native.h` for the client side of one window. It waits
+The probe and the [native toolkit](DESKTOP_APPS.md#native-programs) use
+`lib/gui/native.h` for each window, including popups. The client waits
 for both a free buffer and the previous frame's completion. Changes accumulate
 while either is missing. Each of the three buffers starts with a full paint
 and keeps the regions it missed until reuse. A resize resets all three ages.
 Only damage since the last accepted picture goes into `PRESENT`, up to 16
 rectangles. An empty change list sends nothing. A refused client present
-(`EAGAIN` or `EBUSY`) retains damage and retries after 25 ms, doubling to
-1 s. After `EAGAIN` the client reuses the painted buffer without drawing
+(`EAGAIN`, `EBUSY`, `ENOSPC` or `ENOMEM`) retains damage and retries after
+25 ms, doubling to 1 s. Six consecutive memory refusals suspend
+timed retries until a new configure, release or application redraw.
+After `EAGAIN` the client reuses the painted buffer without drawing
 unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
 left button on `SYNC_LOST` across the connection, loss of focus or pointer
-leave. Only an in-bounds button-up with the press serial activates the mark,
-even when the leave is still queued. The window service must order loss
-before release or distinguish a cancelled button from an ordinary up.
-A zero-state synthetic release with the original serial and coordinates
-is indistinguishable on the existing UAPI. The probe requests a minimum
-51×35 content area so the animated mark fits inside its border.
-An unmatched release or cancellation schedules no drawing.
+leave. A matching release outside the content also cancels immediately,
+since the queued edge can precede the coalesced leave. Only an inside
+release matching the press serial changes the probe's mark. The probe
+requests a minimum content size of 51 × 35 so the whole 40 × 24 mark
+fits at (10, 10) inside the border and every animation step has damage.
+An unmatched release or cancellation schedules no drawing in the probe.
+Toolkit widgets repaint a cancelled visible press without activating it.
+The service releases held codes when a device disappears. A final key
+release stops repeat even when marked cancelled. A button release flagged
+`OK_WINDOW_RELEASE_CANCELLED` cancels the press in queue order.
 
 ## Drawing
+
+The compositor omits the frame and title for a toplevel marked
+`OK_WINDOW_SCENE_UNDECORATED`. Layers and popups have no frame.
 
 Frames, shadows and colours come from `lib/gui/theme.h`. The frame's parts are
 told to the kernel with `SET_SCREEN`, because it finds the title bar, the three
@@ -205,6 +221,36 @@ before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
 package and replaces it only after the archive and manifest are complete.
 
+### First native desktop picture
+
+For a small interactive fixture, build the [native desktop](DESKTOP_APPS.md#native-programs)
+and this compositor with the same SDK, musl, architecture, mode and fonts.
+Along with the usual `--window_compositor_build` and
+`--window_compositor_manifest_sha256` options, give `xmake f`
+`--window_desktop_build=DIR` and `--window_desktop_manifest_sha256=HEX`
+for the native desktop and the SHA-256 of its manifest. Build
+`xmake build -j1 window-compositor-fixture-image rootfs-simplefs`. The archive adds the session
+service, Desktop, Editor, graphical pinyin, one launcher, names, dictionary
+and licences. The programs share the compositor's fonts. Without those
+two optional inputs the fixture stays probe-only.
+
+Boot with the GPU, keyboard and mouse from
+`scripts/test_window_compositor.py`'s `guest_command`. Leave the probe
+stopped so the manager role and seat are free. At the root rescue prompt run
+
+```sh
+/bin/window-compositor --trace &
+/bin/native-session 1000 1000 demo /home
+```
+
+Wait for the panel. Open Editor, focus the document, press Ctrl+Space,
+type `nihao` and select 你好. Check the candidate picture and the committed
+text with QMP `screendump` on `gpu0`. The fixture uses a test identity and
+a root-owned home for this display check. Saving and learning need a
+writable user home on the full guest.
+
+### Checks
+
 - `scripts/test_window_compositor_model.py` runs 25 random sequences of 400
   steps that move, stack, resize, retitle and redraw windows with and without
   pictures. Composing only the damage must give the same pixels as drawing the
@@ -230,19 +276,23 @@ package and replaces it only after the archive and manifest are complete.
   screenshot; frames and titles are checked at a few places only.
   Then `window-probe limits` (`tests/window_compositor/limits.h`) fills a
   desktop: 300 windows one after the other, a descriptor per window up to the
-  process's last, 64 windows on a connection, 128 in a process and 256 on the
+  process's last, 64 windows on a connection, 128 in a process and 247 ordinary slots on the
   desktop, and all the picture memory a process may have. Each refusal must be
   `ENOSPC` and take nothing. While one program has its full share, another
-  still draws and gets its `FRAME` with 256 windows in the scene. After the
+  still draws and gets its `FRAME` with 247 ordinary windows in the scene. After the
   first one ends or is killed, a new program must get the same share again.
 
 ## Limits
 
-- One display, up to eight modes.
+- One display, up to eight modes. A mode change cancels the pending flip,
+  replaces the scanout buffer, updates SET_SCREEN and repaints. If the new
+  size cannot be admitted, a smaller one is tried.
 - A process may have 128 windows and half of its desktop's picture memory. A
-  desktop holds 256 windows, all of which this program can map at once. A window
+  desktop holds 256 windows including eight protected layers and a
+  candidate. The compositor can map all of them at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel
   `docs/modules/window-service.md`, "Limits and memory"). A program with one
   descriptor per window also needs room within the SDK's per-process file limit.
 - Composition is done by the CPU.
-- No wallpaper, panel or lock layer: these come with step 4.
+- The [native shell](DESKTOP_SHELL.md#native-windows) draws wallpaper and
+  panel on separate layers. An amber title bar marks an unresponsive window.

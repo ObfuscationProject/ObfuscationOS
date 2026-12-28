@@ -64,6 +64,12 @@ struct terminal
     unsigned long long requested_bytes;
     int master;
     pid_t child;
+    uint64_t recipient, pending_recipient;
+    uint64_t (*generation)(int master);
+    uint64_t (*bind_field)(int master, uint64_t generation, int windows, uint32_t window);
+    ssize_t (*enqueue)(int master, uint64_t generation, const char* text, size_t length);
+    unsigned warning, drawn_warning, shown_warning;
+    int asking, drawn_language;
     int scrollback, font_size;
     term_select select;
     /* output for the PTY that it has not taken yet */
@@ -77,6 +83,8 @@ struct terminal
     term_select drawn_select;
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
+    char pending_commit[512];
+    size_t pending_length, before_commit, reserved;
     char (*drawn_rows)[VT_ROW_BYTES];
     char* row_report;
     size_t row_report_length;
@@ -124,6 +132,20 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    terminal->drawn_warning = 0;
+    terminal->drawn_language = 0;
+    if (terminal->asking)
+    {
+        const char* message = gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃");
+        gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, message);
+        terminal->drawn_language = 1 + gui_names_locale();
+        /* A clipped instruction cannot authorize hanging up the program. */
+        if (gui_text_width(terminal->chrome.status, message, strlen(message)) + 24 + 2 * OK_THEME_BORDER_WINDOW
+            <= canvas->width)
+        {
+            terminal->drawn_warning = terminal->warning;
+        }
+    }
     if (!gui_reporting())
     {
         return;
@@ -164,6 +186,7 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct terminal* terminal = user;
+    terminal->shown_warning = terminal->drawn_warning;
     if (!gui_reporting())
     {
         return;
@@ -190,7 +213,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         terminal->reported_preedit = *preedit;
     }
     gui_report(
-        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x\n",
+        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d\n",
         frame,
         terminal->drawn_bytes,
         terminal->drawn_view,
@@ -198,7 +221,8 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         terminal->drawn_y,
         terminal->drawn_focus,
         select,
-        digest
+        digest,
+        terminal->drawn_language
     );
     if (terminal->row_report_length)
     {
@@ -221,45 +245,93 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 /* Writes what the PTY takes and watches it for the rest. The window never
  * waits: a program that does not read must not stop its output, the drawing
  * or the clipboard. */
-static void flush_queue(struct terminal* terminal)
+static uint64_t recipient(struct terminal* t)
 {
-    while (terminal->queue_done < terminal->queue_length)
+    if (t->master < 0 || !t->generation || !t->bind_field || !t->enqueue || t->scrollback
+        || getenv("OK_TERMINAL_PRIVATE"))
     {
-        ssize_t wrote = write(
-            terminal->master,
-            terminal->queue + terminal->queue_done,
-            terminal->queue_length - terminal->queue_done
-        );
-        if (wrote < 0 && errno == EINTR)
+        return 0;
+    }
+    return t->generation(t->master);
+}
+
+static void reset_field(struct terminal* terminal);
+
+static int flush_queue(struct terminal* t)
+{
+    int error = 0;
+    while (t->queue_done < t->queue_length || t->pending_length)
+    {
+        int converted = t->pending_length && !t->before_commit;
+        if (converted && recipient(t) != t->pending_recipient)
+        {
+            reset_field(t);
+            error = EPERM;
+            continue;
+        }
+        size_t size = converted           ? t->pending_length
+                      : t->pending_length ? t->before_commit
+                                          : t->queue_length - t->queue_done;
+        ssize_t n = converted ? t->enqueue(t->master, t->pending_recipient, t->pending_commit, size)
+                              : write(t->master, t->queue + t->queue_done, size);
+        if (n < 0 && errno == EINTR)
         {
             continue;
         }
-        if (wrote < 0 && errno == EAGAIN)
+        if (n < 0 && errno == EAGAIN)
         {
             break;
         }
-        if (wrote <= 0)
+        if (n <= 0 || (size_t)n > size)
         {
-            fail("pty-write");
-            terminal->queue_done = terminal->queue_length;
-            break;
+            error = n < 0 ? errno : EIO;
+            if (t->pending_length)
+            {
+                reset_field(t);
+            }
+            if (!converted)
+            {
+                t->queue_done = t->queue_length;
+            }
+            gui_message("OK_TERM write error=%d\n", error);
+            continue;
         }
-        terminal->queue_done += (size_t)wrote;
+        if (converted)
+        {
+            t->pending_length -= n;
+            memmove(t->pending_commit, t->pending_commit + n, t->pending_length);
+        }
+        else
+        {
+            t->queue_done += n;
+            if (t->pending_length)
+            {
+                t->before_commit -= n;
+            }
+        }
     }
-    int waiting = terminal->queue_done < terminal->queue_length;
+    int waiting = t->pending_length || t->queue_done < t->queue_length;
     if (!waiting)
     {
-        terminal->queue_done = terminal->queue_length = 0;
+        t->queue_done = t->queue_length = 0;
     }
-    if (waiting != terminal->queue_watched)
+    if (waiting != t->queue_watched)
     {
-        terminal->queue_watched = waiting;
-        gui_window_unwatch(terminal->window, terminal->master);
-        gui_window_watch(terminal->window, terminal->master, (short)(waiting ? POLLIN | POLLOUT : POLLIN));
+        gui_window_unwatch(t->window, t->master);
+        if (gui_window_watch(t->window, t->master, (short)(waiting ? POLLIN | POLLOUT : POLLIN)))
+        {
+            return -1;
+        }
+        t->queue_watched = waiting;
     }
+    if (error)
+    {
+        errno = error;
+        return -1;
+    }
+    return 0;
 }
 
-/* Returns 0 when all of it is on its way, else -1 and nothing is. */
 static int send_bytes(struct terminal* terminal, const char* data, size_t length)
 {
     if (terminal->master < 0)
@@ -289,8 +361,7 @@ static int send_bytes(struct terminal* terminal, const char* data, size_t length
     }
     memcpy(terminal->queue + terminal->queue_length, data, length);
     terminal->queue_length += length;
-    flush_queue(terminal);
-    return 0;
+    return flush_queue(terminal);
 }
 
 static void refresh(struct terminal* terminal)
@@ -315,6 +386,18 @@ static void refresh(struct terminal* terminal)
     }
 }
 
+static void reset_field(struct terminal* terminal)
+{
+    ++terminal->text_field;
+    terminal->pending_length = terminal->reserved = 0;
+    terminal->recipient = 0;
+    if (terminal->preedit.length)
+    {
+        terminal->preedit = (gui_preedit){0};
+        refresh(terminal);
+    }
+}
+
 static void scroll_view(struct terminal* terminal, int view)
 {
     if (view > terminal->term.history_count)
@@ -327,6 +410,7 @@ static void scroll_view(struct terminal* terminal, int view)
     }
     if (view != terminal->scrollback)
     {
+        reset_field(terminal);
         terminal->scrollback = view;
         refresh(terminal);
     }
@@ -379,11 +463,17 @@ static void paste(void* user, const char* text, size_t length, int error)
  * told to it. */
 static int text_state(void* user, gui_text_state* out)
 {
-    const struct terminal* terminal = user;
+    struct terminal* terminal = user;
     const term_view* view = &terminal->view;
-    if (terminal->scrollback)
+    uint64_t group = recipient(terminal);
+    if (group != terminal->recipient)
     {
-        return 0; /* typing returns to the cursor first */
+        reset_field(terminal);
+        terminal->recipient = group;
+    }
+    if (!group)
+    {
+        return 0;
     }
     int col = terminal->term.x < view->cols ? terminal->term.x : view->cols - 1;
     out->x = GUI_CONTENT_X + TERM_PAD + col * view->cell_width;
@@ -395,26 +485,60 @@ static int text_state(void* user, gui_text_state* out)
     return 1;
 }
 
+static uint64_t begin_field(void* user, int windows, uint32_t window)
+{
+    struct terminal* t = user;
+    return t->recipient && recipient(t) == t->recipient ? t->bind_field(t->master, t->recipient, windows, window) : 0;
+}
+
+static int reserve_commit(void* user, const gui_text_edit* edit)
+{
+    struct terminal* t = user;
+    if (!t->recipient || recipient(t) != t->recipient || t->pending_length || t->reserved
+        || edit->commit_length > sizeof(t->pending_commit))
+    {
+        return 0;
+    }
+    t->reserved = edit->commit_length;
+    return 1;
+}
+
+static void cancel_commit(void* user)
+{
+    ((struct terminal*)user)->reserved = 0;
+}
+
+static const gui_text_recipient field = {begin_field, reserve_commit, cancel_commit};
+
 static void text_edit(void* user, const gui_text_edit* edit)
 {
-    struct terminal* terminal = user;
-    gui_preedit before = terminal->preedit;
-    memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
-    gui_preedit_set(&terminal->preedit, edit);
+    struct terminal* t = user;
+    if (!t->recipient || recipient(t) != t->recipient)
+    {
+        reset_field(t);
+        return;
+    }
     if (edit->commit_length)
     {
-        size_t sent;
-        char* bytes = term_paste_bytes(edit->commit, edit->commit_length, 0, &sent);
-        scroll_view(terminal, 0);
-        if (bytes && send_bytes(terminal, bytes, sent) == 0)
+        if (!edit->prepared || t->reserved != edit->commit_length || t->pending_length)
         {
-            gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
+            return;
         }
-        free(bytes);
+        memcpy(t->pending_commit, edit->commit, t->reserved);
+        t->pending_length = t->reserved;
+        t->reserved = 0;
+        t->before_commit = t->queue_length - t->queue_done;
+        t->pending_recipient = t->recipient;
+        if (flush_queue(t))
+        {
+            return;
+        }
     }
-    if (memcmp(&before, &terminal->preedit, sizeof(before)))
+    gui_preedit_set(&t->preedit, edit);
+    refresh(t);
+    if (edit->applied)
     {
-        refresh(terminal);
+        *edit->applied = 1;
     }
 }
 
@@ -439,10 +563,56 @@ static int clipboard_key(struct terminal* terminal, const gui_key* key)
     return 1;
 }
 
+static void close_request(void* user)
+{
+    struct terminal* terminal = user;
+    if (terminal->child > 0 && !terminal->asking)
+    {
+        terminal->asking = 1;
+        if (!++terminal->warning)
+        {
+            ++terminal->warning;
+        }
+        terminal->shown_warning = 0;
+        gui_window_redraw(terminal->window);
+    }
+}
+
+static int confirm_close(struct terminal* terminal, const gui_key* key)
+{
+    int quit = key->sym == GUI_KEY_CHAR && (key->mods & GUI_MOD_CTRL) && (key->utf8[0] == 'q' || key->utf8[0] == 'Q');
+    if (!terminal->asking)
+    {
+        if (quit && key->pressed == 1)
+        {
+            close_request(terminal);
+        }
+        return quit;
+    }
+    if (key->pressed != 1 || key->sym == GUI_KEY_MODIFIER)
+    {
+        return 1;
+    }
+    if (quit)
+    {
+        if (terminal->shown_warning != terminal->warning)
+        {
+            return 1;
+        }
+        if (terminal->child > 0)
+        {
+            kill(terminal->child, SIGHUP);
+        }
+    }
+    terminal->asking = 0;
+    gui_window_redraw(terminal->window);
+    return quit || key->sym == GUI_KEY_ESCAPE;
+}
+
 static void key(void* user, const gui_key* key_event)
 {
     struct terminal* terminal = user;
-    if (!key_event->pressed)
+    if (!key_event->pressed || confirm_close(terminal, key_event))
     {
         return;
     }
@@ -463,8 +633,15 @@ static void key(void* user, const gui_key* key_event)
         return;
     }
     scroll_view(terminal, 0);
-    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
-    send_bytes(terminal, bytes, length);
+    /* Where the terminal can ask, keys for a hidden line are not named. */
+    if (!terminal->generation || recipient(terminal))
+    {
+        gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    }
+    if (send_bytes(terminal, bytes, length))
+    {
+        gui_message("OK_TERM key write error=%d\n", EAGAIN);
+    }
 }
 
 static void reap_child(void* user)
@@ -497,6 +674,7 @@ static void hangup(struct terminal* terminal)
     close(terminal->master);
     terminal->master = -1;
     terminal->queue_length = terminal->queue_done = 0;
+    reset_field(terminal);
     gui_window_set_timer(terminal->window, 50);
     reap_child(terminal);
 }
@@ -582,8 +760,6 @@ static void focus(void* user, int focused)
     gui_window_redraw(terminal->window);
 }
 
-static void close_request(void* user);
-
 static void selection_changed(struct terminal* terminal, term_select before)
 {
     const term_select* now = &terminal->select;
@@ -604,7 +780,7 @@ static void end_drag(void* user)
     }
 }
 
-/* The title bar's squares: close asks the shell to hang up, minimise asks
+/* The title bar's squares: close asks before hanging up, minimise asks
  * the compositor. On the text, a press starts a selection. */
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
@@ -666,15 +842,6 @@ static void wheel(void* user, int x, int y, int steps)
     (void)x, (void)y;
     struct terminal* terminal = user;
     scroll_view(terminal, terminal->scrollback - 3 * steps);
-}
-
-static void close_request(void* user)
-{
-    struct terminal* terminal = user;
-    if (terminal->child > 0)
-    {
-        kill(terminal->child, SIGHUP);
-    }
 }
 
 static void shell_defaults(void)
@@ -837,6 +1004,7 @@ int main(int argc, char** argv)
     gui_damage initial = {0};
     term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
     gui_window_handlers handlers = {
+        .text_cursor = 1,
         .draw = draw,
         .key = key,
         .ready = ready,
@@ -849,6 +1017,7 @@ int main(int argc, char** argv)
         .pointer_motion = pointer_motion,
         .wheel = wheel,
         .paste = paste,
+        .recipient = &field,
         .text_state = text_state,
         .text_edit = text_edit
     };

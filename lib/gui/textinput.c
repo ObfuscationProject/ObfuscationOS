@@ -244,7 +244,7 @@ void gui_text_input_sync(struct gui_text_input* input)
         return;
     }
     gui_text_state state = {0};
-    if (!input->state(input->user, &state))
+    if (!input->state(input->user, &state) || state.terminal)
     {
         if (input->enabled)
         {

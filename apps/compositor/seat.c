@@ -180,6 +180,9 @@ static void send_keymap(struct comp_server* server, struct wl_resource* keyboard
     int fd = comp_seat_keymap_fd(server);
     if (fd < 0)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        wl_client_post_no_memory(wl_resource_get_client(keyboard));
+#endif
         return;
     }
     wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)server->seat.keymap_size);
@@ -196,6 +199,20 @@ static void keyboard_send_enter(struct wl_resource* keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
+    for (unsigned code = 0; code < sizeof(server->seat.keys_sent) * 8; ++code)
+    {
+        if (server->seat.keys_sent[code / 8] & (1u << (code % 8)))
+        {
+            uint32_t* held = wl_array_add(&keys, sizeof(*held));
+            if (!held)
+            {
+                wl_array_release(&keys);
+                wl_resource_post_no_memory(keyboard);
+                return;
+            }
+            *held = code;
+        }
+    }
     uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
@@ -318,14 +335,21 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
     {
         under = seat->pointer_focus;
     }
+#ifndef OK_WAYLAND_BRIDGE
     else
         /* A server-side frame is the compositor's: no client focus there. */
         if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
         {
             under = NULL;
         }
+#endif
+#ifdef OK_WAYLAND_BRIDGE
+    wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->hit_x : 0);
+    wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->hit_y : 0);
+#else
     wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->x : 0);
     wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->y : 0);
+#endif
     struct wl_resource* pointer;
     if (under != seat->pointer_focus)
     {
@@ -352,6 +376,9 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
         if (under)
         {
             uint32_t serial = input_serial(server, under);
+#ifdef OK_WAYLAND_BRIDGE
+            seat->enter_serial = serial;
+#endif
             wl_resource_for_each(pointer, &seat->pointers)
             {
                 if (same_client(pointer, under))
@@ -528,7 +555,7 @@ static void deliver_key(struct comp_server* server, uint32_t time_ms, uint32_t c
     }
     seat->keys_sent[code / 8] =
         (uint8_t)(pressed && seat->keyboard_focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
-    if (!seat->keyboard_focus)
+    if (!seat->keyboard_focus || wl_list_empty(&seat->keyboards))
     {
         return;
     }
@@ -626,6 +653,25 @@ void comp_seat_sync_modifiers(struct comp_server* server)
     comp_seat_virtual_modifiers(server, seat->depressed, seat->latched, seat->locked, seat->group);
 }
 
+void comp_seat_send_button(struct comp_server* server, uint32_t serial, uint32_t time_ms, uint32_t code, uint32_t state)
+{
+    struct comp_seat* seat = &server->seat;
+    struct comp_surface* focus = seat->pointer_focus;
+    if (focus)
+    {
+        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
+        struct wl_resource* pointer;
+        wl_resource_for_each(pointer, &seat->pointers)
+        {
+            if (same_client(pointer, focus))
+            {
+                wl_pointer_send_button(pointer, serial, time_ms, code, state);
+                pointer_send_frame(pointer);
+            }
+        }
+    }
+}
+
 static void pointer_button(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
@@ -651,6 +697,10 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
             comp_window_grab_end(server, time_ms);
         }
         return;
+    }
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED && !seat->button_grab)
+    {
+        comp_seat_pointer_update(server, time_ms);
     }
     struct comp_surface* focus = seat->pointer_focus;
     comp_trace(
@@ -711,19 +761,7 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
         seat->buttons_sent[code - COMP_BTN_MISC] = 0;
         --seat->button_grab;
     }
-    if (focus)
-    {
-        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
-        struct wl_resource* pointer;
-        wl_resource_for_each(pointer, &seat->pointers)
-        {
-            if (same_client(pointer, focus))
-            {
-                wl_pointer_send_button(pointer, serial, time_ms, code, state);
-                pointer_send_frame(pointer);
-            }
-        }
-    }
+    comp_seat_send_button(server, serial, time_ms, code, state);
     if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->button_grab)
     {
         cancel_buttons(seat);
@@ -778,7 +816,7 @@ void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t o
     comp_seat_pointer_update(server, comp_now_ms());
 }
 
-static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t detents)
+void comp_seat_send_axis(struct comp_server* server, uint32_t time_ms, uint32_t axis, wl_fixed_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (!seat->pointer_focus || seat->grab != COMP_GRAB_NONE)
@@ -790,8 +828,7 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
     {
         if (same_client(pointer, seat->pointer_focus))
         {
-            /* One wheel detent scrolls ten units, as libinput's default. */
-            wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, comp_wheel(detents));
+            wl_pointer_send_axis(pointer, time_ms, axis, value);
             pointer_send_frame(pointer);
         }
     }
@@ -840,7 +877,8 @@ static void input_frame(struct comp_server* server, unsigned device, uint32_t ti
     }
     if (frame.wheel)
     {
-        pointer_wheel(server, time_ms, frame.wheel);
+        /* One wheel detent scrolls ten units. */
+        comp_seat_send_axis(server, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, comp_wheel(frame.wheel));
     }
 }
 
@@ -954,6 +992,12 @@ static void pointer_set_cursor(
     (void)serial;
     struct comp_server* server = wl_resource_get_user_data(resource);
     struct comp_seat* seat = &server->seat;
+#ifdef OK_WAYLAND_BRIDGE
+    if (serial != seat->enter_serial)
+    {
+        return;
+    }
+#endif
     /* Only the client with the pointer focus sets the cursor. */
     if (!seat->pointer_focus || wl_resource_get_client(seat->pointer_focus->resource) != client)
     {
@@ -999,12 +1043,21 @@ static void seat_get_pointer(struct wl_client* client, struct wl_resource* resou
     struct comp_seat* seat = &server->seat;
     if (seat->pointer_focus && same_client(pointer, seat->pointer_focus))
     {
+        uint32_t serial = next_serial(server);
+#ifdef OK_WAYLAND_BRIDGE
+        seat->enter_serial = serial;
+#endif
         wl_pointer_send_enter(
             pointer,
-            next_serial(server),
+            serial,
             seat->pointer_focus->resource,
+#ifdef OK_WAYLAND_BRIDGE
+            seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->hit_x),
+            seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->hit_y)
+#else
             seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->x),
             seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->y)
+#endif
         );
         pointer_send_frame(pointer);
     }
@@ -1059,6 +1112,9 @@ static void bind_seat(struct wl_client* client, void* data, uint32_t version, ui
         wl_client_post_no_memory(client);
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    data = comp_session_of(client)->server;
+#endif
     wl_resource_set_implementation(resource, &seat_implementation, data, NULL);
     wl_seat_send_capabilities(resource, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
     if (version >= WL_SEAT_NAME_SINCE_VERSION)

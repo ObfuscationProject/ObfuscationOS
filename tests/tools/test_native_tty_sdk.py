@@ -35,12 +35,11 @@ class NativeTtySdkTests(unittest.TestCase):
         self.fixture.save()
 
     def refused(self, validator):
-        validators = [getattr(consumer, validator)]
+        with self.assertRaises(ValueError):
+            getattr(consumer, validator)(self.include, fixtures.PROCESS_CAPACITY)
         if producer:
-            validators.append(getattr(producer, validator))
-        for validate in validators:
             with self.assertRaises(ValueError):
-                validate(self.include)
+                getattr(producer, validator)(self.include)
         with self.assertRaises(ValueError):
             consumer.validate_sdk(self.sdk, 'x86_64', 'debug')
 
@@ -50,7 +49,7 @@ class NativeTtySdkTests(unittest.TestCase):
         self.assertEqual(manifest['native_job_control_profile'],
                          'bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1')
         for key, profile, header, _, validator, label in CONTRACTS:
-            getattr(consumer, validator)(self.include)
+            getattr(consumer, validator)(self.include, fixtures.PROCESS_CAPACITY)
             for value in (None, '', False, 1, [], profile + '-smp'):
                 if value is None:
                     self.fixture.manifest.pop(key)
@@ -71,7 +70,7 @@ class NativeTtySdkTests(unittest.TestCase):
             self.assertEqual(getattr(consumer, name), getattr(producer, name), name)
         for _, _, header, _, validator, _ in CONTRACTS:
             self.assertEqual((self.include / header).read_text(), (kernel_checkout.INCLUDE / header).read_text())
-            getattr(consumer, validator)(kernel_checkout.INCLUDE)
+            getattr(consumer, validator)(kernel_checkout.INCLUDE, fixtures.PROCESS_CAPACITY)
             getattr(producer, validator)(self.include)
 
     def test_every_dependency_is_required_and_hashed(self):

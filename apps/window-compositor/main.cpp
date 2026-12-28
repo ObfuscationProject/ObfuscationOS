@@ -251,7 +251,7 @@ public:
             {
                 ok_window_event event{};
                 const auto count = read(windows_, &event, sizeof(event));
-                if (count == static_cast<ssize_t>(sizeof(event)))
+                if (count == static_cast<ssize_t>(sizeof(event)) && event.size == sizeof(event))
                 {
                     changed |= event.type == OK_WINDOW_EVENT_SCENE;
                 }
@@ -265,6 +265,17 @@ public:
             {
                 return;
             }
+        }
+    }
+
+    void release_views()
+    {
+        pictures_.drop_unused({});
+        titles_.drop_others({});
+        if (frame_.pixels)
+        {
+            munmap(frame_.pixels, static_cast<std::size_t>(frame_.buffer.length));
+            frame_.pixels = nullptr;
         }
     }
 
@@ -602,6 +613,7 @@ private:
     // False when the service has ended this connection with the lease.
     bool show_scene()
     {
+        static_assert(sizeof(ok_window_scene_window) == 336);
         if (activation_.busy && activation_expired(&activation_, milliseconds()))
         {
             // The rescue console may still be giving the display back.
@@ -665,6 +677,12 @@ private:
                 }
                 continue;
             }
+            if (errno == EFAULT)
+            {
+                damage_.add_everything();
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
             if (errno == ENOMEM)
             {
                 // The desktop may have shrunk by the next attempt.
@@ -676,6 +694,10 @@ private:
             {
                 fail("get-scene");
             }
+            return false;
+        }
+        if (!record.serial || record.count > record.capacity)
+        {
             return false;
         }
         auto& now = scenes_[newest_ ^ 1];
@@ -691,6 +713,10 @@ private:
         const auto now_ms = milliseconds();
         for (std::size_t i = 0; i < now.count; ++i)
         {
+            if (entries[i].size != sizeof(entries[i]))
+            {
+                return false;
+            }
             now.items[i] = item_of(entries[i], now_ms);
         }
         if (titles_.needs_retry())
@@ -704,11 +730,22 @@ private:
         // GET_SCENE consumes damage even when the display refuses the result.
         // Keep every overwritten area until the display accepts a frame.
         difference(before, now, damage_);
+        for (const auto& item : now.windows())
+        {
+            if (!item.pixels)
+            {
+                // FRAME_DONE would also acknowledge the omitted picture.
+                damage_.add_everything();
+                scene_retry_ = {};
+                return true;
+            }
+        }
         compose(now, canvas_, damage_);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
         present.handle = frame_.buffer.handle;
         present.flags = OK_DISPLAY_PRESENT_EVENT;
+        present.scene = record.serial;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
             const int error = errno;
@@ -719,7 +756,7 @@ private:
                 scene_retry_.due = now + display_retry_delay(&activation_, error, now, scene_retry_.delay);
                 return true;
             }
-            if (errno != EACCES)
+            if (errno != EACCES && errno != ENXIO)
             {
                 fail("present");
             }
@@ -745,6 +782,8 @@ private:
         item.window = window.window;
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
         item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
+        item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
+        item.unresponsive = window.flags & OK_WINDOW_SCENE_UNRESPONSIVE;
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;
@@ -791,7 +830,7 @@ private:
             {
                 return false;
             }
-            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence < sequence_)
+            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence != sequence_)
             {
                 continue;
             }
@@ -913,6 +952,7 @@ int run(int argc, char** argv)
         compositor.run();
     }
     compositor.stop();
+    compositor.release_views();
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }

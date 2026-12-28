@@ -112,6 +112,12 @@ static int may_read(const char* path)
 
 int __wrap_open(const char* path, int flags, ...)
 {
+#ifdef OK_GUI_SERVER_FRAME
+    if (!strcmp(path, "/dev/windows"))
+    {
+        return repaint_open(flags);
+    }
+#endif
     va_list arguments;
     va_start(arguments, flags);
     const mode_t mode = flags & O_CREAT ? (mode_t)va_arg(arguments, int) : 0;
@@ -260,6 +266,12 @@ static size_t terminal_output(char* data, size_t size)
 
 ssize_t __wrap_read(int fd, void* data, size_t size)
 {
+#ifdef OK_GUI_SERVER_FRAME
+    if (fd == REPAINT_FD)
+    {
+        return repaint_read(data, size);
+    }
+#endif
     return fd >= 0 && fd == terminal_fd ? (ssize_t)terminal_output(data, size) : __real_read(fd, data, size);
 }
 
@@ -436,6 +448,17 @@ static void change_world(void)
     }
 }
 
+#ifdef OK_GUI_SERVER_FRAME
+void repaint_world(void)
+{
+    change_world();
+}
+
+void repaint_terminal(int fd)
+{
+    terminal_fd = fd;
+}
+#else
 /* Watched descriptors */
 
 static struct pollfd watched[16];
@@ -885,3 +908,4 @@ int gui_window_run(gui_window* window)
 void gui_window_close(gui_window* window)
 {
 }
+#endif

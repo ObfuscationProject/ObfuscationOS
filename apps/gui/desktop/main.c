@@ -1,15 +1,15 @@
 /*
- * wldesktop: the desktop shell and leader of a graphical session
+ * wldesktop: the desktop shell
  * (docs/DESKTOP_SHELL.md): the wallpaper, the panel with the launcher, the
  * task list, the input-method slot, the network state, the clock and the
- * power menu. It starts programs, reaps them, and ends them with itself.
+ * power menu. The native session service owns launched programs.
  *
  *   wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]
  *             [--input-method PATH]
  *
  * It starts the input method's engine once, when the image has one.
  *
- * SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
+ * On Wayland SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
  * then SIGKILL; exit status 0. A program that fails or dies becomes a notice.
  *
  * Markers (tests/desktop/shell_reference.c redraws a frame from its STATE):
@@ -24,7 +24,11 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "desktop.h"
+#ifdef OK_GUI_NATIVE
+#include "../session/native.h"
+#else
 #include "programs.h"
+#endif
 #include "shell.h"
 
 #include <errno.h>
@@ -71,6 +75,7 @@ struct surface
     struct desktop* desktop;
     gui_layer* layer;
     int kind, width, height;
+    int shown; /* since it was opened */
     /* Of the frame on its way: what was drawn, not what holds when it shows. */
     gui_locale locale;
     gui_name_style style;
@@ -82,6 +87,12 @@ struct file_stamp
     long long size, seconds, nanoseconds, inode;
 };
 
+struct panel_picture
+{
+    struct dk_layout layout;
+    uint32_t id[DK_MAX_TASKS], state[DK_MAX_TASKS];
+};
+
 struct desktop
 {
     gui_shell* shell;
@@ -91,17 +102,24 @@ struct desktop
     struct surface surfaces[SURFACES];
     int wallpaper;
     dk_panel panel;
+    struct panel_picture drawn, visible;
     dk_menu menu;
     dk_powermenu power;
     dk_confirm confirm;
     dk_notice notice;
+    int listed, overflow, waiting, operation;
+    uint64_t close_deadline;
     int leaving;     /* sessiond granted a log out, restart or shut down */
     int notice_left; /* seconds */
     dk_net net;
     const char *sessiond, *net_path;
     unsigned session;
     struct sc_call call;
+#ifdef OK_GUI_NATIVE
+    int control, pending, entry;
+#else
     pg_table programs;
+#endif
     const char* input_method;
     int im_listen, im_fd;
     char im_path[108], im_line[96];
@@ -226,6 +244,12 @@ static void draw(void* user, gui_canvas* canvas)
             break;
         case SURFACE_PANEL:
             d->panel.width = canvas->width;
+            d->drawn.layout = dk_panel_layout(&d->panel, &d->fonts);
+            for (int i = 0; i < d->panel.task_count; ++i)
+            {
+                d->drawn.id[i] = d->panel.tasks[i].id;
+                d->drawn.state[i] = d->panel.tasks[i].state;
+            }
             dk_panel_draw(&d->panel, &d->fonts, d->entries, d->entry_count, canvas);
             break;
         case SURFACE_MENU:
@@ -260,6 +284,15 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    s->shown = 1;
+    if (s->kind == SURFACE_PANEL)
+    {
+        s->desktop->visible = s->desktop->drawn;
+    }
+    if (s->kind == SURFACE_CONFIRM)
+    {
+        s->desktop->confirm.presented = 1;
+    }
     gui_report(
         "OK_DESKTOP frame=%u surface=%s size=%dx%d digest=0x%08x locale=%d style=%d %s\n",
         frame,
@@ -334,6 +367,7 @@ static int open_surface(struct desktop* d, int kind, const gui_layer_options* op
     struct surface* s = &d->surfaces[kind];
     s->desktop = d;
     s->kind = kind;
+    s->shown = 0;
     s->layer = gui_layer_open(d->shell, options, &handlers, s);
     if (!s->layer)
     {
@@ -434,8 +468,59 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
     );
 }
 
+static int ending(const struct desktop* d)
+{
+#ifdef OK_GUI_NATIVE
+    return d->waiting || d->leaving || d->pending;
+#else
+    return d->waiting || d->leaving || (d->call.fd >= 0 && d->call.request != SC_LOCK);
+#endif
+}
+
+#ifdef OK_GUI_NATIVE
+static int submit(struct desktop* d, unsigned action, int entry)
+{
+    struct native_command command = {.action = action};
+    if (action == NATIVE_RUN)
+    {
+        if (entry < 0 || entry >= d->entry_count)
+        {
+            return EINVAL;
+        }
+        strcpy(command.exec, d->entries[entry].exec);
+    }
+    if (d->control < 0)
+    {
+        return ENOTCONN;
+    }
+    ssize_t n = write(d->control, &command, sizeof(command));
+    if (n != sizeof(command))
+    {
+        if (n > 0)
+        {
+            shutdown(d->control, SHUT_RDWR);
+        }
+        return n < 0 ? errno : EIO;
+    }
+    d->pending = action;
+    d->entry = entry;
+    return 0;
+}
+#endif
+
 static void start_program(struct desktop* d, int entry)
 {
+    if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
+    {
+        return;
+    }
+#ifdef OK_GUI_NATIVE
+    int error = submit(d, NATIVE_RUN, entry);
+    if (error)
+    {
+        program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+    }
+#else
     char buffer[256], *argv[16] = {(char*)d->input_method};
     pg_child* child = NULL;
     errno = EINVAL;
@@ -452,8 +537,10 @@ static void start_program(struct desktop* d, int entry)
             program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
         }
     }
+#endif
 }
 
+#ifndef OK_GUI_NATIVE
 /* The exec pipe of a program: 1 when it runs. */
 static int started(struct desktop* d, int fd, int entry, pid_t pid)
 {
@@ -520,6 +607,8 @@ static void reap(struct desktop* d)
     }
 }
 
+#endif
+
 /* ---- session requests ------------------------------------------------------------------- */
 
 static const char* request_name(enum sc_request request)
@@ -533,6 +622,50 @@ static void request_failed(struct desktop* d, enum sc_request request, const cha
     notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
 }
 
+#ifdef OK_GUI_NATIVE
+static void ask_session(struct desktop* d, enum sc_request request)
+{
+    if ((request != SC_LOGOUT && request != SC_LOCK)
+        || submit(d, request == SC_LOGOUT ? NATIVE_LOGOUT : NATIVE_LOCK, -1))
+    {
+        request_failed(d, request, "unavailable");
+    }
+}
+
+static void session_reply(struct desktop* d)
+{
+    char reply;
+    ssize_t n = read(d->control, &reply, 1);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+    {
+        return;
+    }
+    if (n != 1 || !d->pending)
+    {
+        gui_shell_quit(d->shell, 1);
+        return;
+    }
+    int action = d->pending;
+    d->pending = 0;
+    if (action == NATIVE_RUN)
+    {
+        if (reply != '+')
+        {
+            program_failed(d, d->entry, "It did not start (error %d).", "没有启动（错误 %d）。", EIO);
+        }
+        gui_report("OK_DESKTOP start=%s result=%d\n", program_id(d, d->entry), reply == '+' ? 0 : EIO);
+        return;
+    }
+    enum sc_request request = action == NATIVE_LOGOUT ? SC_LOGOUT : SC_LOCK;
+    if (reply != '+')
+    {
+        request_failed(d, request, "refused");
+        return;
+    }
+    gui_report("OK_DESKTOP request=%s result=ok\n", request_name(request));
+    d->leaving = request == SC_LOGOUT;
+}
+#else
 static void drop_call(struct desktop* d)
 {
     if (d->call.fd >= 0)
@@ -582,25 +715,78 @@ static void session_reply(struct desktop* d)
     }
 }
 
+#endif
+
+static int open_windows(struct desktop* d)
+{
+    return d->listed && !d->overflow ? d->panel.task_count : -1;
+}
+
+static int session_processes(void)
+{
+    /* Only the session manager can check the session job. Children omit descendants. */
+    return -1;
+}
+
+static void confirm_power(struct desktop* d, int what, int windows)
+{
+    open_popup(d, SURFACE_CONFIRM);
+    if (d->surfaces[SURFACE_CONFIRM].layer && dk_confirm_open(&d->confirm, &d->fonts, (enum dk_power)what, windows))
+    {
+        close_popups(d);
+    }
+}
+
 static void choose_power(struct desktop* d, int what)
 {
+    if (ending(d))
+    {
+        return;
+    }
+#ifdef OK_GUI_NATIVE
+    if (what == DK_RESTART || what == DK_SHUTDOWN)
+    {
+        close_popups(d);
+        request_failed(d, what == DK_RESTART ? SC_REBOOT : SC_SHUTDOWN, "unavailable");
+        return;
+    }
+#endif
     if (what == DK_LOCK)
     {
         close_popups(d);
         ask_session(d, SC_LOCK);
         return;
     }
-    open_popup(d, SURFACE_CONFIRM);
-    struct surface* s = &d->surfaces[SURFACE_CONFIRM];
-    if (s->layer && dk_confirm_open(&d->confirm, &d->fonts, (enum dk_power)what, d->panel.task_count))
+    confirm_power(d, what, open_windows(d));
+}
+
+static const enum sc_request requests[DK_POWERS] = {SC_LOCK, SC_LOGOUT, SC_REBOOT, SC_SHUTDOWN};
+
+static void check_leave(struct desktop* d)
+{
+    if (!d->waiting)
     {
-        close_popups(d);
+        return;
+    }
+    enum dk_leave action = dk_leave_policy(open_windows(d), session_processes(), gui_now_ms(), d->close_deadline);
+    if (action == DK_WAIT)
+    {
+        return;
+    }
+    d->waiting = 0;
+    if (action == DK_PROCEED)
+    {
+        ask_session(d, requests[d->operation]);
+    }
+    else
+    {
+        confirm_power(d, d->operation, -2);
     }
 }
 
 static void confirm_answered(struct desktop* d)
 {
-    static const enum sc_request requests[DK_POWERS] = {SC_LOCK, SC_LOGOUT, SC_REBOOT, SC_SHUTDOWN};
+    int force = d->confirm.windows == -2;
 
     int answer = d->confirm.answer;
     enum dk_power what = d->confirm.what;
@@ -611,7 +797,19 @@ static void confirm_answered(struct desktop* d)
     close_popups(d);
     if (answer > 0)
     {
-        ask_session(d, requests[what]);
+        if (force)
+        {
+            ask_session(d, requests[what]);
+            return;
+        }
+        d->waiting = 1;
+        d->operation = what;
+        d->close_deadline = gui_now_ms() + 5000;
+        for (int i = 0; i < d->panel.task_count; ++i)
+        {
+            gui_shell_close_toplevel(d->shell, d->panel.tasks[i].id);
+        }
+        check_leave(d);
     }
 }
 
@@ -619,6 +817,10 @@ static void confirm_answered(struct desktop* d)
 
 static void menu_open_entry(struct desktop* d, int entry)
 {
+    if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
+    {
+        return;
+    }
     close_popups(d);
     start_program(d, entry);
 }
@@ -715,7 +917,13 @@ static void im_send_toggle(struct desktop* d)
 static void panel_button(struct desktop* d, int x, int y, uint32_t button, int pressed)
 {
     int task, was = d->popup_was;
-    enum dk_hit hit = dk_panel_hit(&d->panel, &d->fonts, x, y, &task);
+#ifdef OK_GUI_SERVER_FRAME
+    if (!gui_shell_dismissed_press(d->shell))
+    {
+        was = DK_HIT_NONE;
+    }
+#endif
+    enum dk_hit hit = dk_layout_hit(d->visible.layout, x, y, &task);
     if (!pressed)
     {
         return;
@@ -723,19 +931,23 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
     d->popup_was = DK_HIT_NONE;
     if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE)
     {
-        const dk_task* t = &d->panel.tasks[task];
+        uint32_t id = d->visible.id[task], state = d->visible.state[task];
+        if (dk_find_task(&d->panel, id) < 0)
+        {
+            return;
+        }
         close_popups(d);
         if (button == 0x112u || (hit == DK_HIT_TASK_CLOSE && button == 0x110u))
         {
-            gui_shell_close_toplevel(d->shell, t->id);
+            gui_shell_close_toplevel(d->shell, id);
         }
-        else if (button == 0x110u && (t->state & GUI_TOPLEVEL_ACTIVATED) && !(t->state & GUI_TOPLEVEL_MINIMIZED))
+        else if (button == 0x110u && (state & GUI_TOPLEVEL_ACTIVATED) && !(state & GUI_TOPLEVEL_MINIMIZED))
         {
-            gui_shell_minimize(d->shell, t->id);
+            gui_shell_minimize(d->shell, id);
         }
         else if (button == 0x110u)
         {
-            gui_shell_activate(d->shell, t->id);
+            gui_shell_activate(d->shell, id);
         }
         return;
     }
@@ -861,15 +1073,29 @@ static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, cons
 {
     (void)pid;
     struct desktop* d = user;
-    if (dk_panel_task(&d->panel, id, state, app_id, title))
+    d->listed = 0;
+    int changed = dk_panel_task(&d->panel, id, state, app_id, title);
+    if (changed < 0)
+    {
+        /* A delta cannot reconstruct omitted windows. */
+        d->overflow = 1;
+    }
+    else if (changed)
     {
         panel_changed(d);
     }
 }
 
+static void toplevel_done(void* user)
+{
+    struct desktop* d = user;
+    d->listed = 1;
+}
+
 static void toplevel_removed(void* user, uint32_t id)
 {
     struct desktop* d = user;
+    d->listed = 0;
     if (dk_panel_task_gone(&d->panel, id))
     {
         panel_changed(d);
@@ -1115,6 +1341,7 @@ static void read_settings(struct desktop* d)
 static void tick(void* user)
 {
     struct desktop* d = user;
+    check_leave(d);
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
@@ -1133,7 +1360,12 @@ static void tick(void* user)
     read_settings(d);
     if (d->ticks++ % 5 == 0)
     {
+        struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         read_net(d);
+        if (background->layer && !background->shown)
+        {
+            gui_layer_redraw(background->layer); /* there may be room for it by now */
+        }
     }
     if (d->surfaces[SURFACE_NOTICE].layer && --d->notice_left <= 0)
     {
@@ -1156,9 +1388,15 @@ static void ready(void* user, int fd, short revents)
                 gui_shell_quit(d->shell, 0);
             }
         }
+#ifndef OK_GUI_NATIVE
         reap(d);
+#endif
     }
+#ifdef OK_GUI_NATIVE
+    else if (fd == d->control)
+#else
     else if (fd == d->call.fd)
+#endif
     {
         session_reply(d);
     }
@@ -1170,7 +1408,11 @@ static void ready(void* user, int fd, short revents)
     {
         im_read(d);
     }
+#ifdef OK_GUI_NATIVE
+    else
+#else
     else if (!exec_result(d, fd))
+#endif
     {
         gui_shell_unwatch(d->shell, fd);
     }
@@ -1278,8 +1520,13 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    const gui_shell_handlers handlers =
-        {.ready = ready, .timer = tick, .toplevel = toplevel, .toplevel_removed = toplevel_removed};
+    const gui_shell_handlers handlers = {
+        .ready = ready,
+        .timer = tick,
+        .toplevel = toplevel,
+        .toplevel_removed = toplevel_removed,
+        .toplevel_done = toplevel_done
+    };
     d.shell = gui_shell_open(&handlers, &d);
     if (!d.shell)
     {
@@ -1288,11 +1535,24 @@ int main(int argc, char** argv)
         gui_font_data_free(fonts);
         return status;
     }
+#ifdef OK_GUI_NATIVE
+    d.control = gui_shell_control(d.shell);
+    if (d.control >= 0 && gui_shell_watch(d.shell, d.control, POLLIN))
+    {
+        return fail("session");
+    }
+#endif
     int width, height, skipped;
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;
     d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
-    im_listen(&d);
+#ifdef OK_GUI_SERVER_FRAME
+    d.input_method = NULL;
+#endif
+    if (d.input_method)
+    {
+        im_listen(&d);
+    }
     tick(&d); /* the clock, the settings and the network before the first frame */
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
     const gui_layer_options panel = {
@@ -1302,7 +1562,8 @@ int main(int argc, char** argv)
         .exclusive = OK_THEME_PANEL_HEIGHT
     };
     if (open_surface(&d, SURFACE_BACKGROUND, &background) || open_surface(&d, SURFACE_PANEL, &panel)
-        || gui_shell_list_toplevels(d.shell) || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
+        || (gui_shell_list_toplevels(d.shell) < 0 && errno != ENOTSUP)
+        || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
     {
         return fail("surfaces");
     }
@@ -1315,11 +1576,12 @@ int main(int argc, char** argv)
         d.session
     );
     gui_shell_set_timer(d.shell, 1000);
-    if (!access(d.input_method, X_OK))
+    if (d.input_method && !access(d.input_method, X_OK))
     {
         start_program(&d, INPUT_METHOD_ENTRY);
     }
     int status = gui_shell_run(d.shell);
+#ifndef OK_GUI_NATIVE
     /* sessiond has the compositor close the session before it signals the
      * leader: after a granted request, a lost connection is that end. The
      * answer may still wait beside it. */
@@ -1327,13 +1589,16 @@ int main(int argc, char** argv)
     {
         session_reply(&d);
     }
+    int programs = d.programs.count;
+    pg_stop_all(&d.programs, STOP_GRACE_MS);
+    drop_call(&d);
+#else
+    int programs = 0;
+#endif
     if (d.leaving)
     {
         status = 0;
     }
-    int programs = d.programs.count;
-    pg_stop_all(&d.programs, STOP_GRACE_MS);
-    drop_call(&d);
     im_drop(&d);
     if (d.im_listen >= 0)
     {

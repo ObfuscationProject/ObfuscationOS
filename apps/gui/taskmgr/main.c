@@ -527,6 +527,7 @@ int main(int argc, char** argv)
         return fail("init");
     }
     gui_window_handlers handlers = {
+        .widgets = &app.tasks.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,

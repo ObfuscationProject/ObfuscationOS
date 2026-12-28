@@ -107,6 +107,8 @@ int gr_event(gr_app* app, const struct sc_reply* event);
 /* The time and the seconds since the busy state began: 1 when a visible
  * value changed. */
 int gr_tick(gr_app* app, const struct tm* now, int busy_seconds);
+int gr_text_state(gr_app* app, gui_text_state* out);
+void gr_text_edit(gr_app* app, const gui_text_edit* edit);
 void gr_key(gr_app* app, const gui_key* key);
 void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed);
 void gr_wheel(gr_app* app, int x, int y, int steps);

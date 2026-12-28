@@ -1525,6 +1525,219 @@ def validate_native_audio_profile(headers: Path) -> None:
     require_uapi_records(code, NATIVE_AUDIO_RECORDS, "audio")
 
 
+MODULE_ABI = 103
+WINDOW_VERSION = 3
+
+
+def validate_window_build(manifest: dict) -> None:
+    for key, value in (("kernel_sdk_abi", MODULE_ABI), ("window_version", WINDOW_VERSION)):
+        if type(manifest.get(key)) is not int or manifest[key] != value:
+            raise ValueError(f"window interface mismatch: expected {key} {value}")
+
+
+WINDOW_DEFINES = {
+    "OK_WINDOW_UAPI_VERSION": f"{WINDOW_VERSION}U",
+    "OK_WINDOW_MAX_RECORD": "4096U",
+    "OK_WINDOW_MAX_DESKTOPS": "9U",
+    "OK_WINDOW_MAX_CONNECTIONS": "212U",
+    "OK_WINDOW_MAX_WINDOWS": "64U",
+    "OK_WINDOW_MAX_DESKTOP_WINDOWS": "256U",
+    "OK_WINDOW_MAX_BUFFERS": "3U",
+    "OK_WINDOW_MAX_DAMAGE": "16U",
+    "OK_WINDOW_MAX_EDGE": "8192U",
+    "OK_WINDOW_MAX_QUEUED": "256U",
+    "OK_WINDOW_TEXT_CAPACITY": "256U",
+    "OK_WINDOW_TYPE_CAPACITY": "64U",
+    "OK_WINDOW_MAX_CLIPBOARD": "(1U << 20)",
+    "OK_WINDOW_ROLE_MANAGER": "1U",
+    "OK_WINDOW_ROLE_PROGRAM": "2U",
+    "OK_WINDOW_ROLE_COMPOSITOR": "3U",
+    "OK_WINDOW_ROLE_SHELL": "4U",
+    "OK_WINDOW_ROLE_INPUT_METHOD": "5U",
+    "OK_WINDOW_DESKTOP_GREETER": "1U",
+    "OK_WINDOW_DESIGNATE_NEXT_OPEN": "1U",
+    "OK_WINDOW_DESKTOP_SHOWN": "2U",
+    "OK_WINDOW_DESKTOP_LOCKED": "4U",
+    "OK_WINDOW_DESKTOP_LOCK_PENDING": "8U",
+    "OK_WINDOW_DESKTOP_READY": "16U",
+    "OK_WINDOW_DESKTOP_BLANKED": "32U",
+    "OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE": "64U",
+    "OK_WINDOW_DESKTOP_INPUT_METHOD": "128U",
+    "OK_WINDOW_KIND_TOPLEVEL": "1U",
+    "OK_WINDOW_KIND_POPUP": "2U",
+    "OK_WINDOW_KIND_LAYER": "3U",
+    "OK_WINDOW_KIND_CANDIDATE": "4U",
+    "OK_WINDOW_CREATE_UNDECORATED": "1U",
+    "OK_WINDOW_CREATE_GRABBED": "2U",
+    "OK_WINDOW_CREATE_PASSIVE": "4U",
+    "OK_WINDOW_SET_TITLE": "1U",
+    "OK_WINDOW_SET_APPLICATION": "2U",
+    "OK_WINDOW_SET_LIMITS": "4U",
+    "OK_WINDOW_SET_STATE": "8U",
+    "OK_WINDOW_SET_CURSOR": "16U",
+    "OK_WINDOW_STATE_MINIMIZED": "1U",
+    "OK_WINDOW_STATE_MAXIMIZED": "2U",
+    "OK_WINDOW_CURSOR_ARROW": "0U",
+    "OK_WINDOW_CURSOR_TEXT": "1U",
+    "OK_WINDOW_CURSOR_HAND": "2U",
+    "OK_WINDOW_CURSOR_WAIT": "3U",
+    "OK_WINDOW_CURSOR_CROSS": "4U",
+    "OK_WINDOW_CURSOR_MOVE": "5U",
+    "OK_WINDOW_CURSOR_HORIZONTAL": "6U",
+    "OK_WINDOW_CURSOR_VERTICAL": "7U",
+    "OK_WINDOW_CURSOR_DIAGONAL": "8U",
+    "OK_WINDOW_CURSOR_ANTIDIAGONAL": "9U",
+    "OK_WINDOW_CURSOR_HIDDEN": "10U",
+    "OK_WINDOW_FORMAT_XRGB8888": "1U",
+    "OK_WINDOW_FORMAT_ARGB8888": "2U",
+    "OK_WINDOW_BUFFER_SERVICE": "1U",
+    "OK_WINDOW_EVENT_CONFIGURE": "1U",
+    "OK_WINDOW_EVENT_CLOSE": "2U",
+    "OK_WINDOW_EVENT_BUFFER_RELEASED": "3U",
+    "OK_WINDOW_EVENT_DISMISSED": "4U",
+    "OK_WINDOW_EVENT_DESKTOP_ENDED": "5U",
+    "OK_WINDOW_EVENT_FOCUS": "6U",
+    "OK_WINDOW_EVENT_KEY": "7U",
+    "OK_WINDOW_EVENT_BUTTON": "8U",
+    "OK_WINDOW_EVENT_POINTER": "9U",
+    "OK_WINDOW_EVENT_WHEEL": "10U",
+    "OK_WINDOW_EVENT_SYNC_LOST": "11U",
+    "OK_WINDOW_EVENT_CLIPBOARD": "12U",
+    "OK_WINDOW_EVENT_FRAME": "13U",
+    "OK_WINDOW_EVENT_SCENE": "14U",
+    "OK_WINDOW_EVENT_LOCKED": "15U",
+    "OK_WINDOW_EVENT_DESKTOPS_CHANGED": "16U",
+    "OK_WINDOW_EVENT_OUTPUT_CHANGED": "17U",
+    "OK_WINDOW_EVENT_LIST_CHANGED": "18U",
+    "OK_WINDOW_EVENT_TEXT_FIELD": "19U",
+    "OK_WINDOW_EVENT_KEY_CONSUMED": "20U",
+    "OK_WINDOW_EVENT_REPEAT_STOP": "21U",
+    "OK_WINDOW_FIELD_BEGIN": "1U",
+    "OK_WINDOW_FIELD_UPDATE": "2U",
+    "OK_WINDOW_FIELD_END": "3U",
+    "OK_WINDOW_FIELD_CHECK": "4U",
+    "OK_WINDOW_KEY_FORWARD": "1U",
+    "OK_WINDOW_KEY_CONSUME": "2U",
+    "OK_WINDOW_KEY_DISPATCHED": "3U",
+    "OK_WINDOW_MAX_INTERCEPTED": "64U",
+    "OK_WINDOW_RELEASE_CANCELLED": "1U",
+    "OK_WINDOW_MODIFIER_SHIFT": "1U",
+    "OK_WINDOW_MODIFIER_CONTROL": "2U",
+    "OK_WINDOW_MODIFIER_ALT": "4U",
+    "OK_WINDOW_MODIFIER_SUPER": "8U",
+    "OK_WINDOW_MODIFIER_CAPS_LOCK": "16U",
+    "OK_WINDOW_MODIFIER_NUM_LOCK": "32U",
+    "OK_WINDOW_MODIFIER_ALT_GR": "64U",
+    "OK_WINDOW_ACTION_ACTIVATE": "1U",
+    "OK_WINDOW_ACTION_MOVE": "2U",
+    "OK_WINDOW_ACTION_RESIZE": "3U",
+    "OK_WINDOW_EDGE_LEFT": "1U",
+    "OK_WINDOW_EDGE_RIGHT": "2U",
+    "OK_WINDOW_EDGE_TOP": "4U",
+    "OK_WINDOW_EDGE_BOTTOM": "8U",
+    "OK_WINDOW_TASK_ACTIVATE": "1U",
+    "OK_WINDOW_TASK_MINIMIZE": "2U",
+    "OK_WINDOW_TASK_CLOSE": "3U",
+    "OK_WINDOW_MAX_LAYERS": "8U",
+    "OK_WINDOW_MAX_PROGRAM_WINDOWS": "(OK_WINDOW_MAX_DESKTOP_WINDOWS - OK_WINDOW_MAX_LAYERS - 1U)",
+    "OK_WINDOW_LAYER_BACKGROUND": "1U",
+    "OK_WINDOW_LAYER_PANEL": "2U",
+    "OK_WINDOW_LAYER_OVERLAY": "3U",
+    "OK_WINDOW_LAYER_LOCK": "4U",
+    "OK_WINDOW_KEYBOARD_NONE": "0U",
+    "OK_WINDOW_KEYBOARD_ON_DEMAND": "1U",
+    "OK_WINDOW_KEYBOARD_EXCLUSIVE": "2U",
+    "OK_WINDOW_SCENE_FOCUSED": "1U",
+    "OK_WINDOW_SCENE_UNDECORATED": "2U",
+    "OK_WINDOW_SCENE_UNRESPONSIVE": "4U",
+    "OK_WINDOW_IOC_CONNECT": "0x6f570001U",
+    "OK_WINDOW_IOC_CREATE_DESKTOP": "0x6f570002U",
+    "OK_WINDOW_IOC_END_DESKTOP": "0x6f570003U",
+    "OK_WINDOW_IOC_SHOW_DESKTOP": "0x6f570004U",
+    "OK_WINDOW_IOC_CREATE_WINDOW": "0x6f570005U",
+    "OK_WINDOW_IOC_DESTROY_WINDOW": "0x6f570006U",
+    "OK_WINDOW_IOC_SET_WINDOW": "0x6f570007U",
+    "OK_WINDOW_IOC_CREATE_BUFFER": "0x6f570008U",
+    "OK_WINDOW_IOC_DESTROY_BUFFER": "0x6f570009U",
+    "OK_WINDOW_IOC_PRESENT": "0x6f57000aU",
+    "OK_WINDOW_IOC_ACT": "0x6f57000bU",
+    "OK_WINDOW_IOC_SET_SCREEN": "0x6f57000cU",
+    "OK_WINDOW_IOC_LOCK": "0x6f57000dU",
+    "OK_WINDOW_IOC_UNLOCK": "0x6f57000eU",
+    "OK_WINDOW_IOC_SET_CLIPBOARD": "0x6f57000fU",
+    "OK_WINDOW_IOC_GET_CLIPBOARD": "0x6f570010U",
+    "OK_WINDOW_IOC_GET_SCENE": "0x6f570011U",
+    "OK_WINDOW_IOC_FRAME_DONE": "0x6f570012U",
+    "OK_WINDOW_IOC_GET_TITLE": "0x6f570013U",
+    "OK_WINDOW_IOC_GET_DESKTOPS": "0x6f570014U",
+    "OK_WINDOW_IOC_GET_OUTPUT": "0x6f570015U",
+    "OK_WINDOW_IOC_SET_LAYER": "0x6f570016U",
+    "OK_WINDOW_IOC_GET_TOPLEVEL": "0x6f570017U",
+    "OK_WINDOW_IOC_TASK": "0x6f570018U",
+    "OK_WINDOW_IOC_REPOSITION": "0x6f570019U",
+    "OK_WINDOW_IOC_SET_TEXT_FIELD": "0x6f57001aU",
+    "OK_WINDOW_IOC_RETURN_KEY": "0x6f57001bU",
+    "OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD": "0x6f57001cU",
+    "OK_WINDOW_IOC_RETIRE_SHELL": "0x6f57001dU",
+    "OK_WINDOW_IOC_GET_BUDGET": "0x6f57001eU",
+    "OK_WINDOW_IOC_DESIGNATE_SHELL": "0x6f570021U",
+}
+
+WINDOW_RECORDS = {
+    "ok_window_connect": "{ uint32_t size; uint32_t version; uint32_t role; uint32_t desktop; uint32_t reserved[4]; }",
+    "ok_window_desktop": "{ uint32_t size; uint32_t uid; uint32_t flags; uint32_t desktop; }",
+    "ok_window_designate": "{ uint32_t size; uint32_t desktop; uint32_t pid; uint32_t flags; }",
+    "ok_window_retire_shell": "{ uint32_t size; uint32_t desktop; uint64_t shell; }",
+    "ok_window_desktop_info": "{ uint32_t size; uint32_t desktop; uint32_t uid; uint32_t flags; uint32_t shell_pid; uint32_t reserved; uint64_t activity_ns; uint64_t shell; }",
+    "ok_window_desktops": "{ uint32_t size; uint32_t count; struct ok_window_desktop_info entries[OK_WINDOW_MAX_DESKTOPS]; }",
+    "ok_window_reposition": "{ uint32_t size; uint32_t window; int32_t x, y; uint32_t width, height; uint32_t token; }",
+    "ok_window_create": "{ uint32_t size; uint32_t kind; uint32_t parent; uint32_t width; uint32_t height; int32_t x; int32_t y; uint32_t window; uint32_t flags; uint32_t serial; uint64_t field; }",
+    "ok_window_set": "{ uint32_t size; uint32_t window; uint32_t fields; uint32_t state; uint32_t minimum_width; uint32_t minimum_height; uint32_t maximum_width; uint32_t maximum_height; uint32_t cursor; uint32_t reserved[3]; char title[OK_WINDOW_TEXT_CAPACITY]; char application[OK_WINDOW_TEXT_CAPACITY]; }",
+    "ok_window_budget": "{ uint32_t size; uint32_t max_pixels; uint32_t available_pixels; uint32_t pair_pixels; uint32_t service_pixels; }",
+    "ok_window_buffer": "{ uint32_t size; uint32_t window; uint32_t width; uint32_t height; uint32_t format; uint32_t flags; uint32_t buffer; uint32_t pitch; uint64_t length; uint64_t offset; }",
+    "ok_window_rectangle": "{ uint32_t x; uint32_t y; uint32_t width; uint32_t height; }",
+    "ok_window_present": "{ uint32_t size; uint32_t window; uint32_t buffer; uint32_t serial; uint32_t damage_count; uint32_t reserved[3]; struct ok_window_rectangle damage[OK_WINDOW_MAX_DAMAGE]; }",
+    "ok_window_text_field": "{ uint32_t size; uint32_t window; uint64_t field; uint32_t action; uint32_t peer_pid; struct ok_window_rectangle caret; }",
+    "ok_window_return_key": "{ uint32_t size; uint32_t serial; uint64_t field; uint32_t action; uint32_t reserved; }",
+    "ok_window_event": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t token; uint64_t field; }",
+    "ok_window_screen": "{ uint32_t size; uint32_t width; uint32_t height; uint32_t title; uint32_t button; uint32_t border; uint32_t grip; uint32_t reserved; }",
+    "ok_window_toplevel": "{ uint32_t size; uint32_t cursor; uint32_t window; uint32_t pid; uint32_t state; uint32_t flags; char application[OK_WINDOW_TEXT_CAPACITY]; char title[OK_WINDOW_TEXT_CAPACITY]; }",
+    "ok_window_task": "{ uint32_t size; uint32_t window; uint32_t action; uint32_t reserved; }",
+    "ok_window_layer": "{ uint32_t size; uint32_t window; uint32_t layer; uint32_t anchors; uint32_t width; uint32_t height; uint32_t left, right, top, bottom; uint32_t exclusive; uint32_t keyboard; uint32_t output, scale; }",
+    "ok_window_output": "{ uint32_t size; uint32_t output; uint32_t scale; uint32_t width; uint32_t height; struct ok_window_rectangle work; uint32_t reserved; }",
+    "ok_window_action": "{ uint32_t size; uint32_t window; uint32_t action; uint32_t serial; uint32_t edges; uint32_t reserved[3]; }",
+    "ok_window_clipboard": "{ uint32_t size; uint32_t serial; uint32_t length; uint32_t item; uint64_t data; uint32_t reserved[2]; char type[OK_WINDOW_TYPE_CAPACITY]; }",
+    "ok_window_scene_window": "{ uint32_t size; uint32_t window; uint32_t kind; uint32_t state; uint32_t flags; int32_t x; int32_t y; uint32_t width; uint32_t height; uint32_t format; uint32_t pitch; uint32_t picture; uint32_t title; uint32_t reserved; uint64_t length; uint64_t offset; uint32_t damage_count; uint32_t padding; struct ok_window_rectangle damage[OK_WINDOW_MAX_DAMAGE]; }",
+    "ok_window_scene": "{ uint32_t size; uint32_t capacity; uint64_t windows; uint32_t serial; uint32_t desktop; uint32_t count; uint32_t cursor; int32_t pointer_x; int32_t pointer_y; uint32_t reserved[2]; }",
+    "ok_window_frame": "{ uint32_t size; uint32_t serial; uint32_t milliseconds; uint32_t reserved; }",
+    "ok_window_title": "{ uint32_t size; uint32_t window; uint32_t serial; uint32_t reserved; char title[OK_WINDOW_TEXT_CAPACITY]; }",
+}
+
+DISPLAY_DEFINES = {
+    "OK_DISPLAY_UAPI_VERSION": "2",
+    "OK_DISPLAY_PRESENT_EVENT": "2U",
+    "OK_DISPLAY_EVENT_MODE_CHANGED": "3U",
+    "OK_DISPLAY_IOC_PRESENT": "0x6f440004U",
+}
+
+DISPLAY_RECORDS = {
+    "ok_display_present": "{ uint32_t size; uint32_t handle; uint32_t flags; uint32_t scene; uint64_t sequence; }",
+}
+
+
+def validate_window_profile(headers: Path) -> None:
+    for name, defines, records in (("window", WINDOW_DEFINES, WINDOW_RECORDS),
+                                   ("display", DISPLAY_DEFINES, DISPLAY_RECORDS)):
+        guard = "OK_UAPI_" + name.upper() + "_H"
+        code, directives = uapi_contract_directives(headers / (name + ".h"), guard,
+                                                   ["#ifndef " + guard, "#endif"], name)
+        if any(line.startswith("#pragma") or (line.startswith("#include") and line != "#include <stdint.h>")
+               for line in directives):
+            raise ValueError(f"kernel SDK {name} UAPI has unsupported layout directives")
+        require_uapi_defines(directives, defines, name)
+        require_uapi_records(code, records, name)
+
+
 def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) -> dict:
     sdk = sdk.resolve()
     manifest_path = sdk / "manifest.json"
@@ -1713,6 +1926,10 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_uapi_version(sdk / "include/ok/uapi/syscall.h")
     validate_module_abi(sdk / "include/ok/core/module.hpp")
     limits = scheduler_limits(sdk / "include", files)
+    for name in ("include/ok/uapi/window.h", "include/ok/uapi/display.h"):
+        if name not in files:
+            raise ValueError(f"kernel SDK UAPI missing from manifest: {name}")
+    validate_window_profile(sdk / "include/ok/uapi")
     validate_module_profile(manifest)
     module_exports(sdk, arch)
     validate_driver_interfaces(sdk / "include")

@@ -4,6 +4,8 @@
 
 static pid_t check_wait(pid_t child, int* status, int flags);
 #define waitpid check_wait
+int test_kill(pid_t child, int sig);
+#define kill test_kill
 #define main terminal_main
 #include "../../apps/gui/terminal/main.c"
 #undef main
@@ -13,7 +15,14 @@ static pid_t check_wait(pid_t child, int* status, int flags);
 #include <locale.h>
 #include <wchar.h>
 
-static int redraws, titles, timer_ms, unwatched, exits, finished;
+static int redraws, titles, hangups, timer_ms, unwatched, exits, finished;
+
+int test_kill(pid_t pid, int sig)
+{
+    assert(pid == 17 && sig == SIGHUP);
+    ++hangups;
+    return 0;
+}
 
 static pid_t check_wait(pid_t child, int* status, int flags)
 {
@@ -185,6 +194,23 @@ int main(int argc, char** argv)
     t.select.dragging = 1;
     end_drag(&t);
     assert(!t.select.dragging && redraws == 2);
+    t.child = 17;
+    gui_key quit = {.sym = GUI_KEY_CHAR, .mods = GUI_MOD_CTRL, .utf8 = "q", .pressed = 1};
+    close_request(&t);
+    close_request(&t);
+    assert(!hangups && confirm_close(&t, &quit) && !hangups);
+    t.drawn_warning = t.warning;
+    assert(confirm_close(&t, &(gui_key){.sym = GUI_KEY_ESCAPE, .pressed = 1}));
+    close_request(&t);
+    presented(&t, 1, 0);
+    assert(confirm_close(&t, &quit) && !hangups);
+    t.drawn_warning = t.warning;
+    presented(&t, 2, 0);
+    close_request(&t);
+    quit.pressed = 2;
+    assert(confirm_close(&t, &quit) && !hangups);
+    quit.pressed = 1;
+    assert(confirm_close(&t, &quit) && hangups == 1 && !t.asking);
     int messages[2];
     assert(pipe(messages) == 0 && dup2(messages[1], 1) == 1);
     close(messages[1]);

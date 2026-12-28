@@ -13,6 +13,7 @@ one operation. Everything below builds on that. Results per profile are in
 | Format reference, signing, repository index | `tools/okpkg.py` | host |
 | Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
+| Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |

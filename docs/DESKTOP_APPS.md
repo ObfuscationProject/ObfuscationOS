@@ -15,6 +15,9 @@ workflow: login, network, copy, save, reopen, lock, shut down) needs the
 WT3.5 session services and is not this increment; Tasks follows on the same
 toolkit.
 
+The Wayland desktop remains the default. The [native build](#native-programs)
+uses the same application sources and a different window backend.
+
 ## Processes
 
 ```
@@ -41,9 +44,10 @@ C11, one header (`gui.h`), no global state:
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
-| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
+| `native/` | the optional program backend on `/dev/windows`, including shared pictures, input, clipboard and frame pacing |
 | `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors; the title bar moves the window; double and triple clicks |
 | `textinput.c`, `preedit.c` | the window's text input on `zwp_text_input_v3` 1, and the preedit as the widgets draw it; see below |
 | `clipboard.c` | the window's clipboard on `wl_data_device_manager` 3: offers and reads `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`; see below |
@@ -99,19 +103,18 @@ clipped drawing functions as a full render. Each buffer starts with a full
 paint and accumulates the damage it missed while idle or in use by the
 server. Only changes since the last commit go to the compositor. The list
 holds 16 rectangles and falls back to full damage on overflow.
-The [native window probe](WINDOW_COMPOSITOR.md#native-client) shares the
-canvas repair code through `lib/gui/native.h`. Desktop applications still
-use the Wayland client.
-
-Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
-independent of Wayland, so the hosted tests and the reference renderer draw
-the same pixels headless.
+The [native window probe](WINDOW_COMPOSITOR.md#native-client) and the
+[native programs](#native-programs) share buffer ownership, damage and
+frame pacing through `lib/gui/native.h`. Both backends use the same
+canvas repair code as the hosted tests and the reference renderer.
 
 A cancelled grab clears pressed buttons and ends selection drags without
 activating anything. Clearing a visible press repaints the control. Ending
 a drag with the same selection needs no frame. Keyboard activation and
 confirmation require a fresh press. Text and navigation can repeat, but
 adding Ctrl or Alt to a held character cannot turn it into a shortcut.
+Both backends stop repeat when the original menu or text field changes,
+including when a pointer press dismisses a menu.
 
 ## Selection and clipboard
 
@@ -134,9 +137,11 @@ The protocol has no acknowledgement of ownership. Each window has one
 outstanding paste. A new request replaces an unanswered one, including
 an undelivered error, and only the latest requester gets the result.
 
-On Wayland the window polls non-blocking transfer descriptors and stops
-a transfer after 5 seconds without progress. The last copy goes with
-its program.
+On both backends a paste finishes at its original field before later
+input or Close can run. Wayland keeps polling the display and transfer
+descriptors while later input stays queued. The receive deadline is five
+seconds from the request, including a slow trickle of bytes. The last copy goes with
+its program. The native service keeps its own copy.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
 past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
@@ -148,19 +153,17 @@ so a program that does not read cannot stop the window.
 
 A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
-in `zwp_text_input_v3`: the editor's text and its path entry, the file
-manager's name entry and the terminal. The toolkit enables the text input
-when the window has the focus and such a field, sends 256 bytes of text on
-each side of the caret or the selection (at most 1024 bytes of it), cut at
-characters, and applies each `done` as one edit: delete, commit, preedit. The
-preedit is drawn inline, underlined, at the caret; it is no part of the
-document, undo or the selection, and goes with the focus. A selection is
-replaced by the commit, not while composing. If memory for a part of an edit
-is missing, none of it is applied and the editor reports refused input. A
-commit undoes as typing does. The terminal draws it over the cells
-at the cursor and sends a commit to the PTY as typed text. A password field
-(`GUI_SECRET`), an open menu and the greeter report no field, so no engine
-sees their keys.
+in `zwp_text_input_v3`: the editor's text and its path entry and the file
+manager's name entry. The toolkit sends up to 256 bytes on each side of the
+caret or the selection, at most 1024 bytes of it, cut at characters. It
+applies each `done` as one edit: delete, commit, preedit. The preedit is drawn
+inline, underlined, at the caret. It is no part of the document, undo or the
+selection, and goes with the focus. A selection is replaced by the commit,
+not while composing. If memory for a part of an edit is missing, none of it
+is applied and the editor reports refused input. A commit undoes as typing
+does. The terminal uses direct input on both backends: what it can ask about
+echo and the foreground program cannot protect a key that the input method
+has already seen. Passwords and open menus never supply a field.
 
 ## Text stack
 
@@ -214,7 +217,11 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
   stops the master watch. The window stays responsive while a 50 ms timer
-  checks for child exit with `waitpid(WNOHANG)`. Close still sends SIGHUP.
+  checks for child exit with `waitpid(WNOHANG)`.
+- With a live child, Close or Ctrl+Q shows the editor's discard warning.
+  Only a new Ctrl+Q after the full instruction has been drawn and its
+  frame completed sends SIGHUP. Escape cancels without sending a byte.
+  On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
@@ -245,11 +252,16 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 ## wledit (apps/gui/editor)
 
+Documents up to and including 1 MiB can be saved and reopened. A missing
+path starts a new file. Other read failures preserve the current document,
+save destination and undo history.
+
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field and Ctrl+Q quits. A close request warns about
-unsaved changes. Only a fresh Ctrl+Q after presentation confirms discard. F10 opens
+the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
+document shows a warning. Only a fresh Ctrl+Q after the warning frame
+can discard it. Further close requests leave it open. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB. An edit
@@ -320,6 +332,11 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
 Not yet: search, line-ending conversion and autosave recovery.
 
 ## wlime (apps/gui/ime)
+
+The following describes the Wayland program. The optional
+[native pinyin engine](NATIVE_IME.md) shares its dictionary and ranker.
+The native engine owns the candidate window. The kernel routes keys and
+recovers undecided input when the engine stalls or exits.
 
 `wlime [--dict PATH] [--font-dir DIR] [--learned PATH|-] [--trace]`: the
 pinyin input method, one per session, started by `wldesktop`
@@ -583,6 +600,112 @@ columns of wide cells), which the gates read for the screen contents.
 The replay uses the reported copy result to decide whether a cut changed
 the text. A `cancel` event ends a pointer grab. In the editor, `blur` records
 a menu dismissal on focus loss and `close` records a window close request.
+
+## Native programs
+
+[Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
+build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
+`wldesktop`, `wlgreeter`, the `pinyin` engine, `native-session` and the `desktop-settings` helper. They use the Linux personality
+and musl on the same ten profiles. The default build and image use Wayland.
+
+```sh
+xmake desktop-build --backend=native --kernel-sdk=SDK --arch=A --mode=debug \
+    --musl-build=MUSL --toolchain=TC --archives=ARCHIVES --fonts=FONTS \
+    --fonts-manifest-sha256=$(sha256sum FONTS/manifest.json | cut -d' ' -f1) --out=NATIVE
+xmake desktop-host-test --backend=native --kernel-sdk=SDK --archives=ARCHIVES \
+    --fonts=FONTS --output=OUT
+```
+
+The same two options work with `tools/build_desktop.py build` and `host`.
+Use the usual `--ppc-clang` on ppc and the soft-fp build and pin on mips64.
+Both builds validate the exported SDK and require a hashed
+`include/ok/uapi/window.h` and `include/ok/uapi/input.h`. The target checks the requested architecture,
+mode and compiler. The hosted model can use any validated profile. The
+manifest records the SDK and header digests. With the existing font subsets,
+supply the FreeType, HarfBuzz, Unihan and jieba archives. Both desktops
+stage the same pinyin dictionary and licences. The native build needs
+no Wayland scanner or protocol generation. The [Wayland bridge](../apps/wayland-bridge/README.md)
+remains a separate optional package.
+
+The target stages the programs in `stage/bin` and fonts, licences, launchers,
+samples and the names registry in `stage/share`. Keep this build separate from the
+Wayland image's `--desktop_build`. For a native guest, install those trees as
+`/bin` and `/usr/share`, start the [window compositor](WINDOW_COMPOSITOR.md)
+and use the [native supervisor](NATIVE_IME.md#interface-and-session-startup)
+on a capable SDK to launch an authenticated desktop. Run each program as that
+desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
+toplevel opens a nonblocking, close-on-exec connection to `/dev/windows`.
+Its popups use that connection and its poll loop.
+
+- The compositor draws the frame. The service handles title dragging and
+  button hits. The native application build sets `OK_GUI_SERVER_FRAME` so content starts at
+  y = 0 and the client skips its own title drawing and hit tests. Editor,
+  Files and Logs send the display name with the current filename, directory
+  or source when the title changes. Use task activation to restore minimized windows.
+  The backend fits drawable sizes to GET_BUDGET and reduces them
+  again if a permanent allocation limit changes. The draw callback gets the
+  resulting dimensions and mapped XRGB8888 stride.
+  The six application windows set minimum dimensions for their initial
+  layouts. Larger canvases show extra background. There is no terminal reflow.
+  The terminal uses the text cursor and widgets select text, hand or arrow
+  over their fields, buttons and other content.
+- A redraw needs both a completed frame and a writable buffer. The
+  [probe and applications](WINDOW_COMPOSITOR.md#native-client) share the same
+  damage, buffer age and retry code. Only `BUFFER_RELEASED` permits reuse or
+  retirement. A resize invalidates all three ages. Each present answers the
+  last configure read. A draw can request the next redraw. On `ENOSPC` or
+  `ENOMEM` during creation, mapping or present, keep the displayed picture
+  and retry after 25 ms, doubling the delay. After six failures wait
+  for damage, configure or release. The initial allocation uses the
+  current pair allowance across the PID. A replacement uses the remaining
+  single-picture allowance. A new size resets the delay.
+  A failed mapping releases its buffer. If a suitable buffer comes back
+  during the delay, the next attempt can reuse it even at quota.
+  Configure and release retire idle obsolete sizes even when minimized.
+  Allocation pressure also trims spare pictures across the connection.
+  Input, watched descriptors and timers keep running while drawing waits.
+- The editor's File menu uses a parent-relative popup. Its keys still go
+  to the editor. The toolkit grabs with the opening press and
+  waits for fitted geometry before allocating the first picture. Only
+  the matching nonzero token completes a move. Unsolicited refits still
+  update size and position. Popup configures carry position
+  separately from toplevel state. A stale present waits for the newer
+  size. Earlier queued keys keep their target through dismissal. The
+  parent consumes the matching outside press wherever it lands.
+  Menu rows ignore keys and clicks until the popup or inline picture
+  is accepted (committed on Wayland). Escape can still cancel.
+  An expired opening press cancels the menu without ending the connection.
+  Refusal of a popup slot or first buffer for lack of space selects the
+  inline menu. Shell popups and their limits are described
+  in [Desktop shell](DESKTOP_SHELL.md#native-windows).
+- The US keymap and repeat code handle direct text entry. A late
+  release cannot stop a newer repeat or click with a different press
+  serial on the same desktop. Focus loss and
+  `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate
+  the press serial. Leaving the window cancels the pointer press. A matching
+  release inside supplies the last drag position even after coalesced
+  motion. An outside release cancels even if the leave has not arrived.
+  The manager alone receives `LOCKED`. The service requires a fresh press
+  for copy and checks focus for paste. Paste completes before later key, button
+  or wheel input. Ordered Close follows earlier input and completes any pending paste first. A failed cut retains its selection. The limit is 1 MiB.
+  An ended desktop, hangup or lost toplevel ends dispatch with an error.
+  A compositor restart alone leaves the connection open.
+- [Native text input](NATIVE_IME.md) handles the editor, Files and ordinary
+  widget entries. The kernel authenticates each socket peer before text
+  exchange. Passwords, the greeter desktop and PTYs stay direct.
+  A rejected conversion keeps the selection and spelling. Neither a
+  rejected choice nor a cancelled proposal teaches the engine a word.
+  The supervisor starts a replacement only after reaping the old engine.
+  An inherited file lock covers any surviving learning snapshot.
+
+The native hosted test runs the program and shell units, client tests
+and `tests/desktop/native_tests.c`. The scripted service checks request
+records, delayed releases, refused presents, resize, focus, clipboard and
+lost connections. `tests/desktop/repaint_native.c` runs all eight programs
+from main through their actual native backend on a model of the node.
+It compares both each shared picture and the screen updated by the
+submitted damage with a complete draw. The models exercise neither kernel
+code nor scanout. Use `--sanitize` for ASan and UBSan.
 
 ## Build and tests
 

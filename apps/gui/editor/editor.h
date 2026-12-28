@@ -67,9 +67,12 @@ typedef struct editor
     char path[512], open_armed[512], path_before[512];
     char* data;
     size_t length, capacity, caret;
+    size_t measured_caret;
+    int measured, caret_x, caret_line;
     size_t mark; /* the selection's other end, when `marked` */
     int marked;
     size_t press_from, press_to; /* what the press that a drag extends selected */
+    editor_change reserved;      /* undo storage for a staged conversion */
     editor_change* changes;      /* EDITOR_MAX_CHANGES */
     int change_count, change_at; /* undone ones follow change_at */
     int saved_at;                /* change_at of the saved document, -1: none */

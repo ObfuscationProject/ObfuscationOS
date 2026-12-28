@@ -564,47 +564,6 @@ void comp_window_pressed(struct comp_server* server, struct comp_surface* root)
 
 /* Hit testing */
 
-static int contains(struct comp_surface* surface, int x, int y)
-{
-    return surface->mapped && surface->image && x >= surface->x && y >= surface->y && x < surface->x + surface->width
-           && y < surface->y + surface->height;
-}
-
-/* Hit test of one tree: children above, the surface, children below. */
-static struct comp_surface* tree_at(struct comp_surface* surface, int x, int y)
-{
-    struct comp_subsurface* sub;
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (!sub->above)
-        {
-            continue;
-        }
-        struct comp_surface* hit = tree_at(sub->surface, x, y);
-        if (hit)
-        {
-            return hit;
-        }
-    }
-    if (contains(surface, x, y))
-    {
-        return surface;
-    }
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (sub->above)
-        {
-            continue;
-        }
-        struct comp_surface* hit = tree_at(sub->surface, x, y);
-        if (hit)
-        {
-            return hit;
-        }
-    }
-    return NULL;
-}
-
 static struct comp_surface* list_at(struct wl_list* list, int x, int y)
 {
     struct comp_surface* root;
@@ -614,12 +573,12 @@ static struct comp_surface* list_at(struct wl_list* list, int x, int y)
         {
             continue;
         }
-        struct comp_surface* hit = tree_at(root, x, y);
+        struct comp_surface* hit = comp_tree_at(root, x, y);
         if (hit)
         {
             return hit;
         }
-        if (framed(root))
+        if (framed(root) && (x < root->x || y < root->y || x >= root->x + root->width || y >= root->y + root->height))
         {
             /* Its frame, and the room outside the border that resizes. */
             int box[4], margin = root->xdg->maximized ? 0 : COMP_RESIZE_MARGIN;

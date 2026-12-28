@@ -56,6 +56,22 @@ static void describe(struct comp_server* server, struct wl_resource* resource)
     }
 }
 
+#ifdef OK_WAYLAND_BRIDGE
+void comp_output_resize(struct comp_server* server, unsigned width, unsigned height)
+{
+    if (width == server->width && height == server->height)
+    {
+        return;
+    }
+    server->width = width;
+    server->height = height;
+    if (width && height)
+    {
+        struct wl_resource* resource;
+        wl_resource_for_each(resource, &server->outputs) describe(server, resource);
+    }
+}
+#else
 void comp_new_picture(struct comp_server* server)
 {
     /* A vblank still in flight belongs to the departing picture. */
@@ -144,6 +160,7 @@ int comp_output_resize(
     comp_damage_all(server);
     return 0;
 }
+#endif
 
 static void bind_output(struct wl_client* client, void* data, uint32_t version, uint32_t id)
 {
@@ -156,6 +173,12 @@ static void bind_output(struct wl_client* client, void* data, uint32_t version, 
     }
     wl_resource_set_implementation(resource, &output_implementation, server, output_gone);
     wl_list_insert(&server->outputs, wl_resource_get_link(resource));
+#ifdef OK_WAYLAND_BRIDGE
+    if (!server->width || !server->height)
+    {
+        return;
+    }
+#endif
     describe(server, resource);
 }
 

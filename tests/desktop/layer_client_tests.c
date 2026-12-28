@@ -19,6 +19,7 @@ static int allocate_layer(struct gui_shm* pool, struct wl_shm* shm, int width, i
 /* End each loop after the redraw pass, without a Wayland connection. */
 #define wl_display_prepare_read(display) (-1)
 #define wl_display_dispatch_pending(display) (-1)
+#include "../../lib/gui/gui.h"
 #define gui_now_ms() clock_ms
 #define gui_shm_create allocate_layer
 #define ok_layer_surface_v1_ack_configure(role, serial) ((void)(role), acknowledged = (serial))

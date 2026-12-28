@@ -184,29 +184,51 @@ static void held_shift(struct comp_server* server)
     server->shown = NULL;
 }
 
+/* The pointer is over the surface in the session on the screen. */
+static void show_in(struct comp_surface* surface, struct comp_session* session)
+{
+    wl_list_remove(&surface->stack_link);
+    wl_list_insert(&session->stack, &surface->stack_link);
+    surface->session = session;
+    surface->server->shown = session;
+    surface->server->seat.pointer_focus = surface;
+}
+
 static void cancelled_drag(struct comp_server* server)
 {
     struct wl_resource resource = {0};
-    struct comp_session session = {0};
-    struct comp_surface surface = {.server = server, .session = &session, .resource = &resource};
-    server->seat.pointer_focus = &surface;
+    struct comp_session* session = comp_session_create(server, COMP_SESSION_USER, 1, 1000, NULL);
+    struct comp_session* other = comp_session_create(server, COMP_SESSION_USER, 2, 1001, NULL);
+    assert(session && other);
+    struct comp_surface surface = {.server = server, .resource = &resource, .mapped = 1, .width = 640, .height = 480};
+    wl_list_init(&surface.children);
+    wl_list_init(&surface.stack_link);
+    pixman_region32_init_rect(&surface.input, 0, 0, 640, 480);
+    surface.image = pixman_image_create_bits(PIXMAN_x8r8g8b8, 1, 1, NULL, 0);
+    assert(surface.image);
+    show_in(&surface, session);
     button(server, 4, 1);
     comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 1, UINT64_MAX);
     sync_report(server, 5);
-    assert(session.selection.next_serial == 2);
+    assert(session->selection.next_serial == 2);
     comp_seat_input_lost(server, 5, 1, 0);
     assert(!server->seat.button_grab && server->seat.buttons_down == 1);
     sync_report(server, 5);
-    struct comp_session other = {0};
-    surface.session = &other;
-    server->seat.pointer_focus = &surface;
+    show_in(&surface, other);
     comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 1, UINT64_MAX);
     sync_report(server, 5);
     button(server, 4, 0);
-    assert(other.selection.next_serial == 1 && server->seat.button_grab);
+    assert(other->selection.next_serial == 1 && server->seat.button_grab);
     comp_seat_input(server, 5, COMP_EV_KEY, 0x111, 0, UINT64_MAX);
     sync_report(server, 5);
-    assert(other.selection.next_serial == 2 && !server->seat.button_grab);
+    assert(other->selection.next_serial == 2 && !server->seat.button_grab);
+    wl_list_remove(&surface.stack_link);
+    pixman_region32_fini(&surface.input);
+    pixman_image_unref(surface.image);
+    server->seat.pointer_focus = NULL;
+    server->shown = NULL;
+    comp_session_destroy(session);
+    comp_session_destroy(other);
 }
 
 static void handover(struct comp_server* server)

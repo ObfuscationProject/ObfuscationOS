@@ -141,7 +141,7 @@ SHARED_FILE_HEADER = 'inline constexpr std::string_view native_shared_file_profi
 FUTEX_WAKE_OPERATION_HEADER = 'inline constexpr std::string_view native_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr std::string_view linux_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr u32 native_futex_wake_operation_module_abi = 103;\ninline constexpr usize native_futex_wake_operation_word_bits = 32;\ninline constexpr usize native_futex_wake_operation_operand_bits = 12;\ninline constexpr usize native_futex_wake_operation_shift_bits = 5;\ninline constexpr usize native_futex_wake_operation_arithmetic_count = 5;\ninline constexpr usize native_futex_wake_operation_comparison_count = 6;\ninline constexpr usize native_futex_wake_operation_wake_passes = 2;\ninline constexpr usize native_futex_wake_operation_key_domains = 2;\ninline constexpr usize native_futex_wake_operation_nonpositive_wake_minimum = 1;\ninline constexpr u32 native_futex_wake_operation_smp_atomic = 1;\ninline constexpr u32 native_futex_wake_operation_file_backed = 0;\ninline constexpr u32 native_futex_wake_operation_cross_process_clone_vm = 0;\n'
 
 
-PROCESS_CAPACITY = 64
+PROCESS_CAPACITY = 1024
 DESCRIPTOR_CAPACITY = 64
 
 FUTEX_REQUEUE_HEADER = 'inline constexpr std::string_view native_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr std::string_view linux_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr u32 native_futex_requeue_module_abi = 103;\ninline constexpr usize native_futex_requeue_word_bits = 32;\ninline constexpr usize native_futex_requeue_operation_count = 2;\ninline constexpr usize native_futex_requeue_linux_operation = 3;\ninline constexpr usize native_futex_cmp_requeue_linux_operation = 4;\ninline constexpr usize native_futex_requeue_private_flag = 128;\ninline constexpr usize native_futex_requeue_key_domains = 2;\ninline constexpr usize native_futex_requeue_waiter_capacity = %d;\ninline constexpr usize native_futex_requeue_sequence_bits = 64;\ninline constexpr u32 native_futex_requeue_original_continuation_preserved = 1;\ninline constexpr u32 native_futex_requeue_same_key_sequence_preserved = 1;\ninline constexpr u32 native_futex_requeue_zero_wake_minimum = 0;\ninline constexpr u32 native_futex_requeue_signed_negative_counts_rejected = 1;\ninline constexpr u32 native_futex_requeue_transfer_pin_owners_retained = 1;\ninline constexpr u32 native_futex_requeue_smp_atomic = 1;\ninline constexpr u32 native_futex_requeue_priority_inheritance = 0;\ninline constexpr u32 native_futex_requeue_realtime_priority = 0;\ninline constexpr u32 native_futex_requeue_file_backed = 0;\ninline constexpr u32 native_futex_requeue_cross_process_clone_vm = 0;\n' % PROCESS_CAPACITY
@@ -948,6 +948,16 @@ class KernelSdkTests(unittest.TestCase):
                          "module_profile": "okmod-elf-rel-v1", "module_cxxflags": ["-fno-common"],
                          "module_ldflags": [], "module_exports": "module/exports.txt",
                          "compiler": {"family": "gcc", "version": "14.2.0"}, "files": files}
+        import kernel_sdk
+        for name, defines, records in (("window", kernel_sdk.WINDOW_DEFINES, kernel_sdk.WINDOW_RECORDS),
+                                        ("display", kernel_sdk.DISPLAY_DEFINES, kernel_sdk.DISPLAY_RECORDS)):
+            guard = "OK_UAPI_" + name.upper() + "_H"
+            lines = ["#ifndef " + guard, "#define " + guard]
+            lines.extend(f"#define {key} {value}" for key, value in defines.items())
+            lines.extend(f"struct {key} {value};" for key, value in records.items())
+            path = self.sdk / f"include/ok/uapi/{name}.h"
+            path.write_text("\n".join([*lines, "#endif", ""]))
+            files[str(path.relative_to(self.sdk))] = hashlib.sha256(path.read_bytes()).hexdigest()
         self.save()
 
     def save(self):
@@ -1396,6 +1406,32 @@ class KernelSdkTests(unittest.TestCase):
             with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'next-data profile mismatch'):
                 validate_sdk(self.sdk, 'x86_64', 'debug')
 
+    def test_shell_sdk_needs_the_whole_new_contract(self):
+        window = "include/ok/uapi/window.h"
+        display = "include/ok/uapi/display.h"
+        header = self.sdk / window
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 103)
+        for key, marker in ((window, "EVENT_REPEAT_STOP"), (window, "uint64_t field"),
+                            (window, "IOC_DESIGNATE_INPUT_METHOD"), (window, "uint64_t shell"),
+                            (window, "KEY_DISPATCHED"), (window, "pair_pixels"), (window, "service_pixels"),
+                            (window, "IOC_DESIGNATE_SHELL"), (window, "uint32_t token"),
+                            (window, "BUFFER_SERVICE"), (window, "uint32_t pitch"),
+                            (window, "uint32_t padding"), (window, "DESIGNATE_NEXT_OPEN"), (display, "uint32_t scene")):
+            path = self.sdk / key
+            good = path.read_text()
+            path.write_text(good.replace(marker, marker + "_old"))
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "UAPI"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            path.write_text(good)
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        header.write_text(header.read_text().replace("SHELL 4U", "SHELL 3U"))
+        self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "ROLE_SHELL"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_reject_mismatched_native_interface_abi(self):
         for version in (*range(1, 103), 104):
             self.manifest["abi_version"] = version
@@ -1542,16 +1578,17 @@ class KernelSdkTests(unittest.TestCase):
         headers = self.sdk / "include"
         files = self.manifest["files"]
         direct = "inline constexpr usize max_process_fds = 64;\n"
-        children = "inline constexpr usize max_process_children = 63;\n"
+        children = f"inline constexpr usize max_process_children = {PROCESS_CAPACITY - 1};\n"
         brace = "inline constexpr usize max_process_children{16};\n"
-        for source in ("", brace, children + brace, children * 2, children.replace("63", "62"),
+        for source in ("", brace, children + brace, children * 2,
+                       children.replace(str(PROCESS_CAPACITY - 1), str(PROCESS_CAPACITY - 2)),
                        "#if 0\n" + children + "#endif\n", "/*\n" + children + "*/\n",
                        'auto old = R"(\n' + children + ')";\n'):
             self.scheduler_header(RESOURCES_HEADER, direct + source)
             with self.subTest(source=source), self.assertRaises(ValueError):
                 scheduler_limits(headers, files)
         self.scheduler_header(RESOURCES_HEADER, direct + children)
-        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], 64)
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], PROCESS_CAPACITY)
         files.pop("include/" + RESOURCES_HEADER)
         with self.assertRaises(ValueError):
             scheduler_limits(headers, files)
@@ -1559,7 +1596,7 @@ class KernelSdkTests(unittest.TestCase):
     def test_scheduler_limit_selection_and_layout(self):
         headers = self.sdk / "include"
         files = self.manifest["files"]
-        children = "inline constexpr usize max_process_children = 64;\n"
+        children = f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n"
         split = f'#include "{FILE_LIMITS_HEADER}"\n'
         direct = "inline constexpr usize max_process_fds = 64;\n"
         self.scheduler_header(FILE_LIMITS_HEADER, direct.replace("64", "32"))

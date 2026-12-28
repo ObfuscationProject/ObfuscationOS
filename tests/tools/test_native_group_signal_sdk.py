@@ -14,6 +14,11 @@ import kernel_checkout
 producer = kernel_checkout.load_producer('group_signal_sdk_producer')
 
 
+def consumer_validate(headers):
+    """The consumer checks the limits that go with the process table."""
+    consumer.validate_native_group_signal_profile(headers, fixtures.PROCESS_CAPACITY)
+
+
 @kernel_checkout.requires_checkout
 class NativeGroupSignalSdkTests(unittest.TestCase):
     def setUp(self):
@@ -29,7 +34,7 @@ class NativeGroupSignalSdkTests(unittest.TestCase):
         self.fixture.save()
 
     def refused(self):
-        for validate in (producer.validate_native_group_signal_profile, consumer.validate_native_group_signal_profile):
+        for validate in (producer.validate_native_group_signal_profile, consumer_validate):
             with self.assertRaises(ValueError):
                 validate(self.sdk / 'include')
         with self.assertRaises(ValueError):
@@ -40,7 +45,7 @@ class NativeGroupSignalSdkTests(unittest.TestCase):
         self.assertEqual(consumer.NATIVE_GROUP_SIGNAL_PROFILE, expected)
         self.assertEqual(producer.NATIVE_GROUP_SIGNAL_PROFILE, expected)
         self.assertEqual(consumer.NATIVE_GROUP_SIGNAL_HEADERS, producer.NATIVE_GROUP_SIGNAL_HEADERS)
-        for validate in (producer.validate_native_group_signal_profile, consumer.validate_native_group_signal_profile):
+        for validate in (producer.validate_native_group_signal_profile, consumer_validate):
             validate(self.sdk / 'include')
         self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 103)
         self.fixture.test_all_ten_profile_contracts()

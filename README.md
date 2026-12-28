@@ -39,7 +39,7 @@ the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
 The current consumer requires native module ABI103, UAPI0.23.0, manifest schema1,
-and matching hashed feature contracts. Earlier ABI-pinned qualification records
+window interface version 3 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
 before building this consumer. The export must also hash the device and

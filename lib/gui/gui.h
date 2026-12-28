@@ -23,8 +23,8 @@
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted
- * model tests (tests/desktop) render the same widgets and terminal grids headless and compare digests with the guest.
+ * native/ replaces the Wayland client at build time for /dev/windows.
+ * The hosted tests render the same widgets and grids headless.
  * Pixels are native-endian uint32 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
  * (apps/compositor) and its clients.
  */
@@ -403,16 +403,22 @@ extern "C"
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
     /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    typedef struct gui_ui gui_ui;
+
     typedef struct gui_repeat
     {
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;
         uint64_t due;
+        unsigned field;
+        int menu;
     } gui_repeat;
 
     void gui_repeat_configure(gui_repeat* repeat, int rate, int delay);
     void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now);
+    void gui_repeat_input(gui_repeat* repeat, const gui_ui* ui, const gui_key* key, uint64_t now);
+    void gui_repeat_sync(gui_repeat* repeat, const gui_ui* ui);
     void gui_repeat_stop(gui_repeat* repeat);
     /* The wait for the next repetition, -1: none. */
     int gui_repeat_timeout(const gui_repeat* repeat, uint64_t now);
@@ -461,6 +467,8 @@ extern "C"
         int begin, end;
         unsigned before, after;
         int refused; /* text was lost for want of memory: nothing else is in this edit */
+        int* applied;
+        int prepared; /* validated and reserved by gui_ui_text_reserve */
     } gui_text_edit;
 
     /* What it may know of the field: the text (NULL: not told) with the caret
@@ -514,7 +522,6 @@ extern "C"
     };
 
     typedef struct gui_widget gui_widget;
-    typedef struct gui_ui gui_ui;
 
     typedef void (*gui_action)(gui_widget* widget, int index, void* user);
 
@@ -572,7 +579,7 @@ extern "C"
         /* scroll view: its text for an input method, the caret in content
          * coordinates, and an edit (the ui keeps the preedit). */
         void (*content_text_state)(gui_widget* scroll, gui_text_state* out, void* user);
-        void (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user);
+        int (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only);
         /* menu: the button that opens it */
         gui_widget* anchor;
     };
@@ -585,8 +592,10 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;     /* index or -1 */
-        int menu_open; /* index of the open menu or -1 */
+        int focus;                      /* index or -1 */
+        int menu_open;                  /* index of the open menu or -1 */
+        int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
+        int menu_popup;                 /* drawn in a separate native window */
         int dirty;
         int pointer_x, pointer_y;
         gui_clipboard clipboard;
@@ -594,6 +603,9 @@ extern "C"
         int paste_target;    /* index of the widget that asked for the clipboard, or -1 */
         gui_preedit preedit; /* of the focused field */
         unsigned text_field; /* gui_text_state.field */
+        gui_widget* reserved;
+        size_t reserved_from, reserved_to, reserved_length;
+        unsigned revision, reserved_revision;
     };
 
     void gui_ui_init(gui_ui* ui, gui_fontset* fonts);
@@ -658,6 +670,7 @@ extern "C"
     void gui_menu_toggle(gui_ui* ui, gui_widget* menu);
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
+    void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas);
     /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
      * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);
@@ -676,6 +689,8 @@ extern "C"
      * field never does), and an edit for it. Reset drops the preedit and starts
      * the field over. */
     int gui_ui_text_state(gui_ui* ui, gui_text_state* out);
+    void gui_ui_text_cancel(gui_ui* ui);
+    int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit);
     int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit);
     void gui_ui_text_reset(gui_ui* ui);
     /* An entry's selected bytes (from == to: none). */
@@ -687,7 +702,11 @@ extern "C"
  * window of WxH is (GUI_CONTENT_X, GUI_CONTENT_Y) to (W - GUI_CONTENT_X,
  * H - GUI_CONTENT_X), less the status bar when there is one. */
 #define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
+#ifdef OK_GUI_SERVER_FRAME
+#define GUI_CONTENT_Y 0
+#else
 #define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+#endif
 
     typedef struct gui_window gui_window;
 
@@ -698,6 +717,7 @@ extern "C"
         gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
         gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
         char name[128];      /* the display name */
+        gui_window* window;  /* server frame with a document title */
         int focused;         /* the keyboard focus: cinnabar line, aged bar */
     } gui_chrome;
 
@@ -719,12 +739,38 @@ extern "C"
         int size
     );
     void gui_chrome_close(gui_chrome* chrome);
-    /* Title bar and border, drawn last (over the content's edges). */
-    void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
     /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
     void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
-    /* What a pointer press at (x, y) of a window `width` wide hits. */
-    int gui_chrome_hit(int width, int x, int y);
+#ifdef OK_GUI_SERVER_FRAME
+    /* The native frame and its hit targets lie outside the canvas. */
+    void gui_window_set_document(gui_window* window, const char* name, const char* document);
+
+    static inline void gui_chrome_draw(
+        const gui_chrome* chrome,
+        gui_canvas* canvas,
+        int width,
+        int height,
+        const char* document
+    )
+    {
+        (void)canvas, (void)width, (void)height;
+        if (chrome && chrome->window)
+        {
+            gui_window_set_document(chrome->window, chrome->name, document);
+        }
+    }
+
+    static inline int gui_chrome_hit(int width, int x, int y)
+    {
+        (void)width, (void)x, (void)y;
+        return GUI_CHROME_NONE;
+    }
+#else
+/* Title bar and border, drawn last (over the content's edges). */
+void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
+/* What a pointer press at (x, y) of a window `width` wide hits. */
+int gui_chrome_hit(int width, int x, int y);
+#endif
 
     /* ---- reports (report.c) ------------------------------------------------ */
 
@@ -910,7 +956,15 @@ extern "C"
     /* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
     void gui_seal(gui_canvas* canvas, gui_fontset* bold, int x, int y, int size, const char* text, uint32_t rgb);
 
-    /* ---- the Wayland window (window.c) ------------------------------------ */
+    /* ---- the window (window.c) -------------------------------------------- */
+
+    /* A non-widget field must bind and deliver against the same kernel recipient. */
+    typedef struct gui_text_recipient
+    {
+        uint64_t (*begin)(void* user, int windows, uint32_t window);
+        int (*reserve)(void* user, const gui_text_edit* edit);
+        void (*cancel)(void* user);
+    } gui_text_recipient;
 
     /* Optional display controls. The server sends one list, then updates
      * the active index and trial state. A negative suggestion means none. */
@@ -963,14 +1017,21 @@ extern "C"
         void (*focus)(void* user, int focused);
         /* gui_window_paste's answer: the clipboard's text as its owner sent it
          * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
-         * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
+         * GUI_PASTE_LIMIT, ETIMEDOUT the Wayland owner stopped sending,
+         * EPERM the native window lost focus. */
         void (*paste)(void* user, const char* text, size_t length, int error);
         /* The field an input method writes to (0: none) and its edits; both or
          * neither. */
         int (*text_state)(void* user, gui_text_state* out);
         void (*text_edit)(void* user, const gui_text_edit* edit);
         void (*display)(void* user, const gui_display* display);
+        /* Optional content hints for server frames and menus. */
+        gui_ui* widgets;
+        const gui_text_recipient* recipient;
+        int text_cursor;
     } gui_window_handlers;
+
+    uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
 
     /* Connects, creates the toplevel and waits for its first configure. SIGPIPE
      * at its default action is ignored from here on: a program that starts others
@@ -997,9 +1058,9 @@ extern "C"
     int gui_window_run(gui_window* window);
     void gui_window_quit(gui_window* window, int status);
 
-/* The clipboard (clipboard.c). Nothing here blocks: transfers run in the
- * window's loop on non-blocking descriptors with a deadline of
- * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
+/* The clipboard (clipboard.c). Native pastes use a bounded GET in the loop.
+ * Wayland transfers run on non-blocking descriptors with a deadline of
+ * GUI_CLIPBOARD_TIMEOUT_MS from the paste request. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000
     /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1

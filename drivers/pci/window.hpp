@@ -114,7 +114,8 @@ template <typename Read>
                     {
                         if (const u32 window = read(u16{0x60}); (window & 1) && !read(u16{0x64}))
                         {
-                            const u64 bytes = u64{0x10000000} >> ((window >> 1) & 3);
+                            const u64 bytes =
+                                0x10000000u >> ((window >> 1) & 3); // 32 bits: modules have no 64-bit shift.
                             if (overlaps(window & 0xfc000000 & ~(bytes - 1), bytes))
                             {
                                 return true;

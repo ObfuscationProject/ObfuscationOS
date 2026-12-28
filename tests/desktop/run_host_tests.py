@@ -38,6 +38,10 @@ tests and the reference renderer with the host compilers
              frame of the three programs, and the learned words over a
              restart, damaged ones included.
 
+With --backend native --kernel-sdk DIR instead of --scanner, run the native
+service model, program and shell unit tests and all eight repaint comparisons.
+The native programs use their actual backend on the hosted service.
+
 With --sanitize everything is built with ASan and UBSan. No guest and no
 kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 """
@@ -980,17 +984,17 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
                                 for r in ds.terminal_script(t)[1]["screen"].values()), "the typed command")
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
-    session.type("nihao")
-    terminal = ime_popup(session, tools, None, "terminal")
-    session.type(" \n")
-    session.until(lambda t: any(r["text"] == "你好" for r in ds.terminal_script(t)[1]["screen"].values()),
-                  "你好 echoed in the terminal")
-    session.tap("spc", "ctrl")
+    # Only the native backend can protect a program that reads a hidden line, so here the
+    # terminal is no text field: its keys are the program's even in Chinese mode.
+    session.type("nihao\n")
+    session.until(lambda t: any(r["text"] == "nihao" for r in ds.terminal_script(t)[1]["screen"].values()),
+                  "nihao echoed in the terminal")
+    panel.toggle()
     session.until(lambda t: "OK_IME saved " in t, "the learned words' first save")
     session.until(lambda t: panel.labels == ["英", "中", "英", "中", "英"], f"the panel's labels {panel.labels}")
     first = ime_end(session, where, tools, None)
     words = learned.read_text()
-    if " wo ai bei jing tian an men 我爱北京天安门\n" not in words or " ni hao 你好\n" not in words:
+    if " wo ai bei jing tian an men 我爱北京天安门\n" not in words or " ni hao " in words:
         raise AssertionError(f"learned: {words}")
     if (learned.stat().st_mode & 0o777) != 0o600:
         raise AssertionError("others may read the learned words")
@@ -1020,20 +1024,27 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     if Path(f"{learned}.bad").read_bytes() != damaged or learned.exists():
         raise AssertionError("the damaged file was not set aside")
     return {"checks": int(counts.group(1)), "frames": [first, second, third], "popup": popup, "paged": paged,
-            "terminal": terminal, "checkpoint": checkpoint, "labels": panel.labels}
+            "checkpoint": checkpoint, "labels": panel.labels}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--fonts", type=Path, required=True)
-    parser.add_argument("--scanner", type=Path, required=True)
+    parser.add_argument("--backend", choices=("wayland", "native"), default="wayland")
+    parser.add_argument("--kernel-sdk", type=Path)
+    parser.add_argument("--scanner", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--sanitize", action="store_true")
     parser.add_argument("--seeds", type=int, default=repaint_programs.SEEDS, help="of tests/desktop/repaint_programs.py")
     args = parser.parse_args()
+    native = args.backend == "native"
+    if native and not args.kernel_sdk:
+        parser.error("the native backend requires --kernel-sdk")
+    if not native and not args.scanner:
+        parser.error("the Wayland backend requires --scanner")
     out = args.output.resolve()
     if out.exists():
         raise SystemExit(f"output exists: {out}")
@@ -1042,22 +1053,35 @@ def main() -> int:
     result: dict = {"scope": "model (hosted; no guest)", "sanitize": args.sanitize, "results": {}}
     status = 0
     sanitize = ["--sanitize"] if args.sanitize else []
+    backend = ["--backend", "native", "--kernel-sdk", str(args.kernel_sdk)] if native else ["--scanner", str(args.scanner)]
     try:
-        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", "--scanner", str(args.scanner),
+        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", *backend,
              "--archives", str(args.archives), "--fonts", str(args.fonts), "--cc", args.cc, "--cxx", args.cxx,
              "--out", str(out / "build"), *sanitize], log)
-        run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
-             "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
+        if not native:
+            run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
+                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
-        run([str(tools["bin"] / "layer_client_tests")], log)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
-        run([str(tools["bin"] / "ime_save_tests")], log, cwd=out)
+        programs = repaint_programs.APPLICATIONS
+        if native:
+            scratch = out / "shell"
+            scratch.mkdir()
+            run([str(tools["bin"] / "native_tests")], log, timeout=60)
+            run([str(tools["bin"] / "desktop_client_tests"), str(tools["fonts"])], log, cwd=scratch)
+            run([str(tools["bin"] / "shell_tests"), str(tools["fonts"]), str(tools["share"] / "okgui/names.tsv"),
+                 str(tools["share"] / "applications"), str(scratch)], log)
+            programs += repaint_programs.SHELL
+        else:
+            run([str(tools["bin"] / "layer_client_tests")], log)
+            run([str(tools["bin"] / "wayland_input_tests")], log)
+            run([str(tools["bin"] / "ime_save_tests")], log, cwd=out)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)
@@ -1066,7 +1090,13 @@ def main() -> int:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
         result["results"]["repaint"] = repaint_programs.compare(build, tools["fonts"], out / "repaint",
-                                                                repaint_programs.APPLICATIONS, args.seeds)
+                                                                programs, args.seeds)
+        if native:
+            result["status"] = "passed"
+            result["results"]["native"] = "passed"
+            (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(f"PASS scope=model native desktop clients and window service: {result['results']}")
+            return 0
         env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
                "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),

@@ -370,6 +370,29 @@ int main(int argc, char** argv)
     static struct app app;
     editor_io io = {0};
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
+    char path[512];
+    assert(snprintf(path, sizeof(path), "%s/editor-XXXXXX", getenv("TMPDIR")) < (int)sizeof(path));
+    int fd = mkstemp(path);
+    assert(fd >= 0 && !ftruncate(fd, EDITOR_MAX_DOCUMENT));
+    app.ed.io.context = &app.ed;
+    app.ed.io.load = real_load;
+    editor_open(&app.ed, path);
+    assert(app.ed.length == EDITOR_MAX_DOCUMENT && !strcmp(app.ed.path, path));
+    gui_key erase;
+    gui_key_translate(111, 0, 1, &erase);
+    editor_key(&app.ed, &erase);
+    assert(app.ed.dirty && app.ed.change_count == 1);
+    assert(!ftruncate(fd, EDITOR_MAX_DOCUMENT + 1));
+    editor_open(&app.ed, path);
+    editor_open(&app.ed, "/");
+    assert(
+        app.ed.length == EDITOR_MAX_DOCUMENT - 1 && app.ed.dirty && app.ed.change_count == 1
+        && !strcmp(app.ed.path, path)
+    );
+    close(fd);
+    unlink(path);
+    editor_free(&app.ed);
+    assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     unsigned keys[] = {68, 107, 28};
     for (int i = 0; i < 3; ++i)
     {
@@ -411,7 +434,15 @@ int main(int argc, char** argv)
     draw(&app, &canvas);
     key(&app, &down);
     assert(!app.ed.quit);
+    gui_key edit;
+    gui_key_translate(30, 0, 1, &edit);
+    key(&app, &edit);
+    close_request(&app);
     presented(&app, 1, 0);
+    key(&app, &down);
+    assert(!app.ed.quit);
+    draw(&app, &canvas);
+    presented(&app, 2, 0);
     close_request(&app);
     assert(!app.ed.quit);
     key(&app, &down);
