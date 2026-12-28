@@ -1,10 +1,11 @@
 # CI
 
-The workflow has five jobs. `kernel-sdk` checks out the independent
+The workflow has seven jobs. `kernel-sdk` checks out the independent
 ObfuscationKernel repository, builds `kernel-sdk` (debug) for each fast-lane
 profile, and uploads the export. `distro` checks out only ObfuscationOS and downloads that artifact;
 it has no kernel source checkout, gitlink, or recursive-submodule requirement.
-`musl-userland`, `desktop-host` and `desktop-guest` are described below.
+`musl-userland`, `desktop-host`, `desktop-native` and `desktop-guest` are described below;
+`source-format` checks the C and C++ files.
 
 The distro job validates manifest architecture/mode, compiler ABI, artifact
 hashes, UAPI and libc, host compatibility models, rootfs formats, and links the
@@ -83,6 +84,10 @@ the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_compositor.py`, `scripts/test_desktop_apps.py` and
 `scripts/test_desktop_workflow.py` in QEMU. It also runs the sanitized
 [window compositor model and the guest gate](WINDOW_COMPOSITOR.md).
+`desktop-native` (the same two profiles) builds the window compositor and the
+desktop for the kernel's windows, runs the native programs' model tests under
+ASan and UBSan, and works through the image that ships with
+`scripts/test_desktop_workflow.py`; `desktop-guest` does that for the Wayland image.
 The workflow gate enables reports on a private copy of the debug desktop disk
 and works through the first session. [Release qualification](RELEASES.md)
 repeats it on the packaged images. On x86_64 the `distro` job also boots

@@ -21,8 +21,9 @@ on:
 # The Wayland compositor and the desktop applications (docs/COMPOSITOR.md,
 # docs/DESKTOP_APPS.md) have two jobs: `desktop-host` runs the hosted model
 # tests under ASan and UBSan, `desktop-guest` cross-builds them for x86_64 and
-# arm32 and runs the QEMU gates, the last of them on the distribution's desktop
-# image. ppc stays local for the reason above.
+# arm32 and runs the QEMU gates, the last of them on the desktop image with the
+# Wayland backend. `desktop-native` does the same for the image that ships, on
+# the kernel's own windows. ppc stays local for the reason above.
 jobs:
   source-format:
     runs-on: ubuntu-24.04
@@ -268,6 +269,108 @@ jobs:
             --compositor "$PWD/build/desktop/host-desktop/compositor" \
             --fonts "$PWD/build/desktop/fonts/share/fonts/okgui" --output "$PWD/build/desktop/host-shell" \
             --mode 640x480 --mode 1024x768 --locale en --locale zh
+  desktop-native:
+    # desktop-host first: it fills the archive cache, so the upstream sites are
+    # asked once.
+    needs: [kernel-sdk, desktop-host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32]
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-sdk-${{ matrix.arch }}-debug
+          path: kernel-sdk
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Cache SysToolchain package
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake/packages/s/systoolchain
+          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
+      - name: Cache pinned desktop archives
+        uses: actions/cache@v4
+        with:
+          path: ~/desktop-archives
+          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+            libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+      - name: Fetch pinned archives
+        run: |
+          for name in musl busybox freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
+            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
+          done
+      - name: Resolve the toolchain
+        # The desktop staging wants the directory itself.
+        run: |
+          xmake f -y -m debug -a $ARCH --kernel_sdk=kernel-sdk
+          echo "TOOLCHAIN=$(xmake toolchain-dir | tail -1)" >> "$GITHUB_ENV"
+      - name: Build musl and BusyBox
+        run: |
+          xmake port-build --name=musl --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/musl-1.2.5.tar.gz" \
+            --toolchain="$TOOLCHAIN" --out=build/desktop/musl --jobs=$(nproc)
+          xmake port-build --name=busybox --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/busybox-1.37.0.tar.bz2" \
+            --toolchain="$TOOLCHAIN" --musl-build=build/desktop/musl --out=build/desktop/busybox --jobs=$(nproc)
+      - name: Build fonts, window compositor and desktop
+        run: |
+          archives="$HOME/desktop-archives"
+          xmake desktop-fonts --archives="$archives" --out=build/desktop/fonts
+          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+            --kernel-sdk=kernel-sdk --archives="$archives" --fonts=build/desktop/fonts --out=build/desktop/compositor
+          xmake desktop-build --backend=native --kernel-sdk=kernel-sdk --arch=$ARCH --mode=debug \
+            --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" --archives="$archives" --fonts=build/desktop/fonts \
+            --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
+            --out=build/desktop/desktop
+          python3 -B tools/build_net_services.py --arch $ARCH --mode debug --musl-build build/desktop/musl \
+            --toolchain "$TOOLCHAIN" --out build/desktop/net
+          python3 -B tools/build_desktop.py host --backend native --kernel-sdk "$PWD/kernel-sdk" --archives "$archives" \
+            --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
+      - name: Native application model tests
+        if: matrix.arch == 'x86_64'
+        run: |
+          python3 -B tests/desktop/run_host_tests.py --backend native --kernel-sdk "$PWD/kernel-sdk" \
+            --archives "$HOME/desktop-archives" --fonts "$PWD/build/desktop/fonts" \
+            --output "$PWD/build/desktop/host-native" --sanitize
+      - name: Build the desktop image
+        run: |
+          pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
+          xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
+            --desktop_backend=native --desktop_session=y \
+            --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
+            --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
+            --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop) \
+            --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
+          xmake -y -b distro_image
+          xmake -y -b rootfs-desktop
+      - name: Desktop workflow gate in QEMU
+        # The image that ships, from power on to shut down, a second boot and
+        # the recovery of every desktop service.
+        run: |
+          case $ARCH in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
+          python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$TOOLCHAIN/bin/$qemu" \
+            --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
+            --reference build/desktop/reference --out build/desktop/gate-workflow --timeout 3000
+      - name: Upload build manifests and guest receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-native-${{ matrix.arch }}-debug
+          if-no-files-found: ignore
+          path: |
+            build/desktop/*/manifest.json
+            build/desktop/*/build.log
+            build/desktop/host-native/commands.log
+            build/desktop/gate-workflow
   desktop-guest:
     # desktop-host first: it fills the archive cache, so the upstream sites are
     # asked once.
@@ -346,6 +449,7 @@ jobs:
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
             --window_compositor_build=build/desktop/window-compositor \
             --window_compositor_manifest_sha256=$(pin window-compositor) \
+            --desktop_backend=wayland \
             --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop) \
             --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b kernel-sdk-check
@@ -375,7 +479,7 @@ jobs:
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.ext4.img \
             --reference build/desktop/reference --out build/desktop/gate-desktop --timeout 1800
       - name: Desktop workflow gate in QEMU
-        # The image that ships, from power on to shut down and a second boot.
+        # The Wayland image, from power on to shut down and a second boot.
         run: |
           python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$QEMU" \
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \

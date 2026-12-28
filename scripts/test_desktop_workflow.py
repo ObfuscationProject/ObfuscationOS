@@ -551,6 +551,30 @@ def again(g: Guest) -> None:
     g.powered_off()
 
 
+def recovery(g: Guest) -> None:
+    """The windows are the kernel's: they outlive the compositor, the shell and
+    the input method, and each of the three is started again."""
+    started(g, "terminal", "OK_TERM")
+    before = ds.native_window(g.text(), "editor"), ds.native_window(g.text(), "terminal")
+    for program, marker in (("window-compositor", "OK_WINDOW_COMPOSITOR ready "), ("pinyin", "OK_IME ready "),
+                            ("wldesktop", "OK_DESKTOP ready ")):
+        count = g.count("^" + marker)
+        g.type(f"kill -9 $(pidof {program})\n", "terminal")
+        g.expect("^" + marker, f"{program} killed and started again", count + 1)
+        g.quiet()
+        if program == "wldesktop":
+            g.expect_since(marker, r"^OK_DESKTOP frame=\d+ surface=panel .* tasks=2 .*", "both windows in the new panel")
+        if (ds.native_window(g.text(), "editor"), ds.native_window(g.text(), "terminal")) != before:
+            raise RuntimeError(f"the windows moved when {program} was started again")
+    g.use_tablet()
+    output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
+    g.tap("spc", "ctrl")
+    g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")
+    g.tap("spc", "ctrl")
+    g.expect_since("OK_IME mode=chinese", r"^OK_IME mode=english$", "and again")
+    g.picture("recovered")
+
+
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
@@ -559,6 +583,8 @@ def second_boot(g: Guest) -> dict:
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
+    if g.native():
+        recovery(g)
     g.powered_off()
     return result
 
