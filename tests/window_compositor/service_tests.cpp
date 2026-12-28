@@ -48,6 +48,10 @@ unsigned switches, screens, drops, frames, mode, rollbacks;
 
 int device_request(int, unsigned long number, unsigned long arg)
 {
+    if (number == OK_SEAT_IOC_RELEASE)
+    {
+        return 0; // on the way out
+    }
     if ((startup || trials) && number == OK_DISPLAY_IOC_SET_MODE)
     {
         if (trials && phase == 3 && arg == 0)

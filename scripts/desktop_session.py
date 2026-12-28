@@ -69,8 +69,30 @@ MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_
                     r"width=(\d+) height=(\d+)(?: decoration=\w+)?\n")
 
 
+# The native window compositor's picture: ID:X,Y,WxH and f(ramed), k(eyboard), m(aximized), e(mpty).
+NATIVE_FRAME = re.compile(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=\d+ .* windows=(.*) end$", re.M)
+NATIVE_WINDOW = re.compile(r"\d+:(-?\d+),(-?\d+),(\d+)x(\d+)(f?)(k?)m?e?;")
+
+
+def native(text: str) -> bool:
+    """Whether the image's desktop runs on the kernel's own windows."""
+    return "OK_WINDOW_COMPOSITOR ready " in text
+
+
+def focused_window(text: str) -> tuple[int, int, int, int]:
+    """The content of the framed window with the keyboard on the native desktop.
+    Its records name windows by number alone, so the caller has it in front."""
+    found = NATIVE_FRAME.findall(text)
+    for match in NATIVE_WINDOW.finditer(found[-1] if found else ""):
+        if match.group(5) and match.group(6):
+            return tuple(int(match.group(i)) for i in range(1, 5))
+    raise RuntimeError("no window has the keyboard")
+
+
 def window_of(text: str, app: str) -> tuple[int, int, int, int]:
     """Where an application's newest window is (x, y, width, height), after moves."""
+    if native(text):
+        return focused_window(text)
     found = [m for m in re.finditer(r"OK_COMPOSITOR toplevel=mapped surface=(\d+) title=.*? app_id=(\S+) x=(-?\d+) "
                                     r"y=(-?\d+) width=(\d+) height=(\d+)", text)
              if m.group(2) == f"org.obfuscationos.{app}"]

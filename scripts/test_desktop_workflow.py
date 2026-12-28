@@ -428,30 +428,34 @@ def lock(g: Guest) -> dict:
     g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu", menus + 1)
     g.quiet()
     g.tap("ret")
-    g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
+    if not g.native():
+        g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
     g.expect(r"mode=lock message=none ", "the lock screen")
     if g.count(r"^OK_EDIT ready ") != editors:
         raise RuntimeError("the later editor started before the lock; this host is too slow for its delay")
     g.tap("v", "ctrl")
     g.quiet()
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
-    g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
+    g.expect(r"^OK_EDIT ready " if g.native() else
+             r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
              editors + 1)
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "the wrong password refused")
-    if g.count(r"^OK_COMPOSITOR .*unlocked id="):
+    if g.count(g.unlocked()):
         raise RuntimeError("a wrong password unlocked the session")
     g.quiet()
-    locked = g.since("OK_COMPOSITOR selection=withheld")
-    spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
-    if spoken:
-        raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
+    if not g.native():
+        locked = g.since("OK_COMPOSITOR selection=withheld")
+        spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
+        if spoken:
+            raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
     g.secret(PASSWORD)
     g.tap("ret")
-    g.expect(r"^OK_COMPOSITOR .*unlocked id=", "the unlock")
-    g.expect_since("OK_COMPOSITOR selection=available", r"^OK_COMPOSITOR selection=offered pid=\d+ ",
-                   "the clipboard offered again")
+    g.expect(g.unlocked(), "the unlock")
+    if not g.native():
+        g.expect_since("OK_COMPOSITOR selection=available", r"^OK_COMPOSITOR selection=offered pid=\d+ ",
+                       "the clipboard offered again")
     g.quiet()
     show(g, "terminal")
     return {"late_window": True}
@@ -592,7 +596,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
+    apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),
                     "kernel_sha256": ds.sha256_file(args.kernel), "steps": {}}

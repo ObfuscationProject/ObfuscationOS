@@ -56,6 +56,16 @@ class Guest(apps.Guest, shell.PanelDriver):
         self.reference, self.entries = args.reference.resolve(), ROOT / "apps/gui/entries"
         self.mode, self.pointer_at = (0, 0), None
 
+    # What the two display servers' reports call the same things.
+    def native(self) -> bool:
+        return ds.native(self.view())
+
+    def shown(self) -> str:
+        return r"^OK_SESSIOND event=ready id=" if self.native() else r"^OK_COMPOSITOR shown=user "
+
+    def unlocked(self) -> str:
+        return r"^OK_SESSIOND event=unlocked id=" if self.native() else r"^OK_COMPOSITOR .*unlocked id="
+
     # The parts of shell.PanelDriver
     def text(self, _name: str = "") -> str:
         text = self.view()
@@ -82,7 +92,7 @@ class Guest(apps.Guest, shell.PanelDriver):
         return len(re.findall(pattern, self.text(), re.M))
 
     def quiet(self) -> None:
-        self.settle(marker="OK_COMPOSITOR frame=")
+        self.settle(marker="OK_WINDOW_COMPOSITOR frame=" if self.native() else "OK_COMPOSITOR frame=")
 
     def move(self, x: int, y: int) -> None:
         self.pointer(-9000, -9000)
@@ -150,7 +160,7 @@ def desktop(g: Guest, session: int) -> None:
     g.expect(rf"^OK_DESKTOP ready output={g.mode[0]}x{g.mode[1]} entries=\d+ skipped=0 session=\d+", "the desktop",
              session)
     g.expect(r"^OK_DESKTOP frame=1 surface=panel ", "the panel", session)
-    g.expect(r"^OK_COMPOSITOR shown=user ", "the session on the screen", session)
+    g.expect(g.shown(), "the session on the screen", session)
 
 
 def terminal(g: Guest) -> None:
@@ -212,7 +222,7 @@ def files(g: Guest) -> None:
 
 
 def lock(g: Guest) -> None:
-    before = g.count(r"^OK_COMPOSITOR .*unlocked id=")
+    before = g.count(g.unlocked())
     g.press_panel("power")
     g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu")
     g.quiet()
@@ -223,12 +233,12 @@ def lock(g: Guest) -> None:
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "a wrong password refused")
-    if g.count(r"^OK_COMPOSITOR .*unlocked id=") != before:
+    if g.count(g.unlocked()) != before:
         raise RuntimeError("a wrong password unlocked the session")
     g.quiet()
     g.secret(PASSWORD)
     g.tap("ret")
-    g.expect(r"^OK_COMPOSITOR .*unlocked id=", "the unlock", before + 1)
+    g.expect(g.unlocked(), "the unlock", before + 1)
     g.quiet()
     if [app for app, _ in g.tasks()] != ["org.obfuscationos.terminal"]:
         raise RuntimeError(f"the session changed while it was locked: {g.tasks()}")
@@ -314,7 +324,7 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=False)
     # A request that never reached sessiond would leave the gate waiting for
     # an answer until its time limit.
-    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"result=errno=")
+    apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "rootfs_sha256": ds.sha256_file(args.rootfs), "kernel_sha256": ds.sha256_file(args.kernel)}
     guest = None

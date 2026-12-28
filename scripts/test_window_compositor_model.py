@@ -18,6 +18,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = ("tests/window_compositor/scene_tests.cpp", "tests/window_compositor/service_tests.cpp",
            "apps/window-compositor/scene.cpp")
+C_SOURCES = ("lib/gui/canvas.c", "lib/gui/fileio.c", "apps/seat/seat_protocol.c")
 MARKER = re.compile(r"^WINDOW_COMPOSITOR_MODEL_PASS checks=\d+ guest=0$", re.M)
 
 
@@ -27,14 +28,12 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
     with tempfile.TemporaryDirectory(prefix="ok-winc-model-") as directory:
         binary = Path(directory) / "scene-tests"
         flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if sanitize else []
-        canvas = Path(directory) / "canvas.o"
-        subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / "lib/gui/canvas.c"), "-o", str(canvas)],
-                       check=True)
-        files = Path(directory) / "fileio.o"
-        subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / "lib/gui/fileio.c"), "-o", str(files)],
-                       check=True)
+        objects = []
+        for source in C_SOURCES:
+            objects.append(str(Path(directory) / f"{Path(source).stem}.o"))
+            subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / source), "-o", objects[-1]], check=True)
         subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
-                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), str(canvas), str(files), "-o", str(binary)], check=True)
+                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), *objects, "-o", str(binary)], check=True)
         output = subprocess.run([str(binary)], cwd=directory, check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
     # Only the ninth attempt was accepted. Earlier scenes have no frame record.
     if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:
