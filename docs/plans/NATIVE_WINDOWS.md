@@ -257,8 +257,9 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    interface: [sessiond](../SEAT_SESSION.md#native-windows) is the window
    manager, and the image has no libwayland. `scripts/test_desktop_workflow.py`
    (account, login, network, Chinese input, task manager, lock, log out, shut
-   down, second boot) reads the records of either backend. The default follows
-   once the gate passes on ten profiles.
+   down, second boot) reads the records of either backend. It passes on ten
+   profiles, and this is the default. `--desktop_backend=wayland` still builds
+   the other image.
 6. **Wayland bridge** as a package. `xmake wayland-bridge-build` selects
    the program backend for the shared Wayland protocol handlers. Hosted
    checks include unmodified wlgrow. sessiond has yet to supply

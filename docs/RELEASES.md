@@ -42,7 +42,7 @@ clean and source directories must also be free of untracked inputs,
 including ignored headers. Keep build products outside those directories.
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with release mode
-throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, the scanner, font subsets, compositor,
+throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, font subsets, window compositor,
 desktop, network programs, pkg and the offline seed using the matching SDK,
 compiler ABI and pins. Each builder records its current inputs. Admission
 recomputes the complete inventory, including recipes, linker script, driver,
@@ -51,6 +51,10 @@ local symbols before hashing because libgcc can carry absolute paths in
 both debug information and ELF file symbols. The musl driver
 marks and verifies the Linux personality after linking. Staging verifies the
 copies and strips symbols from private copies of desktop executables.
+The window compositor and the desktop must be built with the same SDK and
+for one backend, native by default. A native image names no Wayland, pixman or
+keyboard sources and carries none of their notices, unless a seeded package
+needs them.
 Use the [public-key package build](PACKAGES.md#product-seed) and supply
 `--packages_build` and `--packages_manifest_sha256` to xmake. The product
 requires an executable pkg, signed store seed, matching serial and the

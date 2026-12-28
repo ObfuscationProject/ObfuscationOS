@@ -31,20 +31,18 @@ D=$PWD/build/desktop
 A=$D/archives
 pin() { sha256sum $D/$1/manifest.json | cut -d' ' -f1; }
 mkdir -p $A
-for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config freetype \
-            harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
+for name in musl busybox freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
   python3 tools/ports.py fetch --name $name --dir $A
 done
 xmake port-build --name=musl --arch=x86_64 --mode=debug --archive=$A/musl-1.2.5.tar.gz \
   --toolchain=$TOOLCHAIN --out=$D/musl
 xmake port-build --name=busybox --arch=x86_64 --mode=debug --archive=$A/busybox-1.37.0.tar.bz2 \
   --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/busybox
-python3 tools/build_compositor.py scanner --archives $A --out $D/scanner
 xmake desktop-fonts --archives=$A --out=$D/fonts
-xmake compositor-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
-  --kernel-sdk=$SDK --scanner=$D/scanner --archives=$A --out=$D/compositor
-xmake desktop-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
-  --scanner=$D/scanner --archives=$A --fonts=$D/fonts --fonts-manifest-sha256=$(pin fonts) --out=$D/desktop
+xmake window-compositor-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
+  --kernel-sdk=$SDK --archives=$A --fonts=$D/fonts --out=$D/compositor
+xmake desktop-build --backend=native --kernel-sdk=$SDK --arch=x86_64 --mode=debug --musl-build=$D/musl \
+  --toolchain=$TOOLCHAIN --archives=$A --fonts=$D/fonts --fonts-manifest-sha256=$(pin fonts) --out=$D/desktop
 python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/musl \
   --toolchain $TOOLCHAIN --out $D/net
 ```

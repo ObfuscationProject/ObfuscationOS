@@ -294,8 +294,8 @@ in the child after use; no record or error contains one.
 
 ### Native windows
 
-An image has one desktop backend, `--desktop_backend=wayland` (the default) or
-`native`. For the second, sessiond is built with `SESSIOND_NATIVE` and is
+An image has one desktop backend, `--desktop_backend=native` (the default) or
+`wayland`. For the first, sessiond is built with `SESSIOND_NATIVE` and is
 itself the one window manager the kernel admits (`apps/sessiond/desktop.c`).
 It takes the Wayland compositor's place behind the messages of
 `apps/session/compositor_protocol.h`, so sessions, locks, deadlines and power

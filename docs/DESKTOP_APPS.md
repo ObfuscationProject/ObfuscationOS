@@ -15,8 +15,9 @@ workflow: login, network, copy, save, reopen, lock, shut down) needs the
 WT3.5 session services and is not this increment; Tasks follows on the same
 toolkit.
 
-The Wayland desktop remains the default. The [native build](#native-programs)
-uses the same application sources and a different window backend.
+The image uses [native windows](#native-programs) by default. The Wayland
+build described next has the same application sources and another window
+backend; select it with `--desktop_backend=wayland`.
 
 ## Processes
 
@@ -610,7 +611,8 @@ a menu dismissal on focus loss and `close` records a window close request.
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
-and musl on the same ten profiles. The default build and image use Wayland.
+and musl on the same ten profiles. The image uses this build by default;
+`desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 
 ```sh
 xmake desktop-build --backend=native --kernel-sdk=SDK --arch=A --mode=debug \
