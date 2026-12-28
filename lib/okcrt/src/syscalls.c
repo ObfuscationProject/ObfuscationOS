@@ -4,6 +4,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include <ok/uapi/termios.h>
+#include <ok/uapi/window.h>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -72,6 +73,12 @@ int ioctl(int fd, unsigned long request, ...)
             argument = (long)va_arg(arguments, void*);
             break;
         default:
+            /* Every request of the window service (ok/uapi/window.h) has one:
+             * a record or a desktop's number, both of this width. */
+            if ((uint32_t)request >> 16 == OK_WINDOW_IOC_CONNECT >> 16)
+            {
+                argument = (long)va_arg(arguments, unsigned long);
+            }
             break;
     }
     va_end(arguments);
