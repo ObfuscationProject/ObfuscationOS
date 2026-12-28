@@ -114,7 +114,7 @@ def python_recursion():
 def native_recursion():
     import json
     try:
-        json.loads("[" * 100000)
+        json.loads("[" * 1000000)  # Small frames of a 32-bit machine take more.
     except RecursionError:
         return
     raise AssertionError("no RecursionError")
@@ -165,6 +165,19 @@ def program_timeout():
 def own_interpreter():
     done = subprocess.run([sys.executable, "-I", "-c", "import sys, json; print(sys.flags.isolated)"], capture_output=True)
     assert done.stdout == b"1\n" and not done.stderr, done
+
+
+@check
+def process_pool():
+    # A file of its own: the workers import the main module again.
+    with open(path("pool.py"), "w") as file:
+        file.write("import multiprocessing\n"
+                   "if __name__ == '__main__':\n"
+                   "    with multiprocessing.Pool(2) as pool:\n"
+                   "        print(multiprocessing.get_start_method(), pool.map(abs, [-1, 2, -3]))\n")
+    answer = subprocess.run([sys.executable, path("pool.py")], capture_output=True, text=True, timeout=60)
+    assert answer.stdout.endswith(" [1, 2, 3]\n"), answer.stderr[-300:]
+    return answer.stdout.split()[0]
 
 
 @check
@@ -262,6 +275,16 @@ def local_sockets():
 
 
 @check
+def passed_descriptors():
+    a, b = socket.socketpair()
+    threading.Timer(0.1, lambda: socket.send_fds(a, [b"file"], [a.fileno()])).start()
+    data, descriptors, _, _ = socket.recv_fds(b, 9, 1)  # Waits for the message.
+    os.write(descriptors[0], b"through")
+    assert data == b"file" and b.recv(9) == b"through"
+    os.close(descriptors[0])
+
+
+@check
 def readiness():
     import select
     a, b = socket.socketpair()
@@ -293,6 +316,9 @@ def udp():
         endpoint.settimeout(2)
         endpoint.sendto(b"x", endpoint.getsockname())
         assert endpoint.recv(9) == b"x"
+        endpoint.sendmsg([b"ab", b"cde"], [], 0, endpoint.getsockname())
+        data, control, flags, address = endpoint.recvmsg(4)
+        assert (data, control, flags) == (b"abcd", [], socket.MSG_TRUNC) and address == endpoint.getsockname()
 
 
 @check
@@ -341,6 +367,25 @@ def file_locks():
     with open(path("lock"), "w") as file:
         fcntl.flock(file, fcntl.LOCK_EX)
         fcntl.lockf(file, fcntl.LOCK_EX)
+
+
+@check
+def groups():
+    before = os.getgroups()
+    os.setgroups([7, 70000])
+    assert os.getgroups() == [7, 70000]
+    os.setgroups(before)
+    os.sched_yield()
+
+
+@check
+def links():
+    with open(path("name"), "w") as file:
+        file.write("x")
+    os.symlink("name", path("symbolic"))
+    os.link(path("symbolic"), path("kept"), follow_symlinks=False)
+    os.link(path("symbolic"), path("followed"), follow_symlinks=True)
+    assert os.path.islink(path("kept")) and os.stat(path("name")).st_nlink == 2
 
 
 @check
