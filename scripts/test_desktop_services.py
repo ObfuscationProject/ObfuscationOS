@@ -198,7 +198,8 @@ def main() -> int:
             guest.wait(r'OK_SESSIOND event=greeter-exit ', 'the greeter leaving')
             step('first-account-and-login', session=session)
 
-            guest.wait(r'Account name: [\s\S]*?The first account exists already\.[\s\S]*?Login: ',
+            # The view splits a record of PID1 from the prompt and takes the space.
+            guest.wait(r'Account name:[\s\S]*?The first account exists already\.[\s\S]*?Login: ',
                        'the automatic return to login on the idle console')
             step('console-enrollment-refused')
             guest.logins_from = len(guest.serial)
