@@ -186,7 +186,10 @@ def build(args) -> dict:
                 objects.append(str(obj))
             pkg_obj = out / "objects/apps_pkg_pkg.o"
             run([*driver, *CFLAGS, *debug, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
-            run([*driver, *objects, str(pkg_obj), "-o", str(out / "stage/bin/pkg")])
+            run([*driver, *objects, str(pkg_obj), "-o", str(out / "programs/pkg")])
+            # The build tree keeps the debug ELF. The recovery image holds two copies of the staged one.
+            run([str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-strip"), "-o", str(out / "stage/bin/pkg"),
+                 str(out / "programs/pkg")])
             (out / "stage/bin/pkg").chmod(0o755)
             manifest["elf"]["pkg"] = inspect_static_elf((out / "stage/bin/pkg").read_bytes(), args.arch)
             packages: dict[str, Path] = {}
