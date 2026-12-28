@@ -5,7 +5,8 @@
  *
  * mips, ppc and rv32: these processors have no 64-bit atomic operation, and
  * the bare-metal compilers bring no libatomic. The functions below do what
- * libatomic does there: one lock per process for all such objects. */
+ * libatomic does there: one lock per process for all such objects. The two
+ * without a size in their name are for objects Clang thinks may be unaligned. */
 #if defined(__mips64)
 int __popcountsi2(unsigned value)
 {
@@ -16,7 +17,9 @@ int __popcountsi2(unsigned value)
 }
 #else
 #include <sched.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* The compiler knows the library's names as builtins, so C names of our own
  * carry them as assembler names. */
@@ -42,6 +45,25 @@ void store_8(volatile void* object, uint64_t value, int order) NAMED(__atomic_st
 _Bool compare_exchange_8(
     volatile void* object, void* expected, uint64_t value, _Bool weak, int success, int failure
 ) NAMED(__atomic_compare_exchange_8);
+
+void load_any(size_t size, const void* object, void* result, int order) NAMED(__atomic_load);
+void store_any(size_t size, void* object, const void* value, int order) NAMED(__atomic_store);
+
+void load_any(size_t size, const void* object, void* result, int order)
+{
+    (void)order;
+    lock();
+    memcpy(result, object, size);
+    unlock();
+}
+
+void store_any(size_t size, void* object, const void* value, int order)
+{
+    (void)order;
+    lock();
+    memcpy(object, value, size);
+    unlock();
+}
 
 uint64_t load_8(const volatile void* object, int order)
 {

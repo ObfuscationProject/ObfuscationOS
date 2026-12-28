@@ -43,7 +43,7 @@ FILE_MODES = (0o755, 0o644, 0o700, 0o600, 0o555, 0o444)
 DIR_MODES = {"store": (0o755, 0o700), "system": (0o755, 0o700, 0o1777)}
 MANIFEST_MAX = 64 * 1024
 FILES_MAX = 256
-PAYLOAD_MAX = 16 * 1024 * 1024
+PAYLOAD_MAX = 32 * 1024 * 1024
 INDEX_MAX = 32768
 ROWS_MAX = 128
 
@@ -281,10 +281,10 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
             nodes[relative] = {"kind": "dir", "mode": stat.S_IMODE(mode)}
         elif stat.S_ISREG(mode):
             if entry.stat().st_size > PAYLOAD_MAX - len(payload):
-                raise ValueError("package payload exceeds 16 MiB")
+                raise ValueError("package payload exceeds 32 MiB")
             data = entry.read_bytes()
             if len(data) > PAYLOAD_MAX - len(payload):
-                raise ValueError("package payload exceeds 16 MiB")
+                raise ValueError("package payload exceeds 32 MiB")
             file_mode = stat.S_IMODE(mode)
             if file_mode not in FILE_MODES:
                 raise ValueError(f"unsupported file mode {file_mode:o}: {relative}")
