@@ -77,8 +77,12 @@ class AccountLockTests(unittest.TestCase):
         (base / 'ok').mkdir()
         (base / 'ok/dirent.h').write_text('#include <dirent.h>\n#include <sys/syscall.h>\n#include <unistd.h>\n'
                                           '#include <sys/types.h>\n'
+                                          '#include <stdlib.h>\n'
                                           'static inline ssize_t host_getdents64(int fd, void *buffer, size_t size)\n'
-                                          '{ return syscall(SYS_getdents64, fd, buffer, size); }\n'
+                                          '{ /* LATE=N: N listings find another claim in their second call. */\n'
+                                          '  static int calls; const char *late = getenv("LATE");\n'
+                                          '  if (late && calls < 2 * atoi(late) && ++calls % 2 == 0) return 24;\n'
+                                          '  return syscall(SYS_getdents64, fd, buffer, size); }\n'
                                           '#define getdents64 host_getdents64\n')
         (base / 'driver.c').write_text(DRIVER)
         # The owner check is root's in the guest; here the directory is the test user's.
@@ -103,8 +107,13 @@ class AccountLockTests(unittest.TestCase):
     def claims(self):
         return sorted(path.name for path in self.directory.iterdir())
 
-    def once(self, timeout='200'):
-        return subprocess.run([self.program, 'once', timeout], capture_output=True, text=True)
+    def once(self, timeout='200', **environment):
+        return subprocess.run([self.program, 'once', timeout], capture_output=True, text=True, env=os.environ | environment)
+
+    def test_a_claim_made_during_the_listing_is_waited_for(self):
+        self.assertEqual(self.once('5000', LATE='2').stdout, 'held\n')
+        self.assertEqual(self.once('0', LATE='1').stdout, 'refused 110\n')  # PID 1 does not wait
+        self.assertEqual(self.claims(), [])
 
     def test_contending_processes_never_overlap(self):
         counter = Path(self.temporary.name) / 'counter'
