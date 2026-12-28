@@ -127,8 +127,10 @@ int main()
         ok::screen::Broker broker;
         assert(take(broker, GRANT "OKSEAT1 DISABLE grant=5\nOKSEAT1 ENABLE grant=6\n", EBUSY) && asked == 2);
         broker.shown();
-        heard("OKSEAT1 OPEN\nOKSEAT1 ACQUIRE-FAILED grant=5 errno=16\nOKSEAT1 DISABLED grant=5\n"
-              "OKSEAT1 ACQUIRED grant=6 generation=9\n");
+        heard(
+            "OKSEAT1 OPEN\nOKSEAT1 ACQUIRE-FAILED grant=5 errno=16\nOKSEAT1 DISABLED grant=5\n"
+            "OKSEAT1 ACQUIRED grant=6 generation=9\n"
+        );
     }
     {
         ok::screen::Broker broker;
