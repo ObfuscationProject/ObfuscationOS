@@ -9,7 +9,7 @@ namespace os::drivers::input_detail
 // passing on any surviving input, even across short polls.
 struct Loss
 {
-    ok::u32 reported{};
+    ok::u32 reported{}, announced{};
     unsigned next{};
     ok::display::InputOrigin origin{}, pending{};
 
@@ -23,8 +23,17 @@ struct Loss
 
     void clear(ok::u32 dropped)
     {
-        reported = dropped;
+        reported = announced = dropped;
         next = 0;
+    }
+
+    // True once for each loss, before its marker: the poll calls
+    // InputDevice::report_loss() and returns nothing.
+    bool announce(ok::u32 dropped)
+    {
+        const bool fresh = announced != dropped;
+        announced = dropped;
+        return fresh;
     }
 
     bool can_report(ok::usize capacity) const

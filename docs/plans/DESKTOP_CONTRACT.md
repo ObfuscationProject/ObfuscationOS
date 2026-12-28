@@ -140,6 +140,12 @@ domain: any client of a session may bind it, so it is not a boundary between a
 user's own programs. The lock layer is the greeter's alone, and the greeter
 gets neither another layer nor the task list (error `permission`).
 
+The same XML defines `ok_display_v1`, a separate global. Mode changes
+require the visible unlocked user session. A trial belongs to its requesting
+object and expires in 15 seconds. The compositor saves confirmed dimensions
+for the machine in `/var/display/size`. Sessiond prepares the directory for
+the display user (0700), when writable.
+
 What the XML leaves open, as the compositor does it: a layer surface's state
 applies with `wl_surface.commit`; a zone counts only for a surface anchored to
 one edge (with or without the two beside it); layer surfaces are placed on the

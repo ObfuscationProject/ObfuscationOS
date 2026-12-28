@@ -1,0 +1,319 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+BusyBox 1.37.0: keep byte offsets in the file and undo log, but move
+and display complete characters. The single-byte screen cache cannot
+represent UTF-8, so repaint affected rows and invalidate their cache.
+Insertion positions refer to the archive pinned by port.json.
+
+--- a/editors/vi.c
++++ b/editors/vi.c
+@@ -196,0 +197,1 @@
++#include <wchar.h>
+@@ -364,1 +365,1 @@
+-	int last_search_char;    // last char searched for (int because of Unicode)
++	char last_search_char[5];
+@@ -802,0 +804,110 @@
++/* An invalid byte occupies one cell and stays intact in the file. */
++static int vi_decode(const char *p, const char *limit, int *width)
++{
++	mbstate_t state = {0};
++	wchar_t wc;
++	size_t n = mbrtowc(&wc, p, limit - p, &state);
++
++	*width = -1;
++	if (n == 0 || n > 4)
++		return 1;
++	*width = wcwidth(wc);
++	return n;
++}
++
++static char *vi_lead(char *p, char *first, char *limit)
++{
++	char *q = p;
++	int width;
++
++	while (q > first && p - q < 3 && (*q & 0xc0) == 0x80)
++		--q;
++	return q < p && vi_decode(q, limit, &width) > p - q ? q : p;
++}
++
++static char *vi_start(char *p)
++{
++	int width;
++
++	if (p < text || p >= end)
++		return p;
++	p = vi_lead(p, text, end);
++	while (p > text && p[-1] != '\n' && (unsigned char)*p >= 128) {
++		vi_decode(p, end, &width);
++		if (width != 0)
++			break;
++		p = vi_lead(p - 1, text, end);
++	}
++	return p;
++}
++
++static int vi_span(const char *p)
++{
++	int width;
++	const char *q;
++
++	if (p >= end || *p == '\n')
++		return 1;
++	q = p + vi_decode(p, end, &width);
++	while (q < end && (unsigned char)*q >= 128) {
++		int n = vi_decode(q, end, &width);
++		if (width != 0)
++			break;
++		q += n;
++	}
++	return q - p;
++}
++
++static int vi_cells(const char *p, int col)
++{
++	int width;
++
++	if ((unsigned char)*p < 128)
++		return next_column(*p, col) - col;
++	vi_decode(p, end, &width);
++	return width > 0 ? width : 1;
++}
++
++static int vi_multibyte(const char *p, const char *limit)
++{
++	while (p < limit && *p != '\n') {
++		if ((unsigned char)*p++ >= 128)
++			return 1;
++	}
++	return 0;
++}
++
++static char *vi_paint(char *p, int row)
++{
++	int col = 0;
++	int right = offset + columns;
++
++	place_cursor(row, 0);
++	clear_to_eol();
++	while (p < end && *p != '\n' && col < right) {
++		int n = vi_span(p);
++		int width = vi_cells(p, col);
++		int printable;
++		unsigned char c = *p;
++
++		if (col >= offset && col + width <= right) {
++			vi_decode(p, end, &printable);
++			if (c == '\t') {
++				printf("%*s", width, "");
++			} else if (c < 32 || c == 127) {
++				printf("^%c", c ^ 64);
++			} else if (printable > 0) {
++				fwrite(p, 1, n, stdout);
++			} else {
++				putchar('?');
++			}
++		} else if (col < offset && col + width > offset) {
++			printf("%*s", col + width - offset, "");
++		}
++		col += width;
++		p += n;
++	}
++	memset(screen + row * columns, 0, columns);
++	p = memchr(p, '\n', end - p);
++	return p ? p + 1 : end;
++}
+@@ -808,2 +919,2 @@
+-	for (r = begin_line(p); r < p; r++)
+-		co = next_column(*r, co);
++	for (r = begin_line(p); r < p; r += vi_span(r))
++		co += vi_cells(r, co);
+@@ -886,0 +998,5 @@
++	if (vi_multibyte(beg_cur, end)) {
++		co = get_column(d);
++		if (d < end && *d == '\t' && !cmd_mode)
++			co = next_tabstop(co);
++	} else {
+@@ -898,0 +1015,1 @@
++	}
+@@ -923,0 +1041,4 @@
++	if (d < end && (unsigned char)*d >= 128 && vi_cells(d, co) == 2
++		&& co == offset + columns - 1) {
++		++offset;
++	}
+@@ -1019,0 +1141,4 @@
++		if (vi_multibyte(tp, end)) {
++			tp = vi_paint(tp, li);
++			continue;
++		}
+@@ -1223,0 +1349,1 @@
++			i = vi_lead(buf + i - 1, buf, buf + i) - buf + 1;
+@@ -1511,0 +1638,4 @@
++		if (cmd_mode == 2)
++			rstart += bias;
++		if (undo_q)
++			undo_queue_spos += bias;
+@@ -1663,0 +1794,2 @@
++		if (length > 1 && length + undo_q > CONFIG_FEATURE_VI_UNDO_QUEUE_MAX)
++			undo_queue_commit();
+@@ -1813,0 +1946,1 @@
++	dot = vi_start(dot);
+@@ -1818,0 +1952,2 @@
++	if (dot < end && *dot != '\n')
++		dot += vi_span(dot) - 1;
+@@ -1843,0 +1979,7 @@
++		if (vi_span(p) > 1) {
++			int next = co + vi_cells(p, co);
++			if (next > l)
++				break;
++			co = next;
++			p += vi_span(p) - 1;
++		} else
+@@ -1873,1 +2015,3 @@
+-	if (last_search_char == 0)
++	int len = strlen(last_search_char);
++
++	if (!len)
+@@ -1878,2 +2022,5 @@
+-			q += dir;
+-			if ((dir == FORWARD ? q > end - 1 : q < text) || *q == '\n') {
++			if (dir == FORWARD)
++				q += vi_span(q);
++			else
++				q = q > text ? vi_start(q - 1) : end;
++			if (q >= end || *q == '\n') {
+@@ -1883,1 +2030,1 @@
+-		} while (*q != last_search_char);
++		} while (end - q < len || memcmp(q, last_search_char, len) != 0);
+@@ -1968,0 +2116,5 @@
++	if (start >= text && stop < end) {
++		start = vi_start(start);
++		stop = vi_start(stop);
++		stop += vi_span(stop) - 1;
++	}
+@@ -2190,0 +2343,1 @@
++				p = vi_start(p - 1) + 1;
+@@ -2196,0 +2350,5 @@
++			char *prev = vi_start(p - 1);
++			if (p - prev > 1) {
++				undo_queue_commit();
++				return text_hole_delete(prev, p - 1, ALLOW_UNDO);
++			}
+@@ -2357,0 +2516,21 @@
++/* Collect one key before changing the file or its undo record. */
++static int vi_key_bytes(char *bytes, int key, int *cells)
++{
++	int n = 0;
++	int ignored;
++	int need = key < 0x80 ? 1 : key < 0xe0 ? 2 : key < 0xf0 ? 3 : 4;
++
++	if (!cells)
++		cells = &ignored;
++	if (key <= 0 || key > 0xf4)
++		return 0;
++	bytes[n++] = key;
++	while (n < need) {
++		int part = get_one_char();
++		if (part < 0x80 || part > 0xbf)
++			return 0;
++		bytes[n++] = part;
++	}
++	bytes[n] = 0;
++	return key < 128 || (vi_decode(bytes, bytes + n, cells) == n && *cells >= 0) ? n : 0;
++}
+@@ -3457,0 +3637,6 @@
++/* Keep UTF-8 runs in one word, including combining suffixes. */
++static int vi_word(unsigned char ch)
++{
++	return ch >= 128 || isalnum(ch) || ch == '_';
++}
++
+@@ -3465,1 +3650,1 @@
+-	ci = p[inc];
++	ci = (inc < 0 ? p == text : p >= end - 1) ? '\n' : p[inc];
+@@ -3486,1 +3671,1 @@
+-		test = (isalnum(c) || c == '_');
++		test = vi_word(c);
+@@ -3626,1 +3811,3 @@
+-		if (tmpcnt == dot - p)
++		for (t = p; tmpcnt > 0 && t < dot; --tmpcnt)
++			t += vi_span(t);
++		if (tmpcnt == 0 && t == dot)
+@@ -3721,0 +3909,18 @@
++	if (cmd_mode && c >= 128 && c <= 255) {
++		char bytes[5];
++		int width;
++		int n = vi_key_bytes(bytes, c, &width);
++		int how = ALLOW_UNDO_QUEUED;
++
++		if (!n)
++			goto dc1;
++		if (cmd_mode == 2 && !width && dot > rstart && dot[-1] != '\n') {
++			how = ALLOW_UNDO_CHAIN;
++		} else if (cmd_mode == 2 && dot < end && *dot != '\n') {
++			dot = yank_delete(dot, dot, PARTIAL, YANKDEL, ALLOW_UNDO);
++			how = ALLOW_UNDO_CHAIN;
++		}
++		string_insert(dot, bytes, how);
++		dot += n;
++		goto dc1;
++	}
+@@ -4009,1 +4214,4 @@
+-		last_search_char = get_one_char();	// get the search char
++		if (!vi_key_bytes(last_search_char, get_one_char(), NULL)) {
++			last_search_char[0] = 0;
++			break;
++		}
+@@ -4162,0 +4371,2 @@
++			dot += vi_span(dot) - 1;
++		if (dot < end && *dot != '\n')
+@@ -4173,1 +4383,4 @@
+-			if (c == 'W' || isspace(dot[dir])) {
++			int step = dir < 0 ? -1 : vi_span(dot);
++			if (step < 0 ? dot == text : end - dot <= step)
++				break;
++			if (c == 'W' || isspace(dot[step])) {
+@@ -4313,0 +4527,2 @@
++			if (dir < 0 && dot <= text)
++				break;
+@@ -4374,1 +4589,2 @@
+-			if ((dot + dir) < text || (dot + dir) > end - 1)
++			int step = dir < 0 ? -1 : vi_span(dot);
++			if (step < 0 ? dot == text : end - dot <= step)
+@@ -4376,1 +4592,1 @@
+-			dot += dir;
++			dot += step;
+@@ -4380,1 +4596,1 @@
+-			if (isalnum(*dot) || *dot == '_') {
++			if (vi_word(*dot)) {
+@@ -4471,0 +4688,24 @@
++			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
++				|| vi_multibyte(dot, end)) {
++				char bytes[5];
++				int n = vi_key_bytes(bytes, c1 == '\r' ? '\n' : c1, NULL);
++				int repeat = cmdcnt > 0 ? cmdcnt : 1;
++				char *to = dot;
++
++				if (!n)
++					goto dc6;
++				for (i = 0; i < repeat; ++i) {
++					if (to >= end || *to == '\n') {
++						indicate_error();
++						goto dc6;
++					}
++					to += vi_span(to);
++				}
++				dot = text_hole_delete(dot, to - 1, ALLOW_UNDO);
++				while (repeat--) {
++					string_insert(dot, bytes, ALLOW_UNDO_CHAIN);
++					dot += n;
++				}
++				dot_left();
++				goto dc6;
++			}
+@@ -4489,1 +4729,1 @@
+-			if (isalnum(*dot) || *dot == '_') {	// we are on ALNUM
++			if (vi_word(*dot)) {
+@@ -4578,0 +4819,2 @@
++	if (!cmd_mode)
++		dot = vi_start(dot);

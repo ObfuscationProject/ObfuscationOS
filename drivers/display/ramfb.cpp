@@ -287,6 +287,10 @@ public:
                 {
                     bytes[i] = read8();
                 }
+                if (!activation_.rescue.address)
+                {
+                    return Status::no_device("ramfb has no rescue mapping");
+                }
                 config_ = {
                     bswap64(reinterpret_cast<uptr>(framebuffer_)),
                     bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24),

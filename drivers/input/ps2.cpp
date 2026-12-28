@@ -539,6 +539,11 @@ public:
         }
         auto& ring = mouse_ ? controller.pointer : controller.keyboard;
         controller.pump_locked(display::InputOrigin::poll, &ring);
+        if (ring.loss.announce(ring.dropped))
+        {
+            report_loss();
+            return 0;
+        }
         return ring.pop(out);
     }
 

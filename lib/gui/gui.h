@@ -4,7 +4,7 @@
  * A small C11 library for the desktop applications:
  *
  *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
- *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
+ *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
  *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
@@ -195,9 +195,7 @@ extern "C"
     size_t gui_utf8_next(const char* s, size_t length, uint32_t* codepoint);
     /* Encode; returns 1..4 bytes written (out must hold 4). */
     int gui_utf8_encode(uint32_t codepoint, char out[4]);
-    /* Number of terminal cells: 0 for combining and other zero-width code
-     * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
-     * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
+    /* Terminal cells from libc wcwidth, including -1 for nonprintable characters. */
     int gui_wcwidth(uint32_t codepoint);
 
     /* Clusters: what a user sees as one character (a letter with its marks, a
@@ -738,10 +736,12 @@ extern "C"
     /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
-    /* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+    /* The durable replacement of `path`: a private temporary file in the same
      * directory, written, fsync'ed and closed, renamed over PATH, then the
      * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
     int gui_durable_write(const char* path, const void* data, size_t length);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);
 
@@ -809,8 +809,10 @@ extern "C"
     int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
     /* One value: 1 when some file sets `key`. */
     int gui_settings_get(const char* key, char* value, size_t capacity);
-    /* Set (or with a NULL value remove) keys, keeping every other line. */
+    /* Set (or with a NULL value remove) keys, under a stable file lock, keeping every other line. */
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced);
 
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 
@@ -831,6 +833,34 @@ extern "C"
     void gui_seal(gui_canvas* canvas, gui_fontset* bold, int x, int y, int size, const char* text, uint32_t rgb);
 
     /* ---- the Wayland window (window.c) ------------------------------------ */
+
+    /* Optional display controls. The server sends one list, then updates
+     * the active index and trial state. A negative suggestion means none. */
+    enum gui_display_status
+    {
+        GUI_DISPLAY_IDLE,
+        GUI_DISPLAY_TRIAL,
+        GUI_DISPLAY_BUSY,
+        GUI_DISPLAY_FAILED,
+        GUI_DISPLAY_SAVED,
+        GUI_DISPLAY_REVERTED,
+        GUI_DISPLAY_UNSAVED
+    };
+
+    typedef struct gui_display
+    {
+        struct
+        {
+            unsigned width, height;
+        } modes[8];
+
+        unsigned count, active, seconds;
+        int suggested;
+        enum gui_display_status status;
+        void* context;
+        void (*try_mode)(void*, unsigned);
+        void (*finish)(void*, int keep);
+    } gui_display;
 
     typedef struct gui_window_handlers
     {
@@ -861,6 +891,7 @@ extern "C"
          * neither. */
         int (*text_state)(void* user, gui_text_state* out);
         void (*text_edit)(void* user, const gui_text_edit* edit);
+        void (*display)(void* user, const gui_display* display);
     } gui_window_handlers;
 
     /* Connects, creates the toplevel and waits for its first configure. SIGPIPE

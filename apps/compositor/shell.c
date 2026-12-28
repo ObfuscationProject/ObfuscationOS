@@ -158,6 +158,10 @@ static void layer_ack_configure(struct wl_client* client, struct wl_resource* re
     layer->acked_height = layer->sent[found].height;
     layer->sent_count -= found + 1;
     memmove(layer->sent, layer->sent + found + 1, (size_t)layer->sent_count * sizeof(layer->sent[0]));
+    if (layer->resize_deferred)
+    {
+        comp_layer_resize(layer);
+    }
 }
 
 static const struct ok_layer_surface_v1_interface layer_implementation = {
@@ -254,6 +258,25 @@ void comp_layer_place(struct comp_surface* surface)
     {
         surface->y = state->margin_top + (height - state->margin_top - state->margin_bottom - surface->height) / 2;
     }
+    if (surface->layer->index == COMP_LAYER_OVERLAY)
+    {
+        if (surface->x + surface->width > width)
+        {
+            surface->x = width - surface->width;
+        }
+        if (surface->y + surface->height > height)
+        {
+            surface->y = height - surface->height;
+        }
+        if (surface->x < 0)
+        {
+            surface->x = 0;
+        }
+        if (surface->y < 0)
+        {
+            surface->y = 0;
+        }
+    }
 }
 
 static void send_configure(struct comp_layer* layer, int32_t width, int32_t height)
@@ -273,6 +296,28 @@ static void send_configure(struct comp_layer* layer, int32_t width, int32_t heig
     layer->sent_height = height;
     layer->configured_once = 1;
     ok_layer_surface_v1_send_configure(layer->resource, serial, (uint32_t)width, (uint32_t)height);
+}
+
+void comp_layer_resize(struct comp_layer* layer)
+{
+    struct comp_surface* surface = layer->surface;
+    int32_t width, height;
+    wanted_size(surface->server, &layer->current, &width, &height);
+    layer->resize_deferred = 0;
+    if (width > 0 && height > 0 && (width != layer->sent_width || height != layer->sent_height))
+    {
+        /* A slow client still needs to acknowledge its oldest serial. */
+        layer->resize_deferred = layer->sent_count == (int)(sizeof(layer->sent) / sizeof(layer->sent[0]));
+        if (!layer->resize_deferred)
+        {
+            send_configure(layer, width, height);
+        }
+    }
+    if (surface->mapped)
+    {
+        comp_layer_place(surface);
+        comp_surface_reposition(surface);
+    }
 }
 
 int comp_layer_commit(struct comp_surface* surface, int buffer_attached)

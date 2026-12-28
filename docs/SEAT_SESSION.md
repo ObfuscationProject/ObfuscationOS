@@ -461,6 +461,10 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 ## Seat client contract
 
+Sessiond also prepares `/var/display` (0700, display:display) for the
+compositor's machine-wide output choice. A read-only disk still permits
+temporary changes.
+
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
 `OK_SEAT_IOC_ACQUIRE` and present only while enabled. Report

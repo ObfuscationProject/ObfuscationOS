@@ -1,6 +1,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/arch/pci_config.hpp>
 #include <ok/interrupt/platform.hpp>
+#include "drivers/virtio/net.cpp"
 #include "drivers/virtio/net_module.cpp"
 #include "module_shutdown_model.hpp"
 
@@ -126,9 +127,12 @@ ok::Status ok::native_module_publish_device(
     return {};
 }
 
+static unsigned withdrawals{};
+
 ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
 {
-    std::abort();
+    ++withdrawals;
+    return {};
 }
 
 int main()
@@ -172,5 +176,10 @@ int main()
         check(device.stop().code() == ok::StatusCode::not_initialized);
         check(!device.active() && device.transmit_credit() == 0 && !clock_calls && !ok::interrupt::irq_calls);
     }
+    // A reset failure leaves the inactive link owning both rings.
+    os::drivers::owner = &device;
+    check(!exit(context) && !withdrawals);
+    os::drivers::owner = nullptr;
+    check(exit(context) && withdrawals == 1);
     std::printf("NET_INACTIVE_PASS scope=hosted-inactive-production checks=%zu clock_calls=%zu\n", checks, clock_calls);
 }

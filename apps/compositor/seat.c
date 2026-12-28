@@ -731,7 +731,7 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
     }
 }
 
-static wl_fixed_t clamp_fixed(wl_fixed_t value, uint32_t limit)
+static wl_fixed_t clamp_fixed(int64_t value, uint32_t limit)
 {
     if (value < 0)
     {
@@ -770,6 +770,14 @@ static void pointer_move(struct comp_server* server, wl_fixed_t x, wl_fixed_t y,
     }
 }
 
+void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t old_height)
+{
+    struct comp_seat* seat = &server->seat;
+    seat->pointer_x = clamp_fixed((int64_t)seat->pointer_x * server->width / old_width, server->width);
+    seat->pointer_y = clamp_fixed((int64_t)seat->pointer_y * server->height / old_height, server->height);
+    comp_seat_pointer_update(server, comp_now_ms());
+}
+
 static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t detents)
 {
     struct comp_seat* seat = &server->seat;
@@ -783,7 +791,7 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
         if (same_client(pointer, seat->pointer_focus))
         {
             /* One wheel detent scrolls ten units, as libinput's default. */
-            wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-10 * detents));
+            wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, comp_wheel(detents));
             pointer_send_frame(pointer);
         }
     }
@@ -810,8 +818,16 @@ static void input_frame(struct comp_server* server, unsigned device, uint32_t ti
     {
         pointer_move(
             server,
-            (frame.has_abs[0] ? frame.abs[0] : seat->pointer_x) + wl_fixed_from_int(frame.dx),
-            (frame.has_abs[1] ? frame.abs[1] : seat->pointer_y) + wl_fixed_from_int(frame.dy),
+            comp_relative(
+                frame.has_abs[0] ? comp_abs_scale(&server->device_axes[device][0], frame.abs[0], server->width)
+                                 : seat->pointer_x,
+                frame.dx
+            ),
+            comp_relative(
+                frame.has_abs[1] ? comp_abs_scale(&server->device_axes[device][1], frame.abs[1], server->height)
+                                 : seat->pointer_y,
+                frame.dy
+            ),
             time_ms
         );
     }
@@ -901,15 +917,15 @@ void comp_seat_input(
     {
         if (code == COMP_REL_X)
         {
-            pending->dx += value;
+            pending->dx = comp_saturate((int64_t)pending->dx + value);
         }
         else if (code == COMP_REL_Y)
         {
-            pending->dy += value;
+            pending->dy = comp_saturate((int64_t)pending->dy + value);
         }
         else if (code == COMP_REL_WHEEL)
         {
-            pending->wheel += value;
+            pending->wheel = comp_saturate((int64_t)pending->wheel + value);
         }
     }
     else if (type == COMP_EV_ABS && code <= COMP_ABS_Y)
@@ -919,7 +935,7 @@ void comp_seat_input(
         {
             return; /* no known range: the position means nothing */
         }
-        pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
+        pending->abs[code] = value;
         pending->has_abs[code] = 1;
     }
 }

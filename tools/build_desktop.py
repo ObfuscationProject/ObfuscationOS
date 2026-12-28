@@ -101,7 +101,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
@@ -284,6 +284,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         ime_tests = builder.objects("ime-tests", IME_TESTS, app_flags)
         for name, test in zip(("ime_tests", "ime_reference"), ime_tests):
             programs[name] = builder.link(name, [test] + core + ime_core, headless, ["-lm"])
+        layer_test = builder.objects("layer-client", [ROOT / "tests/desktop/layer_client_tests.c"], app_flags)
+        programs["layer_client_tests"] = builder.link("layer_client_tests", layer_test, toolkit, system)
         edit_test = builder.objects("edit-client", [ROOT / "tests/desktop/editor_client_tests.c"], app_flags)
         programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit, system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
@@ -329,7 +331,7 @@ def source_hashes() -> dict:
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *ports.tree_files(SAMPLES), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
              wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]

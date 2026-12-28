@@ -175,9 +175,12 @@ int main()
         check_counts(1, 1);
         send_key(device, 0);
         check_counts(2, 1);
-        send_key(device, 1);
-        check_counts(2, 0);
-        CHECK(staging.dropped() == 3);
+        CHECK(staging.dropped() == 3 && !staging.size());
+        send_key(device, 1); // Fits after the loss.
+        check_counts(2, 2);
+        send_key(device, 2); // Both lost, the second after a fresh gap.
+        check_counts(2, 2);
+        CHECK(staging.dropped() == 6 && staging.size() == 1);
     }
     {
         Device device;
@@ -221,7 +224,7 @@ int main()
             }
             if (fences == 2)
             {
-                device.ring.used.ring[0].id = little(u32{7});
+                device.ring.used.ring[0] = {little(u32{7}), little(u32{sizeof(Event)})};
                 device.buffers[7] = {little(u16{1}), little(u16{30}), little(u32{1})};
             }
         };
@@ -263,7 +266,9 @@ int main()
         }
         CHECK(device.dropped == 200 - size);
         device.harvest(staging);
-        CHECK(staging.size() == size && !in_order(drain(staging), 100));
+        CHECK(!staging.size() && staging.dropped() == size);
+        send_key(device, 0);
+        CHECK(device.harvest(staging).added == 2 && in_order(drain(staging), 1));
     }
     // Interrupts that coalesce: a harvest every 20 records never runs the
     // device dry (64 buffers), and seat0 consuming meanwhile keeps the order.
@@ -293,7 +298,7 @@ int main()
         }
         CHECK(device.dropped == 0 && staging.dropped() == 0 && in_order(read, 1000));
     }
-    // A full staging ring drops (and counts) new events but still reposts
+    // An overflow invalidates the unread backlog but still reposts
     // every buffer, so the device is never left without one.
     {
         Device device;
@@ -303,11 +308,102 @@ int main()
             send_key(device, n);
             device.harvest(staging);
         }
-        CHECK(device.dropped == 0 && staging.size() == 256 && staging.dropped() == 300 - 256);
-        CHECK(in_order(drain(staging), 128));
+        CHECK(device.dropped == 0 && staging.size() == 43 && staging.dropped() == 257);
+        CHECK(drain(staging).size() == 43);
         send_key(device, 0);
         device.harvest(staging);
         CHECK(device.dropped == 0 && staging.size() == 2);
+    }
+    // At wrap, the index is visible a barrier before the element and payload.
+    {
+        Device device;
+        Staging<8> staging;
+        device.driver_used = 65535;
+        device.driver_available = size - 1;
+        device.ring.available.index = little(device.driver_available);
+        device.ring.used.index = little(u16{65535});
+        unsigned fences = 0;
+        const auto result = harvest<size>(
+            device.ring,
+            device.buffers,
+            device.driver_used,
+            device.driver_available,
+            staging,
+            display::InputOrigin::poll,
+            [&]
+            {
+                if (++fences == 1)
+                {
+                    device.ring.used.index = 0;
+                }
+                else if (fences == 2)
+                {
+                    device.ring.used.ring[size - 1] = {little(u32{7}), little(u32{8})};
+                    device.buffers[7] = {little(u16{1}), little(u16{29}), little(u32{1})};
+                }
+                else if (fences == 3)
+                {
+                    CHECK(
+                        little(device.ring.available.ring[size - 1]) == 7
+                        && little(device.ring.available.index) == size - 1
+                    );
+                }
+            }
+        );
+        Staged event{};
+        CHECK(result.moved == 1 && device.driver_used == 0 && staging.pop(event) && event.record.code == 29);
+    }
+    for (auto malformed : {UsedElement{65537, 8}, UsedElement{size, 8}, UsedElement{0, 7}, UsedElement{0, 9}})
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 0);
+        device.ring.used.ring[0] = {little(malformed.id), little(malformed.length)};
+        CHECK(device.harvest(staging).added == 1);
+        CHECK(device.driver_used == 1 && !staging.size() && staging.dropped() == 1);
+        CHECK(device.driver_available == size + (malformed.id < size));
+    }
+    // Ambiguous ownership retires the queue without returning any credits.
+    for (u16 progress : {u16{2}, u16{size + 1}, u16{65535}})
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 1);
+        device.send(1, 56, 1);
+        device.ring.used.ring[1].id = 0;
+        device.ring.used.index = little(progress);
+        const auto lost = device.harvest(staging);
+        CHECK(!lost.moved && lost.added == 1 && staging.retired() && !staging.size());
+        const auto dropped = staging.dropped();
+        device.ring.used.index = little(u16{1});
+        const auto after = device.harvest(staging);
+        CHECK(!after.moved && !after.added && device.driver_available == size && staging.dropped() == dropped);
+    }
+    // A completion arriving after the snapshot waits for another harvest.
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 1);
+        unsigned fences{};
+        CHECK(
+            harvest<size>(
+                device.ring,
+                device.buffers,
+                device.driver_used,
+                device.driver_available,
+                staging,
+                display::InputOrigin::poll,
+                [&]
+                {
+                    if (++fences == 2)
+                    {
+                        device.send(1, 56, 1);
+                    }
+                }
+            ).moved
+            == 1
+        );
+        CHECK(device.harvest(staging).moved == 1 && staging.size() == 2);
     }
     // More than 2^16 events exercise the u16 ring indices.
     {

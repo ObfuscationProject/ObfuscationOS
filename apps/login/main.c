@@ -761,7 +761,8 @@ int main(int argc, char** argv, char** environment)
     char console[32];
     char home[sizeof("HOME=") + OK_USER_HOME_MAX];
     char* shell_arguments[] = {"/bin/oksh", 0};
-    char* shell_environment[] = {home, "PATH=/bin", user, logname, console, 0};
+    char* shell_environment[] =
+        {home, "PATH=/bin:/usr/pkg/bin", user, logname, "TERM=vt100", "LANG=C.UTF-8", console, 0};
     (void)argv;
     /* Keyboard and job-control signals from the pts never cut an account
      * transaction short; the shell keeps ignoring them at its prompt and gives

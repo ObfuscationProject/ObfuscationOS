@@ -189,7 +189,7 @@ char* term_select_text(const term_select* select, const vt* term, size_t* length
     {
         return NULL;
     }
-    char* text = malloc((size_t)lines * ((size_t)term->cols * 4 + 1) + 1);
+    char* text = malloc((size_t)lines * ((size_t)term->cols * VT_CELL_BYTES + 1) + 1);
     if (!text)
     {
         return NULL;
@@ -212,9 +212,8 @@ char* term_select_text(const term_select* select, const vt* term, size_t* length
             {
                 continue;
             }
-            uint32_t codepoint = cells[col].codepoint ? cells[col].codepoint : ' ';
-            used += (size_t)gui_utf8_encode(codepoint, text + used);
-            if (codepoint != ' ')
+            used += vt_cell_text(&cells[col], text + used);
+            if (cells[col].codepoint != ' ' || cells[col].marks[0])
             {
                 content = used;
             }
@@ -222,7 +221,7 @@ char* term_select_text(const term_select* select, const vt* term, size_t* length
         int wrapped = (cells[term->cols - 1].attrs & VT_WRAPPED) != 0, blank_after = 1;
         for (int col = to; col < term->cols; ++col)
         {
-            blank_after &= cells[col].codepoint <= ' ' && cells[col].width != 0;
+            blank_after &= cells[col].codepoint <= ' ' && !cells[col].marks[0] && cells[col].width != 0;
         }
         if (blank_after && !wrapped)
         {

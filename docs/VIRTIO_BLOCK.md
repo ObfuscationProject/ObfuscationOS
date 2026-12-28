@@ -71,6 +71,11 @@ an external OS SDK consumer.
 Use `virtio-blk-device` on the ARM/RISC-V runners and `virtio-blk-pci` on the
 remaining profiles. No architecture falls back to an in-memory fake disk.
 
+The shared Virtio configuration reader samples both halves of capacity
+together. On PCI and MMIO version 2 it checks the configuration generation.
+On legacy MMIO it compares two complete samples without reading the reserved
+generation offset. Eight unsuccessful attempts fail the probe.
+
 The driver negotiates `VIRTIO_F_VERSION_1` on modern transports and the block
 read-only/flush features. It exposes 512-byte sectors, submits up to 4 KiB per
 request and implements `VIRTIO_BLK_T_IN`, `OUT` and `FLUSH`. A split descriptor

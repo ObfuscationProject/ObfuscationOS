@@ -84,14 +84,14 @@ int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
     return 0;
 }
 
-int pr_display_directory(void)
+static int display_directory(const char* path, mode_t mode)
 {
     struct stat st;
-    if (mkdir(CP_DIRECTORY, 0700) < 0 && errno != EEXIST)
+    if (mkdir(path, 0700) < 0 && errno != EEXIST)
     {
         return -1;
     }
-    if (lstat(CP_DIRECTORY, &st) < 0)
+    if (lstat(path, &st) < 0)
     {
         return -1;
     }
@@ -101,11 +101,18 @@ int pr_display_directory(void)
         return -1;
     }
     if ((st.st_uid != OK_SYSTEM_DISPLAY_UID || st.st_gid != OK_SYSTEM_DISPLAY_UID)
-        && chown(CP_DIRECTORY, OK_SYSTEM_DISPLAY_UID, OK_SYSTEM_DISPLAY_UID) < 0)
+        && chown(path, OK_SYSTEM_DISPLAY_UID, OK_SYSTEM_DISPLAY_UID) < 0)
     {
         return -1;
     }
-    return (st.st_mode & 07777) == 0711 ? 0 : chmod(CP_DIRECTORY, 0711);
+    return (st.st_mode & 07777) == mode ? 0 : chmod(path, mode);
+}
+
+int pr_display_directory(void)
+{
+    /* Read-only installations can still start a desktop. */
+    display_directory("/var/display", 0700);
+    return display_directory(CP_DIRECTORY, 0711);
 }
 
 static int open_retired(void)

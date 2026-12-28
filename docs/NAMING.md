@@ -92,8 +92,14 @@ The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
 selected by default; its own title follows the choice at once ("Settings",
 or "Upsettings" with fun names). `desktop-settings names plain|fun`,
 `desktop-settings locale zh|en|auto` and `desktop-settings show` do the same
-from the command line. Either replaces the file durably (temporary file,
-fsync, rename, directory fsync), so the choice survives a power cut. Other
+from the command line. Each action changes only the selected key. Both
+writers take an exclusive `flock` on the persistent sibling `settings.conf.lock`
+before reading the current file. They validate the resulting names and
+locale under the lock. A malformed retained value fails the save with
+`EINVAL` and leaves the file intact. Updating the malformed key itself
+can repair it. Writers hold the lock through writing and syncing
+their own temporary file, renaming it and syncing the directory. Exit
+releases the lock even if a writer dies during the save. Other
 applications read the settings when they start: a running window keeps its
 title until it is restarted. `desktop-settings name ID` prints a name as the
 current settings resolve it, with its kind.

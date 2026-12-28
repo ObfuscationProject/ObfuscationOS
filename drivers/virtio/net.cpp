@@ -8,6 +8,7 @@
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
 #include "probe.hpp"
+#include "transport.hpp"
 
 #include <utility>
 
@@ -268,7 +269,7 @@ public:
         }
         write<u16>(common_ + 24, queue_size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
+        if (((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return Status::invalid_argument("Virtio PCI net notification exceeds capability");
         }
@@ -362,100 +363,21 @@ private:
 
     Status load_caps()
     {
-        if (!(config32(4) & (1u << 20)))
+        virtio::PciCapabilities caps;
+        if (auto status = caps.load([this](u16 offset) { return config32(offset); }, bars_, bar_sizes_); !status)
         {
-            return Status::unsupported("Virtio PCI net lacks modern capabilities");
+            return status;
         }
-        std::array<bool, 64> seen{};
-        std::array<bool, 5> types{};
-        std::array<u8, 5> cap_bars{};
-        std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.isr || caps.device_length < 6)
         {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return Status::invalid_argument("invalid Virtio PCI net capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = config_byte(cap + 1) & 0xfc;
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9)
-            {
-                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
-                {
-                    return Status::invalid_argument("short Virtio PCI net capability");
-                }
-                const auto type = config_byte(cap + 3);
-                if (type >= 1 && type <= 4)
-                {
-                    if (types[type])
-                    {
-                        return Status::invalid_argument("duplicate Virtio PCI net capability");
-                    }
-                    types[type] = true;
-                    const auto bar = config_byte(cap + 4);
-                    const auto offset = config32(cap + 8);
-                    const auto size = config32(cap + 12);
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return Status::invalid_argument("Virtio PCI net capability exceeds BAR");
-                    }
-                    for (u8 earlier = 1; earlier <= 4; ++earlier)
-                    {
-                        if (types[earlier] && earlier != type && cap_bars[earlier] == bar
-                            && offset < cap_offsets[earlier] + cap_sizes[earlier]
-                            && cap_offsets[earlier] < offset + size)
-                        {
-                            return Status::invalid_argument("overlapping Virtio PCI net capabilities");
-                        }
-                    }
-                    cap_bars[type] = bar;
-                    cap_offsets[type] = offset;
-                    cap_sizes[type] = size;
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1)
-                    {
-                        if (size < 56)
-                        {
-                            return Status::invalid_argument("short Virtio PCI common config");
-                        }
-                        common_ = address;
-                    }
-                    if (type == 2)
-                    {
-                        if (size < 2 || length < 20)
-                        {
-                            return Status::invalid_argument("short Virtio PCI notify config");
-                        }
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3)
-                    {
-                        if (size < 1)
-                        {
-                            return Status::invalid_argument("short Virtio PCI ISR config");
-                        }
-                        isr_ = address;
-                    }
-                    if (type == 4)
-                    {
-                        if (size < 6)
-                        {
-                            return Status::invalid_argument("short Virtio PCI net config");
-                        }
-                        device_ = address;
-                    }
-                }
-            }
-            cap = next;
+            return Status::unsupported("incomplete virtio-pci net capabilities");
         }
-        if (cap || !common_ || !notify_ || !isr_ || !device_)
-        {
-            return Status::unsupported("incomplete Virtio PCI net capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
+        device_ = caps.device;
         return Status::success();
     }
 

@@ -1,5 +1,5 @@
 // Native module "virtio-net": publishes the boot-lifetime Virtio NIC owner;
-// the consumer starts the link. Exit refuses while the link is active, so an
+// the consumer starts the link. Exit refuses while the link is active or quarantined, so an
 // unload never frees descriptor rings a started device still owns.
 
 #include <ok/core/module_abi.hpp>
@@ -114,9 +114,10 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    if (os::drivers::virtio_net_device().active())
+    auto& link = os::drivers::virtio_net_device();
+    if (link.active() || !link.shutdown_preflight())
     {
-        return Status::busy("virtio-net link is active");
+        return Status::busy("virtio-net link is active or quarantined");
     }
     return native_module_withdraw_device(context, os::drivers::ethernet_device);
 }

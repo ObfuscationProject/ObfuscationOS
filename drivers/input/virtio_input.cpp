@@ -64,15 +64,12 @@ public:
             discovered_ = true;
         }
         claimed_ = true;
-        if (auto status = vio::reset(transport_); !status)
-        {
-            return status;
-        }
         if (auto status = queue_.allocate(context); !status)
         {
             return status;
         }
         capabilities_ = used_ = 0;
+        staging_.restart();
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -81,9 +78,12 @@ public:
         // write after it raises a configuration-change notification).
         for (u16 type = 0; type < 4; ++type)
         {
-            transport_.config8(config_subsel, static_cast<u8>(type));
-            transport_.config8(config_select, select_event_bits);
-            if (transport_.config8(config_size))
+            u8 bytes{};
+            if (!select(select_event_bits, static_cast<u8>(type)) || !read_size(bytes))
+            {
+                return fail(Status::fault("invalid Virtio input configuration"));
+            }
+            if (bytes)
             {
                 capabilities_ |= 1u << type;
             }
@@ -92,10 +92,16 @@ public:
         {
             for (u16 code = 0; code < max_axes; ++code)
             {
-                read_axis(code);
+                if (!read_axis(code))
+                {
+                    return fail(Status::fault("invalid Virtio input axis configuration"));
+                }
             }
         }
-        transport_.config8(config_select, 0);
+        if (!transport_.configuration().write8(config_select, 0))
+        {
+            return fail(Status::fault("Virtio input configuration unavailable"));
+        }
         queue_->ring.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
         {
@@ -116,9 +122,11 @@ public:
         available_ = queue_size;
         vio::barrier();
         queue_->ring.available.index = vio::little(available_);
-        vio::barrier();
+        if (!vio::start_device(transport_))
+        {
+            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+        }
         os::drivers::pci::commit_probe(transport_);
-        transport_.status(transport_.status() | vio::status_driver_ok);
         transport_.notify(0);
         ready_ = true;
         return Status::success();
@@ -150,7 +158,7 @@ public:
         static_cast<void>(harvest(display::InputOrigin::poll));
         staging_.discard();
         loss_.clear(staging_.dropped());
-        return Status::success();
+        return staging_.retired() ? Status::no_device("Virtio input queue retired") : Status::success();
     }
 
     usize poll(std::span<display::InputSample> out) override
@@ -172,11 +180,11 @@ public:
             attach_interrupt();
         }
         const QueueLock::Guard guard(lock_);
-        if (loss_.reported != staging_.dropped() && loss_.can_report(out.size()))
+        // Cancel native grabs before the marker and what came after the loss.
+        if (loss_.announce(staging_.dropped()))
         {
-            // A full staging ring contains only records from before the loss.
-            staging_.count_drop(staging_.size());
-            staging_.discard();
+            report_loss();
+            return 0;
         }
         usize count = loss_.emit(staging_.dropped(), out);
         os::drivers::input_detail::Staged event{};
@@ -215,7 +223,7 @@ public:
         }
         if (claimed_)
         {
-            if (auto status = vio::reset(transport_); !status)
+            if (auto status = vio::reset_device(transport_); !status)
             {
                 return result ? status : result;
             }
@@ -238,26 +246,54 @@ public:
     }
 
 private:
-    // struct virtio_input_absinfo: min, max, fuzz, flat, res (le32 each). An
-    // axis the device does not have answers size 0 and stays empty.
-    void read_axis(u16 code)
+    bool select(u8 selector, u8 subsel)
     {
-        transport_.config8(config_subsel, static_cast<u8>(code));
-        transport_.config8(config_select, select_abs_info);
-        if (transport_.config8(config_size) < 20)
+        const auto config = transport_.configuration();
+        return config.write8(config_subsel, subsel) && config.write8(config_select, selector);
+    }
+
+    bool read_size(u8& bytes)
+    {
+        const auto config = transport_.configuration();
+        std::array<u8, 1> size{};
+        if (!config.load(config_size, size))
         {
-            return;
+            return false;
         }
-        auto word = [this](u32 index)
+        bytes = size[0];
+        return !bytes || (bytes <= 128 && config.contains(config_data, bytes));
+    }
+
+    // An absent axis answers size zero. A present one has five le32 fields.
+    bool read_axis(u16 code)
+    {
+        if (!select(select_abs_info, static_cast<u8>(code)))
         {
-            u32 value = 0;
-            for (u32 byte = 0; byte < 4; ++byte)
-            {
-                value |= u32{transport_.config8(config_data + index * 4 + byte)} << (8 * byte);
-            }
-            return value;
+            return false;
+        }
+
+        struct Axis
+        {
+            bool valid{};
+            std::array<u32, 5> words{};
+            bool operator==(const Axis&) const = default;
+        } axis;
+
+        const auto config = transport_.configuration();
+        auto sample = [&]
+        {
+            Axis result;
+            u8 bytes{};
+            result.valid = read_size(bytes) && (!bytes || (bytes >= 20 && config.load(config_data, result.words)));
+            return result;
         };
-        axes_[code] = {static_cast<i32>(word(0)), static_cast<i32>(word(1)), word(4)};
+        if (!config.snapshot(axis, sample) || !axis.valid)
+        {
+            return false;
+        }
+        const auto& words = axis.words;
+        axes_[code] = {static_cast<i32>(words[0]), static_cast<i32>(words[1]), words[4]};
+        return true;
     }
 
     // Once the kernel's interrupt service runs, a used-buffer notification
@@ -344,9 +380,22 @@ VirtioInput devices[max_devices]{};
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
-Status shutdown(ModuleShutdownPhase phase)
+// One stalled reset must not leave the other queues running.
+Status stop()
 {
     Status result{};
+    for (auto& device : devices)
+    {
+        if (auto status = device.stop(); !status && result)
+        {
+            result = status;
+        }
+    }
+    return result;
+}
+
+Status shutdown(ModuleShutdownPhase phase)
+{
     switch (phase)
     {
         case ModuleShutdownPhase::capability:
@@ -364,14 +413,7 @@ Status shutdown(ModuleShutdownPhase phase)
             }
             return {};
         case ModuleShutdownPhase::stop:
-            for (auto& device : devices)
-            {
-                if (auto status = device.stop(); !status && result)
-                {
-                    result = status;
-                }
-            }
-            return result;
+            return stop();
     }
     return Status::unsupported();
 }
@@ -426,19 +468,27 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    for (usize index = published; index > 0; --index)
+    if (auto status = stop(); !status)
     {
-        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status)
+        return status;
+    }
+    while (published)
+    {
+        if (auto status = native_module_withdraw_device(context, names[published - 1]); !status)
         {
             return status;
         }
-        if (auto reset = devices[index - 1].reset(); !reset)
+        --published;
+    }
+    Status result{};
+    for (auto& device : devices)
+    {
+        if (auto status = device.reset(); !status && result)
         {
-            return reset;
+            result = status;
         }
     }
-    published = 0;
-    return Status::success();
+    return result;
 }
 } // namespace
 

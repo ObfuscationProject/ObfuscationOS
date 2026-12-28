@@ -90,6 +90,56 @@ The seat backend is chosen at link time (`apps/compositor/backend.h`):
 `backend_seat0.c` in the distribution, `tests/compositor/backend_fake.c` (an
 in-memory display and scripted input) in the hosted model test.
 
+## Live output changes
+
+On acquisition and `MODE_CHANGED`, the seat backend reads the active mode
+again. It prepares a new mapped buffer and both pixman images before
+releasing the previous ones. A failed allocation requests the previous
+mode or, at startup, tries smaller modes in order. The compositor cancels
+the old vblank wait and carries frame callbacks to the next full repaint.
+
+Every bound `wl_output` receives the current mode and (since version 2)
+`done`. All sessions, including the greeter and hidden sessions, get new
+layer sizes and positions. The panel reserves its edge again. Maximized
+windows follow the usable area. Restoring one clamps its saved position to
+the current usable area, keeping its title bar in reach. Until the client
+commits, layout constrains that destination separately from the old picture.
+The pointer follows the new proportions. Absolute samples stay in device
+units until SYN_REPORT, including across a resize.
+
+The hosted repaint model switches modes during pending presents, with
+three clients, lock changes, full-width panels and a tablet report split
+by the switch. It compares partial and full repaints at the new size.
+
+The private `ok_display_v1` global lists the backend modes. A bound client
+receives the latest host suggestion, checked once per second. The Wayland
+desktop offers this size without overriding a manual choice. Only a client
+of the visible, unlocked user session (or local test session) may request
+a trial. The compositor owns a single 15-second monotonic deadline. Only
+that request object can keep the mode. Losing the object, locking, switching
+sessions or suspending the lease cancels it. Suspension drops confirmation
+authority immediately and defers the return until reacquisition. No mode
+ioctl runs on DISABLE. A busy device delays recovery by one second. Other
+failures retry after 10, 20, 40 and at most 60 seconds. If mapping fails
+after the switch, the seat retains the prior mapping and blocks presentation
+until it has a matching mode and buffer. No second trial may start during
+recovery.
+The holder checks the deadline again on Keep, even with a busy event loop.
+
+Before switching, the compositor records the previous dimensions in
+`display-previous` in its session directory (local mode uses the runtime
+directory). The lease holder closes a temporary file and renames it
+before changing the display. An existing, unreadable or malformed record
+blocks new trials. A replacement compositor
+restores this size before considering any machine preference. Successful
+rollback or Keep removes the record.
+
+On Keep, the compositor uses okgui's durable replacement for
+`/var/display/size` and reports a save failure separately from a mode failure.
+On acquisition it accepts only a complete `WIDTHxHEIGHT` line matching a
+listed mode. An absent, malformed or unavailable choice leaves the boot
+mode in use. Trial state never goes into the machine file.
+
 ## Sessions
 
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md) has the interfaces. Started by
@@ -193,11 +243,17 @@ a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
 repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
-If the display is still retiring from another lease, `PRESENT` returns
-`EAGAIN`. The compositor keeps damage and callbacks and retries after 25 ms,
+A retiring display or outstanding GPU command can return `EAGAIN` on
+`PRESENT`. Busy activation (`EBUSY`) gets the same treatment.
+The compositor keeps damage and callbacks and retries after 25 ms,
 doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.
+
+One second of continuous busy activation returns the lease. A pending GPU
+completion (`EAGAIN`) has no such deadline. The compositor reports the
+expired grant to seatd and keeps the sessions for the next grant.
+Without a broker, activation expiry ends the compositor with status 1.
 
 What damage must cover is checked by comparison:
 `tests/compositor/repaint_tests.c` runs the compositor and random clients in
@@ -281,7 +337,9 @@ events are ignored. The USB driver waits for a valid X and Y together from
 each new tablet before sending input. It then reports both coordinates with
 every change, even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
-finally its wheel, whatever order the device sent them in. Clients see
+finally its wheel, whatever order the device sent them in. Relative deltas
+saturate as they accumulate. Position and wheel scaling use 64 bits before
+clamping to the signed 24.8 range. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):
@@ -496,7 +554,8 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   text composed for one field never lands in the next.
 - The candidate popup is drawn above the session's windows and shell surfaces
   and below the lock layer, under the caret or, at the lower edge, above it.
-  Clicking it does not move the focus.
+  Clicking it does not move the focus. A new activation discards the
+  previous picture. Only a fresh buffer can map the popup again.
 - Markers carry sizes and positions, never text.
 
 ## Next increments

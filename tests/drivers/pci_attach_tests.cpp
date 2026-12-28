@@ -105,6 +105,43 @@ Status native_module_dma_free_coherent(const DmaCoherentBuffer&)
 {
     std::abort();
 }
+#if defined(TEST_DISPLAY)
+// Startup ends at its queue: no picture, node or user is reached.
+Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    std::abort();
+}
+
+Status native_module_free(const NativeModuleContext&, void*, usize)
+{
+    std::abort();
+}
+
+Result<u64> native_module_dma_map(uptr, usize, DmaDirection, u64)
+{
+    std::abort();
+}
+
+Status native_module_dma_unmap(u64, usize, DmaDirection)
+{
+    std::abort();
+}
+
+Status native_module_dma_sync_for_device(u64, usize, DmaDirection)
+{
+    std::abort();
+}
+
+Status native_module_copy_to_user(const ModuleCall&, uptr, const void*, usize)
+{
+    std::abort();
+}
+
+void native_module_log(const NativeModuleContext&, std::string_view)
+{
+    std::abort();
+}
+#endif
 } // namespace ok
 #endif
 

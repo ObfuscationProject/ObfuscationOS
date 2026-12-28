@@ -27,8 +27,7 @@ class NetShutdownTests(unittest.TestCase):
                            b'NET_SHUTDOWN_PASS')
 
     def test_inactive_production_driver(self):
-        self.build_and_run('net-inactive', [ROOT / 'tests/drivers/virtio_net_inactive_tests.cpp',
-                                            ROOT / 'drivers/virtio/net.cpp'], b'NET_INACTIVE_PASS')
+        self.build_and_run('net-inactive', [ROOT / 'tests/drivers/virtio_net_inactive_tests.cpp'], b'NET_INACTIVE_PASS')
 
 
 if __name__ == '__main__':

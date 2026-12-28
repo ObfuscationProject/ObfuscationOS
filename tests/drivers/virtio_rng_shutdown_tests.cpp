@@ -28,6 +28,11 @@ Status capability_virtio_rng_shutdown(const driver::EntropySource* owner)
     return owner == &::source ? health : Status::unsupported();
 }
 
+Status abort_virtio_rng_probe()
+{
+    std::abort();
+}
+
 Status preflight_virtio_rng_shutdown(const driver::EntropySource*)
 {
     return Status::busy("request in flight");
@@ -39,6 +44,23 @@ Status stop_virtio_rng_shutdown(const driver::EntropySource*)
     return reset_result;
 }
 } // namespace os::drivers
+
+namespace
+{
+bool pinned{};
+} // namespace
+
+ok::Result<void*> ok::native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    pinned = true;
+    return &pinned;
+}
+
+ok::Status ok::native_module_free(const NativeModuleContext&, void*, usize)
+{
+    pinned = false;
+    return {};
+}
 
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,

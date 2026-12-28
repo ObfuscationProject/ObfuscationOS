@@ -41,6 +41,26 @@ void outb(u16, u8)
 
 namespace ok
 {
+Status arch::initialize_clock()
+{
+    return {};
+}
+
+Result<u64> arch::monotonic_nanoseconds()
+{
+    return Status::fault("unexpected clock read");
+}
+
+Result<void*> native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    return Status::fault("unexpected allocation");
+}
+
+Status native_module_free(const NativeModuleContext&, void*, usize)
+{
+    return Status::fault("unexpected free");
+}
+
 Status native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,
@@ -115,9 +135,10 @@ int main()
     device.transport_.queue_notify_[0] = reinterpret_cast<uptr>(registers);
     device.transport_.isr_ = reinterpret_cast<uptr>(registers);
 #endif
+    device.available_ = queue_size; // As after activation.
     // Completed, but the IRQ is still pending.
     queue.events[0] = {vio::little(u16{1}), vio::little(u16{30}), vio::little(u32{1})};
-    queue.ring.used.ring[0].length = vio::little(u32{8});
+    queue.ring.used.ring[0] = {0, vio::little(u32{sizeof(Event)})};
     queue.ring.used.index = vio::little(u16{1});
     assert(device.poll(records) == 1 && records[0].record.code == 30);
     assert(!VirtioInput::serve_interrupt(device.irq_).added);

@@ -57,7 +57,7 @@ QUADRANTS = {"top_left": (255, 0, 0), "top_right": (0, 255, 0), "bottom_left": (
 
 def seat_devices(arch: str, mode: tuple[int, int] = (640, 480)) -> list[str]:
     """`mode` is the host display's size: the virtio-gpu driver starts in its
-    largest mode that fits."""
+    largest mode that fits, or 1024x768 for the initial 640x480."""
     bus = "device" if arch in MMIO else "pci"
     # The seat keyboard is bound to the GPU's console, so QMP events sent to
     # that display reach it and no other keyboard.
@@ -259,10 +259,13 @@ def main() -> int:
             expected = {"virtio-gpu0"} | ({"ramfb0"} if args.arch in RAMFB else set())
             if devices != expected:
                 raise RuntimeError(f"client presented on {sorted(devices)}, expected {sorted(expected)}")
+            started = [(d[2], d[3]) for d in displays if d[1] == "virtio-gpu0"]
+            if started != [("1024", "768")]:
+                raise RuntimeError(f"virtio-gpu0 started in {sorted(started)} for a host size of 640x480, expected 1024x768")
             # virtio-gpu offers several modes: the client switched to 800x600.
             mode_set = re.search(r"OK_DISPLAY_CLIENT scope=hardware display=\d+ device=virtio-gpu0 mode_set=pass "
                                  r"modes=(\d+) mode=(\d+)x(\d+)", transcript)
-            if not mode_set or (mode_set.group(2), mode_set.group(3)) != ("800", "600"):
+            if not mode_set or int(mode_set.group(1)) != 8 or (mode_set.group(2), mode_set.group(3)) != ("800", "600"):
                 raise RuntimeError("the client did not switch virtio-gpu0 to its second mode")
             result["mode_set"] = {"modes": int(mode_set.group(1)), "mode": "800x600"}
             expected_size = {"virtio-gpu0": [800, 600], "ramfb0": [640, 480]}

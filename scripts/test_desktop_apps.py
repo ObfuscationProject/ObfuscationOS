@@ -490,9 +490,9 @@ def settings_session(guest: Guest, reference: dict, start: str) -> dict:
         raise RuntimeError(f"wlsettings shows {shown} titled {title!r} (mapped {mapped!r}, titles {titles}); "
                            f"expected {start} titled {SETTINGS_TITLES[start]!r}")
     guest.tap("left" if target == "fun" else "right", None, ("OK_PREFS ev=", 2))
-    guest.until(lambda: re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=\d+\n", guest.view()) is not None,
+    guest.until(lambda: re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=-?\d+\n", guest.view()) is not None,
                 "the settings save")
-    saved = re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=(\d+)\n", guest.view()).group(1)
+    saved = re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=(-?\d+)\n", guest.view()).group(1)
     if saved != "0":
         raise RuntimeError(f"wlsettings saved with result {saved}")
     guest.until(lambda: "OK_PREFS retitle=" in guest.view(), "the retitle")

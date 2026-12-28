@@ -521,6 +521,8 @@ class RegistryTests(unittest.TestCase):
         script, summary = ds.app_script(prefs, "OK_PREFS")
         self.assertEqual(script, ["settings 440 320 15 5570", "style 1", "key 106 0 1", "op 0", "frame 1 1 00000003 1"])
         self.assertEqual(summary["frames"][0]["focus"], 1)
+        uncertain = prefs.replace("result=0", "result=-5")
+        self.assertIn("op -5", ds.app_script(uncertain, "OK_PREFS")[0])
         # With the title of each style, and a retitle report the replay does not need.
         prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=53 titles=55,53\n"
                  "OK_PREFS ev=1 key=105 mods=0 pressed=1\nOK_PREFS retitle=55\n"

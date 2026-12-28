@@ -131,6 +131,17 @@ class HostedShell(unittest.TestCase):
 
 
 class ShellTests(HostedShell):
+    def test_children_get_only_login_fields_and_fixed_search_path(self):
+        for user in ('alice', 'bob'):
+            login = dict(HOME='/home/' + user, USER=user, LOGNAME=user, TERM='vt100', LANG='C.UTF-8')
+            env = dict(login, PATH='/untrusted', HISTFILE='/shared', ENV='/hook', OK_CONSOLE_EPOCH='37')
+            for command in ('env', '/bin/env', 'env | cat'):
+                with self.subTest(user=user, command=command):
+                    result = self.run_shell(command, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertCountEqual(result.stdout.decode().splitlines(),
+                                          ['PATH=/bin:/usr/pkg/bin', *(f'{k}={v}' for k, v in login.items())])
+
     def test_multiple_concurrent_stages_and_large_output(self):
         result = self.run_shell(f'{self.child} emit 200000 | cat | cat | cat > output')
         self.assertEqual(result.returncode, 0, result.stderr)

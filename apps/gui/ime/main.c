@@ -67,7 +67,10 @@ struct ime
     struct zwp_virtual_keyboard_v1* keyboard;
     struct wl_surface* surface;
     struct zwp_input_popup_surface_v2* popup;
-    struct gui_shm pool;
+    struct gui_shm pools[2]; /* Release listeners point into the pool. */
+    int pool;
+    struct wl_callback* frame;
+    uint64_t draw_retry;
     int pool_width, pool_height, shown, redraw;
     int pointer_x, pointer_y;
     /* zwp_input_method_v2: the state events announce, applied at done */
@@ -232,34 +235,64 @@ static void panel_sync(struct ime* ime)
 
 /* ---- the candidate window ------------------------------------------------------------------ */
 
+static void drop_frame(struct ime* ime)
+{
+    if (ime->frame)
+    {
+        wl_callback_destroy(ime->frame);
+        ime->frame = NULL;
+    }
+}
+
+static void presented(void* data, struct wl_callback* frame, uint32_t time)
+{
+    (void)time;
+    struct ime* ime = data;
+    if (frame == ime->frame)
+    {
+        drop_frame(ime);
+    }
+}
+
+static const struct wl_callback_listener frame_listener = {.done = presented};
+
+static void hide(struct ime* ime)
+{
+    drop_frame(ime);
+    if (ime->shown)
+    {
+        wl_surface_attach(ime->surface, NULL, 0, 0);
+        wl_surface_commit(ime->surface);
+        ime->shown = 0;
+    }
+}
+
 static void draw(struct ime* ime)
 {
     ime->redraw = 0;
+    ime->draw_retry = 0;
     if (!ime->active || !ime_engine_candidates(&ime->engine))
     {
-        if (ime->shown)
-        {
-            wl_surface_attach(ime->surface, NULL, 0, 0);
-            wl_surface_commit(ime->surface);
-            ime->shown = 0;
-        }
+        hide(ime);
         return;
     }
     int width, height;
     ime_panel_size(&ime->panel, &ime->engine, &width, &height);
     if (width != ime->pool_width || height != ime->pool_height)
     {
-        gui_shm_destroy(&ime->pool);
-        ime->pool_width = ime->pool_height = 0;
-        if (gui_shm_create(&ime->pool, ime->shm, width, height, 2, WL_SHM_FORMAT_XRGB8888))
+        int next = 1 - ime->pool;
+        if (gui_shm_create(&ime->pools[next], ime->shm, width, height, 2, WL_SHM_FORMAT_XRGB8888))
         {
-            fail("shm"); /* typing goes on without the window */
+            hide(ime);
+            ime->draw_retry = gui_now_ms() + 1000;
             return;
         }
+        gui_shm_destroy(&ime->pools[ime->pool]);
+        ime->pool = next;
         ime->pool_width = width;
         ime->pool_height = height;
     }
-    struct gui_shm_buffer* buffer = gui_shm_idle(&ime->pool);
+    struct gui_shm_buffer* buffer = gui_shm_idle(&ime->pools[ime->pool]);
     if (!buffer)
     {
         ime->redraw = 1; /* after the release */
@@ -281,6 +314,16 @@ static void draw(struct ime* ime)
             ime->engine.selected,
             gui_canvas_digest(&canvas)
         );
+    }
+    /* The callback itself identifies this submission. */
+    drop_frame(ime);
+    ime->frame = wl_surface_frame(ime->surface);
+    if (!ime->frame || wl_callback_add_listener(ime->frame, &frame_listener, ime) < 0)
+    {
+        buffer->busy = 0;
+        hide(ime);
+        ime->draw_retry = gui_now_ms() + 1000;
+        return;
     }
     wl_surface_attach(ime->surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(ime->surface, 0, 0, width, height);
@@ -606,7 +649,8 @@ static void pointer_button(
 {
     (void)pointer, (void)serial, (void)time;
     struct ime* ime = data;
-    if (button != 0x110u || state != WL_POINTER_BUTTON_STATE_PRESSED || !ime->shown || !ime->active)
+    if (button != 0x110u || state != WL_POINTER_BUTTON_STATE_PRESSED || !ime->shown || !ime->active || ime->redraw
+        || ime->frame)
     {
         return;
     }
@@ -802,7 +846,7 @@ static int run(struct ime* ime)
                 break;
             }
         }
-        if (ime->redraw)
+        if (ime->redraw || (ime->draw_retry && gui_now_ms() >= ime->draw_retry))
         {
             draw(ime);
         }
@@ -825,6 +869,7 @@ static int run(struct ime* ime)
         const uint64_t now = gui_now_ms();
         int timeout = gui_pace_timeout(&ime->pace, &ime->repeat);
         timeout = sooner(timeout, ime->save_at, now);
+        timeout = sooner(timeout, ime->draw_retry, now);
         if (ime->panel_fd < 0 && ime->panel_path[0])
         {
             timeout = sooner(timeout, ime->panel_retry, now);
@@ -881,7 +926,8 @@ static int run(struct ime* ime)
 
 static void disconnect(struct ime* ime)
 {
-    gui_shm_destroy(&ime->pool);
+    drop_frame(ime);
+    gui_shm_destroy(&ime->pools[ime->pool]);
     gui_pace_drop(&ime->pace);
     if (ime->popup)
     {

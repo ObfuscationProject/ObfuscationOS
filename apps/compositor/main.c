@@ -390,7 +390,7 @@ int main(int argc, char** argv)
     server.font_dir = options.font_dir;
     server.seat.repeat_rate = options.repeat_rate;
     server.seat.repeat_delay = options.repeat_delay;
-    server.session_dir = options.session_dir;
+    server.session_dir = options.local ? options.runtime_dir : options.session_dir;
     server.seatd_path = options.local ? NULL : options.seatd_path;
     server.control_uid = options.control_uid;
     server.idle_period_ms = options.local ? 0 : options.idle_period * 1000u;
@@ -425,23 +425,15 @@ int main(int argc, char** argv)
     {
         return 1;
     }
-    server.frame = pixman_image_create_bits(
-        PIXMAN_x8r8g8b8,
-        (int)server.width,
-        (int)server.height,
-        server.frame_pixels,
-        (int)server.pitch
-    );
-    server.scene_pixels = calloc((size_t)server.width * server.height, 4);
-    server.scene = server.scene_pixels ? pixman_image_create_bits(
-                                             PIXMAN_x8r8g8b8,
-                                             (int)server.width,
-                                             (int)server.height,
-                                             server.scene_pixels,
-                                             (int)server.width * 4
-                                         )
-                                       : NULL;
-    if (!server.frame || !server.scene)
+    if (server.frame_pixels
+        && comp_output_resize(
+            &server,
+            server.width,
+            server.height,
+            server.pitch,
+            server.refresh_mhz,
+            server.frame_pixels
+        ))
     {
         return fail("frame-image", ENOMEM);
     }
@@ -455,7 +447,8 @@ int main(int argc, char** argv)
     }
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server)
         || comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server)
-        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server))
+        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server)
+        || comp_modes_init(&server))
     {
         return fail("globals", ENOMEM);
     }
@@ -507,12 +500,11 @@ int main(int argc, char** argv)
                 server.device_count
             );
         }
-        int timeout = -1;
         /* Let clients handle input while the synchronous present runs. */
         wl_display_flush_clients(server.display);
         if (server.lease_held && server.repaint_needed && !server.present_pending && !server.retry_waiting)
         {
-            timeout = comp_repaint(&server);
+            comp_repaint(&server);
             if (server.present_pending)
             {
                 wl_event_source_timer_update(server.present_watchdog, 1000);
@@ -522,7 +514,7 @@ int main(int argc, char** argv)
         {
             break;
         }
-        if (wl_event_loop_dispatch(server.loop, timeout) < 0 && errno != EINTR)
+        if (wl_event_loop_dispatch(server.loop, -1) < 0 && errno != EINTR)
         {
             fail("dispatch", errno);
             break;
@@ -533,11 +525,18 @@ int main(int argc, char** argv)
     wl_display_destroy_clients(server.display);
     comp_session_fini(&server);
     comp_seat_client_fini(&server);
+    wl_event_source_remove(server.modes.timer);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
     wl_event_source_remove(server.signal_source);
-    pixman_image_unref(server.frame);
-    pixman_image_unref(server.scene);
+    if (server.frame)
+    {
+        pixman_image_unref(server.frame);
+    }
+    if (server.scene)
+    {
+        pixman_image_unref(server.scene);
+    }
     free(server.scene_pixels);
     if (server.default_cursor)
     {

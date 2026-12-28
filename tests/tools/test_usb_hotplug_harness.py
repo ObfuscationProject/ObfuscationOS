@@ -78,8 +78,10 @@ class EventTests(unittest.TestCase):
         press = ("OK_COMPOSITOR input=button code=272 state=1 focus=1 x=3 y=4\n"
                  "OK_EDIT ev=1 button=272 pressed=1 x=3 y=4\n")
         self.assertEqual(harness.still_down(press), ["client:272", "seat:272"])
-        self.assertEqual(harness.still_down(press + harness.LOSS + "OK_EDIT ev=2 cancel\n"), [])
-        self.assertEqual(harness.still_down(harness.LOSS + "OK_EDIT ev=2 cancel\n" + press),
+        loss = "OK_COMPOSITOR input=loss device=usb-tablet0 driver_dropped=0 seat_dropped=1\n"
+        self.assertRegex(loss, harness.LOSS)
+        self.assertEqual(harness.still_down(press + loss + "OK_EDIT ev=2 cancel\n"), [])
+        self.assertEqual(harness.still_down(loss + "OK_EDIT ev=2 cancel\n" + press),
                          ["client:272", "seat:272"])
 
     def test_memory_that_does_not_come_back_is_a_leak(self):

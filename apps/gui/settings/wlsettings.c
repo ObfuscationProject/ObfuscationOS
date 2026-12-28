@@ -1,5 +1,5 @@
 /*
- * wlsettings: the desktop's Settings window (WT3.3), a Wayland client on
+ * wlsettings: the desktop's Settings window (WT3.3), a client on
  * okgui. It edits the same settings file as desktop-settings: the display
  * names (整活名 fun / 正常名 plain, the default), the UI language and the
  * wallpaper, each saved at once with a durable replacement that keeps the
@@ -23,10 +23,12 @@
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "display_client.h"
 #include "gui.h"
 #include "prefs.h"
 
 #include <errno.h>
+#include <poll.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +39,7 @@ struct app
     prefs_app prefs;
     gui_chrome chrome;
     gui_window* window;
+    struct gui_display_client controls;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
 };
@@ -57,21 +60,18 @@ static void report_hex(char* out, size_t capacity, const char* text)
     gui_hex(out, text, length);
 }
 
-static int real_save(void* context, int plain, int locale_mode, int wallpaper)
+static int real_save(void* context, const char* key, const char* value)
 {
     (void)context;
-    const char* const keys[] = {"names", "locale", "wallpaper"};
-    const char* const values[] = {
-        plain ? "plain" : "fun",
-        locale_mode == PREFS_LOCALE_AUTO ? NULL
-        : locale_mode == PREFS_LOCALE_ZH ? "zh"
-                                         : "en",
-        gui_wallpaper_name(wallpaper)
-    };
-    int error = gui_settings_set(keys, values, 3);
+    int replaced;
+    int error = gui_settings_set_result(&key, &value, 1, &replaced);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_operation_error("OK_PREFS", "save", error);
+    if (replaced)
+    {
+        error = -error;
+    }
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
 }
@@ -134,9 +134,40 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     after_event(app);
 }
 
+static void display(void* user, const gui_display* output)
+{
+    struct app* app = user;
+    prefs_display(&app->prefs, output);
+    if (app->window && app->prefs.display_page)
+    {
+        gui_window_redraw(app->window);
+    }
+}
+
+static void display_ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    gui_display output = {.suggested = -1};
+    int result = events & POLLIN ? gui_display_receive(&app->controls, &output) : -1;
+    if (result < 0)
+    {
+        gui_window_unwatch(app->window, fd);
+        close(fd);
+        app->controls.fd = -1;
+    }
+    if (result)
+    {
+        display(app, &output);
+    }
+}
+
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
+    if (app->prefs.display_page)
+    {
+        gui_ui_wheel(&app->prefs.ui, x, y, steps);
+    }
     gui_report("OK_PREFS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     after_event(app);
 }
@@ -166,6 +197,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    if (prefs_presented(&app->prefs))
+    {
+        gui_window_redraw(app->window);
+    }
     gui_report(
         "OK_PREFS frame=%u events=%u names=%s locale=%d wallpaper=%d focus=%d digest=0x%08x\n",
         frame,
@@ -237,6 +272,8 @@ int main(int argc, char** argv)
     prefs_titles(&app.prefs, fun_title, plain_title);
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {
+        .display = display,
+        .ready = display_ready,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -250,6 +287,12 @@ int main(int argc, char** argv)
     if (!app.window)
     {
         return fail("window");
+    }
+    app.controls.fd = getenv("OK_DESKTOP") ? gui_display_connect() : -1;
+    if (app.controls.fd >= 0 && gui_window_watch(app.window, app.controls.fd, POLLIN))
+    {
+        close(app.controls.fd);
+        app.controls.fd = -1;
     }
     char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
     report_hex(title_hex, sizeof(title_hex), app.chrome.name);
@@ -270,6 +313,10 @@ int main(int argc, char** argv)
     if (status)
     {
         fail("dispatch");
+    }
+    if (app.controls.fd >= 0)
+    {
+        close(app.controls.fd);
     }
     gui_window_close(app.window);
     prefs_free(&app.prefs);

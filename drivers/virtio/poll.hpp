@@ -171,7 +171,8 @@ ok::Status wait_until(
 {
     PollLimit limit{start};
     ok::u32 wakes{};
-    for (bool check = true;; check = signalled() || (++wakes % 16 == 0))
+    bool polling = false;
+    for (bool check = true;; check = polling || signalled() || (++wakes % 16 == 0))
     {
         if (check && ready())
         {
@@ -190,9 +191,13 @@ ok::Status wait_until(
         {
             return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
         }
-        if (!wait())
+        if (polling)
         {
-            return poll_until(subject, ready, clock, start, timeout);
+            ok::smp::serve_while_polling();
+        }
+        else if (!wait())
+        {
+            polling = true;
         }
     }
 }

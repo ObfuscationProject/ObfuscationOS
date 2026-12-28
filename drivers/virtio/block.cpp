@@ -4,6 +4,7 @@
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
 #include "probe.hpp"
+#include "transport.hpp"
 
 #include <array>
 #include <new>
@@ -140,6 +141,12 @@ struct alignas(4096) Queue
 
 static_assert(offsetof(Queue, used) == 4096);
 
+u64 read_capacity(virtio::DeviceConfig config)
+{
+    std::array<u32, 2> words{};
+    return config.load(0, words) ? (u64{words[1]} << 32) | words[0] : 0;
+}
+
 class MmioTransport
 {
 public:
@@ -204,25 +211,15 @@ public:
 
     u64 capacity() const
     {
-        for (usize i = 0; i < 8; ++i)
-        {
-            const auto generation = read<u32>(base_ + 0xfc);
-            const auto low = read<u32>(base_ + 0x100);
-            const auto high = read<u32>(base_ + 0x104);
-            if (legacy_ || generation == read<u32>(base_ + 0xfc))
-            {
-                return (u64{high} << 32) | low;
-            }
-        }
-        return 0;
+        return read_capacity(virtio::mmio_configuration(base_));
     }
 
     Status setup(Queue& queue)
     {
         write<u32>(base_ + 0x30, 0);
-        if (read<u32>(base_ + 0x34) < queue_size)
+        if ((!legacy_ && read<u32>(base_ + 0x44)) || read<u32>(base_ + 0x34) < queue_size)
         {
-            return Status::unsupported("Virtio block queue is too small");
+            return Status::unsupported("Virtio block queue unavailable or too small");
         }
         write<u32>(base_ + 0x38, queue_size);
         if (legacy_)
@@ -237,6 +234,10 @@ public:
             write_address(base_ + 0x90, physical(&queue.available));
             write_address(base_ + 0xa0, physical(&queue.used));
             write<u32>(base_ + 0x44, 1);
+            if (read<u32>(base_ + 0x44) != 1)
+            {
+                return Status::fault("Virtio MMIO block queue activation failed");
+            }
         }
         return Status::success();
     }
@@ -339,17 +340,7 @@ public:
 
     u64 capacity() const
     {
-        for (usize i = 0; i < 8; ++i)
-        {
-            const auto generation = read<u8>(common_ + 21);
-            const auto low = read<u32>(device_);
-            const auto high = read<u32>(device_ + 4);
-            if (generation == read<u8>(common_ + 21))
-            {
-                return (u64{high} << 32) | low;
-            }
-        }
-        return 0;
+        return read_capacity({device_, 8, common_ + 21, false});
     }
 
     Status setup(Queue& queue)
@@ -361,7 +352,7 @@ public:
         }
         write<u16>(common_ + 24, queue_size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset + 2 > notify_length_)
+        if (((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return Status::invalid_argument("Virtio notification is outside its PCI capability");
         }
@@ -370,7 +361,8 @@ public:
         write_address(common_ + 40, physical(&queue.available));
         write_address(common_ + 48, physical(&queue.used));
         write<u16>(common_ + 28, 1);
-        return Status::success();
+        return read<u16>(common_ + 28) == 1 ? Status::success()
+                                            : Status::fault("Virtio PCI block queue activation failed");
     }
 
     void notify()
@@ -438,53 +430,21 @@ private:
 
     Status load_caps()
     {
-        if (!(config32(4) & (1u << 20)))
+        virtio::PciCapabilities caps;
+        if (auto status = caps.load([this](u16 offset) { return config32(offset); }, bars_, bar_sizes_); !status)
         {
-            return Status::unsupported("Virtio PCI device lacks modern capabilities");
+            return status;
         }
-        u8 cap = config_byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.has_capacity())
         {
-            if (cap < 0x40 || cap > 0xec)
-            {
-                return Status::invalid_argument("invalid Virtio PCI capability chain");
-            }
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9 && length >= 16)
-            {
-                const auto type = config_byte(cap + 3);
-                const auto bar = config_byte(cap + 4);
-                const auto offset = config32(cap + 8);
-                const auto size = config32(cap + 12);
-                if (bar < 6 && bars_[bar] && offset <= bar_sizes_[bar] && size <= bar_sizes_[bar] - offset)
-                {
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56)
-                    {
-                        common_ = address;
-                    }
-                    if (type == 2 && size >= 2 && length >= 20)
-                    {
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3 && size >= 1)
-                    {
-                        isr_ = address;
-                    }
-                    if (type == 4 && size >= 8)
-                    {
-                        device_ = address;
-                    }
-                }
-            }
-            cap = config_byte(cap + 1) & 0xfc;
+            return Status::unsupported("incomplete virtio-pci block capabilities");
         }
-        if (cap || !common_ || !notify_ || !device_)
-        {
-            return Status::unsupported("incomplete Virtio PCI block capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
+        device_ = caps.device;
         return Status::success();
     }
 
@@ -513,13 +473,25 @@ public:
     {
     }
 
+    Status abort_probe()
+    {
+        ready_ = false;
+        return claimed_ ? virtio::reset_device(transport_) : Status::success();
+    }
+
     Status initialize()
     {
         if (shutdown_started_)
         {
             return Status::would_block("Virtio block shutdown closed admission");
         }
-        return detail::probe_device(transport_, detail::block_reset, io_timeout_ns, [this] { return start(); });
+        return detail::probe_device(
+            transport_,
+            claimed_,
+            detail::block_reset,
+            io_timeout_ns,
+            [this] { return start(); }
+        );
     }
 
 private:
@@ -554,8 +526,11 @@ private:
             transport_.status(transport_.status() | 128);
             return result;
         }
+        if (!virtio::start_device(transport_, transport_.legacy()))
+        {
+            return fail("Virtio block rejected DRIVER_OK");
+        }
         pci::commit_probe(transport_);
-        transport_.status(transport_.status() | 4);
         ready_ = true;
         return Status::success();
     }
@@ -876,6 +851,7 @@ private:
 
     Transport transport_{};
     Queue& queue_;
+    bool claimed_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
     interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &VirtioBlock::serve_interrupt};
@@ -893,6 +869,7 @@ using NativeDisk = VirtioBlock<PciTransport>;
 #endif
 alignas(NativeDisk) std::byte disk_storage[sizeof(NativeDisk)];
 NativeDisk* disk{};
+NativeDisk* candidate{};
 Queue native_queue{};
 bool disk_probe_attempted{};
 Status disk_probe_result{};
@@ -910,7 +887,7 @@ Result<driver::BlockDevice*> probe_virtio_block()
     }
     disk_probe_attempted = true;
     disk_probe_result = Status::busy("original Virtio block probe is active");
-    auto* candidate = new (disk_storage) NativeDisk(native_queue);
+    candidate = new (disk_storage) NativeDisk(native_queue);
     disk_probe_result = candidate->initialize();
     if (!disk_probe_result)
     {
@@ -918,6 +895,11 @@ Result<driver::BlockDevice*> probe_virtio_block()
     }
     disk = candidate;
     return static_cast<driver::BlockDevice*>(disk);
+}
+
+Status abort_virtio_block_probe()
+{
+    return candidate ? candidate->abort_probe() : Status::success();
 }
 
 static Status check_block_owner(const driver::BlockDevice& device)

@@ -84,7 +84,11 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    an account transaction short, and keeps SIGHUP at its default.
 5. For an ordinary account login gives the pts to the user (`fchown`, mode
    0620) before the credentials drop, then checks the session again as that
-   user. login executes `/bin/oksh` with SIGHUP at its default.
+   user. login executes `/bin/oksh` with SIGHUP at its default. It sets
+   `HOME`, `USER` and `LOGNAME` from the authenticated account, adds
+   `PATH=/bin:/usr/pkg/bin`, `TERM=vt100`, `LANG=C.UTF-8` and the lease
+   epoch. Only the epoch stays behind when oksh runs a program. In images
+   with the musl userland, run `sh -i` at the console for interactive ash.
 6. The session ends when login or the shell exits, when the slave's last
    descriptor closes (the master reads EIO or polls POLLHUP), or when the lease
    is revoked (the console polls POLLERR|POLLHUP). getty writes out what is left

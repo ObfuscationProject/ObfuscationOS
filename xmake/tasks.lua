@@ -574,7 +574,7 @@ task("qemu-desktop")
         description = "Build the desktop image and run it in a window; the machine keeps its disk between runs",
         options = {
             {nil, "smp", "kv", "1", "Number of guest CPUs"},
-            {nil, "size", "kv", "1024x768", "Screen size: 640x480, 800x600 or 1024x768"},
+            {nil, "size", "kv", "1024x768", "Screen size: 800x600, 1024x768, 1280x720, 1280x800, 1366x768, 1600x900, 1920x1080"},
             {nil, "memory", "kv", nil, "RAM, such as 1024M (default: 512M on most profiles)"},
             {nil, "fresh", "k", nil, "Start over with a new disk; accounts and documents on the old one are lost"},
             {nil, "disk", "kv", nil, "The machine's disk (default build/<arch>/<mode>/desktop-disk.img)"},

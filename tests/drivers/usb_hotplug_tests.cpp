@@ -1712,12 +1712,12 @@ struct Window final : display::InputTaker
     {
     }
 
-    bool begin_present(u32) override
+    Result<bool> begin_present(u32, u32) override
     {
         return true;
     }
 
-    void presented(u32) override
+    void presented(u32, u32) override
     {
     }
 };

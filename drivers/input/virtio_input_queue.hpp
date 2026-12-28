@@ -6,11 +6,11 @@
 // The device writes one event per posted buffer and needs a free buffer for
 // each event it reports; without one, QEMU drops the event. The harvester
 // moves every completed event into a staging ring and gives its buffer back
-// to the device at once. With an interrupt line the interrupt handler normally
-// harvests, so the device's buffers are refilled when the events
-// arrive. Poll also recovers completions with a missing interrupt.
-// seat0 consumes the staging ring through poll(). Normal traffic has one
-// producer and one consumer. Inserting a loss marker excludes the harvester.
+// to the device at once. With an interrupt line the interrupt handler
+// refills buffers on arrival. poll() also harvests, in case the device
+// completed a buffer without its interrupt being served. seat0 consumes the
+// staging ring through poll(). The harvester and poll share a lock so a loss
+// can invalidate the entire unread backlog.
 
 #include <ok/display/device.hpp>
 
@@ -96,7 +96,7 @@ public:
         return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
     }
 
-    // Deepest backlog seen, and events dropped because the ring was full.
+    // Deepest backlog seen, and records invalidated by loss.
     [[nodiscard]] u32 peak() const
     {
         return peak_.load(std::memory_order_relaxed);
@@ -107,29 +107,50 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
-    void count_drop(u32 count = 1)
+    // Both sides are excluded while the gap replaces the unread backlog.
+    void lose_event(u32 count = 1)
     {
-        dropped_.store(dropped_.load(std::memory_order_relaxed) + count, std::memory_order_relaxed);
+        dropped_.store(dropped() + size() + count, std::memory_order_relaxed);
+        discard();
+    }
+
+    void retire()
+    {
+        lose_event();
+        retired_ = true;
+    }
+
+    [[nodiscard]] bool retired() const
+    {
+        return retired_;
+    }
+
+    // The device was reset and has a new queue.
+    void restart()
+    {
+        discard();
+        retired_ = false;
     }
 
 private:
+    bool retired_{};
     Staged events_[Capacity]{};
     std::atomic<u32> head_{0}, tail_{0}, peak_{0}, dropped_{0};
 };
 
-// Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring, up to one ring per lock hold. A buffer is
-// always reposted, so the device never runs out; an event that finds the
-// staging ring full is dropped and counted (seat0 itself drops beyond its
-// own queue). `used` and `available` are the driver's running indices. Notify the
-// device for moved descriptors and the seat for added records. `Ring` is
-// a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
-// orders the ring accesses as the transport's barrier does.
+// Buffers given back, and records poll() can now deliver. A loss counts as
+// the one record that tells of it: the backlog it replaced is gone.
 struct Harvest
 {
     usize moved{}, added{};
 };
 
+// Moves completed events from the used ring into `staging` and gives their
+// buffers back. The reposts are published together, only after validating one
+// used snapshot. `used` and `available` are the driver's running indices.
+// Notify the device for moved buffers and the seat for added records. `Ring`
+// is a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
+// orders the ring accesses as the transport's barrier does.
 template <u16 Size, typename Ring, usize Capacity, typename Barrier>
 Harvest harvest(
     Ring& ring,
@@ -141,33 +162,65 @@ Harvest harvest(
     Barrier&& barrier
 )
 {
-    Harvest result{};
-    while (result.moved < Size)
+    if (staging.retired())
     {
-        barrier();
-        if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
-        {
-            break;
-        }
-        barrier(); // The used index publishes both the element and its event.
+        return {};
+    }
+    barrier();
+    const u16 end = little(*reinterpret_cast<volatile u16*>(&ring.used.index));
+    const u16 count = static_cast<u16>(end - used);
+    if (!count)
+    {
+        return {};
+    }
+    const u16 outstanding = static_cast<u16>(available - used);
+    if (count > outstanding || outstanding > Size)
+    {
+        staging.retire();
+        return {0, 1};
+    }
+    // The device publishes the elements and payloads before the index.
+    barrier();
+    usize added = 0;
+    // The backend may have dropped releases after consuming its last buffer.
+    const bool exhausted = count == outstanding;
+    if (exhausted)
+    {
+        staging.lose_event(count);
+        added = 1;
+    }
+    bool seen[Size]{};
+    for (u16 index = 0; index < count; ++index)
+    {
         const auto element = ring.used.ring[used % Size];
         ++used;
-        const auto id = static_cast<u16>(little(element.id) % Size);
-        const auto& event = buffers[id];
-        if (staging.full())
+        const auto id = little(element.id);
+        if (id >= Size || seen[id])
         {
-            staging.count_drop();
+            staging.retire();
+            return {0, 1};
+        }
+        seen[id] = true;
+        ring.available.ring[(available + index) % Size] = little(static_cast<u16>(id));
+        if (exhausted)
+        {
+            continue;
+        }
+        if (little(element.length) != sizeof(Event) || staging.full())
+        {
+            staging.lose_event();
+            added = 1;
         }
         else
         {
-            ++result.added;
+            const auto& event = buffers[id];
             staging.push({{little(event.type), little(event.code), static_cast<i32>(little(event.value))}, origin});
+            ++added;
         }
-        ring.available.ring[available % Size] = little(id);
-        barrier();
-        *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
-        ++result.moved;
     }
-    return result;
+    available += count;
+    barrier();
+    *reinterpret_cast<volatile u16*>(&ring.available.index) = little(available);
+    return {count, added};
 }
 } // namespace os::drivers::input_detail

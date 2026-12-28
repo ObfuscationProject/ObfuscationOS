@@ -4,11 +4,11 @@
 [NATIVE_WINDOWS](plans/NATIVE_WINDOWS.md). The kernel's window service holds the
 windows, their order, the focus, the input and the lock (ObfuscationKernel
 `docs/modules/window-service.md`); this program draws what the service names and
-decides nothing. No image starts it yet: the Wayland compositor
+owns the screen size. No image starts it yet: the Wayland compositor
 ([COMPOSITOR](COMPOSITOR.md)) stays the desktop's until step 5.
 
 ```
-window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]
+window-compositor [--display NAME] [--fonts DIRECTORY] [--user-desktop ID UID] [--trace]
 ```
 
 It needs the seat lease, so it runs as the display user or root. It ends when the
@@ -17,12 +17,89 @@ lease is taken away, including during startup. A refused compositor role
 `CONNECT`, `SET_SCREEN` or `GET_SCENE`) takes the same successful exit path.
 A later compositor finds every window where it was.
 
+## Mode changes
+
+The lease holder first checks for an interrupted trial in
+`/run/wayland/display-previous`, then for a confirmed machine choice in
+`/var/display/size`. Both use the same listed dimensions as the Wayland
+compositor. A failed startup mapping tries the boot mode and smaller modes.
+Once a second on virtio-gpu0, even when idle, the compositor checks for a
+new host suggestion. This never overrides the chosen size. On a switch or a `MODE_CHANGED`
+event, it checks the actual active mode, maps a replacement before dropping
+the old buffer, and calls `SET_SCREEN` again. This lets the window service
+clamp the pointer, scale tablets, move windows back into reach and resize
+maximized windows across desktops. If mapping fails it requests the old
+mode again. A late GPU answer delays this request and the next frame.
+If the old mode is unavailable, it walks down the list of smaller modes
+just as at startup. The next scene repaints the entire new canvas. An
+interrupted present gets no frame acknowledgement from a stale vblank.
+
+## Settings
+
+ABI 102 gives the compositor only the number of the shown desktop.
+It opens the control sockets even at the greeter. Without a registered
+owner it applies the machine preference but refuses Settings connections.
+The fixture can still supply `--user-desktop ID UID` at startup.
+
+### Session service contract
+
+Before starting the compositor, prepare `/run/wayland` (71:71, mode 0711)
+and `/var/display` (71:71, mode 0700). Preserve `display-previous` across
+restarts. The native session service must keep one Unix stream connection
+to `/run/wayland/display-users`. The compositor checks `SO_PEERCRED` at
+accept and admits only uid 0. Keep this descriptor private and close it
+on exec. The first connection replaces any command-line assignments.
+
+Send one 12-byte record at a time, three native-endian `uint32_t` values
+in the order **operation, desktop number, owner uid**. The compositor
+returns one binary byte per complete record, 1 for success or 0 for refusal.
+
+| Operation | When to send |
+| --- | --- |
+| 1 | After `CREATE_DESKTOP` for a user, send the returned number and that user's uid. Wait for success before starting user programs with `OK_DESKTOP` set to the decimal number. |
+| 2 | When ending the desktop, send the same number and uid. Wait for success before discarding the assignment. |
+
+Never register the greeter. A zero desktop number, uid `UINT32_MAX`,
+unknown operation or conflicting owner is refused. Repeating a registration
+with the same uid succeeds. Revocation requires both fields to match.
+It closes that desktop's Settings connections and cancels its trial,
+including a queued Keep. A lost manager connection revokes all assignments.
+After either process restarts, reconnect and replay every live user desktop.
+Use `LOCK` and `SHOW_DESKTOP` for visibility changes. Hiding a desktop
+ends its trial but preserves the assignment.
+
+This is the compositor side of the native session contract. The default
+Wayland session still uses its existing control protocol. Switching the
+service graph also needs seatd integration and a readiness notification.
+
+### Settings clients
+
+Native Settings watches `/run/wayland/display`, a Unix stream socket.
+The compositor binds the connection to the shown desktop and the
+`SO_PEERCRED` uid, then checks both against a fresh scene before changing
+or keeping a size. Up to eight clients can
+subscribe. Each request is one byte (index 0–7, Keep 8, Revert 9). Each
+reply is a full `gui_display_reply` snapshot in native byte order
+(`lib/gui/display_client.h`). A client that stops reading loses its
+connection. The same `gui_display` callbacks drive the Settings page on
+both desktops.
+
+Only the requesting connection may confirm a trial, within 15 seconds.
+Disconnect, timeout or a different desktop (including lock) restores the
+previous dimensions. Lease loss leaves the record for the next compositor.
+The countdown runs even when a frame is waiting. A busy device delays
+restoration by one second. Other refusals of `SET_MODE` delay the retry
+by 10 seconds, doubling up to 60 seconds. The seat keeps the recovery
+record through mapping failures and refuses a second trial until the
+return is complete. Both compositors use the trial in
+`apps/seat/display_size.h`. Keep reports a failed durable save separately.
+
 ## A frame
 
 1. `SCENE` on `/dev/windows` says that something changed. The compositor
    services the display first and reads at most one scene event per poll. While
-   a present waits for vblank, it watches only for display events and the end of
-   the lease. Scene changes gather into one notification.
+   a present waits for vblank, it still handles display events, trial deadlines
+   and disconnects. Scene changes gather into one notification.
 2. `GET_SCENE` gives the visible windows from the bottom up, the pointer and what
    changed in each picture. The compositor asks for eight entries at first and
    doubles the capacity on `ENOSPC` up to the desktop limit. On `ENOMEM` it
@@ -53,7 +130,7 @@ A later compositor finds every window where it was.
    to draw its next picture. It does not prove that the previous picture was
    visible. It can arrive while that picture still awaits a mapping.
 
-If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
+If `PRESENT` returns `EAGAIN` or `EBUSY`, the compositor waits 25 ms, doubling up to
 1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
 The compositor keeps every rectangle it overwrote and repaints their union
 with the new damage. The first frame and desktop switches cover the entire
@@ -64,6 +141,9 @@ busy response starts a one-second deadline. Acceptance clears it. On
 expiry the compositor releases its direct seat lease and ends.
 Revocation ends the wait, and `EACCES` on display present ends the lease
 immediately.
+
+One second of continuous busy activation returns the lease. A pending GPU
+completion (`EAGAIN`) has no such deadline.
 
 The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
@@ -83,7 +163,12 @@ unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
 left button on `SYNC_LOST` across the connection, loss of focus or pointer
-leave. Only a release matching the press serial changes the probe's mark.
+leave. Only an in-bounds button-up with the press serial activates the mark,
+even when the leave is still queued. The window service must order loss
+before release or distinguish a cancelled button from an ordinary up.
+A zero-state synthetic release with the original serial and coordinates
+is indistinguishable on the existing UAPI. The probe requests a minimum
+51×35 content area so the animated mark fits inside its border.
 An unmatched release or cancellation schedules no drawing.
 
 ## Drawing
@@ -126,7 +211,13 @@ package and replaces it only after the archive and manifest are complete.
   whole scene anew. A scripted clock and devices exercise vblank, scene
   notifications, scene growth and allocation failures, startup lease loss,
   refused presents, title recovery, mapping retries, replacement and a switch
-  to the greeter.
+  to the greeter. Fifty mode switches interrupt pending presents, including
+  a mapping failure that must restore the previous mode and a refused
+  restore that steps down. The model exercises startup choices, timeout,
+  lock, confirmation, client loss and delayed restoration. Scripted peer
+  credentials cover manager admission, a split registration, a wrong uid,
+  revocation racing Keep and loss of the manager. Another switch
+  must repaint even when the simultaneous scene notification goes stale.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
   fixture packaging, traces and screenshot comparisons. With
   `OK_TEST_KERNEL_SDK` it also exercises buffer reuse, retries, cancellation
@@ -147,7 +238,7 @@ package and replaces it only after the archive and manifest are complete.
 
 ## Limits
 
-- One display; the mode is the one that is active at the start.
+- One display, up to eight modes.
 - A process may have 128 windows and half of its desktop's picture memory. A
   desktop holds 256 windows, all of which this program can map at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel

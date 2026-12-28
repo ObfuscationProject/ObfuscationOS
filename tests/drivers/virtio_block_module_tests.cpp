@@ -40,6 +40,11 @@ Status capability_virtio_block_shutdown(const driver::BlockDevice& owner)
     return &owner == &original ? health : Status::unsupported();
 }
 
+Status abort_virtio_block_probe()
+{
+    std::abort();
+}
+
 Status preflight_virtio_block_shutdown(const driver::BlockDevice&)
 {
     std::abort();
@@ -50,6 +55,23 @@ Status stop_virtio_block_shutdown(const driver::BlockDevice&)
     std::abort();
 }
 } // namespace os::drivers
+
+namespace
+{
+bool pinned{};
+} // namespace
+
+ok::Result<void*> ok::native_module_allocate(const NativeModuleContext&, usize, AllocationContext)
+{
+    pinned = true;
+    return &pinned;
+}
+
+ok::Status ok::native_module_free(const NativeModuleContext&, void*, usize)
+{
+    pinned = false;
+    return {};
+}
 
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,

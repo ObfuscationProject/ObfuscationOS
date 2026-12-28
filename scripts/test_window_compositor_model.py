@@ -30,13 +30,16 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
         canvas = Path(directory) / "canvas.o"
         subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / "lib/gui/canvas.c"), "-o", str(canvas)],
                        check=True)
+        files = Path(directory) / "fileio.o"
+        subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / "lib/gui/fileio.c"), "-o", str(files)],
+                       check=True)
         subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
-                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), str(canvas), "-o", str(binary)], check=True)
-        output = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
+                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), str(canvas), str(files), "-o", str(binary)], check=True)
+        output = subprocess.run([str(binary)], cwd=directory, check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
     # Only the ninth attempt was accepted. Earlier scenes have no frame record.
     if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:
         raise ValueError("unexpected frame trace during presentation retry")
-    if output.count("OK_WINDOW_COMPOSITOR end=lease\n") != 10:
+    if output.count("OK_WINDOW_COMPOSITOR end=lease\n") != 15:
         raise ValueError("a lease did not end cleanly")
     found = MARKER.search(output)
     if not found:

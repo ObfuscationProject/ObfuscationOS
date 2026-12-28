@@ -35,6 +35,8 @@
 #define OK_COMPOSITOR_H
 
 #include "../../lib/gui/theme.h"
+#include "../seat/display_size.h"
+#include "../seat/present.h"
 #include "backend.h"
 #include "frame_digest.h"
 #include "pointer_frame.h"
@@ -202,7 +204,7 @@ struct comp_layer
         int32_t width, height;
     } sent[8];
 
-    int sent_count;
+    int sent_count, resize_deferred;
     int32_t sent_width, sent_height; /* the last configure's size */
 };
 
@@ -338,6 +340,20 @@ struct comp_seat
     int cursor_hidden;
 };
 
+struct comp_modes
+{
+    struct display_size sizes[8];
+    char rollback[600];
+
+    uint32_t count, active;
+    struct display_trial trial;
+    int suggested;
+    const char* path;
+    struct wl_list clients;
+    struct wl_resource* owner;
+    struct wl_event_source* timer;
+};
+
 struct comp_server
 {
     struct wl_display* display;
@@ -346,6 +362,8 @@ struct comp_server
      * into `scene` and copies to the scanout buffer (frame_pixels, pitch
      * bytes per row) behind `frame`. */
     uint32_t width, height, pitch, refresh_mhz;
+    struct comp_modes modes;
+    struct wl_list outputs;
     char output_name[32];
     const char* requested_display; /* --display NAME, or NULL: the first display */
     uint64_t lease_generation;
@@ -378,9 +396,9 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending, present_failed;
-    uint32_t activation_start, retry_after; /* ms since the first EBUSY */
-    uint32_t frame_serial, picture_frame;
     int retry_waiting, retry_ms;
+    struct activation activation;
+    uint32_t frame_serial, picture_frame;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
     struct wl_event_source* present_watchdog;
@@ -475,7 +493,24 @@ void comp_seat_client_presented(struct comp_server* server);
 void comp_seat_client_revoked(struct comp_server* server);
 void comp_seat_client_failed(struct comp_server* server, int error);
 
+/* modes.c */
+int comp_modes_init(struct comp_server* server);
+void comp_modes_resume(struct comp_server* server);
+void comp_modes_cancel(struct comp_server* server);
+void comp_modes_tick(struct comp_server* server, uint32_t now);
+void comp_modes_changed(struct comp_server* server);
+
 /* output.c */
+int comp_output_resize(
+    struct comp_server* server,
+    uint32_t width,
+    uint32_t height,
+    uint32_t pitch,
+    uint32_t refresh,
+    uint32_t* pixels
+);
+void comp_layer_resize(struct comp_layer* layer);
+void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t old_height);
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
 
 /* launch.c: the `-- CLIENT` mode */
@@ -576,7 +611,7 @@ void comp_shell_toplevel_changed(struct comp_surface* surface);
 void comp_shell_toplevel_unmapped(struct comp_surface* surface);
 
 /* render.c */
-int comp_repaint(struct comp_server* server); /* dispatch timeout until retry, or -1 */
+void comp_repaint(struct comp_server* server);
 /* Backend callbacks: a presented frame's vblank `sequence` started at
  * `time_ms`; the kernel revoked the seat lease. */
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms);

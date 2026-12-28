@@ -26,6 +26,12 @@ class QemuDesktopTests(unittest.TestCase):
         kernel = Path("/k.bin" if arch in ("i386", "x86_64") else "/k")
         return desktop.desktop_command(Path("/q"), arch, kernel, Path("/d.img"), **options)
 
+    def test_start_sizes(self):
+        self.assertEqual(desktop.SIZES, ("800x600", "1024x768", "1280x720", "1280x800", "1366x768", "1600x900", "1920x1080"))
+        for size in desktop.SIZES:
+            w, h = map(int, size.split("x"))
+            self.assertIn(f"virtio-gpu-pci,id=gpu0,xres={w},yres={h}", self.command("x86_64", size=(w, h)))
+
     def test_every_profile_gets_one_screen_with_a_keyboard_and_a_tablet(self):
         for arch in ARCHES:
             with self.subTest(arch=arch):
@@ -40,6 +46,12 @@ class QemuDesktopTests(unittest.TestCase):
                 if arch in MMIO:  # the kernel's console takes the lowest-addressed keyboard, the last one here
                     self.assertLess(command.index(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"),
                                     command.index("virtio-keyboard-device"))
+
+    def test_no_board_brings_a_second_screen(self):
+        for arch in ARCHES:
+            command = self.command(arch)
+            self.assertEqual(command.count("-vga"), 1, arch)
+            self.assertEqual(command[command.index("-vga") + 1], "none", arch)
 
     def test_workflow_uses_the_launchers_machine(self):
         import test_desktop_workflow as workflow

@@ -37,7 +37,7 @@ C11, one header (`gui.h`), no global state:
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths: 2 for East Asian Wide/Fullwidth (Unicode 15.1 ranges), 0 for combining marks and format controls |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with vi and ash on musl |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
@@ -165,7 +165,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 - PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
-  with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
+  with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
+  current PTY size after a resize. The master is non-blocking and
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
@@ -175,10 +176,13 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
   first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
   DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
-  hold a code point, width (1, 2, or 0 for the right half of a wide
+  hold a base and up to two trailing zero-width code points shaped together,
+  width (1, 2, or 0 for the right half of a wide
   character), colours and attributes; writing over either half of a wide
-  character clears both; a wide character at the last column wraps whole;
-  autowrap uses the pending-wrap rule. 256 lines of scrollback
+  character clears both. Insertion before a wide character moves both
+  cells. Inserting between them clears the pair. A wide character at the
+  last column wraps whole and its padding is omitted from copied text.
+  Autowrap uses the pending-wrap rule. 256 lines of scrollback
   (Shift+PageUp/PageDown, the wheel) and an alternate screen.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
@@ -188,9 +192,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
-  Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
+  Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
-- Not yet: combining marks (dropped), 256/true colour (mapped to the
+- Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
 
@@ -207,11 +211,14 @@ erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to th
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
-- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
-  interrupted save is removed first), written, `fsync`ed and closed, renamed
-  over PATH, then the directory is opened and `fsync`ed. Success is reported
-  only after all of that; a failure keeps the document modified and shows
-  the errno.
+- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
+  The writer opens the destination directory once and uses `openat` to
+  create an exclusive temporary file with a short independent name. It
+  writes, syncs and closes the file, then uses `renameat` and syncs the
+  same directory. Long names need no room for an appended suffix. A
+  failure keeps the document modified and shows the errno. An interrupted
+  save may leave a temporary file. Later writers skip occupied names
+  and fail after 128 attempts.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
@@ -241,6 +248,10 @@ keys it does not use go back.
   of words (a unigram model, Viterbi over the cuts). Costs are integers with
   total orders and the search has a step budget, so every profile offers the
   same list. The ranking does not use the surrounding text.
+- Pointer choices wait for presentation of the current candidate page.
+  Editing or paging invalidates the old hit targets immediately. If resizing
+  the pool fails, the input method hides the old picture and retries after
+  one second while composition continues.
 - Learning: a chosen word, and a sentence of up to eight characters as a
   word of its own, gets cheaper with each use; at most 4096 entries, the
   least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
@@ -348,7 +359,7 @@ window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by defau
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
 the command line. Both replace the user's settings file durably
-(`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
+(`gui_settings_set`, one key per action, for root the system's `/etc/okgui/settings.conf`, for
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which
@@ -362,12 +373,31 @@ the desktop is plain only: 桌面 / Desktop (decision 0010).
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
 display names, the language and the wallpaper as segmented toggles (Left/Right
 or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
-bar. The window's title follows the names toggle at once: "Settings" with
-plain names, "Upsettings" with fun names (en); the chrome redraws it and the
-xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
+bar. A failure before replacement restores the previous selection and
+title. If directory sync fails after replacement, the window keeps the
+visible choice and warns that sync failed. The save marker uses a positive
+errno before replacement and its negative after replacement for replay.
+The title changes to "Settings" for plain names or "Upsettings" for fun
+names in English. The window updates its chrome and xdg toplevel title.
+The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
+
+**Display** lists the sizes advertised by the compositor, with the current
+size and the host suggestion marked. Select with the pointer or arrow keys
+and press Enter or **Try size**. The status bar reports a refused size or a
+failed save. **Keep** becomes available only when the frame containing
+the current trial's question has been presented. It saves the choice for the machine. **Revert**, Escape,
+closing Settings or leaving the trial unanswered for 15 seconds restores
+the previous size. The countdown and the result come from the lease
+holder through `ok_display_v1` on Wayland or the [native display
+socket](WINDOW_COMPOSITOR.md#settings) with `OK_DESKTOP`.
+The page stays visible with disabled controls on an older compositor.
+If a layer cannot allocate buffers before its first frame, the shell exits
+with an error so the session service can restart the greeter or return to
+login. After a frame has been shown, the layer retries once a second.
+A new configure replaces the pending size immediately, including on rollback.
 
 ## Notes for the compositor
 

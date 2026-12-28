@@ -52,7 +52,6 @@
 /* Bytes waiting for a program that does not read its terminal: a paste and
  * some typing; more is refused. */
 #define QUEUE_LIMIT (2u * GUI_PASTE_LIMIT)
-#define ROW_TEXT (VT_MAX_COLS * 4 + 1)
 
 struct terminal
 {
@@ -78,7 +77,7 @@ struct terminal
     term_select drawn_select;
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
-    char (*drawn_rows)[ROW_TEXT];
+    char (*drawn_rows)[VT_ROW_BYTES];
     char* row_report;
     size_t row_report_length;
     int failed;
@@ -138,7 +137,7 @@ static void draw(void* user, gui_canvas* canvas)
     terminal->drawn_y = terminal->term.y;
     for (int row = 0; row < terminal->term.rows; ++row)
     {
-        char text[ROW_TEXT], hex[2 * ROW_TEXT + 1], line[2 * ROW_TEXT + 256];
+        char text[VT_ROW_BYTES], hex[2 * VT_ROW_BYTES + 1], line[2 * VT_ROW_BYTES + 256];
         int wide[VT_MAX_COLS], wide_count;
         size_t length =
             vt_row_text(&terminal->term, terminal->scrollback, row, text, sizeof(text), wide, VT_MAX_COLS, &wide_count);
@@ -655,6 +654,13 @@ static void close_request(void* user)
     }
 }
 
+static void shell_defaults(void)
+{
+    /* Ash excludes bracketed escapes from the prompt width. */
+    setenv("LANG", "C.UTF-8", 0);
+    setenv("PS1", geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]", 0);
+}
+
 static pid_t spawn(struct terminal* terminal, char** program)
 {
     terminal->master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -706,18 +712,10 @@ static pid_t spawn(struct terminal* terminal, char** program)
             close(slave);
         }
         setenv("TERM", "xterm", 1);
-        char columns[16], lines[16];
-        snprintf(columns, sizeof(columns), "%d", terminal->term.cols);
-        snprintf(lines, sizeof(lines), "%d", terminal->term.rows);
-        setenv("COLUMNS", columns, 1);
-        setenv("LINES", lines, 1);
-        /* The prompt in gamboge (ANSI yellow, theme.h) unless the user set
-         * one; the BusyBox shell has no line editing, so the escapes are
-         * printed as they are and cost no width. */
-        if (!getenv("PS1"))
-        {
-            setenv("PS1", geteuid() ? "\033[33m$ \033[0m" : "\033[33m# \033[0m", 1);
-        }
+        /* BusyBox lets environment sizes override later PTY resizes. */
+        unsetenv("COLUMNS");
+        unsetenv("LINES");
+        shell_defaults();
         signal(SIGPIPE, SIG_DFL);
         execv(program[0], program);
         _exit(127);

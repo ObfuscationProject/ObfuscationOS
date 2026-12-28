@@ -28,9 +28,10 @@ ok::Status reset_device(
     );
 }
 
-// Block and entropy keep their static queues on any failed reset.
+// Block and entropy keep their static queues on any failed reset. `claimed`
+// stays set while the device may still know them.
 template <class Transport, class Start>
-ok::Status probe_device(Transport& transport, const WaitSubject& subject, ok::u64 timeout, Start start)
+ok::Status probe_device(Transport& transport, bool& claimed, const WaitSubject& subject, ok::u64 timeout, Start start)
 {
     if (auto status = transport.discover(); !status)
     {
@@ -47,6 +48,7 @@ ok::Status probe_device(Transport& transport, const WaitSubject& subject, ok::u6
         pci::rollback_probe(transport);
         return started.status();
     }
+    claimed = true;
     if (auto status = reset_device(transport, subject, timeout, started); !status)
     {
         return status;
@@ -54,6 +56,7 @@ ok::Status probe_device(Transport& transport, const WaitSubject& subject, ok::u6
     const auto status = start();
     if (!status && reset_device(transport, subject, timeout))
     {
+        claimed = false;
         pci::rollback_probe(transport);
     }
     return status;

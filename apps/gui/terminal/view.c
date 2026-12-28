@@ -242,7 +242,13 @@ void term_view_draw(
             {
                 gui_fill(canvas, x, y, width, view->cell_height, bg);
             }
-            if (cell->codepoint > ' ')
+            if (cell->marks[0])
+            {
+                char cluster[VT_CELL_BYTES];
+                size_t length = vt_cell_text(cell, cluster);
+                gui_draw_text(canvas, view->mono, x, y + view->ascent, cluster, length, fg);
+            }
+            else if (cell->codepoint > ' ')
             {
                 gui_draw_codepoint(canvas, view->mono, x, y + view->ascent, width, cell->codepoint, fg);
             }

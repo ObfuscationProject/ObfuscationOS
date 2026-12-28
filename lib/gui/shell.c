@@ -51,6 +51,8 @@ struct gui_layer
     struct wl_callback* frame_callback;
     struct gui_shm pool;
     int width, height; /* of the pool; 0: not configured */
+    int retry_width, retry_height;
+    uint64_t retry_due;
     int transparent, buffers;
     int redraw, closing, left_down;
     gui_damage damage;
@@ -157,6 +159,42 @@ void gui_layer_redraw(gui_layer* layer)
 
 /* ---- layer surfaces ---------------------------------------------------------- */
 
+static void resize_layer(gui_layer* layer, int width, int height)
+{
+    layer->retry_due = 0;
+    if (width != layer->width || height != layer->height)
+    {
+        gui_shm_destroy(&layer->pool);
+        memset(layer->age, 0, sizeof(layer->age));
+        layer->damage.count = 0;
+        layer->width = layer->height = 0;
+        if (gui_shm_create(
+                &layer->pool,
+                layer->shell->shm,
+                width,
+                height,
+                layer->buffers,
+                layer->transparent ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888
+            ))
+        {
+            layer->redraw = 0;
+            if (!layer->frames)
+            {
+                /* Let the session service restart a blank greeter or desktop. */
+                gui_shell_quit(layer->shell, 1);
+                return;
+            }
+            layer->retry_width = width;
+            layer->retry_height = height;
+            layer->retry_due = gui_now_ms() + 1000;
+            return;
+        }
+        layer->width = width;
+        layer->height = height;
+    }
+    gui_layer_redraw(layer);
+}
+
 static void layer_configure(
     void* data,
     struct ok_layer_surface_v1* role,
@@ -171,28 +209,15 @@ static void layer_configure(
     {
         return;
     }
-    if ((int)width != layer->width || (int)height != layer->height)
+    resize_layer(layer, (int)width, (int)height);
+}
+
+static void retry_layer(gui_layer* layer, uint64_t now)
+{
+    if (layer->retry_due && now >= layer->retry_due && !layer->closing)
     {
-        gui_shm_destroy(&layer->pool);
-        memset(layer->age, 0, sizeof(layer->age));
-        layer->damage.count = 0;
-        layer->width = layer->height = 0;
-        if (gui_shm_create(
-                &layer->pool,
-                layer->shell->shm,
-                (int)width,
-                (int)height,
-                layer->buffers,
-                layer->transparent ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888
-            ))
-        {
-            gui_shell_quit(layer->shell, 1);
-            return;
-        }
-        layer->width = (int)width;
-        layer->height = (int)height;
+        resize_layer(layer, layer->retry_width, layer->retry_height);
     }
-    gui_layer_redraw(layer);
 }
 
 static void layer_dismissed(void* data, struct ok_layer_surface_v1* role)
@@ -876,9 +901,17 @@ static int wait_ms(const gui_shell* shell)
 {
     uint64_t now = gui_now_ms();
     int timeout = gui_pace_timeout(&shell->pace, &shell->repeat);
-    if (shell->timer_ms)
+    uint64_t due = shell->timer_ms ? shell->timer_due : 0;
+    for (const gui_layer* layer = shell->layers; layer; layer = layer->next)
     {
-        uint64_t left = shell->timer_due > now ? shell->timer_due - now : 0;
+        if (layer->retry_due && (!due || layer->retry_due < due))
+        {
+            due = layer->retry_due;
+        }
+    }
+    if (due)
+    {
+        uint64_t left = due > now ? due - now : 0;
         int timer = left > 60000 ? 60000 : (int)left;
         if (timeout < 0 || timer < timeout)
         {
@@ -893,8 +926,10 @@ int gui_shell_run(gui_shell* shell)
     while (!shell->quit)
     {
         sweep(shell, 0);
+        uint64_t now = gui_now_ms();
         for (gui_layer* layer = shell->layers; layer; layer = layer->next)
         {
+            retry_layer(layer, now);
             if (layer->redraw && layer->width && !layer->frame_callback && !layer->closing)
             {
                 draw_layer(layer);

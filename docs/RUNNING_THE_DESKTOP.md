@@ -75,8 +75,21 @@ xmake qemu-desktop
 ```
 
 This builds the kernel and the image if they changed and opens the machine in a
-window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
-follows yours without being captured.
+window, 1024x768. Use `--size=800x600` for a smaller window or choose
+1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
+640x480 before its window is sized, which starts the guest at 1024x768.
+The pointer follows yours without being captured.
+
+Open **Settings → Display** to see the available sizes and any new size
+suggested by the host window. Choose **Try size**, then **Keep** within
+15 seconds to save it for all users of this disk. Escape or **Revert**
+undoes the change. A saved size takes precedence over the launch size.
+If the compositor stops during the trial, its replacement restores the
+previous size. If the driver lacks memory for that size, the system tries
+again after 10 seconds, then less often. You can choose another size while
+waiting. If the screen switches but the desktop cannot allocate its buffers,
+automatic retries stop to avoid flashing. At startup the system tries
+smaller buffers down to 640x480.
 
 The default is one CPU on all ten profiles. On x86_64, aarch64 and rv64,
 use `xmake qemu-desktop --smp=2` or `--smp=4`. The Python launcher,
@@ -149,7 +162,6 @@ accounts yet.
   networking, run `sntp SERVER` as administrator with a reachable NTP host
   name or address. In the release, bare `sntp` needs an NTP server from DHCP.
   Only the test network supplies a static fallback.
-- The screen has one size for the whole run.
 - An x86 machine with a card that asks for a very large PCI window, such as a VGA
   or ivshmem device with 256 MiB, is not supported.
 - One person uses the screen at a time; logging in as somebody else means

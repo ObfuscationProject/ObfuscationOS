@@ -282,10 +282,12 @@ static void activation(struct comp_server* server)
     pixman_box32_t full = {0, 0, 640, 480};
     assert(pixman_region32_contains_rectangle(&server->damage, &full) == PIXMAN_REGION_IN);
     unsetenv("COMPOSITOR_FAKE_RECLAIM");
-    ++model_ms;
-    comp_repaint(server);
+    /* Only the timer ends the wait: the loop does not repaint before it. */
+    assert(server->retry_waiting && server->retry_ms == 25 && server->activation.busy);
     assert(server->frame_serial == serial && !server->present_pending);
     model_ms += 25;
+    present_watchdog(server);
+    assert(!server->retry_waiting && server->repaint_needed);
     comp_repaint(server);
     assert(server->frame_serial == serial + 1);
     assert(server->present_pending && server->presenting.next == &callback && !confirmations);
@@ -316,9 +318,10 @@ static void expiry(struct comp_server* server)
         assert(!server->quit && !server->lease_held && failures == grant - 5);
     }
     handle(server, &(struct sp_message){.kind = SP_ENABLE, .grant = 8});
-    assert(comp_repaint(server) == 25 && server->retry_after);
+    comp_repaint(server);
+    assert(server->retry_waiting && server->activation.busy);
     handle(server, &(struct sp_message){.kind = SP_DISABLE, .grant = 8});
-    assert(disabled == 1 && !server->retry_after && !server->lease_held);
+    assert(disabled == 1 && !server->activation.busy && !server->retry_waiting && !server->lease_held);
     unsetenv("COMPOSITOR_FAKE_RECLAIM");
     handle(server, &(struct sp_message){.kind = SP_ENABLE, .grant = 9});
     comp_repaint(server);

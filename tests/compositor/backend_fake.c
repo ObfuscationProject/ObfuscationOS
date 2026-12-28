@@ -220,6 +220,12 @@ int backend_open(struct comp_server* server)
         return -1;
     }
     server->width = width;
+    server->modes.count = 2;
+    server->modes.sizes[0].width = width;
+    server->modes.sizes[0].height = height;
+    server->modes.sizes[1].width = 1280;
+    server->modes.sizes[1].height = 800;
+    server->modes.path = getenv("COMPOSITOR_FAKE_PREFERENCE");
     server->height = height;
     server->pitch = width * 4;
     server->refresh_mhz = 60000;
@@ -384,4 +390,33 @@ void backend_close(struct comp_server* server)
     backend_release(server);
     free(server->frame_pixels);
     server->frame_pixels = NULL;
+}
+
+int backend_suggestion(struct comp_server* server)
+{
+    (void)server;
+    return -1;
+}
+
+int backend_mode(struct comp_server* server, unsigned index)
+{
+    if (index >= server->modes.count)
+    {
+        return -1;
+    }
+    if (index == server->modes.active)
+    {
+        return 0;
+    }
+    unsigned w = server->modes.sizes[index].width, h = server->modes.sizes[index].height;
+    uint32_t* old = server->frame_pixels;
+    uint32_t* pixels = calloc((size_t)w * h, 4);
+    if (!pixels || comp_output_resize(server, w, h, w * 4, 60000, pixels))
+    {
+        free(pixels);
+        return -1;
+    }
+    free(old);
+    server->modes.active = index;
+    return 0;
 }

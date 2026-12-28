@@ -158,6 +158,15 @@ int main()
         return count / 1000;
     };
     assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
+    count = 0;
+    auto pending = [] { return false; };
+    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5 : 4; };
+    assert(poll_until(block_request, pending, backwards, 0, 10).message() == block_request.regressed);
+    auto frozen = [&]() -> Result<u64>
+    {
+        assert(++count <= PollLimit::max_stalled);
+        return 0;
+    };
     // wait_until: readiness wins before any wait; afterwards the device is
     // checked on its own line or a recovery pass; a waiter that cannot sleep
     // falls back to polling the same deadline.
@@ -170,6 +179,11 @@ int main()
     };
     auto always = [] { return true; };
     auto never = [] { return false; };
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
+    count = waits = 0;
+    assert(wait_until(block_request, [&] { return waits >= 1; }, never, healthy, 0, 100, sleeper));
+    assert(waits == 16);
+    count = waits = 0;
     assert(wait_until(block_request, [] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
     assert(wait_until(block_request, [&] { return waits == 3; }, always, healthy, 0, 10, sleeper) && waits == 3);
     // The device completed after two wakes but signalled on the fourth: the
@@ -217,11 +231,6 @@ int main()
     waits = 0;
     assert(wait_until(entropy_request, [&] { return waits >= 2; }, never, healthy, 0, 100, sleeper) && waits == 16);
     count = 0;
-    auto frozen = [&]() -> Result<u64>
-    {
-        assert(++count <= PollLimit::max_stalled);
-        return 0;
-    };
     assert(poll_until(block_request, never, frozen, 0, request_deadline_ns).message() == block_request.timed_out);
     count = 0;
     assert(

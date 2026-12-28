@@ -2,11 +2,13 @@
 #define _GNU_SOURCE
 #include "compositor.h"
 
+#include <errno.h>
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static int pixels, failures;
+static int pixels, failures, present_error;
 static pixman_image_t* reject;
 
 static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t* clip)
@@ -61,17 +63,7 @@ static pixman_bool_t counted_fill(
 
 void comp_damage_all(struct comp_server* server)
 {
-    assert(0);
-}
-
-uint32_t comp_now_ms(void)
-{
-    return 1;
-}
-
-void comp_seat_client_failed(struct comp_server* server, int error)
-{
-    assert(0);
+    pixman_region32_union_rect(&server->damage, &server->damage, 0, 0, server->width, server->height);
 }
 
 void comp_seat_client_presented(struct comp_server* server)
@@ -79,6 +71,21 @@ void comp_seat_client_presented(struct comp_server* server)
 }
 
 int comp_tracing;
+static uint32_t clock_ms;
+static int expired;
+
+uint32_t comp_now_ms(void)
+{
+    return clock_ms;
+}
+
+void comp_seat_client_failed(struct comp_server* server, int error)
+{
+    assert(error == EBUSY);
+    server->activation.busy = 0;
+    ++expired;
+}
+
 static int reports, hashes, presents, acknowledgements;
 
 void comp_log(const char* format, ...)
@@ -88,6 +95,11 @@ void comp_log(const char* format, ...)
 
 int backend_present(struct comp_server* server)
 {
+    if (present_error)
+    {
+        errno = present_error;
+        return -1;
+    }
     ++presents;
     return 0;
 }
@@ -373,6 +385,27 @@ int main(void)
     assert(server.retry_waiting && presents == 3 && pixman_region32_not_empty(&server.damage));
     assert(!wl_list_empty(&base.frames) && acknowledgements == 3);
     server.retry_waiting = 0;
+    for (int i = 0; i < 9; ++i)
+    {
+        present_error = i & 1 ? EAGAIN : EBUSY;
+        repaint(&server);
+        assert(!server.quit && server.retry_waiting && !server.present_pending);
+        assert(!wl_list_empty(&base.frames) && pixman_region32_not_empty(&server.damage));
+        assert(server.frame_serial == 3 && server.retry_ms <= 1000);
+    }
+    present_error = EAGAIN;
+    repaint(&server);
+    clock_ms = UINT32_MAX - 500;
+    repaint(&server);
+    present_error = EBUSY;
+    repaint(&server);
+    clock_ms += 999;
+    repaint(&server);
+    assert(!expired && server.retry_waiting);
+    ++clock_ms;
+    repaint(&server);
+    assert(expired == 1 && !server.quit && !wl_list_empty(&base.frames));
+    present_error = server.retry_waiting = 0;
     wl_list_remove(&callback);
     comp_repaint(&server);
     assert(presents == 4 && !pixman_region32_not_empty(&server.damage));

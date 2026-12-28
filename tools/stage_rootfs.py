@@ -594,6 +594,8 @@ def main() -> int:
         config = "netd-product.conf" if args.profile == "release" else "netd.conf"
         shutil.copyfile(project / "config" / config, etc_dir / "netd.conf")
         (etc_dir / "netd.conf").chmod(0o644)
+        # Follow lease renewals without giving netd ownership of /etc.
+        (etc_dir / "resolv.conf").symlink_to("../run/netd/resolv.conf")
 
     if desktop:
         stage_desktop(out, args, desktop)

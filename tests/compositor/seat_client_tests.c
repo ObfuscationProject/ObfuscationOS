@@ -1,5 +1,6 @@
 /* The real seat backend and client, with a scripted device and event loop. */
 #define _GNU_SOURCE
+#include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "../../apps/compositor/backend.h"
 #include "../../apps/seat/seat_protocol.h"
@@ -27,11 +28,24 @@ struct wl_event_source
     int (*ready)(int, uint32_t, void*);
 };
 
+#include "../../apps/seat/display_size.h"
+#include "../../apps/seat/present.h"
+
 struct comp_server
 {
     void* loop;
+
+    struct
+    {
+        struct display_size sizes[8];
+        uint32_t count, active;
+        struct display_trial trial;
+        const char* path;
+    } modes;
+
     struct wl_event_source* present_watchdog;
-    int present_failed, retry_after;
+    int present_failed;
+    struct activation activation;
     int lease_held, lease_presented, quit, revoked, ready_fd;
     int cursor_drawn, cursor_changed, present_pending, repaint_needed, retry_waiting, retry_ms;
     uint64_t lease_generation;
@@ -75,6 +89,16 @@ static void comp_new_picture(struct comp_server* shown)
 {
     shown->lease_presented = 0;
     shown->repaint_needed = 1;
+}
+
+static void comp_modes_resume(struct comp_server* shown)
+{
+    (void)shown;
+}
+
+static void comp_modes_cancel(struct comp_server* shown)
+{
+    assert(!shown->lease_held); /* no mode change on the way out */
 }
 
 #define comp_revoked(s) comp_seat_client_revoked(s)
@@ -195,6 +219,35 @@ static int seatd_connect(void)
 #define getsockopt(fd, level, name, credentials, length) ((credentials)->uid = 0, (void)(length), 0)
 #define close(fd) (modelled ? model_close(fd) : (void)(fd))
 #define OK_COMPOSITOR_INPUT_DISPATCH_H
+#define OS_SEAT_SCANOUT_H
+
+/* The mode never changes here: scanout_tests.c covers the buffers. */
+struct scanout
+{
+    struct ok_display_buffer_request buffer;
+    uint32_t* pixels;
+    uint32_t index;
+    int retry_restore;
+};
+
+static uint32_t picture;
+
+static int scanout_info(int fd, struct ok_display_info* info)
+{
+    (void)fd;
+    memset(info, 0, sizeof(*info));
+    info->mode_count = 1;
+    return 0;
+}
+
+#define scanout_set(...) (assert(0), -1)
+#define scanout_map(fd, info, index, next) ((void)(fd), (void)(next), assert(0), -1)
+#define scanout_restore(...) (assert(0), -1)
+#define scanout_hint(...) 0u
+#define scanout_drop(fd, frame) ((void)(fd), (void)(frame))
+#define comp_output_resize(...) (assert(0), -1)
+#define comp_damage_all(s) assert(0)
+#define comp_modes_changed(s) assert(0)
 
 struct input_losses
 {
@@ -209,6 +262,11 @@ struct input_losses
 #include "../../apps/compositor/backend_seat0.c"
 #pragma GCC diagnostic pop
 
+static void mapped(void)
+{
+    seat0.scanout.pixels = &picture;
+}
+
 static void opened(void)
 {
     memset(&seat, 0, sizeof(seat));
@@ -218,6 +276,7 @@ static void opened(void)
     seat.reconnect = &reconnect;
     server = (struct comp_server){.ready_fd = -1, .present_watchdog = &watchdog};
     count = refuse = release_error = model_no_source = 0;
+    mapped();
     handle(&server, &(struct sp_message){.kind = SP_OPENED, .id = 1});
 }
 
@@ -283,10 +342,10 @@ void seat_client_tests(void)
     opened();
     server.seatd_path = "model";
     handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 5});
-    server.retry_after = 25;
+    server.activation.busy = 1;
     release_error = EACCES;
     comp_seat_client_failed(&server, EBUSY);
-    assert(!server.quit && !server.lease_held && !server.retry_after);
+    assert(!server.quit && !server.lease_held && !server.activation.busy);
     assert(count == 1 && reports[0].kind == SP_REVOKED && reports[0].grant == 5);
     opened();
     refuse = EACCES;
@@ -310,6 +369,7 @@ void model_compositor_start(void)
     seat.fd = -1;
     seat0.seat_fd = MODEL_SEAT;
     seat0.display_fd = MODEL_DISPLAY;
+    mapped();
     server =
         (struct comp_server){.ready_fd = MODEL_READY, .present_watchdog = &watchdog, .seatd_path = "/run/seatd.sock"};
     assert(!comp_seat_client_init(&server));
