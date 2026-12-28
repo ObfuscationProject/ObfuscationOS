@@ -1,8 +1,7 @@
 -- The window compositor (docs/WINDOW_COMPOSITOR.md): its build by
 -- tools/build_window_compositor.py and the explicit fixture that
 -- scripts/test_window_compositor.py runs. Default images are unchanged.
-for _, name in ipairs({"window_compositor_build", "window_compositor_manifest_sha256",
-                              "window_desktop_build", "window_desktop_manifest_sha256"}) do
+for _, name in ipairs({"window_compositor_build", "window_compositor_manifest_sha256"}) do
     option(name)
         set_showmenu(true)
         set_description("Explicit admitted window compositor build input: " .. name)
@@ -72,15 +71,6 @@ target("window-compositor-fixture-archive")
             "--objcopy", path.join(toolchain, "bin", window_compositor_spec.triple .. "-objcopy"),
             "--rescue-root", path.join(window_compositor_builddir, "rootfs-rescue"),
             "--out", window_compositor_package}
-        local desktop = get_config("window_desktop_build")
-        local desktop_pin = get_config("window_desktop_manifest_sha256")
-        if desktop or desktop_pin then
-            assert(desktop and desktop_pin, "supply --window_desktop_build and --window_desktop_manifest_sha256 together")
-            table.insert(args, "--native-desktop-build")
-            table.insert(args, path.absolute(desktop))
-            table.insert(args, "--native-desktop-manifest-sha256")
-            table.insert(args, desktop_pin)
-        end
         window_compositor_run_python(batchcmds, "package_window_compositor_fixture.py", args)
     end)
 target_end()
