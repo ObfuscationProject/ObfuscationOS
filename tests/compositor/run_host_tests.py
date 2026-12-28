@@ -1011,6 +1011,10 @@ def main() -> int:
         result["status"] = "failed"
         result["error"] = repr(error)
         print(f"FAIL scope=model compositor host tests: {error}")
+        for log in (out / "commands.log", out / "build/build.log"):
+            if log.is_file():
+                print(f"--- the end of {log.name}")
+                print("\n".join(line[-400:] for line in log.read_text(errors="replace").splitlines()[-12:]))
         status = 1
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return status
