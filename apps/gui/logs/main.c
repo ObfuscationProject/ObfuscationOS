@@ -391,7 +391,8 @@ int main(int argc, char** argv)
     follow_timer(&app);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
-    if (status)
+    const int ended = status && errno == ENXIO; /* the desktop, not this program */
+    if (status && !ended)
     {
         fail("dispatch");
     }

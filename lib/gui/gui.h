@@ -1054,7 +1054,8 @@ int gui_chrome_hit(int width, int x, int y);
     void gui_window_set_title(gui_window* window, const char* title);
     /* Ask the compositor to minimise the window (it may ignore it). */
     void gui_window_minimize(gui_window* window);
-    /* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
+    /* Runs until gui_window_quit; returns its status, or 1 with errno on a
+     * protocol error. ENXIO: the desktop ended, as at a log out. */
     int gui_window_run(gui_window* window);
     void gui_window_quit(gui_window* window, int status);
 
