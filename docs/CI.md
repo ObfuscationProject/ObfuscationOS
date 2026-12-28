@@ -56,7 +56,7 @@ The `musl-userland` job (x86_64 and arm32) covers the static musl userland
 ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)). `tools/ports.py fetch`
 downloads the musl 1.2.5 and BusyBox 1.37.0 archives from their descriptor URLs
 and keeps them only when their SHA-256 equals the descriptor pin; the archives
-are cached under a key derived from the two descriptors and re-verified on every
+are cached under a key derived from their descriptors and re-verified on every
 use. `xmake port-build` builds musl and BusyBox with the profile's SysToolchain
 package, `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
 build manifest's exact hash), `qemu-distro --fs=ext4 --require-native` boots the
@@ -64,7 +64,10 @@ image with native acceptance, and `xmake musl-shell-test` runs
 `sh-acceptance.sh` and BusyBox `testsuite/runtest` against
 `ports/busybox/testsuite-gate.txt`: a failure the plan does not list, or a listed
 failure that passes, fails the job. The port build manifests and the guest
-receipt are uploaded as `musl-userland-<arch>-debug`. ppc is not in this job:
+receipt are uploaded as `musl-userland-<arch>-debug`. On x86_64 the job then runs
+`scripts/test_packages.py` (install, upgrade and rollback across power cuts) and
+`scripts/test_installer.py` (the recovery image formats a zeroed disk and installs
+the base system on it, which then boots; [PACKAGES](PACKAGES.md)). ppc is not in this job:
 the SysToolchain 0.1.1 `powerpc-eabi` archive is `--disable-multilib`, has no
 soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the

@@ -146,8 +146,9 @@ jobs:
     # failures in ports/busybox/testsuite-gate.txt. ppc: see the header.
     needs: kernel-sdk
     runs-on: ubuntu-24.04
-    # About 8 (x86_64) and 12 (arm32) minutes on hosted runners.
-    timeout-minutes: 30
+    # About 8 (x86_64) and 12 (arm32) minutes on hosted runners, and x86_64's
+    # package and installer gates.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -172,7 +173,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/port-archives
-          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json') }}
+          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json', 'ports/e2fsprogs/port.json') }}
       - name: Install host dependencies
         run: |
           sudo apt-get update
@@ -210,6 +211,31 @@ jobs:
         run: xmake qemu-distro --fs=ext4 --require-native --timeout=300
       - name: musl sh acceptance and BusyBox gate suite in QEMU
         run: xmake musl-shell-test --timeout=300
+      - name: Package manager and installer in QEMU
+        # The packages go through power cuts, then the recovery image formats a
+        # zeroed disk, installs the base system and boots it.
+        if: matrix.arch == 'x86_64'
+        run: |
+          TOOLCHAIN=$(xmake toolchain-dir | tail -1)
+          ports=build/ports; pin() { sha256sum "$1/manifest.json" | cut -d' ' -f1; }
+          e2fsprogs=$(python3 -B tools/ports.py fetch --name e2fsprogs --dir "$HOME/port-archives")
+          xmake port-build --name=e2fsprogs --arch=x86_64 --mode=debug --archive="$e2fsprogs" \
+            --musl-build=$ports/musl-x86_64-debug --out=$ports/e2fsprogs-x86_64-debug --jobs=$(nproc)
+          python3 -B tools/build_packages.py --arch x86_64 --mode debug --musl-build $ports/musl-x86_64-debug \
+            --toolchain "$TOOLCHAIN" --out $ports/packages-x86_64-debug
+          xmake f -y -m debug -a x86_64 --kernel_sdk=kernel-sdk \
+            --packages_build=$ports/packages-x86_64-debug \
+            --packages_manifest_sha256=$(pin $ports/packages-x86_64-debug) \
+            --guest_e2fsprogs_build=$ports/e2fsprogs-x86_64-debug \
+            --guest_e2fsprogs_manifest_sha256=$(pin $ports/e2fsprogs-x86_64-debug)
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
+          xmake -y -b recovery_image
+          out=build/x86_64/debug; qemu=$TOOLCHAIN/bin/qemu-system-x86_64
+          python3 -B scripts/test_packages.py --arch x86_64 --qemu $qemu --kernel $out/distro/kernel.bin \
+            --rootfs $out/rootfs.ext4.img --out $out/packages-gate
+          python3 -B scripts/test_installer.py --arch x86_64 --qemu $qemu --recovery-kernel $out/recovery/kernel.bin \
+            --kernel $out/distro/kernel.bin --format-size 32 --out $out/installer-gate
       - name: Upload port build manifests and guest receipt
         if: always()
         uses: actions/upload-artifact@v4
@@ -224,6 +250,8 @@ jobs:
             build/ports/busybox-${{ matrix.arch }}-debug/build.log
             build/${{ matrix.arch }}/debug/musl-shell/result.json
             build/${{ matrix.arch }}/debug/musl-shell/serial.log
+            build/${{ matrix.arch }}/debug/packages-gate
+            build/${{ matrix.arch }}/debug/installer-gate
   desktop-host:
     # scope=model: the compositor with its in-memory seat, okgui's unit tests
     # and wlterm/wledit sessions, all built with the host compiler. No guest.
