@@ -67,7 +67,8 @@ failure that passes, fails the job. The port build manifests and the guest
 receipt are uploaded as `musl-userland-<arch>-debug`. On x86_64 the job then runs
 `scripts/test_packages.py` (install, upgrade and rollback across power cuts) and
 `scripts/test_installer.py` (the recovery image formats a zeroed disk and installs
-the base system on it, which then boots; [PACKAGES](PACKAGES.md)). ppc is not in this job:
+the base system on it, which then boots; [PACKAGES](PACKAGES.md)), and
+`scripts/test_python_package.py` (CPython as an installed package; [PYTHON](PYTHON.md)). ppc is not in this job:
 the SysToolchain 0.1.1 `powerpc-eabi` archive is `--disable-multilib`, has no
 soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
