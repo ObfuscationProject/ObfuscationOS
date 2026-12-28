@@ -759,14 +759,7 @@ static int check_private_file_mapping(void)
     unsigned char source[4096];
     int file = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
     CHECK(file >= 0);
-    if (ftruncate(file, 2 * page + 37) != 0)
-    {
-        // RAM-root files have a one-page capacity. Keep their existing native
-        // acceptance lane; ext4 qualification requires the pass marker below.
-        CHECK(close(file) == 0 && unlink(path) == 0);
-        puts("OK_VM_FILE_PRIVATE scope=hardware ext4=unsupported-filesystem");
-        return 0;
-    }
+    CHECK(ftruncate(file, 2 * page + 37) == 0);
     memset(source, 0x11, sizeof(source));
     CHECK(write(file, source, sizeof(source)) == (ssize_t)sizeof(source));
     memset(source, 0x31, sizeof(source));
@@ -778,11 +771,25 @@ static int check_private_file_mapping(void)
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, -1, 0) == MAP_FAILED && errno == EBADF);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 1) == MAP_FAILED && errno == EINVAL);
     /* Pages wholly beyond EOF are mapped inaccessible (a dynamic loader
-     * reserves a library's span this way); a mapping must start in the file. */
+     * reserves a library's span this way). */
     volatile unsigned char* beyond = mmap(0, 2 * page, PROT_READ, MAP_PRIVATE, file, 2 * page);
     CHECK((void*)beyond != MAP_FAILED && beyond[0] == 0x72 && beyond[36] == 0x72 && beyond[37] == 0);
     CHECK(munmap((void*)beyond, 2 * page) == 0);
-    CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 3 * page) == MAP_FAILED);
+    /* On ext4 a private mapping must start in the file. A file of the RAM
+     * filesystem is mapped as Linux does it: a touch past EOF ends in SIGBUS. */
+    volatile unsigned char* after = mmap(0, page, PROT_READ, MAP_PRIVATE, file, 3 * page);
+    const int in_ram = (void*)after != MAP_FAILED;
+    if (in_ram)
+    {
+        pid_t toucher = fork();
+        CHECK(toucher >= 0);
+        if (toucher == 0)
+        {
+            _Exit(after[0] == 0);
+        }
+        CHECK(child_status(toucher) == 128 + 7);
+        CHECK(munmap((void*)after, page) == 0);
+    }
     int write_only = open(path, O_WRONLY);
     CHECK(write_only >= 0);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, write_only, 0) == MAP_FAILED && errno == EACCES);
@@ -824,9 +831,10 @@ static int check_private_file_mapping(void)
     CHECK(child_status(child) == 0);
     CHECK(mapped[0] == 0x91 && mapped[page] == 0x72);
     CHECK(munmap((void*)mapped, page + 100) == 0);
-    puts(
-        "OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass "
-        "unlink=pass private_write=pass fork=pass"
+    printf(
+        "OK_VM_FILE_PRIVATE scope=hardware %s=pass offset=pass short_length=pass tail_zero=pass errno=pass "
+        "unlink=pass private_write=pass fork=pass\n",
+        in_ram ? "ram" : "ext4"
     );
     return 0;
 }

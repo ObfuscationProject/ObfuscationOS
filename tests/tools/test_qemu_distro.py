@@ -73,6 +73,8 @@ class DistroMarkerTests(unittest.TestCase):
         quota = "OK_VM_QUOTA scope=hardware resource=address-space refused=enomem restored=pass\n"
         fork_copy = ("OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass "
                      "child_kernel_copy=pass child_store=pass\n")
+        file_ram = ("OK_VM_FILE_PRIVATE scope=hardware ram=pass offset=pass short_length=pass tail_zero=pass "
+                    "errno=pass unlink=pass private_write=pass fork=pass\n")
         self.assertEqual(self.run_guest_output([gui], native=True), 124)
         self.assertEqual(self.run_guest_output([gui, user], native=True), 124)
         self.assertEqual(self.run_guest_output([gui, timer, user], native=True), 124)
@@ -87,8 +89,11 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, quota, timer, user, clock, sleep, poll], native=True), 124)
         # Both directions of fork private-page isolation must have been observed.
         self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, timer, user, clock, sleep, poll], native=True), 124)
+        # A file mapping on the RAM root, whose marker an ext4 run does not give.
+        ext4 = file_ram.replace("ram=pass", "ext4=pass")
+        self.assertEqual(self.run_guest_output([*DRIVER_MODULE_MARKERS, gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, ext4, timer, user, clock, sleep, poll], native=True), 124)
         # And the driver modules must have loaded.
-        self.assertEqual(self.run_guest_output([*DRIVER_MODULE_MARKERS, gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, timer, user, clock, sleep, poll], native=True), 0)
+        self.assertEqual(self.run_guest_output([*DRIVER_MODULE_MARKERS, gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, file_ram, timer, user, clock, sleep, poll], native=True), 0)
         self.assertEqual(self.run_guest_output([gui, "POSIX_CHECK failed: fork\n"], native=True), 1)
 
     def test_symlink_gap_is_rejected_on_every_filesystem(self):
@@ -313,7 +318,9 @@ class DistroMarkerTests(unittest.TestCase):
                    "OK_POLL_NATIVE scope=hardware nonblock=pass readiness=pass timeout=pass wake=pass peer_close=pass\n",
                    "OK_VM_QUOTA scope=hardware resource=address-space refused=enomem restored=pass\n",
                    "OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass "
-                   "child_kernel_copy=pass child_store=pass\n"]
+                   "child_kernel_copy=pass child_store=pass\n",
+                   "OK_VM_FILE_PRIVATE scope=hardware ram=pass offset=pass short_length=pass "
+                   "tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass\n"]
 
         def run(lines, arch="x86_64"):
             code = "import os\n" + "\n".join(f"os.write(1, {line.encode()!r})" for line in lines)
@@ -337,7 +344,9 @@ class DistroMarkerTests(unittest.TestCase):
                   "OK_POLL_NATIVE scope=hardware nonblock=pass readiness=pass timeout=pass wake=pass peer_close=pass\n",
                   "OK_VM_QUOTA scope=hardware resource=address-space refused=enomem restored=pass\n",
                   "OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass "
-                  "child_kernel_copy=pass child_store=pass\n"]
+                  "child_kernel_copy=pass child_store=pass\n",
+                  "OK_VM_FILE_PRIVATE scope=hardware ram=pass offset=pass short_length=pass "
+                  "tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass\n"]
         cycle = "OK_DRIVER_MODULE name=virtio-rng load=pass unload=pass reload=pass unload_refusal=pass\n"
 
         def run(lines):
