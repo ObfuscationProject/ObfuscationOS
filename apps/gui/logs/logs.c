@@ -167,28 +167,66 @@ static void unavailable(logs_app* app, const char* step, int error)
     app->waited = 0;
 }
 
-/* Reads the current source; `force` reads even when its size is unchanged. */
-static void refresh(logs_app* app, int force)
+static void refresh(logs_app* app, int force);
+
+static void read_source(void* context)
 {
-    const logs_source* source = &app->source_list[app->current];
-    char status[256];
-    int missing = 0;
-    for (int index = 0; index < source->path_count; ++index)
+    logs_app* app = context;
+    logs_request* r = &app->request;
+    for (; r->index < r->source.path_count; ++r->index)
     {
-        unsigned long long size = 0;
-        int error = app->io.size(app->io.context, source->paths[index], &size);
-        if (error)
+        const char* path = r->source.paths[r->index];
+        r->errors[r->index] = app->io.size(app->io.context, path, &r->size);
+        if (r->errors[r->index])
         {
-            missing = error;
             continue;
         }
-        if (!force && !app->error && app->known_size && size == app->size && !strcmp(app->path, source->paths[index]))
+        if (r->size == r->previous_size && !strcmp(r->previous, path))
         {
             return;
         }
-        char* data = NULL;
-        size_t length = 0;
-        error = app->io.read(app->io.context, source->paths[index], &data, &length);
+        r->read = 1;
+        r->error = app->io.read(app->io.context, path, &r->data, &r->length);
+        return;
+    }
+}
+
+static void refreshed(void* context, int start_error)
+{
+    logs_app* app = context;
+    logs_request* r = &app->request;
+    app->pending = 0;
+    if (app->refresh_again)
+    {
+        /* A new selection supersedes a slow read. */
+        app->refresh_again = 0;
+        free(r->data);
+        refresh(app, 1);
+        return;
+    }
+    const logs_source* source = &r->source;
+    int index = r->index;
+    char status[256];
+    if (start_error)
+    {
+        snprintf(
+            status,
+            sizeof(status),
+            gui_text("Cannot read log (errno %d)", "无法读取日志（错误 %d）"),
+            start_error
+        );
+        set_label(app->status, status);
+        unavailable(app, "read", start_error);
+        return;
+    }
+    if (index < source->path_count)
+    {
+        if (!r->read)
+        {
+            return;
+        }
+        int error = r->error;
+        unsigned long long size = r->size;
         if (error)
         {
             snprintf(
@@ -206,8 +244,8 @@ static void refresh(logs_app* app, int force)
         snprintf(app->path, sizeof(app->path), "%s", source->paths[index]);
         app->size = size;
         app->known_size = 1;
-        load(app, data, length, source->decode);
-        free(data);
+        load(app, r->data, r->length, source->decode);
+        free(r->data);
         keep_bottom(app);
         snprintf(
             status,
@@ -244,7 +282,25 @@ static void refresh(logs_app* app, int force)
     }
     set_label(app->status, status);
     set_label(app->title, source->label);
-    unavailable(app, "size", missing);
+    unavailable(app, "size", r->errors[index - 1]);
+}
+
+static void refresh(logs_app* app, int force)
+{
+    if (app->pending)
+    {
+        app->refresh_again |= force;
+        return;
+    }
+    logs_request* r = &app->request;
+    *r = (logs_request){.source = app->source_list[app->current]};
+    if (!force && !app->error && app->known_size && strcmp(app->path, "/dev/kmsg") && strcmp(app->path, "/proc/kmsg"))
+    {
+        strcpy(r->previous, app->path);
+        r->previous_size = app->size;
+    }
+    app->pending = 1;
+    gui_io_submit(app->io.queue, (gui_io_work){read_source, refreshed, app});
 }
 
 void logs_select(logs_app* app, int source)
@@ -252,6 +308,13 @@ void logs_select(logs_app* app, int source)
     if (source < 0 || source >= app->source_count)
     {
         return;
+    }
+    if (app->current != source || !app->known_size)
+    {
+        clear_lines(app);
+        keep_bottom(app);
+        set_label(app->title, app->source_list[source].label);
+        set_label(app->status, gui_text("Opening...", "正在打开…"));
     }
     app->current = source;
     app->sources->selected = source;

@@ -22,15 +22,22 @@ class NativeShutdownStorageTests(unittest.TestCase):
             include = temporary / 'include/ok/fs'
             include.mkdir(parents=True)
             seam = ROOT / 'tests/hosted/native_shutdown_storage_seams.hpp'
-            for header in ('ext4/layout.hpp', 'ext4_mounted_common_profile.hpp', 'fat_fs.hpp', 'devfs.hpp',
+            for header in ('vfs.hpp', 'ext4/layout.hpp', 'ext4_mounted_common_profile.hpp', 'fat_fs.hpp', 'devfs.hpp',
                            'sysfs.hpp', 'procfs.hpp'):
                 (include / header).parent.mkdir(parents=True, exist_ok=True)
                 (include / header).write_text(f'#include "{seam}"\n')
             driver = temporary / 'include/ok/driver'
             driver.mkdir()
             (driver / 'driver.hpp').write_text(f'#include "{seam}"\n')
+            core = temporary / 'include/ok/core'
+            core.mkdir()
+            (core / 'module.hpp').write_text('namespace ok { struct ModuleImageInfo; namespace sched { using ProcessId = u32; } }\n')
+            gui = temporary / 'include/ok/gui'
+            gui.mkdir()
+            (gui / 'gui.hpp').write_text('namespace ok::gui { using SurfaceId = u32; }\n')
+            (core / 'kernel.hpp').write_text('// No kernel services used by storage.\n')
             binary = temporary / 'storage-policy'
-            subprocess.run(['c++', '-std=c++23', '-Wall', '-Wextra', '-Werror',
+            subprocess.run(['c++', '-std=c++23', '-DOS_RECOVERY_TARGET', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=undefined', '-fno-sanitize-recover=all',
                             '-I', str(temporary / 'include'), '-I', str(sdk / 'include'),
                             str(ROOT / 'tests/native_shutdown_storage_tests.cpp'), '-o', str(binary)], check=True)

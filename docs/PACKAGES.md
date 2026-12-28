@@ -13,6 +13,7 @@ one operation. Everything below builds on that. Results per profile are in
 | Format reference, signing, repository index | `tools/okpkg.py` | host |
 | Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
+| Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |
@@ -46,16 +47,38 @@ end
 
 - The manifest is ASCII, one entry per line, sorted by path, every parent
   directory before its children. Paths are relative, without `.`, `..` or
-  empty components; components are at most 31 bytes (the kernel VFS limit),
-  paths at most 200.
+  empty components. Components are at most 31 bytes in OKPKG 1,
+  paths at most 200. The manager checks the 255-byte guest limit including
+  the selected root before journalling. Single-byte staging and verification
+  by version allow the full entry length under `/target`.
 - Symlinks are relative and must resolve inside the package tree.
 - File modes are 0755, 0644, 0700, 0600, 0555 or 0444; directory modes 0755,
-  0700 or 1777. No set-id bits.
-- `export bin/CMD` (store packages only) publishes a command.
+  or 0700. System packages can also use 1777 for directories such as /tmp.
+  No set-id bits. Keep application state outside store generations. Older
+  packages could have sticky directories. Save data from them before upgrade
+  or removal.
+- `export bin/CMD` (store packages only) publishes a command. The exact
+  path must be a manifest entry beneath a real bin directory. Follow each
+  component through the manifest to a declared executable regular file.
+  Directories must be searchable and the file executable by ordinary users.
+  Allow at most 38 package symlink expansions (40 including the public link
+  and `cur`) with at most 255 bytes pending after each expansion.
 - The payload length must equal the sum of the file sizes; every file's
   SHA-256 is checked before anything is written.
 - `layout store` packages live in the store (below). `layout system` packages
   (the base system) are laid down at their own paths by `pkg bootstrap` only.
+
+Installed OKPKG 1 manifests remain structurally readable for info, recovery,
+upgrade away from an old version and removal. Already committed version 1
+transactions can finish under the old policy. Verify reports legacy exports
+such as a 0700 command. Upgrade to a compliant version or remove it. New
+archives and rollback targets must meet current activation policy.
+
+The host writer enforces the same 256 entries, 16 MiB total payload, 64 KiB
+manifest, 23-byte version, 24-byte export and 31-byte archive filename
+limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
+require a host C compiler and run the existing C parsers on every archive
+and index before signing or admitting a snapshot.
 
 ## Repository and trust
 
@@ -76,9 +99,106 @@ srv/repo2/
   root accepted; it survives package removal). A package is accepted only if
   its size and SHA-256 equal the index row, and its manifest identity equals
   the row.
-- Keys are generated per packages build (`okpkg.py keygen` or
-  `build_packages.py --key DIR`); the signing key stays beside the build as
-  `key/signing.key` and is never staged into an image.
+- Give each incompatible release track a distinct trusted key. During a
+  planned rotation include a second public key for that same track. Serials
+  increase per track and architecture, including across key rotation.
+- Build an unsigned directory with `okpkg.py index --repo DIR --arch ARCH
+  --serial N`. On the separate signing host, use `okpkg.py sign --repo DIR
+  --key EXTERNAL_FILE`. It rechecks every input before creating INDEX.sig.
+  Keep signing material outside all build and repository directories.
+  Product image builders take `--public-key FILE` and optionally
+  `--next-public-key FILE`. Omitting both creates disposable qualification
+  fixtures, including the recovery signing key. These are separate from
+  product inputs.
+
+### Product seed
+
+Supply `--seed DIR --catalogue FILE` alongside the public key options to
+`xmake packages-build`. The directory contains exactly the signed INDEX,
+INDEX.sig and its store packages for one architecture. The catalogue is a
+separate JSON input. For example, substitute the actual hash and recipe.
+
+```json
+{
+  "track": "example",
+  "minimum_abi": "example-1",
+  "packages": {
+    "tool-1.okpkg": {
+      "sha256": "ARCHIVE_SHA256",
+      "license": "MIT",
+      "notice": "ports/tool/LICENSE",
+      "recipe": "ports/tool/port.json",
+      "ports": ["tool"]
+    }
+  }
+}
+```
+
+List every upstream port, including static inputs. The builder expands
+descriptor dependencies and includes musl. First-party packages can name
+an OS recipe and notice with an empty ports list. Use repository-relative
+paths and SPDX identifiers. Review the declared dependency set and rebuild
+instructions against the actual link before release. The image starts with
+the seed serial as its replay floor, both configured public keys and no
+fixture repositories. Use a distinct key for incompatible tracks.
+
+### Offline and HTTP use
+
+The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
+Use `-r DIR` for an explicit local repository. The first remote update
+requires an operator-supplied HTTP directory. No server is built in.
+
+```sh
+pkg search
+pkg install tool
+pkg -r "$URL" update
+pkg search tool
+pkg upgrade
+pkg update
+```
+
+Update fetches only bounded INDEX and INDEX.sig. It checks the installed
+track key, architecture, store layout and serial. Search uses local metadata.
+Install and upgrade fetch missing archives on demand from the saved origin.
+An explicit `-r "$URL" install NAME` checks the archive before accepting
+the new snapshot. Even for the current version, the selected archive must
+match the installed manifest byte for byte. The manager verifies the tree,
+refuses foreign exports and restores missing links with a checked flush.
+Downloads use the OS resolver and HTTP parser, enforce
+the indexed size and SHA-256 and pass through the same package parser and
+transaction as offline installs. Matching seed files and cached archives
+work offline, even after removal. Before switching snapshots, update
+gives cached payloads matching the new rows by name, size and SHA-256
+a second name (a hard link) in the new directory, so a refresh needs no
+room for them. A direct HTTP install
+or upgrade reclaims the old cache after durable selection and before
+checking extraction space. An error leaves the
+old snapshot selected. A local serial advance also carries matching
+archives before the serial rename. Its cache may contain only payloads.
+Such a cache is no repository, and the default stays `ROOT/var/pkg/repo`.
+Other local media need `-r` until a matching HTTP update publishes the
+metadata and origin. No server is inferred from the older catalogue.
+
+A snapshot at the seed serial must match the seed index. The manager
+saves the origin for later refreshes. At an unchanged serial, the
+manager replaces each metadata file by rename, with the verified signature
+before the new origin, then flushes. Either signature covers the same index.
+A damaged cache entry can be replaced only by a verified download. Rollback
+needs no index. Bootstrap accepts only local directories.
+
+Before advancing the serial, the manager saves the verified index SHA-256
+in `/var/pkg/accepted/SERIAL`. This also covers local media, so the identical
+HTTP snapshot can take over even when the seed is older. Different index
+bytes at the same serial are refused across repositories. The seed index
+supplies the original identity on a fresh image. If a legacy installation
+retained only a serial and no matching index, use a higher signed serial.
+
+For HTTP, the accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
+Its signed index and origin are synced before the serial advances. A cut
+leaves the prior snapshot or the new one. Recovery clears unselected cache
+directories, including partial transfers. Never reuse a serial for different
+index contents. A newer serial also retires older offline repositories.
+HTTP offers no privacy or availability guarantee. Use only public packages.
 
 ## Store and transactions
 
@@ -90,44 +210,171 @@ srv/repo2/
 /var/pkg/store/greet/prev -> 1.0          the rollback target
 /usr/pkg/bin/greet -> ../../../var/pkg/store/greet/cur/files/bin/greet
 /var/pkg/serial                           newest accepted index serial
-/var/pkg/txn                              pending transaction, if any
+/var/pkg/txn                              reusable transaction slot
 /var/pkg/system/base                      installed system package manifest
 ```
 
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
-installed package's commands run by name (`greet`).
+installed package's commands run by name (`greet`). Installation refuses
+names shadowed by oksh builtins or entries in `/bin`. An export can appear
+or disappear only if that path is absent in the other generation. Rename
+private helpers before changing the public command set. The same rule
+applies to rollback, since shells can run during the switch.
+
+From the selected root through usr/pkg/bin and the generation's files
+directory, every enclosing directory must be real, searchable by all and
+free of group and other write bits. Installation and verification check these chains. Verify also follows each public link to an
+executable regular file.
+
+On the product login image, native PID 1 waits for `pkg recover` before
+starting normal services. A missing or inaccessible `/bin/pkg` is reported.
+If the image carries package configuration (`/etc/pkg`) or state (`/var/pkg`),
+absence, a failed directory check or failed recovery selects the authenticated
+getty fallback. Only images without both directories can skip a missing manager.
+Repair the state from the console, then reboot. The maintenance fixture
+keeps explicit recovery for the fault tests.
+
+All managers take a nonblocking flock on the root directory before reading
+state, including bootstrap and recovery. Readers share it and refuse pending
+transactions. Writers hold it exclusively through final sync. Retry a busy
+root after the other manager exits.
+
+Barriers check fsync on the target volume. Only unsupported directory fsync
+uses a checked marker file reserved before any transaction or download
+(or the existing serial on a seed volume). Any failure stops the operation, including a
+failed final flush after clearing the transaction. An uncertain extraction
+leaves its transaction for explicit recovery. Broken
+generation links or a nonregular transaction record block cleanup. Treat
+the result as uncertain and recover before retrying.
+
+Recovery completes or undoes links. It does not judge the program behind
+them. The tree was verified and synced before `cur` moved, so later damage
+is a fault of the disk, and refusing to finish would block every other package
+and the desktop at each boot. Missing exports are restored where possible,
+an unreadable manifest leaves them alone, and `pkg verify` reports the rest.
+The previous version is still there for `rollback`, and `remove` needs no
+readable manifest. Formatting a raw device uses the recovery halt
+for its device flush.
+
+List, verify, upgrade and cleanup collect complete sorted name snapshots
+before changing directories. Enumeration or allocation errors stop the
+operation. Cleanup unlinks leaves directly and descends only on EISDIR.
+Recovery and removal open each directory of a chain without following links
+and do not judge its mode, so a program under a damaged chain can still be
+removed. This works even if Linux stat cannot report the allocated blocks of an
+indexed directory or fragmented file. Installation and verification still
+need those attributes from the SDK. Installed names have no fixed catalogue limit. Each upgrade in
+a batch is its own transaction.
+
+A directory in the store is part of the system only while `cur` or `prev`
+names it, and a cache directory only while the serial names it. Everything
+else is garbage, whatever it contains: an unnamed version, `_`, a `.tmp` name,
+an old snapshot. Two rules follow.
+
+- A switch reclaims the garbage of its package before it records anything and
+  refuses if it cannot. So every name it needs is free, and no incomplete tree
+  is taken for a version. Without `cur` nothing is installed, and a `prev`
+  left behind is garbage too.
+- After the record, and in recovery, reclaiming is a courtesy. A directory
+  that cannot be emptied is reported and left for the next switch. Recovery
+  can only be held up by the serial, the slot, the generation links or the
+  directories leading to them and to the commands.
+
+If `cur` itself is damaged, delete that link from the console and install the
+package again. While a record is pending, point the link at one of the versions
+named in `/var/pkg/txn` instead and run `pkg recover`.
+
+A switch that fails before `cur` moves, for lack of space for example, is
+undone by the same command. Only a failed flush leaves its record for
+`pkg recover`, since nobody knows then what the disk holds.
 
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.
-2. Refuse an export that a foreign file or another package owns.
-3. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V` (an
-   existing `NAME/V` with byte-identical `info`, the previous version, is
-   reused).
-4. Write `/var/pkg/txn` (op, name, from C, to V, prev before/after, whether
-   `V` is new) through a temporary file, fsync and rename; sync.
-5. Add V's export links (they resolve through `cur`).
-6. Point `prev` at C (temporary symlink + rename).
-7. Point `cur` at V (temporary symlink + rename) — **the commit point** — and
+2. Check the export directory chain and enumerate an existing bin directory
+   before every switch and removal, even with zero exports. Missing directories
+   are allowed. Refuse an export that a foreign file or another package owns.
+   Reclaim what neither link names.
+3. Check free blocks and inodes for the new tree, exports and overhead.
+   Read and validate the live manifest before any switch, including
+   rollback. If it is unreadable, removal still works without it.
+   Record the switch in `/var/pkg/txn` before extraction, including whether
+   the destination exists. Sync the record before creating staging.
+4. Unpack into `NAME/_`, write `info`, sync, rename to `NAME/V`, sync.
+   Reuse an existing generation only with byte-identical `info`.
+   Check each entry by type, exact mode (including sticky), symlink target
+   or file length and SHA-256 before activation, including rollback. Verify
+   uses the same checks. Reject unlisted entries and a symlink in place
+   of the files directory. Damage blocks activation and leaves the current
+   version in place. Recovery drops private temporary files and any
+   incomplete new tree even on a first install.
+5. Create missing exports directly with symlink. Keep exact matches and
+   refuse collisions. No command name is scratch space, including names
+   ending in `.tmp` and names beginning with a dot.
+6. If there is a previous generation, prepare `prev.tmp` pointing at C
+   and retain `prev`. Otherwise create the first `prev` directly if needed.
+7. Persist the accepted index serial before publishing (rollback skips this).
+   A cut after acceptance can advance the floor even if the switch rolls
+   back. Only an absent serial means zero. Otherwise require a regular file
+   with a positive decimal uint32, no leading zeros and one trailing newline.
+   Point `cur` at V (temporary symlink + rename) — **the commit point** — and
    sync.
-8. Remove exports V does not have, drop unpacked versions other than `cur`
-   and `prev`, remove `/var/pkg/txn`, sync.
+8. Rename the prepared link over `prev` if needed.
+   Remove exports V does not have, drop unpacked versions other than `cur`
+   and `prev`, clear the transaction and sync.
+
+The writer and reader check the same record invariants. A switch needs
+different source and destination versions. A previous version requires a
+distinct current version before starting a switch. During a recorded
+switch both links may temporarily agree. Removal can clear duplicate links.
 
 Rollback is the same switch with V = P and the new prev = C; nothing is
-unpacked. Remove records `op remove` and then deletes exports, links and the
-store directory.
+unpacked. Remove records `op remove` and then unlinks and syncs `cur` before
+removing exports and reclaiming the store directory.
 
 `pkg recover` (also the first step of every mutating command) reads
 `/var/pkg/txn`: if `cur` already names `to`, it completes steps 6–8 (roll
 forward); otherwise it restores `cur` and `prev`, removes exports `from`
-does not have, removes `to` if the transaction created it, and clears the
-record (roll back). A removal is always completed. Because the durable
+does not have, reclaims what neither link names, and clears the
+record (roll back). Only ENOENT denotes an absent link. Recovery validates
+recorded versions and requires both links to match recorded alternatives
+before cleanup. A pre-commit cut discards the prepared link, or removes
+the first `prev`. Neither direction needs a new inode or data block after
+an ordered cut, even when recovery itself is interrupted.
+New records use a permanent 256-byte OKPKGTXN 2 slot. The first switch
+allocates and publishes it by rename. Subsequent transactions reuse that
+inode and block. The slot is readable by all, since list, search, info and
+verify check it. The byte after the header is either idle (-) or active (+).
+Flush the idle state before overwriting the body, flush the padded body
+before setting +, and flush + before any dependent mutation. Flush all
+cleanup before writing - and flush again before success. Thus removal
+needs no new block, directory entry or inode, even to record its intent.
+A pre-slot installation needs room for the initial reservation. Older
+managers cannot read the new slot. Use the matching recovery image.
+
+A version 1 removal with an omitted previous
+version accepts an existing validated prev link. Both versions require cur
+to match the source or be absent. Complete old transactions before changing
+the system image when possible. Earlier managers could publish before
+saving a serial. Recovery cannot infer a missing replay floor from a switch.
+A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
-(extracted, journal, exports, prev, flip, cleanup) stops `pkg` at a step, for
+(journal, staging, extracted, exports, prev, serial, flip, cleanup) stops `pkg` at a step, for
 the hosted tests and the guest gate.
 
 ## Recovery image and installer
+
+Recovery staging requires the configured mode and architecture for both
+pkg and guest e2fsprogs. Package admission rechecks the actual manager's
+ELF class, byte order, machine, static segment bounds, alignment and
+permissions (the kernel refuses writable code),
+file-backed executable entry and Linux OSABI (ABI version 1 for mips and
+mips64, 0 elsewhere)
+against the image profile and recorded ELF description. Rebuild configure
+ports after changes to the descriptor, patches, shims, driver or linker
+script. Staging checks the exact binary and notice inventory and hashes
+the copies again.
 
 - `tools/recovery_repo.py` stages the recovery tree: the okcrt rescue tree,
   `pkg`, the trusted key, a `/target` mount point and `/srv/recovery`, a
@@ -137,18 +384,28 @@ the hosted tests and the guest gate.
 - `recovery_image` is the distribution kernel with that tree as its boot
   archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts a
   Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`
-  and reports `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
+  and reports `OK_ROOT_TIMESTAMPS policy=maintained` like the package-enabled
+  distribution. It requires realtime or the provisional last-write clock
+  before reporting `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
 - The installer is `pkg -R /target -r /srv/recovery bootstrap` (lays down
-  every system package on a fresh root, refuses a root that has `/var/pkg`
-  or any existing file) followed by ordinary `pkg -R /target install`. The
+  every system package on a fresh root). Before writing, it requires an
+  empty target except for an optional empty ext4 `lost+found` directory
+  with mode 0700. Shared directories must agree on mode. Follow
+  bootstrap with ordinary `pkg -R /target install`. The
   ordinary distribution kernel then boots the disk as its durable root.
 - A disk without a filesystem is published instead as the regular file
   `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
   block device in 512-byte sectors, edge sectors read and patched; fixed
-  size; fixed timestamps so Linux `stat` answers) and reported as
+  size; a per-device filesystem serving gate covers the complete read,
+  write or flush, including the shared buffer and dirty state. It precedes
+  the driver request gate and serves interrupts while waiting. Fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
-  expose a disk.
-- `pkg format /disk/vda` runs the guest `mke2fs` (ports/e2fsprogs, staged in
+  expose a disk. Recovery refuses disks whose byte length cannot fit in
+  the signed guest I/O endpoint. On i386, arm32, rv32, mips and ppc the largest
+  supported raw disk is 2 GiB minus one 512-byte sector.
+- `pkg format /disk/vda` rejects `-R` and locks the actual device exclusively.
+  The formatter and checker inherit that lock so it survives a manager exit.
+  The command runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
   features (`tools/mkext4.py --format journalled`: 4 KiB blocks, 256-byte
   inodes, has_journal with 4 MiB, extent, filetype, sparse_super,
@@ -168,8 +425,10 @@ the hosted tests and the guest gate.
   root on ordinary images, `/target` on the recovery image (both report
   `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
   `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
-  disk it flushes the device (`OK_RECOVERY_SHUTDOWN target=raw
-  state=flushed`). Every installer boot ends with a clean halt.
+  disk it flushes dirty data after drain and before IRQ closure
+  (`OK_RECOVERY_SHUTDOWN target=raw
+  state=flushed`). A missing or failed FLUSH leaves the disk dirty and
+  blocks shutdown. Seal refuses any writes since that flush.
 
 ## Build and run
 
@@ -195,14 +454,13 @@ python3 scripts/test_installer.py --arch x86_64 --qemu ... --recovery-kernel bui
 ```
 
 ppc needs `--ppc-clang` like the other musl programs; the e2fsprogs port on
-mips64 needs the binary128 runtime (`--softfp-build`, tools/mips64_softfp.py). The release tree gets
-`pkg` and the key but no gate repositories; the console login product and the
+mips64 needs the binary128 runtime (`--softfp-build`, tools/mips64_softfp.py). The product requires
+`pkg`, the track public keys and the admitted seed without gate repositories; the console login product and the
 rescue tree get neither.
 
 ## Not yet
 
 - Package dependencies, configuration files outside the store, multiple
-  repositories, network fetch (`fetch` exists; repositories are local
-  directories), and key rotation or revocation.
+  active repositories, HTTPS and automatic revocation.
 - Partitioning: the installer formats the whole disk.
 - A run-time mount after formatting (install takes a reboot).

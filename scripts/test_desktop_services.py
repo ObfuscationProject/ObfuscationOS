@@ -27,8 +27,9 @@ credentials, sockets, sessions and seat lease. Not covered: anything drawn.
  8. A killed leader ends its session; a killed compositor ends the (locked)
     session and is restarted by PID1, then the login screen is back.
  9. A killed sessiond leaves no process of the session behind.
-10. `SHUTDOWN` from the session's user: the session ends, PID1 stops the
-    services, the durable root is sealed clean and the machine is off.
+10. `SHUTDOWN` from the session's leader, but not from another program of its
+    user: the session ends, PID1 stops the services, the durable root is sealed
+    clean and the machine is off.
 """
 from __future__ import annotations
 
@@ -198,7 +199,8 @@ def main() -> int:
             guest.wait(r'OK_SESSIOND event=greeter-exit ', 'the greeter leaving')
             step('first-account-and-login', session=session)
 
-            guest.wait(r'Account name: [\s\S]*?The first account exists already\.[\s\S]*?Login: ',
+            # The view splits a record of PID1 from the prompt and takes the space.
+            guest.wait(r'Account name:[\s\S]*?The first account exists already\.[\s\S]*?Login:',
                        'the automatic return to login on the idle console')
             step('console-enrollment-refused')
             guest.logins_from = len(guest.serial)
@@ -291,23 +293,25 @@ def main() -> int:
             session, desktop = login(USER, USER_PASSWORD)
             sessiond = int(re.findall(r'OK_SESSIOND ready pid=(\d+)', guest.view())[-1])
             start = guest.send(f'session-stand-in kill {sessiond}')
-            guest.wait(r'OK_SESSIOND event=guard result=ending-sessions', 'the guard', start)
             guest.wait(r'OK_SESSIOND ready pid=\d+', 'a new sessiond', start, 120)
             greeter(start, 'login')
-            # The guard ends it beside the new sessiond: SIGTERM, 3.5 s, SIGKILL.
-            limit = time.monotonic() + 30
+            # The kernel killed the session's job with sessiond's descriptor.
+            limit = time.monotonic() + 10
             while time.monotonic() < limit and any(guest.alive(desktop['pid'], desktop['child']).values()):
                 time.sleep(1)
             gone(desktop)
             guest.ask(0, 'STATE', 'STATE accounts=ready greeter=1 active=0')
             step('killed-sessiond')
             # 10
+            begun_login = len(guest.serial)
             session, desktop = login(USER, USER_PASSWORD)
-            start = guest.send('session-stand-in as 1000 SHUTDOWN')
+            guest.wait(r'OK_SESSIOND event=ready id=\d+', 'the session on the screen', begun_login)
+            guest.ask(1000, 'SHUTDOWN', 'ERROR code=permission')
+            start = guest.send('touch /run/stand-in-power')
             ended(session, start)
             guest.wait(r'OK_SESSIOND event=power operation=poweroff result=accepted', "PID1's answer", start)
-            verdict = guest.wait(r'OK_SHUTDOWN (clean=1 action=poweroff|failed=[^\r\n]*)', 'the shutdown verdict', start, 180)
-            if verdict[1].startswith('failed') or SEALED not in guest.view(start):
+            verdict = guest.wait(r'OK_SHUTDOWN (clean=1 action=poweroff|clean=0 failed=[^\r\n]*)', 'the shutdown verdict', start, 180)
+            if verdict[1].startswith('clean=0') or SEALED not in guest.view(start):
                 raise RuntimeError(f'the root was not sealed clean: {verdict[0]}')
             guest.process.wait(timeout=60)
             step('shutdown', verdict=verdict[1], qemu_exit=guest.process.returncode)

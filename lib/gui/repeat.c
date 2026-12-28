@@ -63,6 +63,25 @@ void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now)
     repeat->due = now + (uint64_t)repeat->delay;
 }
 
+void gui_repeat_sync(gui_repeat* repeat, const gui_ui* ui)
+{
+    if (ui && repeat->held && (ui->text_field != repeat->field || ui->menu_open != repeat->menu))
+    {
+        gui_repeat_stop(repeat);
+    }
+}
+
+void gui_repeat_input(gui_repeat* repeat, const gui_ui* ui, const gui_key* key, uint64_t now)
+{
+    gui_repeat_sync(repeat, ui);
+    gui_repeat_key(repeat, key, now);
+    if (ui && repeat->held && repeat->code == key->code)
+    {
+        repeat->field = ui->text_field;
+        repeat->menu = ui->menu_open;
+    }
+}
+
 void gui_repeat_stop(gui_repeat* repeat)
 {
     repeat->held = 0;

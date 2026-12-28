@@ -2,7 +2,7 @@
  * okgui's shell client (shell.c): the surfaces of the greeter and the desktop
  * on ok_shell_v1 (protocols/ok-shell-v1.xml). One connection carries any
  * number of layer surfaces, the task list, watched descriptors and a timer.
- * Applications use the window in gui.h instead.
+ * Applications use the window in gui.h instead. Native shells use service layers.
  */
 #ifndef OK_GUI_SHELL_H
 #define OK_GUI_SHELL_H
@@ -40,7 +40,8 @@ enum
 enum
 {
     GUI_TOPLEVEL_ACTIVATED = 1,
-    GUI_TOPLEVEL_MINIMIZED = 2
+    GUI_TOPLEVEL_MINIMIZED = 2,
+    GUI_TOPLEVEL_UNRESPONSIVE = 4
 };
 
 typedef struct gui_shell_handlers
@@ -50,6 +51,7 @@ typedef struct gui_shell_handlers
     /* The session's toplevels: one appeared or changed, one went away. */
     void (*toplevel)(void* user, uint32_t id, uint32_t pid, uint32_t state, const char* app_id, const char* title);
     void (*toplevel_removed)(void* user, uint32_t id);
+    void (*toplevel_done)(void* user); /* initial enumeration or a batch of changes */
 } gui_shell_handlers;
 
 typedef struct gui_layer_options
@@ -83,6 +85,11 @@ typedef struct gui_layer_handlers
      * handler closes the layer. */
     void (*dismissed)(void* user);
     void (*closed)(void* user);
+    gui_ui* widgets; /* content cursor hints */
+#ifdef OK_GUI_NATIVE
+    int (*text_state)(void* user, gui_text_state* out);
+    void (*text_edit)(void* user, const gui_text_edit* edit);
+#endif
 } gui_layer_handlers;
 
 /* Connects ($WAYLAND_DISPLAY) and binds the globals; NULL with errno
@@ -90,7 +97,13 @@ typedef struct gui_layer_handlers
 gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user);
 /* Disconnects; the layers go with it. */
 void gui_shell_close(gui_shell* shell);
+#ifdef OK_GUI_NATIVE
+int gui_shell_control(const gui_shell* shell);
+#endif
 void gui_shell_output(const gui_shell* shell, int* width, int* height);
+#ifdef OK_GUI_SERVER_FRAME
+int gui_shell_dismissed_press(const gui_shell* shell);
+#endif
 int gui_shell_list_toplevels(gui_shell* shell); /* from now on */
 void gui_shell_activate(gui_shell* shell, uint32_t id);
 void gui_shell_minimize(gui_shell* shell, uint32_t id);

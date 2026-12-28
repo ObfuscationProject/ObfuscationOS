@@ -177,13 +177,111 @@ static int login_enrolled_elsewhere(void)
     return result;
 }
 
+/* The graphical login has a US keyboard: another password would keep its owner
+ * out of the locked desktop. Existing ones work here as before. */
+static int login_typable(const unsigned char* password, size_t size)
+{
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (password[i] < 0x20 || password[i] > 0x7e)
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One hidden line. OK_LOGIN_INPUT_ENROLLED only while enrolling. */
+static int login_secret(
+    uint32_t epoch,
+    const char* prompt,
+    unsigned char secret[OK_PASSWORD_MAX + 1],
+    size_t* size,
+    int enrolling
+)
+{
+    if (!enrolling)
+    {
+        return ok_login_read_secret(epoch, prompt, secret, OK_PASSWORD_MAX + 1, size);
+    }
+    int status =
+        ok_login_read_enrollment(epoch, prompt, secret, OK_PASSWORD_MAX + 1, size, 1, login_enrolled_elsewhere);
+    if (status == OK_LOGIN_INPUT_ENROLLED || status == OK_LOGIN_INPUT_ERROR)
+    {
+        return status;
+    }
+    int exists = login_enrolled_elsewhere();
+    return !exists ? status : exists < 0 ? OK_LOGIN_INPUT_ERROR : OK_LOGIN_INPUT_ENROLLED;
+}
+
+/* A new password, typed twice, as salt and verifier.
+ * 0, LOGIN_ENROLLED_ELSEWHERE, or -1. */
+static int login_choose_password(
+    uint32_t epoch,
+    int enrolling,
+    unsigned char salt[OK_PASSWORD_SALT_BYTES],
+    unsigned char verifier[OK_PASSWORD_VERIFIER_BYTES]
+)
+{
+    unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
+    size_t password_size = 0, repeated_size = 0;
+    int result = -1, status;
+    for (;;)
+    {
+        const char* complaint = 0;
+        status = login_secret(epoch, enrolling ? "Password: " : "New password: ", password, &password_size, enrolling);
+        if (status == OK_LOGIN_INPUT_ERROR || status == OK_LOGIN_INPUT_ENROLLED)
+        {
+            break;
+        }
+        if (status != OK_LOGIN_INPUT_OK || !password_size)
+        {
+            complaint = "Use a nonempty password of at most 128 bytes.\n";
+        }
+        else if (!login_typable(password, password_size))
+        {
+            complaint = "Use the letters, digits and signs of a US keyboard: the desktop's login has no others.\n";
+        }
+        else
+        {
+            status = login_secret(
+                epoch,
+                enrolling ? "Repeat password: " : "Repeat new password: ",
+                repeated,
+                &repeated_size,
+                enrolling
+            );
+            if (status == OK_LOGIN_INPUT_ERROR || status == OK_LOGIN_INPUT_ENROLLED)
+            {
+                break;
+            }
+            if (status == OK_LOGIN_INPUT_OK && password_size == repeated_size
+                && !memcmp(password, repeated, password_size))
+            {
+                result =
+                    login_salt(salt) < 0 || ok_password_derive(password, password_size, salt, verifier) < 0 ? -1 : 0;
+                break;
+            }
+            complaint = "Passwords did not match.\n";
+        }
+        ok_password_clear(password, sizeof(password));
+        ok_password_clear(repeated, sizeof(repeated));
+        if (ok_login_write(STDOUT_FILENO, complaint) < 0)
+        {
+            break;
+        }
+    }
+    ok_password_clear(password, sizeof(password));
+    ok_password_clear(repeated, sizeof(repeated));
+    return status == OK_LOGIN_INPUT_ENROLLED ? LOGIN_ENROLLED_ELSEWHERE : result;
+}
+
 /* 0, LOGIN_ENROLLED_ELSEWHERE, or -1. */
 static int login_enroll(struct ok_account_store* store, uint32_t epoch)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
-    struct ok_account next = {.state = OK_ACCOUNT_PENDING};
-    unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
-    size_t name_size, password_size = 0, repeated_size = 0;
+    struct ok_account next = {.state = OK_ACCOUNT_ACTIVE};
+    size_t name_size;
     int result = -1, status;
     if (store->account.state != OK_ACCOUNT_UNCONFIGURED || store->recovering)
     {
@@ -228,91 +326,16 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
             goto done;
         }
     }
-    for (;;)
-    {
-        status = ok_login_read_enrollment(
-            epoch,
-            "Password: ",
-            password,
-            sizeof(password),
-            &password_size,
-            1,
-            login_enrolled_elsewhere
-        );
-        if (status == OK_LOGIN_INPUT_ENROLLED)
-        {
-            result = LOGIN_ENROLLED_ELSEWHERE;
-            goto done;
-        }
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status != OK_LOGIN_INPUT_OK || !password_size)
-        {
-            ok_password_clear(password, sizeof(password));
-            if (ok_login_write(STDOUT_FILENO, "Use a nonempty password of at most 128 bytes.\n") < 0)
-            {
-                goto done;
-            }
-            continue;
-        }
-        status = ok_login_read_enrollment(
-            epoch,
-            "Repeat password: ",
-            repeated,
-            sizeof(repeated),
-            &repeated_size,
-            1,
-            login_enrolled_elsewhere
-        );
-        if (status == OK_LOGIN_INPUT_ENROLLED)
-        {
-            result = LOGIN_ENROLLED_ELSEWHERE;
-            goto done;
-        }
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status == OK_LOGIN_INPUT_OK && password_size == repeated_size && !memcmp(password, repeated, password_size))
-        {
-            break;
-        }
-        ok_password_clear(password, sizeof(password));
-        ok_password_clear(repeated, sizeof(repeated));
-        if (ok_login_write(STDOUT_FILENO, "Passwords did not match.\n") < 0)
-        {
-            goto done;
-        }
-    }
-    if (login_salt(next.salt) < 0 || ok_password_derive(password, password_size, next.salt, next.verifier) < 0)
+    if ((result = login_choose_password(epoch, 1, next.salt, next.verifier)) != 0
+        || (result = login_enrolled_elsewhere()) != 0)
     {
         goto done;
     }
-    ok_password_clear(password, sizeof(password));
-    ok_password_clear(repeated, sizeof(repeated));
-    if ((result = login_enrolled_elsewhere()) != 0)
-    {
-        goto done;
-    }
-    result = -1;
     /* Commit also compares the database with the one observed before the
      * prompts. */
-    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_commit(store, &next) < 0)
-    {
-        goto done;
-    }
-    next.state = OK_ACCOUNT_ACTIVE;
-    if (ok_account_store_commit(store, &next) < 0)
-    {
-        goto done;
-    }
-    result = 0;
+    result = ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_commit(store, &next) < 0 ? -1 : 0;
 done:
     ok_account_unlock(&lock);
-    ok_password_clear(password, sizeof(password));
-    ok_password_clear(repeated, sizeof(repeated));
     ok_password_clear(&next, sizeof(next));
     return result;
 }
@@ -321,65 +344,15 @@ static int login_rotate(struct ok_account_store* store, uint32_t epoch)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = store->account;
-    unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
-    size_t password_size = 0, repeated_size = 0;
-    int result = -1, status;
-    if (!store->ready || store->recovering || next.state != OK_ACCOUNT_ACTIVE)
+    int result = -1;
+    if (store->ready && !store->recovering && next.state == OK_ACCOUNT_ACTIVE
+        && ok_login_write(STDOUT_FILENO, "If saving is interrupted, the next sign-in may require the new password.\n")
+               == 0
+        && login_choose_password(epoch, 0, next.salt, next.verifier) == 0 && ok_account_lock(&lock, LOGIN_LOCK_MS) == 0)
     {
-        goto done;
+        result = ok_account_store_rotate(store, &next);
     }
-    if (ok_login_write(STDOUT_FILENO, "If saving is interrupted, the next sign-in may require the new password.\n") < 0)
-    {
-        goto done;
-    }
-    for (;;)
-    {
-        status = ok_login_read_secret(epoch, "New password: ", password, sizeof(password), &password_size);
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status != OK_LOGIN_INPUT_OK || !password_size)
-        {
-            ok_password_clear(password, sizeof(password));
-            ok_password_clear(repeated, sizeof(repeated));
-            if (ok_login_write(STDOUT_FILENO, "Use a nonempty password of at most 128 bytes.\n") < 0)
-            {
-                goto done;
-            }
-            continue;
-        }
-        status = ok_login_read_secret(epoch, "Repeat new password: ", repeated, sizeof(repeated), &repeated_size);
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status == OK_LOGIN_INPUT_OK && password_size == repeated_size && !memcmp(password, repeated, password_size))
-        {
-            break;
-        }
-        ok_password_clear(password, sizeof(password));
-        ok_password_clear(repeated, sizeof(repeated));
-        if (ok_login_write(STDOUT_FILENO, "Passwords did not match.\n") < 0)
-        {
-            goto done;
-        }
-    }
-    if (login_salt(next.salt) < 0 || ok_password_derive(password, password_size, next.salt, next.verifier) < 0)
-    {
-        goto done;
-    }
-    ok_password_clear(password, sizeof(password));
-    ok_password_clear(repeated, sizeof(repeated));
-    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_rotate(store, &next) < 0)
-    {
-        goto done;
-    }
-    result = 0;
-done:
     ok_account_unlock(&lock);
-    ok_password_clear(password, sizeof(password));
-    ok_password_clear(repeated, sizeof(repeated));
     ok_password_clear(&next, sizeof(next));
     return result;
 }
@@ -410,54 +383,6 @@ static int login_select(
     memcpy(selection->name, administrator->name, sizeof(selection->name));
     strcpy(selection->home, "/root");
     return 0;
-}
-
-static int login_user_secret(struct ok_user* user, uint32_t epoch)
-{
-    unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
-    size_t password_size = 0, repeated_size = 0;
-    int result = -1, status;
-    for (;;)
-    {
-        status = ok_login_read_secret(epoch, "New password: ", password, sizeof(password), &password_size);
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status != OK_LOGIN_INPUT_OK || !password_size)
-        {
-            ok_password_clear(password, sizeof(password));
-            if (ok_login_write(STDOUT_FILENO, "Use a nonempty password of at most 128 bytes.\n") < 0)
-            {
-                goto done;
-            }
-            continue;
-        }
-        status = ok_login_read_secret(epoch, "Repeat new password: ", repeated, sizeof(repeated), &repeated_size);
-        if (status == OK_LOGIN_INPUT_ERROR)
-        {
-            goto done;
-        }
-        if (status == OK_LOGIN_INPUT_OK && password_size == repeated_size && !memcmp(password, repeated, password_size))
-        {
-            break;
-        }
-        ok_password_clear(password, sizeof(password));
-        ok_password_clear(repeated, sizeof(repeated));
-        if (ok_login_write(STDOUT_FILENO, "Passwords did not match.\n") < 0)
-        {
-            goto done;
-        }
-    }
-    if (login_salt(user->salt) < 0 || ok_password_derive(password, password_size, user->salt, user->verifier) < 0)
-    {
-        goto done;
-    }
-    result = 0;
-done:
-    ok_password_clear(password, sizeof(password));
-    ok_password_clear(repeated, sizeof(repeated));
-    return result;
 }
 
 static int login_add_user(struct ok_users_store* users, uint32_t epoch)
@@ -499,8 +424,9 @@ static int login_add_user(struct ok_users_store* users, uint32_t epoch)
         goto done;
     }
     prepared.gid = prepared.uid;
-    if (login_user_secret(&prepared, epoch) < 0 || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0
-        || ok_login_home_available(&prepared) < 0 || ok_users_store_stage_add(users, &prepared) < 0)
+    if (login_choose_password(epoch, 0, prepared.salt, prepared.verifier) < 0
+        || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_login_home_available(&prepared) < 0
+        || ok_users_store_stage_add(users, &prepared) < 0)
     {
         goto done;
     }
@@ -516,6 +442,27 @@ done:
     ok_account_unlock(&lock);
     ok_password_clear(&prepared, sizeof(prepared));
     return result;
+}
+
+/* Both stores as one state, never the middle of another writer's. The graphical
+ * login can finish an interrupted change while this one waits for its answers. */
+static int login_load(struct ok_account_store* store, struct ok_users_store* users)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    int result = -1;
+    (void)ok_users_store_close(users);
+    (void)ok_account_store_close(store);
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) == 0 && ok_account_store_open(store) == 0)
+    {
+        result = store->account.state == OK_ACCOUNT_UNCONFIGURED ? 0 : ok_users_store_open(users, store->account.name);
+    }
+    ok_account_unlock(&lock);
+    return result;
+}
+
+static int login_adding(const struct ok_users_store* users)
+{
+    return users->recovering && users->recovery_kind == OK_USERS_ADD;
 }
 
 static int login_authenticate(
@@ -534,8 +481,13 @@ static int login_authenticate(
     {
         goto done;
     }
+    int adding = login_adding(users);
     if (store->account.state == OK_ACCOUNT_ACTIVE && !store->recovering)
     {
+        if (adding && ok_login_write(STDOUT_FILENO, "Enter :canceladd to cancel an addition without a home.\n") < 0)
+        {
+            goto done;
+        }
         if (ok_login_write(STDOUT_FILENO, "Enter :passwd at Login to change an account password.\n") < 0
             || ok_login_write(STDOUT_FILENO, "Enter :useradd to create an ordinary account as administrator.\n") < 0)
         {
@@ -555,6 +507,9 @@ static int login_authenticate(
                         : name_status == OK_LOGIN_INPUT_OK && name_size == sizeof(":useradd") - 1
                                 && !memcmp(name, ":useradd", name_size)
                             ? 2
+                        : adding && name_status == OK_LOGIN_INPUT_OK && name_size == sizeof(":canceladd") - 1
+                                && !memcmp(name, ":canceladd", name_size)
+                            ? 3
                             : 0;
         if (requested)
         {
@@ -562,8 +517,9 @@ static int login_authenticate(
             if (store->account.state == OK_ACCOUNT_ACTIVE && !store->recovering)
             {
                 command = requested;
-                const char* message = requested == 2 ? "Authenticate the administrator before creating an account.\n"
-                                                     : "Authenticate the current account password.\n";
+                const char* message = requested == 3   ? "Authenticate the administrator to cancel the addition.\n"
+                                      : requested == 2 ? "Authenticate the administrator before creating an account.\n"
+                                                       : "Authenticate the current account password.\n";
                 if (ok_login_write(STDOUT_FILENO, message) < 0)
                 {
                     goto done;
@@ -583,6 +539,15 @@ static int login_authenticate(
         {
             goto done;
         }
+        if (login_load(store, users) < 0 || store->account.state == OK_ACCOUNT_UNCONFIGURED)
+        {
+            goto done;
+        }
+        adding = login_adding(users);
+        if (command == 3 && !adding)
+        {
+            command = 0; /* completed elsewhere: an ordinary login remains */
+        }
         int usable = password_status == OK_LOGIN_INPUT_OK && password_size;
         selected = name_status == OK_LOGIN_INPUT_OK ? ok_users_find(&users->users, (const char*)name, name_size) : -1;
         const unsigned char* salt = selected < 0 ? store->account.salt : users->users.entries[selected].salt;
@@ -593,9 +558,7 @@ static int login_authenticate(
         int administrator = name_status == OK_LOGIN_INPUT_OK && name_size == strlen(store->account.name)
                             && !memcmp(name, store->account.name, name_size);
         int matched = name_status == OK_LOGIN_INPUT_OK && usable && verified == 1 && (administrator || selected >= 0);
-        if (selected >= 0
-            && (command == 2 || store->recovering || store->account.state != OK_ACCOUNT_ACTIVE
-                || (users->recovering && users->recovery_kind == OK_USERS_ADD)))
+        if (selected >= 0 && (command == 2 || store->recovering || store->account.state != OK_ACCOUNT_ACTIVE || adding))
         {
             matched = 0;
         }
@@ -614,9 +577,8 @@ static int login_authenticate(
             goto done;
         }
     }
-    /* Publishing what an interrupted login left staged is one transaction. */
-    if (((selected < 0 && (store->recovering || store->account.state == OK_ACCOUNT_PENDING)) || users->recovering)
-        && ok_account_lock(&lock, LOGIN_LOCK_MS) < 0)
+    /* Confirm the selected publication or finish the interrupted transaction. */
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0)
     {
         goto done;
     }
@@ -624,6 +586,10 @@ static int login_authenticate(
     {
         /* Legacy staged administrator credentials retain their authenticated
          * publication and activation order. */
+        if (!store->recovering && store->account.state == OK_ACCOUNT_ACTIVE && ok_account_store_confirm(store) < 0)
+        {
+            goto done;
+        }
         if (store->recovering && ok_account_store_recover(store) < 0)
         {
             goto done;
@@ -639,11 +605,21 @@ static int login_authenticate(
                 goto done;
             }
         }
-        if (users->recovering && users->recovery_kind == OK_USERS_ADD)
+        if (adding)
         {
-            if (users->change_index >= users->users.count
-                || ok_login_home_prepare(&users->users.entries[users->change_index]) < 0
-                || ok_users_store_recover(users) < 0)
+            if (users->change_index >= users->users.count || ok_users_store_sync_add(users) < 0)
+            {
+                goto done;
+            }
+            const struct ok_user* addition = &users->users.entries[users->change_index];
+            if (command == 3)
+            {
+                if (ok_login_home_confirm_absent(addition) < 0 || ok_users_store_cancel_add(users) < 0)
+                {
+                    goto done;
+                }
+            }
+            else if (ok_login_home_prepare(addition) < 0 || ok_users_store_recover(users) < 0)
             {
                 goto done;
             }
@@ -664,8 +640,9 @@ static int login_authenticate(
     }
     else
     {
-        if (users->recovering && users->recovery_kind == OK_USERS_ROTATE && users->change_index == (uint32_t)selected
-            && ok_users_store_recover(users) < 0)
+        int rotating =
+            users->recovering && users->recovery_kind == OK_USERS_ROTATE && users->change_index == (uint32_t)selected;
+        if ((rotating ? ok_users_store_recover(users) : ok_users_store_confirm(users)) < 0)
         {
             goto done;
         }
@@ -679,7 +656,8 @@ static int login_authenticate(
                        STDOUT_FILENO,
                        "If saving is interrupted, the next sign-in may require the new password.\n"
                    ) == 0
-                && login_user_secret(&next, epoch) == 0 && ok_account_lock(&lock, LOGIN_LOCK_MS) == 0)
+                && login_choose_password(epoch, 0, next.salt, next.verifier) == 0
+                && ok_account_lock(&lock, LOGIN_LOCK_MS) == 0)
             {
                 changed = ok_users_store_rotate(users, &next);
             }
@@ -783,7 +761,8 @@ int main(int argc, char** argv, char** environment)
     char console[32];
     char home[sizeof("HOME=") + OK_USER_HOME_MAX];
     char* shell_arguments[] = {"/bin/oksh", 0};
-    char* shell_environment[] = {home, "PATH=/bin", user, logname, console, 0};
+    char* shell_environment[] =
+        {home, "PATH=/bin:/usr/pkg/bin", user, logname, "TERM=vt100", "LANG=C.UTF-8", console, 0};
     (void)argv;
     /* Keyboard and job-control signals from the pts never cut an account
      * transaction short; the shell keeps ignoring them at its prompt and gives
@@ -798,13 +777,10 @@ int main(int argc, char** argv, char** environment)
     {
         goto fail;
     }
-    /* Read both stores as one state, never the middle of another writer's. */
-    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_open(&store) < 0
-        || (store.account.state != OK_ACCOUNT_UNCONFIGURED && ok_users_store_open(&users, store.account.name) < 0))
+    if (login_load(&store, &users) < 0)
     {
         goto fail;
     }
-    ok_account_unlock(&lock);
     if (ok_login_write(STDOUT_FILENO, "ObfuscationOS\n") < 0)
     {
         goto fail;
@@ -875,6 +851,10 @@ int main(int argc, char** argv, char** environment)
         goto fail;
     }
     if (rotated == 2 && ok_login_write(STDOUT_FILENO, "Account created.\n") < 0)
+    {
+        goto fail;
+    }
+    if (rotated == 3 && ok_login_write(STDOUT_FILENO, "Account addition cancelled.\n") < 0)
     {
         goto fail;
     }

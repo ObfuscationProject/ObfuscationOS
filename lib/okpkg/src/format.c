@@ -287,7 +287,7 @@ static const struct okpkg_entry* find_entry(const struct okpkg_manifest* manifes
 /* A relative symlink must stay inside the package tree. */
 static int symlink_contained(const char* path, const char* target)
 {
-    if (!*target || target[0] == '/' || strlen(target) > OKPKG_PATH_MAX)
+    if (!*target || target[0] == '/' || strlen(target) > OKPKG_PATH_MAX || target[strlen(target) - 1] == '/')
     {
         return -1;
     }
@@ -335,7 +335,84 @@ static int symlink_contained(const char* path, const char* target)
     return 0;
 }
 
-int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* manifest, char* error, size_t error_size)
+/* Follow components in lookup order, including links before "..". */
+static int executable_export(const struct okpkg_manifest* manifest, const char* path)
+{
+    char pending[256], resolved[OKPKG_PATH_MAX + 1] = "";
+    strcpy(pending, path);
+    unsigned links = 2; /* public link and cur */
+    const char* part = pending;
+    while (*part)
+    {
+        const char* slash = strchr(part, '/');
+        size_t length = slash ? (size_t)(slash - part) : strlen(part);
+        if (length == 2 && !strncmp(part, "..", 2))
+        {
+            if (!*resolved)
+            {
+                return 0;
+            }
+            char* parent = strrchr(resolved, '/');
+            *(parent ? parent : resolved) = '\0';
+        }
+        else if (length != 1 || *part != '.')
+        {
+            size_t base = strlen(resolved);
+            size_t start = base + (base != 0);
+            if (start + length > OKPKG_PATH_MAX)
+            {
+                return 0;
+            }
+            resolved[base] = '/';
+            memcpy(resolved + start, part, length);
+            resolved[start + length] = '\0';
+            const struct okpkg_entry* entry = find_entry(manifest, resolved);
+            if (!entry)
+            {
+                return 0;
+            }
+            if (entry->kind == OKPKG_SYMLINK)
+            {
+                size_t target = strlen(entry->target), tail = slash ? strlen(slash) : 0;
+                if (++links > 40 || target + tail >= sizeof(pending))
+                {
+                    return 0;
+                }
+                if (slash)
+                {
+                    memmove(pending + target, slash, tail);
+                }
+                memcpy(pending, entry->target, target);
+                pending[target + tail] = '\0';
+                resolved[base] = '\0';
+                part = pending;
+                continue;
+            }
+            if (!(entry->mode & 0001))
+            {
+                return 0;
+            }
+            if (entry->kind == OKPKG_FILE)
+            {
+                return !slash;
+            }
+        }
+        if (!slash)
+        {
+            return 0;
+        }
+        part = slash + 1;
+    }
+    return 0;
+}
+
+int okpkg_decode_manifest(
+    const char* text,
+    size_t size,
+    struct okpkg_manifest* manifest,
+    char* error,
+    size_t error_size
+)
 {
     static char copy[OKPKG_MANIFEST_MAX + 1];
     memset(manifest, 0, sizeof(*manifest));
@@ -513,6 +590,32 @@ int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* m
     }
     manifest->payload = offset;
     return 0;
+}
+
+int okpkg_check_activation(const struct okpkg_manifest* manifest, char* error, size_t error_size)
+{
+    for (size_t i = 0; i < manifest->count; ++i)
+    {
+        const struct okpkg_entry* entry = &manifest->entries[i];
+        if (manifest->layout == OKPKG_LAYOUT_STORE && entry->kind == OKPKG_DIR && (entry->mode & 0022))
+        {
+            return fail(error, error_size, "writable store directory: %s", entry->path);
+        }
+        if (entry->exported && !executable_export(manifest, entry->path))
+        {
+            return fail(error, error_size, "bad export: %s", entry->path);
+        }
+    }
+    return 0;
+}
+
+int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* manifest, char* error, size_t error_size)
+{
+    if (okpkg_decode_manifest(text, size, manifest, error, error_size))
+    {
+        return -1;
+    }
+    return okpkg_check_activation(manifest, error, error_size);
 }
 
 int okpkg_parse_package(

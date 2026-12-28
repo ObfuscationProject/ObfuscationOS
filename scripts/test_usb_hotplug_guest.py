@@ -13,7 +13,7 @@ events that QMP sends there travel xHCI -> usb-hid -> seat0 -> the compositor
   late      a machine that booted without USB devices gets a keyboard and a
             tablet while wledit runs, and both work;
   held      a repeating key, Shift and a tablet button are held while their
-            device is removed: the keys are released, the key stops repeating,
+            device is removed: the window loses the keys, the key stops repeating,
             the button's press is cancelled and never released, and the
             replacement types lower case, drags nothing and clicks;
   rounds    twenty rounds of remove and add for each device, half of them
@@ -59,14 +59,15 @@ ROUNDS = 20
 # Free memory may be this much less after the rounds than before them.
 MEMORY_SLACK_KIB = 64
 MEMORY_LEVELS_KIB = 1024  # Two readings further apart are the two levels (case_rounds).
-MEMORY_SESSIONS = 6
+MEMORY_SESSIONS = 14
 LETTERS = {code: letter for letter, code in ds.EVDEV.items() if len(letter) == 1} | {ds.EVDEV["spc"]: " "}
 EDIT_KEY = re.compile(r"OK_EDIT ev=\d+ key=(\d+) mods=(\d+) pressed=(\d)\n")
 EDIT_BUTTON = re.compile(r"OK_EDIT ev=\d+ button=(\d+) pressed=(\d) ")
 SEAT_KEY = re.compile(r"OK_COMPOSITOR input=key code=(\d+) state=(\d) ")
 SEAT_BUTTON = re.compile(r"OK_COMPOSITOR input=button code=(\d+) state=(\d) ")
 SAVED = re.compile(r"OK_EDIT io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8})\n")
-LOSS = "OK_COMPOSITOR input=loss device=usb-tablet0\n"
+KEY_LOSS = re.compile(r"OK_COMPOSITOR input=loss device=usb-keyboard0 [^\n]*\n(?:[^\n]*\n)*?OK_COMPOSITOR focus=keyboard ")
+LOSS = re.compile(r"OK_COMPOSITOR input=loss device=usb-tablet0 driver_dropped=\d+ seat_dropped=\d+\n")
 CANCEL = re.compile(r"OK_EDIT ev=\d+ cancel\n")
 MOTION = re.compile(r"OK_EDIT ev=\d+ motion ")
 
@@ -97,15 +98,18 @@ def typed_text(view: str) -> str:
 
 
 def still_down(view: str) -> list[str]:
-    """Keys and buttons whose last event, at the compositor or the client, is a press."""
+    """Keys and buttons whose last event, at the compositor or the client, is a press.
+    A keyboard's loss ends its keys without an event for each."""
     last = {}
     for line in view.splitlines(keepends=True):
+        if "input=loss device=usb-keyboard0 " in line:
+            last = {name: state for name, state in last.items() if int(name.partition(":")[2]) >= 256}
         for layer, pattern in (("seat", SEAT_KEY), ("seat", SEAT_BUTTON), ("client", EDIT_KEY),
                                ("client", EDIT_BUTTON)):
             for match in pattern.findall(line):
                 last[f"{layer}:{match[0]}"] = match[-1]
         # A cancelled press has no release: only the lost tablet held buttons.
-        ended = "seat:272" if line == LOSS else "client:272" if CANCEL.fullmatch(line) else None
+        ended = "seat:272" if LOSS.fullmatch(line) else "client:272" if CANCEL.fullmatch(line) else None
         last.pop(ended, None)
     return sorted(name for name, state in last.items() if state != "0")
 
@@ -347,15 +351,15 @@ def case_held(guest: UsbGuest) -> dict:
     def client_presses(pressed: int) -> int:
         return guest.view().count(f" key={code} mods=0 pressed={pressed}\n")
 
-    def released(name: int, pattern: re.Pattern) -> bool:
-        states = [match[-1] for match in pattern.findall(guest.view()) if int(match[0]) == name]
-        return bool(states) and states[-1] == "0"
+    def lost(count: int) -> bool:
+        """The compositor gave the window the focus afresh, which ends every key it held."""
+        return len(KEY_LOSS.findall(guest.view())) == count
 
     # A letter that repeats.
     guest.key("w", True)
     guest.until(lambda: client_presses(2) >= 3, "the held key's repeats")
     guest.unplug("usb-kbd")
-    guest.until(lambda: released(code, SEAT_KEY) and released(code, EDIT_KEY), "the removed keyboard's key release")
+    guest.until(lambda: lost(1), "the end of the removed keyboard's key")
     repeats = client_presses(2)
     guest.plug("usb-kbd")
     guest.keyboard_works("k")
@@ -363,9 +367,9 @@ def case_held(guest: UsbGuest) -> dict:
     # Shift.
     shift = ds.EVDEV["shift"]
     guest.key("shift", True)
-    guest.until(lambda: re.search(rf"input=key code={shift} state=1 ", guest.view()) is not None, "Shift")
+    guest.until(lambda: re.search(rf"OK_EDIT ev=\d+ key={shift} mods=\d+ pressed=1\n", guest.view()) is not None, "Shift")
     guest.unplug("usb-kbd")
-    guest.until(lambda: released(shift, SEAT_KEY) and released(shift, EDIT_KEY), "the removed keyboard's Shift release")
+    guest.until(lambda: lost(2), "the end of the removed keyboard's Shift")
     guest.plug("usb-kbd")
     guest.keyboard_works("k")
     guest.expect_text(" two ")
@@ -374,7 +378,7 @@ def case_held(guest: UsbGuest) -> dict:
     guest.button(True)
     guest.until(lambda: re.search(EVENT.format(down=1, x=97, y=171), guest.view()) is not None, "wledit's button")
     guest.unplug("usb-tablet")
-    guest.until(lambda: LOSS in guest.view() and CANCEL.search(guest.view()) is not None, "the cancelled press")
+    guest.until(lambda: LOSS.search(guest.view()) and CANCEL.search(guest.view()) is not None, "the cancelled press")
     drags = len(MOTION.findall(guest.view()))
     guest.plug("usb-tablet")
     guest.tablet_works(*guest.inside(130, 180))
@@ -415,13 +419,18 @@ def case_rounds(guest: UsbGuest) -> dict:
         guest.expect_text(" End")
         return {"attempts": attempts} | guest.close()
 
-    # Free memory moves between two levels, about 2 MiB apart, from session to
-    # session also without hotplug. Only high levels compare: sessions run until
-    # both were seen, and after the rounds until the high one is back. A leak
-    # keeps it from coming back.
+    # Free memory moves between levels, up to about 2 MiB apart, from session to
+    # session also without hotplug, and the first sessions give back up to 1.5 MiB
+    # that the boot had left in use. Only high levels compare: sessions run until
+    # a low one and twice the highest were seen, and after the rounds until the
+    # high one is back. A leak keeps it from coming back.
     session("/root/usb-warm.txt", 2)
     before = [guest.free_kib()]
-    while max(before) - min(before) < MEMORY_LEVELS_KIB and len(before) < MEMORY_SESSIONS:
+
+    def known() -> bool:
+        highest = sum(level >= max(before) - MEMORY_SLACK_KIB for level in before)
+        return highest >= 2 and max(before) - min(before) >= MEMORY_LEVELS_KIB
+    while not known() and len(before) < MEMORY_SESSIONS:
         session(f"/root/usb-before{len(before)}.txt", 0)
         before.append(guest.free_kib())
     result = session("/root/usb-rounds.txt", ROUNDS)

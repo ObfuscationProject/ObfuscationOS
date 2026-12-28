@@ -14,6 +14,11 @@ import kernel_checkout
 producer = kernel_checkout.load_producer('native_sessions_sdk_producer')
 
 
+def consumer_validate(headers):
+    """The consumer checks the limits that go with the process table."""
+    consumer.validate_native_sessions_profile(headers, fixtures.PROCESS_CAPACITY)
+
+
 @kernel_checkout.requires_checkout
 class NativeSessionsSdkTests(unittest.TestCase):
     def setUp(self):
@@ -32,19 +37,19 @@ class NativeSessionsSdkTests(unittest.TestCase):
         self.fixture.save()
 
     def refused(self):
-        for validate in (producer.validate_native_sessions_profile, consumer.validate_native_sessions_profile):
+        for validate in (producer.validate_native_sessions_profile, consumer_validate):
             with self.assertRaises(ValueError):
                 validate(self.sdk / 'include')
         with self.assertRaises(ValueError):
             consumer.validate_sdk(self.sdk, 'x86_64', 'debug')
 
     def test_exact_contract_and_all_ten_architectures(self):
-        for validate in (producer.validate_native_sessions_profile, consumer.validate_native_sessions_profile):
+        for validate in (producer.validate_native_sessions_profile, consumer_validate):
             validate(self.sdk / 'include')
         self.assertEqual(consumer.NATIVE_SESSIONS_DEFINES, producer.NATIVE_SESSIONS_DEFINES)
         self.assertEqual(consumer.NATIVE_SESSIONS_HEADERS, producer.NATIVE_SESSIONS_HEADERS)
         self.assertEqual(consumer.NATIVE_SESSIONS_PROFILE, 'bootcpu-serialized-process-group-session-console-pty-jobctl-lifecycle-v4')
-        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 102)
+        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 103)
         self.fixture.test_all_ten_profile_contracts()
 
     def test_manifest_capability_is_required(self):
@@ -74,11 +79,11 @@ class NativeSessionsSdkTests(unittest.TestCase):
         good = self.good_profile
         attacks = [good + good, '#if 0\n' + good + '#endif\n', '/*\n' + good + '*/\n',
                    'const char *decoy = R"(\n' + good + ')";\n',
-                   '#define native_sessions_module_abi 102\n' + good,
-                   good.replace('module_abi = 102', 'module_abi = 72'),
-                   good.replace('module_abi = 102', 'module_abi = 103'),
+                   '#define native_sessions_module_abi 103\n' + good,
+                   good.replace('module_abi = 103', 'module_abi = 72'),
+                   good.replace('module_abi = 103', 'module_abi = 104'),
                    good.replace('pid_bits = 32', 'pid_bits = 64'),
-                   good.replace('process_capacity = 64', 'process_capacity = 128'),
+                   good.replace(f'process_capacity = {fixtures.PROCESS_CAPACITY}', 'process_capacity = 0'),
                    good.replace('lifecycle-v4', 'lifecycle-v3'), good.replace('lifecycle-v4', 'lifecycle-v5'),
                    good + 'inline constexpr u32 native_sessions_group_signals = 0;\n',
                    good.replace('native_sessions_version = 4', 'native_sessions_version = 3'),
@@ -107,8 +112,8 @@ class NativeSessionsSdkTests(unittest.TestCase):
                 self.rehash(self.uapi)
                 with self.subTest(macro=name, replacement=replacement):
                     self.refused()
-        for minor in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 22', f'MINOR {minor}'))
+        for minor in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 23', f'MINOR {minor}'))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()
@@ -122,7 +127,7 @@ class NativeSessionsSdkTests(unittest.TestCase):
         retained.write_bytes(b'preserved SDK')
         args = argparse.Namespace(headers=self.sdk / 'include', output=output, mode='debug',
                                   arch='x86_64', define=['OK_NATIVE_SIGNAL_RUNTIME'], asflag=[], cxxflag=[])
-        for value in (self.good_profile.replace('module_abi = 102', 'module_abi = 70'),
+        for value in (self.good_profile.replace('module_abi = 103', 'module_abi = 70'),
                       self.good_profile.replace('pty = 1', 'pty = 0')):
             self.profile.write_text(value)
             with self.subTest(profile=value), self.assertRaisesRegex(ValueError, 'native sessions profile'):

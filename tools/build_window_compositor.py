@@ -35,7 +35,7 @@ import ports  # noqa: E402
 SCHEMA = 1
 APP = ROOT / "apps/window-compositor"
 SOURCES = [APP / name for name in ("main.cpp", "scene.cpp", "pictures.cpp", "title_cache.cpp", "titles.cpp")]
-HEADERS = [APP / name for name in ("canvas.hpp", "cursors.hpp", "pictures.hpp", "scene.hpp", "titles.hpp", "utf8.hpp")]
+HEADERS = [APP / name for name in ("canvas.hpp", "controls.hpp", "cursors.hpp", "pictures.hpp", "scene.hpp", "titles.hpp", "utf8.hpp")]
 PROBE = ROOT / "tests/window_compositor/probe.c"
 PROBE_SOURCES = [PROBE, ROOT / "lib/gui/canvas.c"]
 PROBE_HEADERS = [PROBE.with_name("limits.h"), ROOT / "lib/gui/native.h", ROOT / "lib/gui/gui.h"]
@@ -48,7 +48,7 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 
 
 def source_hashes() -> dict[str, str]:
-    files = [*SOURCES, *HEADERS, *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+    files = [*SOURCES, *HEADERS, ROOT / "apps/seat/display_size.h", ROOT / "lib/gui/fileio.c", ROOT / "lib/gui/display_client.h", ROOT / "apps/seat/scanout.h", ROOT / "apps/seat/present.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
     return ports.source_hashes(files, ("freetype",))
@@ -96,7 +96,7 @@ def build(args) -> int:
                 "programs": list(PROGRAMS), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
                 "toolchain": toolchain, "frontend": frontend, "supplements": [wl.digest(Path(p)) for p in supplements],
                 "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"),
+                "kernel_sdk_abi": sdk_manifest["abi_version"], "window_version": kernel_sdk.WINDOW_VERSION,
                 "fonts_manifest_sha256": wl.digest(args.fonts / "manifest.json"), **build_inputs(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "status": "building", "executed": False, "files": {}, "elf": {}}
@@ -118,6 +118,7 @@ def build(args) -> int:
                 "freetype", [tree / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + includes))
             program = builder.objects("window-compositor", SOURCES, CXXFLAGS + build_desktop.cxx_include_dirs(
                 toolchain, frontend, abi) + includes + kernel)
+            program += builder.objects("display-size", [ROOT / "lib/gui/fileio.c"], ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
             probe = builder.objects("window-probe", PROBE_SOURCES, ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"] + kernel)
             programs = {"window-compositor": builder.link("window-compositor", program, [freetype], []),
                         "window-probe": builder.link("window-probe", probe, [], [])}
@@ -155,6 +156,7 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("window compositor build profile differs from the image profile")
     if manifest.get("status") != "built-not-executed":
         raise ValueError("window compositor build is not complete")
+    kernel_sdk.validate_window_build(manifest)
     wanted = {*(f"stage/bin/{name}" for name in PROGRAMS), *(f"stage/share/fonts/okgui/{name}" for name in FONTS)}
     if set(manifest.get("files", {})) != wanted:
         raise ValueError("window compositor build lacks a file or has another")

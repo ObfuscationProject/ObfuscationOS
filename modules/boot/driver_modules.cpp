@@ -2,6 +2,7 @@
 
 #include <ok/arch/arch.hpp>
 #include <ok/arch/code_publication.hpp>
+#include <ok/audio/device.hpp>
 #include <ok/core/fixed.hpp>
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
@@ -22,6 +23,44 @@ struct DriverSlot
     ok::ModuleDeviceRef reference{};
     ok::Status status{ok::Status::not_initialized("driver module was not loaded")};
     bool attempted{false};
+    bool loaded{false};
+
+    void remember_absence(ok::Status reason)
+    {
+        if (!attempted)
+        {
+            attempted = true;
+            status = reason;
+        }
+    }
+
+    bool retained() const
+    {
+        return driver && reference.valid() && reference.slot < ok::max_native_module_devices
+               && reference.object == driver;
+    }
+
+    ok::Status check(std::string_view name, const ok::Result<ok::NativeModuleInfo>& info, bool optional) const
+    {
+        if (!info)
+        {
+            if (optional && attempted && !loaded && !driver && !reference.valid() && !reference.object
+                && status.code() == ok::StatusCode::not_found && info.status().code() == ok::StatusCode::not_found)
+            {
+                return {};
+            }
+            return ok::Status::unsupported("shutdown driver absence is unqualified");
+        }
+        const auto& owner = info.value();
+        const auto address = reinterpret_cast<ok::uptr>(driver);
+        if (!attempted || !loaded || !status || !retained() || owner.state != ok::NativeModuleState::live
+            || owner.name.view() != name || !owner.references || !owner.devices || !owner.base || address < owner.base
+            || address - owner.base >= owner.bytes)
+        {
+            return ok::Status::unsupported("shutdown driver owner differs from boot");
+        }
+        return {};
+    }
 };
 
 DriverSlot<drivers::BlockDriver> block_slot;
@@ -29,6 +68,25 @@ DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
 DriverSlot<drivers::usb::Host> usb_host_slot;
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
+
+// A sound output the kernel's playback service refused. Nobody uses it, but
+// its device has queues, so its stop is part of the shutdown verdict.
+constinit ok::audio::PlaybackDevice* unused_playback{};
+constinit ok::Status playback_stop{};
+
+void remember_host_probe(std::string_view module, ok::Status status)
+{
+    if (module == drivers::usb::host_module && !status)
+    {
+        // A retry can skip a PCI function already marked as claimed.
+        usb_host_slot.remember_absence(status);
+    }
+}
+
+ok::Status check_usb_host(const ok::Result<ok::NativeModuleInfo>& info)
+{
+    return usb_host_slot.check(drivers::usb::host_module, info, true);
+}
 
 template <typename Interface>
 ok::Result<Interface*> acquire(
@@ -41,6 +99,10 @@ ok::Result<Interface*> acquire(
 {
     if (slot.driver != nullptr)
     {
+        if (!slot.retained())
+        {
+            return ok::Status::fault("invalid cached module device");
+        }
         return slot.driver;
     }
     if (slot.attempted)
@@ -52,6 +114,7 @@ ok::Result<Interface*> acquire(
     {
         return slot.status = status;
     }
+    slot.loaded = true;
     auto reference = ok::native_module_loader().acquire_device(device_class, device, interface);
     if (!reference)
     {
@@ -59,6 +122,10 @@ ok::Result<Interface*> acquire(
     }
     slot.reference = reference.value();
     slot.driver = static_cast<Interface*>(reference.value().object);
+    if (!slot.retained())
+    {
+        return slot.status = ok::Status::fault("invalid module device reference");
+    }
     slot.status = ok::Status::success();
     return slot.driver;
 }
@@ -101,9 +168,10 @@ ok::Status cycle_entropy_module()
 ok::Status load_driver_module(std::string_view module)
 {
     auto& loader = ok::native_module_loader();
-    if (loader.info(module))
+    if (auto info = loader.info(module); info)
     {
-        return ok::Status::success();
+        // A failed reset can leave a defunct DMA owner in the inventory.
+        return info.value().state == ok::NativeModuleState::live ? ok::Status{} : ok::Status::busy();
     }
     ok::FixedString<96> path;
     if (auto status = path.assign(drivers::module_directory); !status)
@@ -122,10 +190,14 @@ ok::Status load_driver_module(std::string_view module)
 }
 
 // The end of a module's OK_DRIVER_MODULE line.
-static void report_load(ok::Status status)
+static void report_load(std::string_view module, ok::Status status)
 {
-    report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed");
-    if (status || absent(status))
+    report("OK_DRIVER_MODULE name=");
+    report(module);
+    // Only the sound driver distinguishes a missing file from absent hardware.
+    const bool missing = module == drivers::sound_module ? status.code() == ok::StatusCode::no_device : absent(status);
+    report(status ? " state=loaded\n" : missing ? " state=absent\n" : " state=failed");
+    if (status || missing)
     {
         return;
     }
@@ -137,6 +209,50 @@ static void report_load(ok::Status status)
         );
     }
     report("\n");
+}
+
+static void attach_playback()
+{
+    auto status = load_driver_module(drivers::sound_module);
+    report_load(drivers::sound_module, status);
+    if (!status)
+    {
+        return;
+    }
+    // The kernel registers the node after the distribution boot hooks.
+    status = ok::audio::attach_module_playback("virtio-snd0");
+    report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
+    if (status)
+    {
+        return;
+    }
+    auto device = ok::native_module_loader()
+                      .acquire_device(ok::ModuleDeviceClass::audio, "virtio-snd0", ok::audio::playback_interface);
+    if (device)
+    {
+        unused_playback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
+    }
+    else
+    {
+        playback_stop = device.status();
+    }
+}
+
+void stop_unused_playback()
+{
+    if (unused_playback)
+    {
+        playback_stop = unused_playback->reset();
+        if (playback_stop.code() == ok::StatusCode::busy)
+        {
+            playback_stop = unused_playback->reset(); // the interrupt's retirement was deferred
+        }
+    }
+}
+
+ok::Status unused_playback_status()
+{
+    return playback_stop;
 }
 
 ok::Status preload_driver_modules()
@@ -155,12 +271,26 @@ ok::Status preload_driver_modules()
             }
         }
 #endif
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        report_load(module, status);
         if (!status && !absent(status))
         {
             return status;
+        }
+        // The disk root can hide the archive before entropy is requested.
+        if (!status)
+        {
+            if (module == drivers::entropy_module)
+            {
+                entropy_slot.remember_absence(status);
+            }
+            else if (module == drivers::ethernet_module)
+            {
+                ethernet_slot.remember_absence(status);
+            }
+            else
+            {
+                block_slot.remember_absence(status);
+            }
         }
     }
     // The network driver is first used from a UDP or TCP call, which runs
@@ -177,6 +307,7 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
+    attach_playback();
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py
@@ -212,8 +343,7 @@ ok::Status preload_driver_modules()
 
 ok::Status attach_seat_devices()
 {
-    // Optional devices: an absent device is not reported; a driver that
-    // failed is reported and the boot goes on with the rest.
+    // An absent or failed optional driver leaves the others available.
     for (const auto module :
          {drivers::gpu_module,
           drivers::ramfb_module,
@@ -223,9 +353,8 @@ ok::Status attach_seat_devices()
           drivers::usb::hid_module})
     {
         const auto status = load_driver_module(module);
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        remember_host_probe(module, status);
+        report_load(module, status);
     }
     // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
     // the GPU wherever there is one.
@@ -278,6 +407,10 @@ ok::Status attach_seat_devices()
             report("OK_USB host=xhci0 devices=");
             ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
             report(status ? " hid=bound\n" : " hid=failed\n");
+            if (!status)
+            {
+                return ok::Status::success();
+            }
         }
     }
     for (const auto device : drivers::usb::input_devices)
@@ -320,19 +453,44 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
     );
 }
 
+ok::Status shutdown_driver_inventory()
+{
+    auto& loader = ok::native_module_loader();
+    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), false); !status)
+    {
+        return status;
+    }
+    if (auto status = entropy_slot.check(drivers::entropy_module, loader.info(drivers::entropy_module), true); !status)
+    {
+        return status;
+    }
+    if (auto status = ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
+        !status)
+    {
+        return status;
+    }
+    if (auto status = check_usb_host(loader.info(drivers::usb::host_module)); !status)
+    {
+        return status;
+    }
+    return usb_host_slot.loaded
+               ? usb_hid_slot.check(drivers::usb::hid_module, loader.info(drivers::usb::hid_module), true)
+               : ok::Status{};
+}
+
 drivers::BlockDriver* block_driver()
 {
-    return block_slot.driver;
+    return block_slot.retained() ? block_slot.driver : nullptr;
 }
 
 drivers::EntropyDriver* entropy_driver()
 {
-    return entropy_slot.driver;
+    return entropy_slot.retained() ? entropy_slot.driver : nullptr;
 }
 
 drivers::EthernetDriver* ethernet_driver()
 {
-    return ethernet_slot.driver;
+    return ethernet_slot.retained() ? ethernet_slot.driver : nullptr;
 }
 
 } // namespace os::boot

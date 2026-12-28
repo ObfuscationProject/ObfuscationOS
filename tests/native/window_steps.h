@@ -152,19 +152,23 @@ static void window_program(uint32_t desktop, int ready)
     exit(0);
 }
 
-/* Ends without closing anything; its nine megabytes must come back. */
+/* Both pictures and their mappings must come back on exit. */
 static void window_leaver(uint32_t desktop)
 {
     NEED(setuid(WINDOW_USER) == 0);
     int fd = open(WINDOW_NODE, O_RDWR);
     NEED(fd >= 0 && window_connect(fd, OK_WINDOW_ROLE_PROGRAM, desktop) == 0);
     const uint32_t window = window_create(fd);
-    for (int i = 0; i < 3; ++i)
+    struct ok_window_budget budget = {.size = sizeof budget};
+    NEED(window_request(fd, OK_WINDOW_IOC_GET_BUDGET, &budget) == 0);
+    const uint32_t height = budget.pair_pixels < 1024 * 768 ? budget.pair_pixels / 1024 : 768;
+    NEED(height >= WINDOW_HEIGHT);
+    for (int i = 0; i < 2; ++i)
     {
         struct ok_window_buffer buffer;
-        uint32_t* pixels = window_picture(fd, window, 1024, 768, &buffer);
-        NEED(pixels != NULL && pixels[0] == 0 && pixels[1024 * 768 - 1] == 0);
-        pixels[0] = pixels[1024 * 768 - 1] = 1;
+        uint32_t* pixels = window_picture(fd, window, 1024, height, &buffer);
+        NEED(pixels != NULL && pixels[0] == 0 && pixels[1024 * height - 1] == 0);
+        pixels[0] = pixels[1024 * height - 1] = 1;
         NEED(i != 0 || window_present(fd, window, buffer.buffer) == 0);
     }
     exit(0);
@@ -230,10 +234,13 @@ static void step_windows(void)
     close(second);
     close(manager);
     /* A new manager finds the desktop and ends it. */
+    struct ok_window_desktops list = {.size = sizeof list};
     manager = open(WINDOW_NODE, O_RDWR);
     expect(
         F_WINDOWS,
         window_connect(manager, OK_WINDOW_ROLE_MANAGER, 0) == 0
+            && window_request(manager, OK_WINDOW_IOC_GET_DESKTOPS, &list) == 0 && list.count == 1
+            && list.entries[0].desktop == desktop && list.entries[0].uid == WINDOW_USER
             && fixture_ioctl(manager, OK_WINDOW_IOC_END_DESKTOP, desktop) == 0,
         "windows-next-manager",
         desktop

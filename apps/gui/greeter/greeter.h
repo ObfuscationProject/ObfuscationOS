@@ -18,7 +18,7 @@
 
 #include <time.h>
 
-#define GR_MAX_USERS 16
+#define GR_MAX_USERS 17 /* administrator and up to 16 ordinary users */
 
 enum gr_mode
 {
@@ -43,6 +43,7 @@ enum gr_message
     GR_POWER_FAILED,
     GR_NAME_TAKEN,
     GR_BUSY, /* another check or a session is running */
+    GR_ACCOUNT_EXISTS,
     GR_TOO_LONG,
     GR_MESSAGES
 };
@@ -65,24 +66,27 @@ typedef struct gr_app
     int backdrop_wallpaper, wallpaper;
 
     enum gr_mode mode;
-    enum gr_message message;
+    enum gr_message message, enrollment_error;
     int confirm; /* SC_SHUTDOWN or SC_REBOOT while asking, else 0 */
     int busy;    /* a password check or a power request runs */
     int elapsed; /* seconds of the busy state */
     int caps;
     unsigned session; /* lock: the session to open */
     char users[GR_MAX_USERS][SC_NAME];
-    int user_count, user;
+    int user_count, user, pending_users;
+    char snapshot[GR_MAX_USERS][SC_NAME];
+    int retry_users, loading, refresh_in, editing, watched;
     char lock_user[SC_NAME];
     char name[64]; /* enroll: the typed name */
     gui_secret secret, again;
     struct tm now;
 
     int wanted; /* enum sc_request, -1: nothing to send */
-    int retry;  /* the start failed: the next gr_tick asks for the state again */
     enum sc_request running;
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
+    gui_widget** last_field; /* The language button takes focus on press. */
+    int allow_repeat, layout_failed;
     int card_y, card_height, compact;
 } gr_app;
 
@@ -91,7 +95,7 @@ int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int 
 void gr_free(gr_app* app);
 int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
- * STATE decides between the first account and login. */
+ * USERS decides between the first account and login. */
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user);
 /* The request to send now: 1 and *call. */
 int gr_take(gr_app* app, gr_call* call);
@@ -103,6 +107,8 @@ int gr_event(gr_app* app, const struct sc_reply* event);
 /* The time and the seconds since the busy state began: 1 when a visible
  * value changed. */
 int gr_tick(gr_app* app, const struct tm* now, int busy_seconds);
+int gr_text_state(gr_app* app, gui_text_state* out);
+void gr_text_edit(gr_app* app, const gui_text_edit* edit);
 void gr_key(gr_app* app, const gui_key* key);
 void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed);
 void gr_wheel(gr_app* app, int x, int y, int steps);

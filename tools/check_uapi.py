@@ -6,7 +6,7 @@ from pathlib import Path
 
 EXPECTED_DEFINES = {
     "OK_UAPI_VERSION_MAJOR": 0,
-    "OK_UAPI_VERSION_MINOR": 22,
+    "OK_UAPI_VERSION_MINOR": 23,
     "OK_UAPI_VERSION_PATCH": 0,
     "OK_MAP_FIXED": 0x10,
     "OK_SYS_READ": 0,
@@ -18,7 +18,9 @@ EXPECTED_DEFINES = {
     "OK_SYS_STAT": 4,
     "OK_SYS_FSTAT": 5,
     "OK_SYS_LSEEK": 8,
+    "OK_SYS_FORK": 57,
     "OK_SYS_EXIT": 60,
+    "OK_SYS_WAIT4": 61,
     "OK_SYS_KILL": 62,
     "OK_NATIVE_CREDENTIALS_VERSION": 1,
     "OK_NATIVE_SESSIONS_VERSION": 4,
@@ -90,6 +92,8 @@ EXPECTED_DEFINES = {
     "OK_NATIVE_MOUNT_INFO_VERSION": 1,
     "OK_SYS_MOUNT_INFO": 1034,
     "OK_SYS_PTY_PAIR": 1035,
+    "OK_SYS_CHILD_EVENTS": 1036,
+    "OK_NATIVE_CHILD_EVENTS_VERSION": 1,
     "OK_NATIVE_PTY_PAIR_VERSION": 1,
     "OK_NATIVE_PTY_NONBLOCK": 0x0800,
     "OK_NATIVE_PTY_CLOEXEC": 0x080000,
@@ -203,10 +207,12 @@ def parse_defines(text: str) -> dict[str, int]:
         # A function-like macro has no separating space before its opening
         # parenthesis. Never let it impersonate an expected object constant.
         if (replacement and replacement[0] not in " \t") or not integer.fullmatch(value):
-            if name in EXPECTED_DEFINES:
+            if name in EXPECTED_DEFINES or name.startswith("OK_SYS_"):
                 raise SystemExit(f"unsupported UAPI value: {name}")
             continue
         defines[name] = parse_int_token(value)
+        if name.startswith("OK_SYS_") and not 0 <= defines[name] < 2**31:
+            raise SystemExit(f"invalid UAPI syscall number: {name}")
     return defines
 
 
@@ -256,6 +262,9 @@ def main() -> int:
     text = syscall.read_text(encoding="utf-8")
     validate_directives(text)
     defines = parse_defines(text)
+    numbers = [value for name, value in defines.items() if name.startswith("OK_SYS_")]
+    if len(numbers) != len(set(numbers)):
+        raise SystemExit("duplicate UAPI syscall number")
     for symbol, expected in EXPECTED_DEFINES.items():
         if symbol not in defines:
             raise SystemExit(f"missing UAPI symbol: {symbol}")

@@ -1,6 +1,7 @@
 #include "native_supervisor.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,6 +20,9 @@ static void marker(const char* record)
     }
 }
 
+#endif
+
+#if defined(OK_USERLAND_SELFTEST) || defined(OK_NATIVE_CONSOLE_LOGIN)
 static int launch(const char* path, char* const argv[])
 {
     pid_t pid = fork();
@@ -50,6 +54,19 @@ static int launch(const char* path, char* const argv[])
         }
     }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+#endif
+
+#ifdef OK_NATIVE_CONSOLE_LOGIN
+static int package_directory(const char* path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+    {
+        return errno != ENOENT;
+    }
+    close(fd);
+    return 1;
 }
 #endif
 
@@ -90,5 +107,29 @@ int main(void)
 #else
     puts("ObfuscationOS");
 #endif
-    return native_supervisor_run();
+    int console_only = 0;
+#ifdef OK_NATIVE_CONSOLE_LOGIN
+    /* Keep package recovery ahead of getty and the desktop. */
+    if (getpid() == 1)
+    {
+        int fd = open("/bin/pkg", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0)
+        {
+            close(fd);
+            char* recover[] = {"pkg", "recover", NULL};
+            console_only = launch("/bin/pkg", recover) != 0;
+        }
+        else
+        {
+            /* Console fixtures can omit both the manager and package state. */
+            console_only = errno != ENOENT || package_directory("/etc/pkg") || package_directory("/var/pkg");
+            puts("Package manager /bin/pkg unavailable. Recovery did not run.");
+        }
+        if (console_only)
+        {
+            puts("Package recovery failed. Starting console login only.");
+        }
+    }
+#endif
+    return native_supervisor_run(console_only);
 }

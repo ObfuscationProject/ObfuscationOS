@@ -8,9 +8,6 @@
 #include <time.h>
 
 #define PRIVATE_PATH "/run/native-credentials-private"
-/* Qualification pin: the exported SDK's native descriptor table has 32 slots.
- * Query the native resource contract as well, so a changed bound fails closed. */
-#define LOGIN_FD_CAPACITY 32
 #define LOGIN_NOFILE_RESOURCE 7
 
 static int failure(unsigned code)
@@ -151,7 +148,7 @@ static int login_descriptors(void)
 {
     struct ok_rlimit limit = {0};
     if (ok_syscall_ret(ok_syscall6(OK_SYS_GETRLIMIT, LOGIN_NOFILE_RESOURCE, (long)&limit, 0, 0, 0, 0)) != 0
-        || limit.current != LOGIN_FD_CAPACITY || limit.maximum != LOGIN_FD_CAPACITY)
+        || limit.current != OK_SDK_MAX_PROCESS_FDS || limit.maximum != OK_SDK_MAX_PROCESS_FDS)
     {
         return -1;
     }
@@ -166,7 +163,7 @@ static int login_descriptors(void)
             return -1;
         }
     }
-    for (int descriptor = 3; descriptor < LOGIN_FD_CAPACITY; ++descriptor)
+    for (int descriptor = 3; descriptor < OK_SDK_MAX_PROCESS_FDS; ++descriptor)
     {
         errno = 0;
         if (fcntl(descriptor, F_GETFD) != -1 || errno != EBADF)
@@ -212,7 +209,9 @@ static int login_marker(const char* phase)
     nf_text(&record, " ppid=");
     nf_number(&record, (unsigned)getppid());
     nf_text(&record, " ruid=1000 euid=1000 suid=1000 rgid=1000 egid=1000 sgid=1000");
-    nf_text(&record, " regain=denied accounts=denied users=denied private_fds=none fd_limit=32\n");
+    nf_text(&record, " regain=denied accounts=denied users=denied private_fds=none fd_limit=");
+    nf_number(&record, OK_SDK_MAX_PROCESS_FDS);
+    nf_text(&record, "\n");
     return nf_emit(&record);
 }
 

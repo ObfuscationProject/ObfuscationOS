@@ -60,7 +60,8 @@ def on_disk(disk: Path, path: str) -> bytes:
 
 def start(guest: Guest) -> None:
     guest.shell(COMMAND)
-    guest.until(lambda: "OK_IME ready" in guest.view() and "OK_EDIT frame=" in guest.view(), "wlime and the editor")
+    guest.until(lambda: "OK_IME ready" in guest.view() and "OK_EDIT io=load" in guest.view() and
+                "OK_EDIT frame=" in guest.view(), "wlime and the editor")
     guest.until(lambda: re.search(r"OK_IME ev=\d+ reset", guest.view()) is not None, "the editor's text input")
     guest.settle()
 

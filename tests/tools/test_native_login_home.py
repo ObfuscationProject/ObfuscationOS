@@ -187,6 +187,21 @@ class NativeLoginHomeTests(unittest.TestCase):
             self.assertEqual(ctypes.get_errno(),errno.EEXIST)
             self.assertNotIn('K',self.events());self.clean()
 
+    def test_absence_is_durable_before_cancellation(self):
+        confirm = self.lib.ok_login_home_confirm_absent
+        self.assertEqual(confirm(ctypes.byref(self.user)), 0)
+        self.assertEqual(self.events(), 'RAHBNPhr')
+        self.clean()
+        self.lib.home_reset()
+        self.lib.home_fail(6)
+        self.assertEqual(confirm(ctypes.byref(self.user)), -1)
+        self.clean()
+        self.lib.home_reset()
+        self.exact_child()
+        self.assertEqual(confirm(ctypes.byref(self.user)), -1)
+        self.assertNotIn('P', self.events())
+        self.clean()
+
     def test_fresh_prepare_updates_parent_and_persists_child_then_parent(self):
         self.assertEqual(self.prepare(),0)
         self.assertEqual(self.events(),'RAHBBMBKCDODNSPDchr')

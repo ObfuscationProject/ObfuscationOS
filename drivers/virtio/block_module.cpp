@@ -4,6 +4,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "../module_lifecycle.hpp"
 #include "block.hpp"
 
 namespace
@@ -16,6 +17,11 @@ public:
     driver::BlockDevice& device() override
     {
         return *device_;
+    }
+
+    Status shutdown_capability() const override
+    {
+        return os::drivers::capability_virtio_block_shutdown(*device_);
     }
 
     Status preflight_shutdown() const override
@@ -33,20 +39,46 @@ public:
 
 Block block;
 
+driver::BlockDevice* published_block_owner{};
+
+Status shutdown(ModuleShutdownPhase phase)
+{
+    if (!block.device_ || block.device_ != published_block_owner)
+    {
+        return Status::unsupported("missing virtio-block owner");
+    }
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            return {};
+        case ModuleShutdownPhase::stop:
+            return {};
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
-    auto device = os::drivers::probe_virtio_block();
-    if (!device)
-    {
-        return device.status();
-    }
-    block.device_ = device.value();
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
         context,
-        ModuleDeviceClass::block,
-        os::drivers::block_device,
-        os::drivers::block_interface,
-        static_cast<os::drivers::BlockDriver*>(&block)
+        [&]() -> Status
+        {
+            auto device = os::drivers::probe_virtio_block();
+            if (!device)
+            {
+                return device.status();
+            }
+            published_block_owner = block.device_ = device.value();
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::block,
+                os::drivers::block_device,
+                os::drivers::block_interface,
+                static_cast<os::drivers::BlockDriver*>(&block)
+            );
+        },
+        os::drivers::abort_virtio_block_probe
     );
 }
 } // namespace

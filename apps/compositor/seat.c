@@ -180,6 +180,9 @@ static void send_keymap(struct comp_server* server, struct wl_resource* keyboard
     int fd = comp_seat_keymap_fd(server);
     if (fd < 0)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        wl_client_post_no_memory(wl_resource_get_client(keyboard));
+#endif
         return;
     }
     wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)server->seat.keymap_size);
@@ -196,6 +199,20 @@ static void keyboard_send_enter(struct wl_resource* keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
+    for (unsigned code = 0; code < sizeof(server->seat.keys_sent) * 8; ++code)
+    {
+        if (server->seat.keys_sent[code / 8] & (1u << (code % 8)))
+        {
+            uint32_t* held = wl_array_add(&keys, sizeof(*held));
+            if (!held)
+            {
+                wl_array_release(&keys);
+                wl_resource_post_no_memory(keyboard);
+                return;
+            }
+            *held = code;
+        }
+    }
     uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
@@ -295,6 +312,13 @@ static void cursor_reset(struct comp_server* server)
     comp_cursor_changed(server);
 }
 
+static void cancel_buttons(struct comp_seat* seat)
+{
+    seat->button_grab = 0;
+    seat->last_button_serial = 0;
+    memset(seat->buttons_sent, 0, sizeof(seat->buttons_sent));
+}
+
 void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
 {
     struct comp_seat* seat = &server->seat;
@@ -311,14 +335,21 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
     {
         under = seat->pointer_focus;
     }
+#ifndef OK_WAYLAND_BRIDGE
     else
         /* A server-side frame is the compositor's: no client focus there. */
         if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
         {
             under = NULL;
         }
+#endif
+#ifdef OK_WAYLAND_BRIDGE
+    wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->hit_x : 0);
+    wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->hit_y : 0);
+#else
     wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->x : 0);
     wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->y : 0);
+#endif
     struct wl_resource* pointer;
     if (under != seat->pointer_focus)
     {
@@ -336,7 +367,7 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
             }
         }
         seat->pointer_focus = under;
-        seat->button_grab = 0;
+        cancel_buttons(seat);
         if (!under || !previous
             || wl_resource_get_client(under->resource) != wl_resource_get_client(previous->resource))
         {
@@ -345,6 +376,9 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
         if (under)
         {
             uint32_t serial = input_serial(server, under);
+#ifdef OK_WAYLAND_BRIDGE
+            seat->enter_serial = serial;
+#endif
             wl_resource_for_each(pointer, &seat->pointers)
             {
                 if (same_client(pointer, under))
@@ -393,14 +427,22 @@ void comp_seat_release_pointer(struct comp_server* server)
         }
         seat->pointer_focus = NULL;
     }
-    seat->button_grab = 0;
+    cancel_buttons(seat);
     cursor_reset(server);
+}
+
+void comp_seat_discard_reports(struct comp_server* server)
+{
+    struct comp_seat* seat = &server->seat;
+    seat->unsynced |= seat->partial;
+    seat->partial = 0;
+    memset(seat->pending, 0, sizeof(seat->pending));
 }
 
 void comp_seat_reset_input(struct comp_server* server)
 {
     struct comp_seat* seat = &server->seat;
-    comp_input_method_forget(server);
+    comp_input_method_forget(server, -1);
     for (uint32_t code = 0; code < 8 * sizeof(seat->keys_down); ++code)
     {
         if (seat->keys_down[code / 8] & (1u << (code % 8)))
@@ -411,10 +453,68 @@ void comp_seat_reset_input(struct comp_server* server)
     memset(seat->keys_down, 0, sizeof(seat->keys_down));
     memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     update_modifiers(seat);
-    memset(&seat->pressed, 0, sizeof(seat->pressed));
     seat->buttons_down = 0;
-    seat->button_grab = 0;
-    memset(seat->pending, 0, sizeof(seat->pending));
+    cancel_buttons(seat);
+    comp_seat_discard_reports(server);
+    memset(seat->pressed.owners, 0, sizeof(seat->pressed.owners));
+    seat->keyboards_seen = 0;
+}
+
+void comp_seat_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat)
+{
+    comp_log(
+        "OK_COMPOSITOR input=loss device=%s driver_dropped=%u seat_dropped=%u\n",
+        server->device_names[device],
+        driver,
+        seat
+    );
+    struct comp_seat* input = &server->seat;
+    const uint8_t mask = (uint8_t)(1u << device);
+    input->pending[device] = (struct comp_input_frame){0};
+    input->partial &= (uint8_t)~mask;
+    input->unsynced |= mask;
+    /* A shared button can outlast the device that began the drag. */
+    int cancel_pointer = input->grab != COMP_GRAB_NONE && input->grab_device == device;
+    if (input->press_device == device && comp_pressed_by(&input->pressed, device, input->press_code))
+    {
+        input->last_button_serial = 0;
+    }
+    for (uint32_t code = 0; code < sizeof(input->pressed.owners); ++code)
+    {
+        if (!(input->pressed.owners[code] & mask))
+        {
+            continue;
+        }
+        input->pressed.owners[code] &= (uint8_t)~mask;
+        if (!input->pressed.owners[code] && code >= COMP_BTN_MISC && code < 0x160u)
+        {
+            --input->buttons_down;
+            cancel_pointer |= input->buttons_sent[code - COMP_BTN_MISC] || !input->buttons_down;
+        }
+    }
+    if (cancel_pointer)
+    {
+        comp_seat_release_pointer(server);
+        comp_window_grab_end(server, comp_now_ms());
+    }
+    if (input->keyboards_seen & mask)
+    {
+        /* Leave cancels client repeat without synthesizing a keystroke. */
+        struct comp_surface* focus = input->keyboard_focus;
+        comp_seat_focus_keyboard(server, NULL);
+        for (uint32_t code = 0; code < sizeof(input->pressed.owners); ++code)
+        {
+            uint8_t bit = (uint8_t)(1u << (code % 8));
+            if (!input->pressed.owners[code] && (input->keys_down[code / 8] & bit))
+            {
+                xkb_state_update_key(input->xkb_state, code + 8, XKB_KEY_UP);
+                input->keys_down[code / 8] &= (uint8_t)~bit;
+            }
+        }
+        update_modifiers(input);
+        comp_seat_focus_keyboard(server, focus);
+        comp_input_method_forget(server, (int)device);
+    }
 }
 
 void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* surface)
@@ -429,6 +529,7 @@ void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* sur
     if (seat->pointer_focus == surface)
     {
         seat->pointer_focus = NULL;
+        cancel_buttons(seat);
     }
     if (seat->grab_surface == surface)
     {
@@ -454,7 +555,7 @@ static void deliver_key(struct comp_server* server, uint32_t time_ms, uint32_t c
     }
     seat->keys_sent[code / 8] =
         (uint8_t)(pressed && seat->keyboard_focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
-    if (!seat->keyboard_focus)
+    if (!seat->keyboard_focus || wl_list_empty(&seat->keyboards))
     {
         return;
     }
@@ -469,14 +570,16 @@ static void deliver_key(struct comp_server* server, uint32_t time_ms, uint32_t c
     }
 }
 
-void comp_seat_key(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (value == 2)
     {
         return; /* clients repeat keys themselves (wl_keyboard.repeat_info) */
     }
-    if (comp_input_method_hold(server, time_ms, code, value))
+    /* Ownership and XKB advance together when a held key is consumed. */
+    if (comp_input_method_hold(server, device, time_ms, code, value)
+        || !comp_pressed_change(&seat->pressed, device, code, value))
     {
         return;
     }
@@ -550,6 +653,25 @@ void comp_seat_sync_modifiers(struct comp_server* server)
     comp_seat_virtual_modifiers(server, seat->depressed, seat->latched, seat->locked, seat->group);
 }
 
+void comp_seat_send_button(struct comp_server* server, uint32_t serial, uint32_t time_ms, uint32_t code, uint32_t state)
+{
+    struct comp_seat* seat = &server->seat;
+    struct comp_surface* focus = seat->pointer_focus;
+    if (focus)
+    {
+        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
+        struct wl_resource* pointer;
+        wl_resource_for_each(pointer, &seat->pointers)
+        {
+            if (same_client(pointer, focus))
+            {
+                wl_pointer_send_button(pointer, serial, time_ms, code, state);
+                pointer_send_frame(pointer);
+            }
+        }
+    }
+}
+
 static void pointer_button(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
@@ -575,6 +697,10 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
             comp_window_grab_end(server, time_ms);
         }
         return;
+    }
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED && !seat->button_grab)
+    {
+        comp_seat_pointer_update(server, time_ms);
     }
     struct comp_surface* focus = seat->pointer_focus;
     comp_trace(
@@ -620,33 +746,30 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
             }
         }
         focus = seat->pointer_focus;
-        seat->button_grab = focus != NULL;
-    }
-    else if (!seat->button_grab)
-    {
-        return; /* its press went to nobody, or to a surface that is gone */
-    }
-    if (focus)
-    {
-        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
-        struct wl_resource* pointer;
-        wl_resource_for_each(pointer, &seat->pointers)
+        if (focus)
         {
-            if (same_client(pointer, focus))
-            {
-                wl_pointer_send_button(pointer, serial, time_ms, code, state);
-                pointer_send_frame(pointer);
-            }
+            seat->buttons_sent[code - COMP_BTN_MISC] = 1;
+            ++seat->button_grab;
         }
     }
-    if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->buttons_down)
+    else
     {
-        seat->button_grab = 0;
+        if (!seat->buttons_sent[code - COMP_BTN_MISC])
+        {
+            return;
+        }
+        seat->buttons_sent[code - COMP_BTN_MISC] = 0;
+        --seat->button_grab;
+    }
+    comp_seat_send_button(server, serial, time_ms, code, state);
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->button_grab)
+    {
+        cancel_buttons(seat);
         comp_seat_pointer_update(server, time_ms); /* what the drag ended over */
     }
 }
 
-static wl_fixed_t clamp_fixed(wl_fixed_t value, uint32_t limit)
+static wl_fixed_t clamp_fixed(int64_t value, uint32_t limit)
 {
     if (value < 0)
     {
@@ -685,7 +808,15 @@ static void pointer_move(struct comp_server* server, wl_fixed_t x, wl_fixed_t y,
     }
 }
 
-static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t detents)
+void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t old_height)
+{
+    struct comp_seat* seat = &server->seat;
+    seat->pointer_x = clamp_fixed((int64_t)seat->pointer_x * server->width / old_width, server->width);
+    seat->pointer_y = clamp_fixed((int64_t)seat->pointer_y * server->height / old_height, server->height);
+    comp_seat_pointer_update(server, comp_now_ms());
+}
+
+void comp_seat_send_axis(struct comp_server* server, uint32_t time_ms, uint32_t axis, wl_fixed_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (!seat->pointer_focus || seat->grab != COMP_GRAB_NONE)
@@ -697,26 +828,43 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
     {
         if (same_client(pointer, seat->pointer_focus))
         {
-            /* One wheel detent scrolls ten units, as libinput's default. */
-            wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-10 * detents));
+            wl_pointer_send_axis(pointer, time_ms, axis, value);
             pointer_send_frame(pointer);
         }
     }
 }
 
-/* Applies a device's frame: position, relative motion, buttons, wheel. */
-static void pointer_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
+/* Apply keys and pointer state only after the whole report survived. */
+static void input_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
-    struct comp_pointer_frame* pending = &server->seat.pending[device];
     struct comp_seat* seat = &server->seat;
-    const struct comp_pointer_frame frame = *pending;
+    struct comp_input_frame* pending = &seat->pending[device];
+    const struct comp_pointer_frame frame = pending->pointer;
+    for (unsigned i = 0; i < pending->keys; ++i)
+    {
+        uint32_t code = pending->key[i].code;
+        int32_t value = pending->key[i].value;
+        if (value == 1)
+        {
+            seat->keyboards_seen |= (uint8_t)(1u << device);
+        }
+        comp_seat_key(server, device, time_ms, code, value);
+    }
     memset(pending, 0, sizeof(*pending));
     if (frame.has_abs[0] || frame.has_abs[1] || frame.dx || frame.dy)
     {
         pointer_move(
             server,
-            (frame.has_abs[0] ? frame.abs[0] : seat->pointer_x) + wl_fixed_from_int(frame.dx),
-            (frame.has_abs[1] ? frame.abs[1] : seat->pointer_y) + wl_fixed_from_int(frame.dy),
+            comp_relative(
+                frame.has_abs[0] ? comp_abs_scale(&server->device_axes[device][0], frame.abs[0], server->width)
+                                 : seat->pointer_x,
+                frame.dx
+            ),
+            comp_relative(
+                frame.has_abs[1] ? comp_abs_scale(&server->device_axes[device][1], frame.abs[1], server->height)
+                                 : seat->pointer_y,
+                frame.dy
+            ),
             time_ms
         );
     }
@@ -729,48 +877,8 @@ static void pointer_frame(struct comp_server* server, unsigned device, uint32_t 
     }
     if (frame.wheel)
     {
-        pointer_wheel(server, time_ms, frame.wheel);
-    }
-}
-
-static int keyboard_code(uint32_t code)
-{
-    return code < COMP_BTN_MISC || code >= 0x160u;
-}
-
-static void release_code(void* data, uint32_t code)
-{
-    struct comp_server* server = data;
-    if (keyboard_code(code))
-    {
-        comp_seat_key(server, comp_now_ms(), code, 0);
-        return;
-    }
-    /* A release would be a click. The press ends as when the pointer is taken
-     * away: a leave, by which clients cancel it. */
-    if (server->seat.buttons_down)
-    {
-        --server->seat.buttons_down;
-    }
-    server->seat.last_button_serial = 0;
-    comp_seat_release_pointer(server);
-}
-
-void comp_seat_input_lost(struct comp_server* server, unsigned device)
-{
-    comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
-    struct comp_seat* seat = &server->seat;
-    const uint32_t held = seat->buttons_down;
-    /* A shared button can outlast the initiating device's own press. */
-    const int started = seat->grab != COMP_GRAB_NONE && seat->grab_device == device;
-    if (seat->press_device == device && comp_pressed_by(&seat->pressed, device, seat->press_code))
-    {
-        seat->last_button_serial = 0;
-    }
-    comp_input_lost(&seat->pressed, &seat->pending[device], device, release_code, server);
-    if (started || (seat->buttons_down != held && (!seat->buttons_down || seat->grab == COMP_GRAB_NONE)))
-    {
-        comp_window_grab_end(server, comp_now_ms()); /* also finds what is under the pointer */
+        /* One wheel detent scrolls ten units. */
+        comp_seat_send_axis(server, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, comp_wheel(frame.wheel));
     }
 }
 
@@ -787,23 +895,44 @@ void comp_seat_input(
     {
         return;
     }
-    struct comp_pointer_frame* pending = &server->seat.pending[device];
-    uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
-    if (type == COMP_EV_KEY && keyboard_code(code))
+    struct comp_seat* seat = &server->seat;
+    struct comp_input_frame* report = &seat->pending[device];
+    struct comp_pointer_frame* pending = &report->pointer;
+    const uint8_t mask = (uint8_t)(1u << device);
+    const int end = type == COMP_EV_SYN && code == COMP_SYN_REPORT;
+    if (!server->lease_presented || timestamp_ns <= seat->input_after)
     {
-        if (comp_pressed_change(&server->seat.pressed, device, code, value))
+        *report = (struct comp_input_frame){0};
+        seat->unsynced |= mask;
+    }
+    if (end)
+    {
+        seat->partial &= (uint8_t)~mask;
+    }
+    if (seat->unsynced & mask)
+    {
+        if (end)
         {
-            comp_seat_key(server, time_ms, code, value);
+            seat->unsynced &= (uint8_t)~mask;
         }
         return;
     }
-    if (!comp_frame_accept(pending, type, code))
+    if (end)
     {
+        input_frame(server, device, (uint32_t)(timestamp_ns / 1000000u));
         return;
     }
-    if (type == COMP_EV_KEY || type == COMP_EV_REL || type == COMP_EV_ABS)
+    seat->partial |= mask;
+    if (type == COMP_EV_KEY && (code < COMP_BTN_MISC || code >= 0x160u))
     {
-        pending->started = 1;
+        if (report->keys == sizeof(report->key) / sizeof(report->key[0]))
+        {
+            comp_seat_input_lost(server, device, 0, 0);
+            return;
+        }
+        report->key[report->keys].code = code;
+        report->key[report->keys++].value = value;
+        return;
     }
     if (type == COMP_EV_KEY)
     {
@@ -819,24 +948,22 @@ void comp_seat_input(
         }
         if (!comp_frame_button(pending, code, value))
         {
-            pointer_frame(server, device, time_ms);
-            pending->started = 1;
-            comp_frame_button(pending, code, value);
+            comp_seat_input_lost(server, device, 0, 0);
         }
     }
     else if (type == COMP_EV_REL)
     {
         if (code == COMP_REL_X)
         {
-            pending->dx += value;
+            pending->dx = comp_saturate((int64_t)pending->dx + value);
         }
         else if (code == COMP_REL_Y)
         {
-            pending->dy += value;
+            pending->dy = comp_saturate((int64_t)pending->dy + value);
         }
         else if (code == COMP_REL_WHEEL)
         {
-            pending->wheel += value;
+            pending->wheel = comp_saturate((int64_t)pending->wheel + value);
         }
     }
     else if (type == COMP_EV_ABS && code <= COMP_ABS_Y)
@@ -846,12 +973,8 @@ void comp_seat_input(
         {
             return; /* no known range: the position means nothing */
         }
-        pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
+        pending->abs[code] = value;
         pending->has_abs[code] = 1;
-    }
-    else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
-    {
-        pointer_frame(server, device, time_ms);
     }
 }
 
@@ -869,6 +992,12 @@ static void pointer_set_cursor(
     (void)serial;
     struct comp_server* server = wl_resource_get_user_data(resource);
     struct comp_seat* seat = &server->seat;
+#ifdef OK_WAYLAND_BRIDGE
+    if (serial != seat->enter_serial)
+    {
+        return;
+    }
+#endif
     /* Only the client with the pointer focus sets the cursor. */
     if (!seat->pointer_focus || wl_resource_get_client(seat->pointer_focus->resource) != client)
     {
@@ -914,12 +1043,21 @@ static void seat_get_pointer(struct wl_client* client, struct wl_resource* resou
     struct comp_seat* seat = &server->seat;
     if (seat->pointer_focus && same_client(pointer, seat->pointer_focus))
     {
+        uint32_t serial = next_serial(server);
+#ifdef OK_WAYLAND_BRIDGE
+        seat->enter_serial = serial;
+#endif
         wl_pointer_send_enter(
             pointer,
-            next_serial(server),
+            serial,
             seat->pointer_focus->resource,
+#ifdef OK_WAYLAND_BRIDGE
+            seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->hit_x),
+            seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->hit_y)
+#else
             seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->x),
             seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->y)
+#endif
         );
         pointer_send_frame(pointer);
     }
@@ -974,6 +1112,9 @@ static void bind_seat(struct wl_client* client, void* data, uint32_t version, ui
         wl_client_post_no_memory(client);
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    data = comp_session_of(client)->server;
+#endif
     wl_resource_set_implementation(resource, &seat_implementation, data, NULL);
     wl_seat_send_capabilities(resource, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
     if (version >= WL_SEAT_NAME_SINCE_VERSION)

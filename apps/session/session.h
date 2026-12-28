@@ -19,11 +19,12 @@
  *   OKSESS1 STATE                  whether an account exists, what is shown
  *   OKSESS1 USERS                  account names (greeter), then END
  *   OKSESS1 ENROLL user=NAME secret=HEX         first administrator (greeter)
+ *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX  first administrator and session (greeter)
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
- *   OKSESS1 LOGOUT id=N            (the session's user, root)
- *   OKSESS1 SHUTDOWN | REBOOT      (root, greeter, the active session's user)
+ *   OKSESS1 LOGOUT id=N            (the graphical leader, root)
+ *   OKSESS1 SHUTDOWN | REBOOT      (root, login greeter, graphical leader)
  *   OKSESS1 WATCH                  OK, then EVENT lines until either side closes
  * sessiond to client:
  *   OKSESS1 CREATED id=N
@@ -48,6 +49,7 @@
 
 enum
 {
+    SS_QUERY_MS = 5000,
     SS_SESSIONS = 8,
     SS_TTY = 16,
     SS_NAME = 32,
@@ -64,6 +66,7 @@ enum ss_kind
     SS_STATE,
     SS_USERS,
     SS_ENROLL,
+    SS_ENROLL_LOGIN,
     SS_AUTHENTICATE,
     SS_LOCK,
     SS_UNLOCK,
@@ -107,10 +110,23 @@ struct ss_session
     char name[SS_NAME]; /* a graphical session's account */
 };
 
+static inline int ss_can_end(const struct ss_session* graphical, uint32_t uid, int32_t pid, int login)
+{
+    if (!uid)
+    {
+        return 1;
+    }
+    if (!graphical)
+    {
+        return login;
+    }
+    return graphical->uid == uid && graphical->leader == pid && graphical->phase != SS_ENDING;
+}
+
 struct ss_table
 {
     struct ss_session sessions[SS_SESSIONS];
-    uint32_t next_id, active;
+    uint32_t next_id;
 };
 
 int ss_parse(const char* line, size_t size, struct ss_message* message);

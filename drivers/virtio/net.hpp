@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ok/core/types.hpp>
+#include <ok/interrupt/platform.hpp>
 
 #include <array>
 #include <span>
@@ -10,8 +11,7 @@ namespace os::drivers
 class VirtioNetDevice;
 VirtioNetDevice& virtio_net_device();
 
-// Serialized boot-CPU polling over modern Virtio MMIO or PCI, coherent QEMU
-// RAM, Ethernet MTU 1500, no offloads or interrupt claim.
+// The kernel network service gate serializes link operations on any CPU.
 class VirtioNetDevice final
 {
 public:
@@ -51,9 +51,10 @@ public:
         return active_;
     }
 
-    // Read-only shutdown admission (net_shutdown.hpp): an unused or started,
-    // healthy link with no transmit descriptor owned by the device. stop()
-    // then retires a started link with a device reset.
+    [[nodiscard]] ok::Status shutdown_capability() const;
+    // Once requests have drained or the last reference has gone.
+    [[nodiscard]] ok::Status shutdown_owner() const;
+    [[nodiscard]] ok::Status shutdown_transmit_idle(ok::usize& pending);
     [[nodiscard]] ok::Status shutdown_preflight() const;
 
 private:
@@ -67,8 +68,12 @@ private:
     // device lock.
     ok::Result<ok::usize> poll_receive_locked(ok::usize budget);
     ok::Result<ok::u16> submit_transmit_locked(std::span<const std::byte> frame);
+    ok::Status capability_locked() const;
+    ok::Result<ok::usize> poll_transmit_locked(ok::usize budget);
     void attach_interrupt();
+    static void serve_interrupt(void*, ok::interrupt::IrqLine);
+    ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};
     std::array<ok::u8, 6> mac_{};
-    bool active_{}, retired_{};
+    bool active_{}, retired_{}, restore_only_{};
 };
 } // namespace os::drivers

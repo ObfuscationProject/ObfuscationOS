@@ -1,11 +1,12 @@
 """sessiond's actual code as a host process, against stand-in peers.
 
-main.c, accounts.c, process.c and both protocols run unchanged; the kernel's
+main.c, accounts.c, members.c, process.c and both protocols run unchanged; the kernel's
 credentials, /run, the account stores, PBKDF2 and PID1 are stand-ins
 (sessiond_host.c), and so are the compositor, the greeter and the session
 leader. It establishes the service's behaviour, not guest execution:
 scripts/test_desktop_services.py is the guest gate.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SDK = os.environ.get('OK_TEST_KERNEL_SDK')
 
-SOURCES = ('apps/sessiond/main.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/session/session.c',
+SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/sessiond/runtime.c',
+           'apps/session/session.c',
            'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
            'apps/login/system_users.c')
 
@@ -75,7 +77,7 @@ while True:
                 answer += ' display=/run/wayland/session-' + words[2][3:]
             elif words[1] == 'STATUS':
                 active = base / 'status-active'
-                answer = 'OKCOMP1 STATUS active=%s locked=0 greeter=0 sessions=0' % (active.read_text() if active.exists() else 0)
+                answer = 'OKCOMP1 STATUS active=%s locked=0 greeter=0 sessions=0 ready=0' % (active.read_text() if active.exists() else 0)
                 active.unlink(missing_ok=True)
             peer.sendall(answer.encode() + b'\n')
     peer.close()
@@ -83,11 +85,19 @@ while True:
 
 # Greeter and session leader: record how they were started, then wait.
 PROGRAM = r'''#!/usr/bin/python3
-import json, os, signal, subprocess, sys, time
+import json, os, select, signal, subprocess, sys, time
 base = sys.argv[0].rsplit('/root/', 1)[0]
 name = os.path.basename(sys.argv[0])
 uid = open('%s/uid/%d' % (base, os.getpid())).read()
-fds = [fd for fd in range(3, 64) if os.path.exists('/proc/self/fd/%d' % fd)]
+if name == 'wldesktop':
+    startup = int(os.environ.pop('OK_DESKTOP_START_FD'))
+    os.write(startup, b'R')
+    select.select([startup], [], [])
+    go = os.read(startup, 1)
+    os.close(startup)
+    if go != b'G':
+        sys.exit(4)
+fds = [int(fd) for fd in os.listdir('/proc/self/fd') if int(fd) >= 3 and os.path.exists('/proc/self/fd/' + fd)]
 stubborn = 0
 if name == 'wldesktop':
     # A program of the session in a process group of its own that ignores SIGTERM.
@@ -114,20 +124,51 @@ class SessiondTests(unittest.TestCase):
         include.mkdir(parents=True)
         (include / 'dirent.h').write_text('')
         cls.program = out / 'sessiond'
+        cls.wait_model = out / 'wait-model'
         flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                 '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500', '-I', str(ROOT / 'tests/tools'),
+                 '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500',
+                 '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
         subprocess.run(['cc', *flags, '-include', f'{host}.h', *(str(ROOT / source) for source in SOURCES),
                         str(out / 'host.o'), '-o', str(cls.program)], check=True)
 
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_wait_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
+                        '-o', str(cls.wait_model)], check=True)
+
+        cls.process_model = out / 'process-model'
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_process_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[3:]), str(out / 'host.o'),
+                        '-o', str(cls.process_model)], check=True)
+
+        cls.dispatch_model = out / 'dispatch-model'
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_dispatch_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
+                        '-o', str(cls.dispatch_model)], check=True)
+
+    def test_dispatch_model(self):
+        subprocess.run([str(self.dispatch_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
+    def test_process_model(self):
+        subprocess.run([str(self.process_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
+    def test_wait_model(self):
+        subprocess.run([str(self.wait_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+
     @classmethod
     def tearDownClass(cls):
         cls.build.cleanup()
 
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix='sd-', dir='/tmp'))  # short: socket paths are bounded
+        self.base = Path(tempfile.mkdtemp(prefix='sd-'))
+        self.addCleanup(shutil.rmtree, self.base)
+        if len(os.fsencode(self.base / 'root/run/wayland/control')) >= 108:
+            # Unix socket paths are bounded even on a host with a long TMPDIR.
+            parent = os.open(self.base, os.O_DIRECTORY)
+            self.addCleanup(os.close, parent)
+            self.base = Path(f'/proc/{os.getpid()}/fd/{parent}')
         root = self.base / 'root'
         for directory in ('uid', 'gid', 'owner', 'root/run', 'root/bin', 'root/root', 'root/home/bob'):
             (self.base / directory).mkdir(parents=True)
@@ -148,12 +189,11 @@ class SessiondTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
             child.wait()
-        # sessiond's guard ends its sessions; none may be left behind.
+        # A job ends with its descriptor, so sessiond leaves no process behind.
         left = [pid for pid in self.started() if self.wait_gone(pid, 9)]
         for pid in left:
             os.kill(pid, signal.SIGKILL)
         output = (self.base / 'out').read_text() if (self.base / 'out').exists() else ''
-        shutil.rmtree(self.base)
         self.assertEqual(left, [], output)
         self.assertNotIn('runtime error', output)
         self.assertNotIn('AddressSanitizer', output)
@@ -263,6 +303,122 @@ class SessiondTests(unittest.TestCase):
         return self.ask('STATE')[0]
 
     # Cases
+
+    def test_discovery_distinguishes_contention_and_store_errors(self):
+        self.start()
+        self.greeter()
+        for fault, code in (('lock-timeout', 'lock-timeout'), ('bad-users', 'user-store')):
+            path = self.base / fault
+            path.touch()
+            self.assertEqual(self.ask('USERS', 72), ['OKSESS1 ERROR code=' + code])
+            path.unlink()
+            self.assertRegex(self.output(), rf'event=accounts request=users reason={code} errno=\d+ lock_ms=\d+')
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=ada', 'USER uid=1000 name=bob', 'END'])
+        (self.base / 'account').unlink()
+        (self.base / 'account').mkdir()
+        self.assertEqual(self.ask('USERS', 72), ['OKSESS1 ERROR code=account-store'])
+
+    def test_first_login_derives_once(self):
+        self.start(administrator=False)
+        self.greeter()
+        request = 'ENROLL_LOGIN user=ada secret=6869'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        leader = self.until(lambda: self.log('wldesktop'), 'session leader')[0]
+        self.assertEqual((leader['uid'], leader['env']['USER']), (0, 'ada'))
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual((self.base / 'derivations').read_bytes(), b'+')
+
+    def test_console_wins_during_derivation(self):
+        self.enrolled()
+        (self.base / 'account').rename(self.base / 'concurrent')
+        self.start(administrator=False)
+        self.greeter()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask('USERS', 72)[0], 'USER uid=0 name=ada')
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
+
+    def worker(self, kind='login', name='ada', password='hi', expected=0):
+        result = subprocess.run([self.program, kind, name, password], timeout=10,
+                                env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+        self.assertEqual(result.returncode, expected)
+
+    def test_user_list_send_errors(self):
+        for count in (0, 1, -1):
+            with self.subTest(count=count):
+                result = subprocess.run([self.program, 'users', str(count)], capture_output=True, check=True,
+                                        env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+                expected = errno.EPIPE if count < 0 else errno.EIO
+                self.assertIn(f'request=users reason=send errno={expected} '.encode(), result.stdout)
+
+    def test_created_requires_desktop_exec(self):
+        desktop = self.base / 'root/bin/wldesktop'
+        desktop.unlink()
+        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed', 'lost', 'unmapped', 'mapped', 'replay'):
+            with self.subTest(case=case):
+                if case == 'home':
+                    desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')
+                    desktop.chmod(0o755)
+                    (self.base / 'root/root').rmdir()
+                elif case == 'silent':
+                    (self.base / 'root/root').mkdir()
+                    desktop.write_text('#!/bin/sh\nexit 0\n')
+                elif case == 'success':
+                    desktop.write_text('#!/usr/bin/python3\nimport os, time\n'
+                                       'fd = int(os.environ["OK_DESKTOP_START_FD"])\n'
+                                       'os.write(fd, b"R")\ntime.sleep(10)\n')
+                result = subprocess.run([self.program, 'launch', case],
+                                        env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
+                                        capture_output=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if case == 'replay':
+                    self.assertEqual(result.stdout.count(b'event=ready id=1'), 1)
+                if case in ('exec', 'home'):
+                    self.assertIn(f'step={case}'.encode(), result.stdout)
+                    self.assertNotIn(b'event=created', result.stdout)
+
+    def test_login_requires_durable_publication(self):
+        self.worker('enroll')
+        for name, password, store in [('ada', 'hi', 'account'), ('bob', 'yo', 'users')]:
+            fault = self.base / f'fail-{store}-sync'
+            fault.touch()
+            self.worker('login', name, password, expected=1)
+            fault.unlink()
+            self.worker('login', name, password)
+
+    def test_recovery_sync_precedes_home(self):
+        self.worker('enroll')
+        staged, fault = self.base / 'staged-add', self.base / 'fail-stage'
+        staged.touch()
+        fault.touch()
+        self.worker(expected=1)
+        self.assertFalse((self.base / 'prepared-bob').exists())
+        self.assertTrue(staged.exists())
+        fault.unlink()
+        self.worker()
+        self.assertTrue((self.base / 'prepared-bob').is_dir())
+        self.assertFalse(staged.exists())
+
+    def test_failed_activation_needs_authenticated_recovery(self):
+        self.start(administrator=False)
+        self.greeter()
+        fault = self.base / 'fail-active'
+        fault.touch()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=ada secret=6869', 72), ['OKSESS1 ERROR code=failed'])
+        fault.unlink()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
+        self.login()
+
+    def test_disconnected_enrollment_cannot_open_a_session(self):
+        self.start(administrator=False)
+        self.greeter()
+        connection = self.connect('ENROLL_LOGIN user=ada secret=6869', 72)
+        self.until(lambda: (self.base / 'derivations').exists(), 'worker')
+        connection.close()
+        self.until(lambda: 'event=enroll-login result=ok' in self.output(), 'enrollment')
+        self.assertEqual(self.ask('ENROLL_LOGIN user=ada secret=6869', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
 
     def test_first_account_then_login_logout_and_a_second_user(self):
         self.start(administrator=False)
@@ -380,7 +536,7 @@ class SessiondTests(unittest.TestCase):
     def test_requests_need_their_peer(self):
         self.start()
         self.greeter()
-        for request in ('USERS', 'ENROLL user=eve secret=00', 'AUTHENTICATE user=ada secret=6869'):
+        for request in ('USERS', 'ENROLL_LOGIN user=eve secret=00', 'ENROLL user=eve secret=00', 'AUTHENTICATE user=ada secret=6869'):
             for uid in (0, 71, 1000):
                 self.assertEqual(self.ask(request, uid), ['OKSESS1 ERROR code=permission'])
         for request in ('SHUTDOWN', 'REBOOT', 'LOCK id=1', 'LOGOUT id=1', 'ACTIVATE id=1', 'TERMINATE id=1'):
@@ -412,12 +568,20 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(check.recv(64), b'OKSESS1 ERROR code=denied\n')
 
     def test_an_answered_check_is_over_before_its_process_is(self):
-        # The greeter logs a new account in as soon as it exists.
+        # Legacy clients may still submit separate requests.
         self.start(administrator=False)
         self.greeter()
         (self.base / 'linger').touch()
         self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 CREATED id=1'])
+
+    def test_idle_wait_wakes_for_a_child_alone(self):
+        self.start()
+        greeter = self.greeter()
+        self.until(lambda: 'idle wait' in self.output(), 'an untimed child and client wait')
+        os.kill(greeter['pid'], signal.SIGKILL)
+        self.until(lambda: 'event=greeter-exit' in self.output(), 'greeter exit without a client request')
+        self.assertNotEqual(self.greeter(2)['pid'], greeter['pid'])
 
     def test_a_dying_greeter_backs_off(self):
         (self.base / 'wlgreeter-exits').touch()
@@ -508,7 +672,11 @@ class SessiondTests(unittest.TestCase):
         self.greeter()
         session, leader = self.login('bob', '796f')
         (self.base / 'power-answer').write_text('1')
-        self.assertEqual(self.ask('REBOOT', 1000), ['OKSESS1 OK'])
+        for uid in (72, 1000):
+            for request in ('REBOOT', 'SHUTDOWN', f'LOGOUT id={session}'):
+                self.assertEqual(self.ask(request, uid), ['OKSESS1 ERROR code=permission'])
+        self.assertTrue(self.alive(leader['pid']))
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=shutdown'])
         self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
         self.assertEqual([pid for pid in self.started() if self.alive(pid)], [])
@@ -551,6 +719,104 @@ class SessiondTests(unittest.TestCase):
         leader.wait(timeout=5)
         self.until(lambda: self.ask('LIST')[0].endswith('sessions=0 active=0'), 'the end of the session')
         self.assertFalse((self.base / 'root/run/user/0').exists())
+
+    def console(self, session):
+        leader = subprocess.Popen([sys.executable, '-c', 'import socket, sys, time\n'
+                                   's = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n'
+                                   's.sendall(b"OKSESS1 CREATE tty=console\\n")\nprint(s.recv(64), flush=True)\ntime.sleep(60)',
+                                   str(self.base / 'root/run/sessiond.sock')], start_new_session=True, stdout=subprocess.PIPE)
+        self.children.append(leader)
+        self.assertIn(b'CREATED id=%d' % session, leader.stdout.readline())
+        leader.stdout.close()
+        return leader
+
+    def restart(self, meanwhile=lambda: None, compositor=False):
+        self.sessiond.kill()
+        self.sessiond.wait()
+        meanwhile()
+        (self.base / 'out').write_text('')
+        self.start(compositor=compositor, administrator=False)
+
+    def test_a_successor_takes_over_the_consoles(self):
+        self.start(compositor=False)
+        lives, dies = self.console(1), self.console(2)
+        runtime = self.base / 'root/run/user/0'
+        (runtime / 'socket').write_text('in use')
+        other = self.base / 'root/run/user/1000'
+        other.mkdir()
+        kept = self.base / 'root/run/sessiond'
+        (kept / '7').write_text('1000 1000 0 graphical')  # its desktop ended with its sessiond
+        (kept / '8').write_text('1000 10')  # cut short
+        (kept / 'new').write_text('')
+
+        def end_one():
+            dies.kill()
+            dies.wait()
+        self.restart(end_one)
+        self.assertEqual(self.ask('LIST'), ['OKSESS1 LIST sessions=1 active=0',
+                                            f'SESSION id=1 uid=0 leader={lives.pid} sid={lives.pid} tty=console seat=0', 'END'])
+        self.assertIn('event=restored id=1\n', self.output())
+        self.assertEqual((runtime / 'socket').read_text(), 'in use')
+        self.assertFalse(other.exists())
+        self.assertEqual([path.name for path in kept.iterdir()], ['1'])
+        self.console(8)  # no number is given out twice
+        self.assertEqual(self.ask('TERMINATE id=1'), ['OKSESS1 OK'])
+        lives.wait(timeout=5)
+        self.until(lambda: self.ask('LIST')[0].endswith('sessions=1 active=0'), 'the end of the session')
+        self.assertEqual((runtime / 'socket').read_text(), 'in use')
+        self.assertEqual([path.name for path in kept.iterdir()], ['8'])
+
+    def test_a_successor_keeps_the_promise_to_power_off(self):
+        self.start()
+        self.greeter()
+        self.login('bob', '796f')
+        (self.base / 'power-answer').write_text('0')
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
+        self.sessiond.kill()  # its programs have seconds left to end
+        self.assertFalse((self.base / 'power').exists())
+        self.restart()
+        self.assertIn('event=power-resumed', self.output())
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=shutdown'])
+        self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
+        self.assertTrue((self.base / 'power').read_text().endswith(' REBOOT\n'))
+
+    def test_a_refused_shutdown_is_not_resumed(self):
+        self.start(compositor=False)
+        (self.base / 'power-answer').write_text('1')
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
+        self.until(lambda: self.ask('CREATE tty=console')[0].endswith('not-session-leader'), 'the last refusal')
+        self.restart()
+        self.assertNotIn('power-resumed', self.output())
+
+    def test_deep_runtime_directory(self):
+        """Nothing a session left behind reaches the next one, however deep it lies."""
+        old = self.base / 'root/run/sessiond-old'
+        old.mkdir(0o700)
+        (old / '7/left').mkdir(parents=True)  # by an earlier sessiond
+        self.start(compositor=False)
+        runtime = self.base / 'root/run/user/0'
+        for session in (1, 2):
+            leader = subprocess.Popen([sys.executable, '-c', 'import socket, sys, time\n'
+                                       's = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n'
+                                       's.sendall(b"OKSESS1 CREATE tty=console\\n")\nprint(s.recv(64), flush=True)\ntime.sleep(60)',
+                                       str(self.base / 'root/run/sessiond.sock')], start_new_session=True, stdout=subprocess.PIPE)
+            self.children.append(leader)
+            self.assertIn(b'CREATED id=%d' % session, leader.stdout.readline())
+            leader.stdout.close()
+            self.assertEqual(list(runtime.iterdir()), [])
+            deep = runtime
+            for level in range(30):
+                deep /= f'level{level}'
+                deep.mkdir()
+                (deep / 'file').write_text('old')
+            (runtime / 'link').symlink_to(self.base / 'root/home')
+            for number in range(200):
+                (runtime / f'file{number}').write_text('old')
+            leader.kill()
+            leader.wait()
+            self.until(lambda: not runtime.exists(), 'the end of the session')
+        self.until(lambda: not list(old.iterdir()), 'the end of the cleanup')
+        self.assertTrue((self.base / 'root/home/bob').is_dir())
 
 
 if __name__ == '__main__':

@@ -115,4 +115,36 @@
     <event name="removed"><arg name="toplevel" type="uint"/></event>
     <event name="done"/>
   </interface>
+
+  <interface name="ok_display_v1" version="1">
+    <description summary="single output of the active user session">
+      On bind the compositor sends the modes in index order and then state.
+      Only the visible user session may start a trial. The requesting object
+      has 15 seconds to keep it. Destruction and session changes cancel it.
+      An index of -1 for suggested means there is no host suggestion.
+    </description>
+    <enum name="status">
+      <entry name="idle" value="0"/>
+      <entry name="trial" value="1"/>
+      <entry name="busy" value="2"/>
+      <entry name="failed" value="3"/>
+      <entry name="saved" value="4"/>
+      <entry name="reverted" value="5"/>
+      <entry name="unsaved" value="6"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="try_mode"><arg name="index" type="uint"/></request>
+    <request name="keep"/>
+    <request name="revert"/>
+    <event name="mode">
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+    <event name="state">
+      <arg name="active" type="uint"/>
+      <arg name="suggested" type="int"/>
+      <arg name="status" type="uint" enum="status"/>
+      <arg name="seconds" type="uint"/>
+    </event>
+  </interface>
 </protocol>

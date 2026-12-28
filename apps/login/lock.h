@@ -34,5 +34,8 @@ struct ok_account_lock
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms);
 /* Idempotent; keeps errno. */
 void ok_account_unlock(struct ok_account_lock* lock);
+/* Held until this process ends: its claim is a name and its pid, so nothing
+ * stays open. */
+void ok_account_lock_keep(struct ok_account_lock* lock);
 
 #endif

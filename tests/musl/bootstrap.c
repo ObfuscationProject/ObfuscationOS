@@ -152,7 +152,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -327,6 +327,8 @@ static int heap_tests(void)
     return 0;
 }
 
+#include "heap_pressure.h"
+
 static int musl_heap_tests(void)
 {
     unsigned long initial = (unsigned long)syscall(SYS_brk, 0);
@@ -355,36 +357,12 @@ static int musl_heap_tests(void)
     {
         return result;
     }
-    // 512 eight-KiB blocks exceed the entire 1024-frame guest pool.
-    void* allocations[512];
-    unsigned count = 0;
-    for (; count < 512; ++count)
+    result = heap_pressure();
+    if (result)
     {
-        errno = 0;
-        allocations[count] = malloc(8192);
-        if (!allocations[count])
-        {
-            break;
-        }
-        memset(allocations[count], (unsigned char)count, 8192);
+        return result;
     }
-    if (!(count > 0 && count < 512 && errno == ENOMEM))
-    {
-        return failure(82, (int)count);
-    }
-    for (unsigned i = 0; i < count; ++i)
-    {
-        unsigned char* ptr = allocations[i];
-        for (unsigned j = 0; j < 8192; ++j)
-        {
-            REQUIRE(ptr[j] == (unsigned char)i, 83);
-        }
-        free(ptr);
-    }
-    void* again = malloc(8192);
-    REQUIRE(again != 0, 84);
-    free(again);
-    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n";
+    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 85);
     return 0;
 }

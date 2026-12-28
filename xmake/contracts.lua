@@ -181,10 +181,11 @@ task("musl-source-check")
 
 -- C userland probe compilation stays separate from the native C++ Kernel SDK.
 task("musl-bootstrap-probe")
-    set_menu {usage = "xmake musl-bootstrap-probe --arch=ARCH --musl-build=DIR --toolchain=DIR --out=DIR",
+    set_menu {usage = "xmake musl-bootstrap-probe --arch=ARCH --musl-build=DIR --kernel-sdk=DIR --toolchain=DIR --out=DIR",
         description = "Build a pinned static-musl startup/TLS/errno/clock probe; does not execute it",
         options = {
             {nil, "arch", "kv", nil, "Retained architecture profile"},
+            {nil, "kernel-sdk", "kv", nil, "Matching exported Kernel SDK"},
             {nil, "musl-build", "kv", nil, "Explicit audited musl build directory"},
             {nil, "toolchain", "kv", nil, "Explicit cross toolchain directory"},
             {nil, "out", "kv", nil, "New output directory"},
@@ -195,10 +196,10 @@ task("musl-bootstrap-probe")
     on_run(function ()
         import("core.base.option")
         local args = {path.join(os.projectdir(), "tools/build_musl_probe.py")}
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "out"}) do
+        for _, name in ipairs({"arch", "musl-build", "kernel-sdk", "toolchain", "out"}) do
             assert(option.get(name), "musl-bootstrap-probe requires --%s", name)
         end
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "out", "ppc-clang", "softfp-build", "softfp-manifest-sha256"}) do
+        for _, name in ipairs({"arch", "musl-build", "kernel-sdk", "toolchain", "out", "ppc-clang", "softfp-build", "softfp-manifest-sha256"}) do
             if option.get(name) then
                 table.insert(args, "--" .. name)
                 table.insert(args, option.get(name))
@@ -351,7 +352,7 @@ task("native-init-model-test")
         -- The supervisor model runs once more as the login PID1 (init-login.elf),
         -- whose missing-configuration fallback is getty.
         for _, build in ipairs({{"native_supervisor_tests"}, {"native_supervisor_tests", "login"},
-                                {"native_manifest_load_tests"}, {"pid1_policy_tests"}}) do
+                                {"native_supervisor_wait_tests"}, {"native_manifest_load_tests"}, {"pid1_policy_tests"}}) do
             local name, variant = build[1], build[2]
             local binary = path.join(out, variant and name .. "_" .. variant or name)
             local flags = {"-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
@@ -408,3 +409,28 @@ task("notes-save-check")
         os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 
+
+task("audio-contract-test")
+    set_menu {usage = "xmake audio-contract-test --arch=ARCH --mode=MODE --kernel-sdk=DIR --compiler=CXX",
+        description = "Validate the combined SDK and run hosted playback checks",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "kernel-sdk", "kv", nil, "Exported Kernel SDK"},
+            {nil, "compiler", "kv", nil, "Target C++ compiler"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local sdk = assert(option.get("kernel-sdk"), "audio-contract-test requires --kernel-sdk")
+        local args = {"-B", path.join(os.projectdir(), "tools/kernel_sdk.py"), "validate", "--sdk", sdk}
+        for _, name in ipairs({"arch", "mode", "compiler"}) do
+            assert(option.get(name), "audio-contract-test requires --%s", name)
+            table.insert(args, "--" .. name)
+            table.insert(args, option.get(name))
+        end
+        os.execv("python3", args)
+        for _, suite in ipairs({"virtio_sound", "audio_probe", "audio_playback_harness"}) do
+            os.execv("python3", {"-B", path.join(os.projectdir(), "tests/tools/test_" .. suite .. ".py")},
+                {envs = {OK_TEST_KERNEL_SDK = sdk}})
+        end
+    end)

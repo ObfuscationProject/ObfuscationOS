@@ -97,11 +97,11 @@ compiler) — 19 tests:
   key, another architecture, a missing package, a replayed older index, a
   downgrade through install, rollback without a previous version, and export
   conflicts with a foreign file and another package; a fault at each of the
-  six transaction steps of install, upgrade and rollback (17 cases), then
+  transaction steps of install, upgrade and rollback, then
   `recover` must roll back before the commit point and forward after it, the
   store invariants must hold (no record, no staging tree, unpacked versions
   equal to cur and prev, exports equal to cur's, `pkg verify` clean) and the
-  operation must complete when repeated; `bootstrap` of a system package
+  invariants are checked before retry and the operation must complete when repeated; `bootstrap` of a system package
   (refused on a non-fresh root and on an existing file); the installer path
   from a staged recovery tree (base system with exact modes, then a store
   package).
@@ -190,3 +190,38 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
 - No dependencies, configuration files outside the store, network
   repositories or key rotation. Physical hardware, SMP guests and release
   mode are not claimed.
+
+### Ordered cut and contention model
+
+`test_cut_and_contention_model` pauses the hosted manager at lock acquisition,
+creation, each short write, rename, symlink, unlink, mkdir, rmdir and flush.
+It checks both competing lock modes at every boundary. The first manager
+can be either writer. Nonblocking losers have no effect, shared readers can
+overlap, and nonoverlapping commands run in sequence. Each distinct ordered
+filesystem prefix becomes a recovery input. The test also interrupts recovery
+until no new states appear, injects errors at every operation flush and checks
+the serial, links, tree, exports and a second recovery before retry.
+The switch, removal and HTTP models exhaust inodes and blocks at each
+allocation, cut the failure paths and recover every distinct prefix with
+each budget still zero. Creating a name can require a directory block.
+Overwriting an existing name and removing entries can still proceed. This models
+the durable writer's ordered operations. Device persistence and journal replay
+still require guest cuts and offline filesystem checks.
+
+The current guest gate needs a fresh run after the change to `prev`.
+Before the rollback commit in boot 4, `cur` is 1.0 and `prev` is 2.0.
+After publication in boot 5, both links are 2.0. The prepared `prev.tmp`
+points to 1.0 at both cuts. Boot 6 should finish with `cur` at 2.0 and
+`prev` at 1.0. The hosted rollback test checks these intermediate states.
+
+`test_two_managers_in_both_orders` runs a second installer after every
+distinct prefix of the first, including normal completion. Both repository
+orders must preserve the accepted serial and the correct rollback target.
+Each read command also holds its lock while real readers and writers try
+to enter. Only other readers may proceed.
+
+The download model also cuts the combined HTTP upgrade and the separate
+update followed by on-demand download. It covers creation of private
+download files, short writes, cache selection, the local transaction and
+interruptions of recovery. A recovered snapshot may omit an unfetched
+archive. Every visible archive must match its signed row in full.

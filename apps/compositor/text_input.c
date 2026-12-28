@@ -390,6 +390,9 @@ static void bind_manager(struct wl_client* client, void* data, uint32_t version,
         wl_client_post_no_memory(client);
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    data = comp_session_of(client)->server;
+#endif
     wl_resource_set_implementation(resource, &manager_implementation, data, NULL);
 }
 

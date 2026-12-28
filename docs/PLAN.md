@@ -541,9 +541,15 @@ kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES
   at e09c79b: the package gate (6 boots) and the guest-format installer gate
   (3 boots, clean halts) pass on all ten profiles; hosted 20/20 and the OS
   hosted suite module by module.
-- Open: dependencies, configuration outside the store, network
-  repositories, key custody and rotation, partitioning, a run-time mount
-  after formatting (installing takes a reboot), and why a used UDP socket
+- Package delivery adds a required signed seed to the desktop product,
+  HTTP refresh from an operator-selected origin and a separate signing
+  step with public-key rotation. The hosted cut and contention models are
+  described in [qualification/PACKAGES](qualification/PACKAGES.md).
+  The earlier guest results above cover the local repositories only.
+- Remaining work includes guest qualification of downloads and recovery,
+  hosting and release key custody, dependencies, configuration outside the
+  store, partitioning, a run-time mount after formatting (installing takes
+  a reboot), and why a used UDP socket
   keeps the kernel's halt refused on ppc and loongarch64 (avoided by
   `pkg format`; see the qualification note).
 

@@ -30,7 +30,7 @@ PROGRAMS = ("netd", "ip", "resolve", "sntp", "fetch")
 COMMON = [ROOT / "apps/net/net.c"]
 # Interface configuration through the kernel's interface ioctls (netd, ip).
 NETCFG = [ROOT / "apps/net/netcfg.c", ROOT / "apps/net/netcfg_parse.c"]
-EXTRA = {"netd": NETCFG, "ip": NETCFG}
+EXTRA = {"netd": NETCFG, "ip": NETCFG, "fetch": [ROOT / "apps/net/download.c"]}
 HEADERS = [ROOT / "lib/netproto/include/netproto/netproto.h", ROOT / "apps/net/net.h", ROOT / "apps/net/netcfg.h"]
 CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
           "-I" + str(ROOT / "lib/netproto/include"), "-I" + str(ROOT / "apps/net")]

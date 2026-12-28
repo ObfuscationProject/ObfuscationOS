@@ -11,6 +11,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Publish output by rename only after all requested checks pass. */
+int net_download(
+    const char* url,
+    unsigned family,
+    uint64_t timeout_s,
+    const char* output,
+    const uint8_t* expected,
+    uint64_t limit,
+    int exact
+);
+
 #define NET_STATE_DIR "/run/netd"
 #define NET_STATE_PATH "/run/netd/state"
 #define NET_RESOLV_DYNAMIC "/run/netd/resolv.conf"
@@ -31,6 +42,7 @@ void net_line_end(struct net_line* line, int fd);
 void net_print(int fd, const char* program, const char* message);
 const char* net_errno_name(int error);
 
+int net_clock_ms(uint64_t* milliseconds);
 uint64_t net_now_ms(void);
 /* Reads a whole regular file of at most `capacity` - 1 bytes; -1 sets errno. */
 int net_read_file(const char* path, char* bytes, size_t capacity, size_t* size);

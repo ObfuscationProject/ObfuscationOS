@@ -477,6 +477,19 @@ def build_kconfig(port: dict, args) -> dict:
     return manifest
 
 
+def configure_inputs(port: dict) -> dict:
+    directory = PORTS / port["name"]
+    recipe = port["build"]
+    include = directory / recipe["include"] if recipe.get("include") else None
+    shims = sorted(p for p in include.rglob("*") if p.is_file()) if include else []
+    return {**target_inputs(source_hashes([directory / "port.json"])),
+            "archive_sha256": port["sha256"], "descriptor_sha256": digest(directory / "port.json"),
+            "configure": recipe["configure"], "cppflags": recipe.get("cppflags", []),
+            "configure_cache": recipe.get("configure_cache", {}),
+            "shims": {p.relative_to(PORTS).as_posix(): digest(p) for p in shims},
+            "patches": {f"{port['name']}/{p}": digest(directory / p) for p in recipe.get("patches", [])}}
+
+
 def build_configure(port: dict, args) -> dict:
     """An autoconf port cross-configured for `<linux_target>` with the musl
     driver as CC; the descriptor names the make steps, the programs to stage
@@ -509,7 +522,6 @@ def build_configure(port: dict, args) -> dict:
     recipe = port["build"]
     patches = [PORTS / port["name"] / patch for patch in recipe.get("patches", [])]
     include = PORTS / port["name"] / recipe["include"] if recipe.get("include") else None
-    shims = sorted(p for p in include.rglob("*") if p.is_file()) if include else []
     output = args.out.resolve()
     if output.exists() or output.is_symlink():
         raise ValueError(f"output already exists; choose a new --out directory: {output}")
@@ -521,14 +533,10 @@ def build_configure(port: dict, args) -> dict:
     work = Path(tempfile.mkdtemp(prefix=f".{port['name']}-stage-", dir=output.parent))
     commands: list[list[str]] = []
     manifest = {"schema_version": 1, "name": port["name"], "version": port["version"], "license": port["license"],
-                "archive_sha256": port["sha256"], "descriptor_sha256": digest(PORTS / port["name"] / "port.json"),
+                **configure_inputs(port),
                 "architecture": args.arch, "mode": args.mode, "toolchain": toolchain, "frontend": frontend,
                 "musl_manifest_sha256": digest(musl / "manifest.json"), "musl_build": str(musl),
-                "compiler_runtime_supplement": softfp, "configure": recipe["configure"],
-                "cppflags": recipe.get("cppflags", []), "configure_cache": recipe.get("configure_cache", {}),
-                "shims": {p.relative_to(PORTS).as_posix(): digest(p) for p in shims},
-                "patches": {p.relative_to(PORTS).as_posix(): digest(p) for p in patches},
-                "linker_script_sha256": digest(LINKER_SCRIPT), "driver_sha256": digest(Path(musl_cc.__file__)),
+                "compiler_runtime_supplement": softfp,
                 "host_compiler": {"path": host_cc, "sha256": digest(Path(host_cc))},
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "commands": commands, "status": "building", "executed": False, "files": {}, "elf": {},
@@ -622,6 +630,12 @@ def admit_programs(build: Path, manifest_sha256: str, arch: str, name: str, mode
     files = manifest.get("files")
     if not isinstance(files, dict):
         raise ValueError("port build has no file inventory")
+    check_inputs(manifest, configure_inputs(port))
+    check_inventory(build, files)
+    required = {f"stage/bin/{p}" for p in manifest["programs"]}
+    required.update(f"stage/share/licenses/{name}/{p}" for p in port["build"].get("licenses", []))
+    if set(files) != required:
+        raise ValueError("unexpected configure port inventory")
     for relative, expected in files.items():
         target = build / relative
         pure = PurePosixPath(relative)

@@ -1,6 +1,6 @@
 #include "store.h"
 
-#include <ok/storage.h>
+#include "staging.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +28,10 @@ static int same_account(const struct ok_account* left, const struct ok_account* 
 
 static int successor(const struct ok_account* current, const struct ok_account* next)
 {
-    return (current->state == OK_ACCOUNT_UNCONFIGURED && next->state == OK_ACCOUNT_PENDING)
+    /* Enrollment publishes an active account at once: a second publication could
+     * fail on a full disk and lock its owner out. Earlier systems published a
+     * pending one first, which a login with its password still activates. */
+    return (current->state == OK_ACCOUNT_UNCONFIGURED && next->state != OK_ACCOUNT_UNCONFIGURED)
            || (current->state == OK_ACCOUNT_PENDING && next->state == OK_ACCOUNT_ACTIVE
                && same_identity(current, next));
 }
@@ -51,17 +54,6 @@ static int protected_directory(int descriptor, int home)
         errno = EACCES;
         return -1;
     }
-    return ok_sync_persistent(descriptor);
-}
-
-static int protected_file(const struct stat* info)
-{
-    if (!S_ISREG(info->st_mode) || (info->st_mode & 07777) != 0600 || info->st_uid || info->st_gid
-        || info->st_nlink != 1)
-    {
-        errno = EACCES;
-        return -1;
-    }
     return 0;
 }
 
@@ -71,9 +63,15 @@ static int same_node(const struct stat* left, const struct stat* right)
            && left->st_gid == right->st_gid && left->st_nlink == right->st_nlink && left->st_size == right->st_size;
 }
 
+enum
+{
+    LOAD_OPTIONAL = 1,
+    LOAD_DURABLE = 2 /* Preserve the publication barriers, including recovery. */
+};
+
 /* Every component before name is an already checked root-owned dirfd. Opening
  * with NONBLOCK prevents an unexpected FIFO from blocking before fstat. */
-static int load_named(int directory, const char* name, struct ok_account* account, int optional)
+static int load_named(int directory, const char* name, struct ok_account* account, unsigned flags)
 {
     unsigned char bytes[OK_ACCOUNT_FILE_MAX + 1];
     struct ok_account candidate;
@@ -83,7 +81,7 @@ static int load_named(int directory, const char* name, struct ok_account* accoun
     int descriptor = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (descriptor < 0)
     {
-        return optional && errno == ENOENT ? 1 : -1;
+        return (flags & LOAD_OPTIONAL) && errno == ENOENT ? 1 : -1;
     }
     if (fstat(descriptor, &opened) < 0 || protected_file(&opened) < 0)
     {
@@ -94,7 +92,7 @@ static int load_named(int directory, const char* name, struct ok_account* accoun
         errno = EIO;
         goto done;
     }
-    if (ok_sync_persistent(descriptor) < 0)
+    if ((flags & LOAD_DURABLE) && ok_sync_persistent(descriptor) < 0)
     {
         goto done;
     }
@@ -210,7 +208,7 @@ int ok_account_store_open(struct ok_account_store* store)
     {
         goto fail;
     }
-    staged = load_named(candidate.directory, OK_ACCOUNT_STAGING, &candidate.account, 1);
+    staged = load_named(candidate.directory, OK_ACCOUNT_STAGING, &candidate.account, LOAD_OPTIONAL);
     if (staged < 0)
     {
         goto fail;
@@ -255,7 +253,7 @@ fail:
 static int current_matches(struct ok_account_store* store)
 {
     struct ok_account current;
-    int result = load_named(store->directory, OK_ACCOUNT_DATABASE, &current, 0);
+    int result = load_named(store->directory, OK_ACCOUNT_DATABASE, &current, LOAD_DURABLE);
     if (!result && !same_account(&current, &store->observed))
     {
         errno = EIO;
@@ -268,7 +266,7 @@ static int current_matches(struct ok_account_store* store)
 static int publish(struct ok_account_store* store, const struct ok_account* next)
 {
     struct ok_account staged;
-    int status = load_named(store->directory, OK_ACCOUNT_STAGING, &staged, 0);
+    int status = load_named(store->directory, OK_ACCOUNT_STAGING, &staged, LOAD_DURABLE);
     if (!status && !same_account(&staged, next))
     {
         errno = EIO;
@@ -284,7 +282,7 @@ static int publish(struct ok_account_store* store, const struct ok_account* next
     {
         goto uncertain;
     }
-    status = load_named(store->directory, OK_ACCOUNT_DATABASE, &staged, 0);
+    status = load_named(store->directory, OK_ACCOUNT_DATABASE, &staged, LOAD_DURABLE);
     if (!status && !same_account(&staged, next))
     {
         errno = EIO;
@@ -303,6 +301,23 @@ uncertain:
     return OK_ACCOUNT_STORE_UNCERTAIN;
 }
 
+int ok_account_store_confirm(struct ok_account_store* store)
+{
+    if (!store || !store->ready || store->recovering || store->observed.state != OK_ACCOUNT_ACTIVE)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* A visible rename may still lack its directory barrier. */
+    if (protected_directory(store->directory, 0) < 0 || current_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int ok_account_store_recover(struct ok_account_store* store)
 {
     if (!store || !store->ready || !store->recovering)
@@ -310,7 +325,8 @@ int ok_account_store_recover(struct ok_account_store* store)
         errno = EINVAL;
         return -1;
     }
-    if (protected_directory(store->directory, 0) < 0 || current_matches(store) < 0)
+    if (protected_directory(store->directory, 0) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         store->ready = 0;
         return -1;
@@ -321,69 +337,33 @@ int ok_account_store_recover(struct ok_account_store* store)
 static int write_transaction(struct ok_account_store* store, const struct ok_account* next)
 {
     unsigned char bytes[OK_ACCOUNT_FILE_MAX];
-    struct stat info;
-    int descriptor = -1, size, result = -1, saved;
-    size_t used = 0;
+    int size, result = -1, saved;
     size = ok_account_encode(next, bytes, sizeof(bytes));
     if (size < 0)
     {
         errno = EINVAL;
         goto done;
     }
-    if (protected_directory(store->directory, 0) < 0 || current_matches(store) < 0)
+    if (protected_directory(store->directory, 0) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         goto done;
     }
-    descriptor = openat(
+    result = stage_record(
         store->directory,
+        OK_ACCOUNT_DRAFT,
         OK_ACCOUNT_STAGING,
-        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-        0600
+        bytes,
+        (size_t)size,
+        OK_ACCOUNT_STORE_UNCERTAIN
     );
-    if (descriptor < 0)
+    if (result < 0)
     {
         goto done;
     }
-    result = OK_ACCOUNT_STORE_UNCERTAIN;
-    if (fstat(descriptor, &info) < 0 || protected_file(&info) < 0)
-    {
-        goto done;
-    }
-    while (used < (size_t)size)
-    {
-        ssize_t count = write(descriptor, bytes + used, (size_t)size - used);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count < 0)
-        {
-            goto done;
-        }
-        if (!count)
-        {
-            errno = EIO;
-            goto done;
-        }
-        used += (size_t)count;
-    }
-    if (ok_sync_persistent(descriptor) < 0)
-    {
-        goto done;
-    }
-    if (close(descriptor) < 0)
-    {
-        descriptor = -1;
-        goto done;
-    }
-    descriptor = -1;
     result = publish(store, next);
 done:
     saved = errno;
-    if (descriptor >= 0 && close(descriptor) < 0)
-    {
-        saved = errno;
-    }
     if (result < 0)
     {
         store->ready = 0;

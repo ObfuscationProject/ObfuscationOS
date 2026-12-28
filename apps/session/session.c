@@ -116,6 +116,7 @@ static const struct form
     {"STATE", SS_STATE, ARG_NONE},
     {"USERS", SS_USERS, ARG_NONE},
     {"ENROLL", SS_ENROLL, ARG_USER_SECRET},
+    {"ENROLL_LOGIN", SS_ENROLL_LOGIN, ARG_USER_SECRET},
     {"AUTHENTICATE", SS_AUTHENTICATE, ARG_USER_SECRET},
     {"LOCK", SS_LOCK, ARG_ID},
     {"UNLOCK", SS_UNLOCK, ARG_ID_SECRET},
@@ -471,10 +472,6 @@ struct ss_session* ss_create_graphical(
 int ss_remove(struct ss_table* table, struct ss_session* session)
 {
     uint32_t uid = session->uid;
-    if (table->active == session->id)
-    {
-        table->active = 0;
-    }
     memset(session, 0, sizeof(*session));
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {

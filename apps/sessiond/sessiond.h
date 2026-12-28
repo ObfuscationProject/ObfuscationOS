@@ -3,6 +3,7 @@
 
 /* Parts of sessiond (main.c): account workers, processes of a session. */
 
+#include "../login/users.h"
 #include "../session/session.h"
 
 #include <sys/types.h>
@@ -26,17 +27,27 @@ struct ac_result
     int32_t verdict;
     uint32_t uid, gid;
     char name[SS_NAME];
+    uint32_t count;
+    int error;
+    uint64_t wait_ms;
+    char reason[16];
+
+    struct
+    {
+        uint32_t uid;
+        char name[SS_NAME];
+    } users[OK_USERS_MAX + 1];
 };
 
-/* 1 when an administrator exists, 0 when none does, -1 with errno. */
-int ac_state(void);
-/* Calls report for the administrator and each ordinary user. */
-int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void* context);
-/* AUTHENTICATE, UNLOCK (name is the session's account) or ENROLL in a child,
- * because PBKDF2 takes seconds on an emulated CPU. The child writes one
- * ac_result into the returned pipe; an end without one is a failure. A denial
- * is reported a second after the check. */
-pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* descriptor);
+/* Before mutation the child sends 'C' and waits for 'C' on permit. EOF without it is a failure. */
+pid_t ac_start(
+    enum ss_kind kind,
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    int* descriptor,
+    int* permit
+);
 
 /* process.c */
 
@@ -49,51 +60,56 @@ struct pr_launch
     const char* user; /* the greeter's: whose session is locked, or 0 */
 };
 
-/* A new kernel session led by program as uid, registered with the guard. */
-pid_t pr_spawn(const struct pr_launch* launch, int guard);
+/* Sessiond owns these independently of the program it starts in each. */
+enum pr_session
+{
+    PR_DESKTOP,
+    PR_GREETER,
+    PR_SESSIONS
+};
+
+/* On the optional nonblocking channel only 'R' confirms the new image. It then
+ * waits there for pr_permit() and shows nothing before; EOF ends it. */
+pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
+int pr_permit(int exec_fd);
+/* KILL, and the session is ending. */
+void pr_cancel_start(enum pr_session session, uint64_t now);
+/* TERM for every process of the session. Waiting escalates to KILL. */
+void pr_signal_all(enum pr_session session, uint64_t now);
+int pr_ending(enum pr_session session);
+int pr_count_live(enum pr_session session);
+/* Nonblocking. Release ownership only after emptiness and collection. */
+int pr_wait_empty(enum pr_session session, uint64_t now, int leader_alive, unsigned* left);
+/* Readable when an ending session has no process left. -1: nothing to watch. */
+int pr_empty_descriptor(enum pr_session session);
+
+/* Externally registered consoles retain their process-group semantics. */
+int pr_console_term(int32_t sid);
+int pr_exited(pid_t pid);
+
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);
-/* With everything in it. */
+/* Takes it away at once, the next session gets a new one. What was in it is
+ * deleted in small steps, the next one when it is due. */
 int pr_runtime_remove(uint32_t uid);
+/* Take up what an earlier sessiond left. */
+void pr_runtime_resume(void);
+void pr_runtime_step(uint64_t now);
+uint64_t pr_runtime_due(void);
+/* What a successor of this process has to know: which runtime directories
+ * belong to whom, and a shutdown that was promised. /run/sessiond, root's.
+ * A record without a leader is a graphical session's, which ends with us. */
+int pr_keep_session(uint32_t id, uint32_t uid, uint32_t gid, int32_t leader, const char* tty);
+void pr_forget_session(uint32_t id);
+/* An operation of ours, 0: none. */
+int pr_keep_power(uint32_t operation);
+/* Puts the console sessions that still run back into the table and takes away
+ * the directories of the others. Returns the kept operation. */
+uint32_t pr_restore(struct ss_table* table);
 /* The compositor's directory (display, 0711). */
 int pr_display_directory(void);
 
-/* Ending every process of a kernel session: SIGTERM, then SIGKILL after
- * PR_TERM_MS. Processes are found by their session ID, since the kernel lists
- * none; process IDs only grow within a boot, so a look every PR_PROBE_MS covers
- * the ones issued since the last. The leader (wldesktop) gives its programs 2 s of
- * their own before it exits: this is longer, or both would end at once and the
- * leader be killed on its way out. */
-enum
-{
-    PR_TERM_MS = 3500,
-    PR_KILL_MS = 5000,
-    PR_PROBE_MS = 500,
-    PR_MEMBERS = 64
-};
-
-struct pr_kill
-{
-    int32_t sid; /* 0: idle */
-    int32_t member[PR_MEMBERS];
-    unsigned count;
-    int32_t scanned;
-    uint64_t started, probed;
-    int termed;
-};
-
-void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);
-/* 1 when no process of the session is left (or PR_KILL_MS passed since
- * SIGKILL: *left then says how many), and the state is idle again. */
-int pr_kill_step(struct pr_kill* kill, uint64_t now, unsigned* left);
-
-/* The guard outlives sessiond by as long as it takes to end the sessions it
- * knows: without sessiond nobody could lock, unlock or end them, and PID1's
- * power-off waits for every process. Returns its pipe's write end. */
-int pr_guard_start(pid_t* pid);
-int pr_guard_record(int guard, int32_t sid, int add);
-
-/* Close every descriptor from 3 up except keep. */
-void pr_close_from(int keep);
+/* Close every descriptor from 3 up except keep and other. */
+void pr_close_from(int keep, int other);
 
 #endif

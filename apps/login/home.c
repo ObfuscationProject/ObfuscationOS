@@ -133,7 +133,7 @@ static int same_directory(const struct stat* left, const struct stat* right)
            && left->st_gid == right->st_gid && left->st_nlink == right->st_nlink;
 }
 
-int ok_login_home_available(const struct ok_user* user)
+static int home_absent(const struct ok_user* user, int persist)
 {
     struct home_parent parent;
     struct stat info;
@@ -154,9 +154,19 @@ int ok_login_home_available(const struct ok_user* user)
     }
     else if (errno == ENOENT)
     {
-        result = 0;
+        result = persist ? ok_sync_persistent(parent.homes) : 0;
     }
     return close_parent(&parent, result);
+}
+
+int ok_login_home_available(const struct ok_user* user)
+{
+    return home_absent(user, 0);
+}
+
+int ok_login_home_confirm_absent(const struct ok_user* user)
+{
+    return home_absent(user, 1);
 }
 
 int ok_login_home_prepare(const struct ok_user* user)

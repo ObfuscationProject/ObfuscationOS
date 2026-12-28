@@ -348,7 +348,7 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
         # pointer taken away, never a release, and the next click is whole.
         press = f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272"
         session.send(f"{press} 1", "unplug", f"{press} 0", f"{press} 1", f"{press} 0")
-        session.until(r"OK_COMPOSITOR input=loss device=fake-tablet0\n")
+        session.until(r"OK_COMPOSITOR input=loss device=fake-tablet0 driver_dropped=\d+ seat_dropped=0\n")
         session.until(r"(?s)(?:OK_WL_CLIENT button=272 state=1.*){3}OK_WL_CLIENT button=272 state=0")
         seen = re.findall(r"OK_WL_CLIENT (?:pointer=(enter)|button=272 state=([01]))", session.text())
         if [enter or state for enter, state in seen][-6:] != ["1", "0", "1", "enter", "1", "0"]:
@@ -657,9 +657,13 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         b.expect("key=34 state=1")
         b.send("enable 0 0 5 5 1 16 0 0 -")
         im.expect("activate")
+        activated = im.mark
         session.send("key 34 0", "key 35 1")
         b.expect("key=34 state=0")
         im.expect("grab-key=35 state=1")
+        # No new popup buffer has been committed for this field.
+        if "OK_TEXT im rect=" in im.output[activated:im.mark]:
+            raise AssertionError("reactivated the previous field's candidates")
         im.quiet("grab-key=34")
         b.send("disable")
         im.expect("deactivate")
@@ -970,10 +974,11 @@ def main() -> int:
         bin_dir = out / "build/stage/bin"
         global XKB_ROOT
         XKB_ROOT = out / "build/stage/share/X11/xkb"
-        run([str(bin_dir / "state_tests")], log)
+        run([str(bin_dir / "state_tests"), str(XKB_ROOT)], log)
         run([str(bin_dir / "render_tests")], log)
         fonts = args.fonts.resolve() / "share/fonts/okgui" if args.fonts else None
         result["results"]["repaint"] = scenario_repaint(out / "repaint", bin_dir / "repaint_tests", fonts, args.seeds)
+        run([str(bin_dir / "input_loss_tests"), str(XKB_ROOT)], log, timeout=10)
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
@@ -1006,6 +1011,10 @@ def main() -> int:
         result["status"] = "failed"
         result["error"] = repr(error)
         print(f"FAIL scope=model compositor host tests: {error}")
+        for log in (out / "commands.log", out / "build/build.log"):
+            if log.is_file():
+                print(f"--- the end of {log.name}")
+                print("\n".join(line[-400:] for line in log.read_text(errors="replace").splitlines()[-12:]))
         status = 1
     (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     return status

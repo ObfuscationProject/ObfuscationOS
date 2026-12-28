@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -27,6 +28,7 @@ int host_open(const char* path, int flags, ...);
 int host_mkdir(const char* path, mode_t mode);
 int host_rmdir(const char* path);
 int host_unlink(const char* path);
+int host_renameat(int from, const char* path, int to, const char* name);
 int host_chdir(const char* path);
 int host_chmod(const char* path, mode_t mode);
 int host_chown(const char* path, uid_t uid, gid_t gid);
@@ -41,10 +43,13 @@ ssize_t host_getdents64(int fd, void* buffer, size_t size);
 _Noreturn void host_exit(int status);
 
 #ifndef SESSIOND_HOST_IMPLEMENTATION
+int host_poll(struct pollfd* fds, nfds_t count, int timeout);
+#define poll host_poll
 #define open host_open
 #define mkdir host_mkdir
 #define rmdir host_rmdir
 #define unlink host_unlink
+#define renameat host_renameat
 #define chdir host_chdir
 #define chmod host_chmod
 #define chown host_chown

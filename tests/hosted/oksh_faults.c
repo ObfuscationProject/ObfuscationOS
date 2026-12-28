@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-int oksh_main(int argc, char** argv);
+int oksh_main(int argc, char** argv, char** environment);
 pid_t __real_fork(void);
 int __real_pipe(int fds[2]);
 int __real_dup2(int from, int to);
@@ -153,7 +153,7 @@ int __wrap_setpgid(pid_t pid, pid_t group)
     return result;
 }
 
-int main(int argc, char** argv)
+int main(int argc, char** argv, char** environment)
 {
     const char* mask = getenv("OKSH_CONSOLE_MASK");
     console_enabled = mask && atoi(mask);
@@ -174,7 +174,7 @@ int main(int argc, char** argv)
     {
         before[fd] = fcntl(fd, F_GETFD);
     }
-    int result = oksh_main(argc, argv);
+    int result = oksh_main(argc, argv, environment);
     for (int fd = 3; fd < 64; ++fd)
     {
         if (before[fd] < 0 && fcntl(fd, F_GETFD) >= 0)

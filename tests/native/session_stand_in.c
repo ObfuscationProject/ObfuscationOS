@@ -11,7 +11,8 @@
  *   wlgreeter    enrolls the administrator "ada" on an unconfigured system,
  *                tries a wrong and the right password, then watches
  *   wldesktop    watches; a child in a process group of its own ignores
- *                SIGTERM, as a program that will not end
+ *                SIGTERM, as a program that will not end; asks for SHUTDOWN,
+ *                which only the leader may, once POWER_REQUEST exists
  *   session-stand-in as UID REQUEST...   send one OKSESS1 request as UID
  *   session-stand-in seat UID            try the seat nodes and seatd as UID
  *   session-stand-in kill PID            SIGKILL
@@ -152,7 +153,10 @@ static void identity(char** environment)
 }
 
 /* One request; its lines until sessiond closes, or for ever after WATCH. */
-static int ask(const char* request, int print, char last[SS_LINE + 1])
+#define POWER_REQUEST "/run/stand-in-power"
+
+/* `idle` runs twice a second while the next line is not there. */
+static int ask(const char* request, int print, void (*idle)(void), char last[SS_LINE + 1])
 {
     char line[SS_SECRET_LINE + 1] = "OKSESS1 ", buffer[2 * SP_LINE], reply[SP_LINE + 1];
     uint64_t now;
@@ -176,7 +180,12 @@ static int ask(const char* request, int print, char last[SS_LINE + 1])
     }
     for (;;)
     {
-        int length = st_read_line(fd, buffer, &used, reply, UINT64_MAX);
+        int length = st_read_line(fd, buffer, &used, reply, idle && st_clock(&now) == 0 ? now + 500 : UINT64_MAX);
+        if (length < 0 && idle && errno == ETIMEDOUT)
+        {
+            idle();
+            continue;
+        }
         if (length <= 0)
         {
             break;
@@ -204,7 +213,7 @@ static int greeter(char** environment)
     char last[SS_LINE + 1];
     identity(environment);
     seat_nodes();
-    if (ask("STATE", 1, last) < 0)
+    if (ask("STATE", 1, NULL, last) < 0)
     {
         return fail("sessiond");
     }
@@ -212,27 +221,55 @@ static int greeter(char** environment)
     while (find(last, "code=accounts"))
     {
         nanosleep(&(struct timespec){.tv_sec = 1}, 0);
-        if (ask("STATE", 1, last) < 0)
+        if (ask("STATE", 1, NULL, last) < 0)
         {
             return fail("sessiond");
         }
     }
     if (find(last, "accounts=unconfigured"))
     {
-        ask("USERS", 1, last);
-        ask(wrong, 1, last);
-        ask(enroll, 1, last);
-        ask("ENROLL user=eve secret=00", 1, last);
-        ask("USERS", 1, last);
-        ask(wrong, 1, last);
-        ask(right, 1, last);
+        ask("USERS", 1, NULL, last);
+        ask(wrong, 1, NULL, last);
+        ask(enroll, 1, NULL, last);
+        ask("ENROLL user=eve secret=00", 1, NULL, last);
+        ask("USERS", 1, NULL, last);
+        ask(wrong, 1, NULL, last);
+        ask(right, 1, NULL, last);
     }
-    ask("WATCH", 1, last);
+    ask("WATCH", 1, NULL, last);
     return fail("sessiond-closed");
+}
+
+/* A native program has no signal handlers: the test asks through a file. */
+static void power(void)
+{
+    static int asked;
+    struct stat st;
+    char last[SS_LINE + 1];
+    if (!asked && !stat(POWER_REQUEST, &st))
+    {
+        asked = 1;
+        ask("SHUTDOWN", 1, NULL, last);
+    }
 }
 
 static int desktop(char** environment)
 {
+    const char* startup = variable(environment, "OK_DESKTOP_START_FD");
+    uint64_t fd;
+    if (sp_unsigned(startup, strlen(startup), 63, &fd) < 0 || fd < 3 || write((int)fd, "R", 1) != 1)
+    {
+        return fail("startup-channel");
+    }
+    char go = 0;
+    struct pollfd permitted = {.fd = (int)fd, .events = POLLIN};
+    while (poll(&permitted, 1, -1) < 0 && errno == EINTR)
+    {
+    }
+    if (read((int)fd, &go, 1) != 1 || go != 'G' || close((int)fd))
+    {
+        return fail("start-refused");
+    }
     char last[SS_LINE + 1];
     struct text_line t;
     pid_t child = fork();
@@ -250,7 +287,7 @@ static int desktop(char** environment)
     begin(&t, "child");
     text_kv(&t, "pid", (uint64_t)child);
     emit(&t);
-    ask("WATCH", 1, last);
+    ask("WATCH", 1, power, last);
     return fail("sessiond-closed");
 }
 
@@ -363,6 +400,7 @@ static int control_request(int fd, const char* line)
         text_kv(&t, "locked", locked);
         text_kv(&t, "greeter", !active || locked);
         text_kv(&t, "sessions", sessions);
+        text_kv(&t, "ready", active != 0);
         text_add(&t, "\n");
         t.bytes[t.size] = 0;
         return say(fd, t.bytes);
@@ -560,7 +598,7 @@ int main(int argc, char** argv, char** environment)
         {
             return fail("credentials");
         }
-        return ask(request, 1, last) < 0 ? fail("sessiond") : 0;
+        return ask(request, 1, NULL, last) < 0 ? fail("sessiond") : 0;
     }
     if (argc == 3 && !strcmp(argv[1], "seat"))
     {

@@ -72,6 +72,12 @@ int main(int argc, char** argv)
     int before = redraws;
     pointer_cancel(&app);
     assert(changes == previous + 2 && redraws == before);
+    assert(!mkfifo(path, 0600));
+    alarm(3);
+    logs_select(&app.logs, missing + 1);
+    assert(app.logs.error == EINVAL);
+    alarm(0);
+    unlink(path);
     logs_free(&app.logs);
     gui_fontset_close(fonts);
     return 0;

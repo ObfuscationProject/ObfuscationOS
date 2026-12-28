@@ -1260,6 +1260,27 @@ restore:
     return result;
 }
 
+/* Keep the console lease and shell startup hooks out of child programs. */
+static const char* const login_fields[] = {"HOME=", "USER=", "LOGNAME=", "TERM=", "LANG="};
+static char* child_env[2 + sizeof(login_fields) / sizeof(login_fields[0])] = {"PATH=/bin:/usr/pkg/bin"};
+
+static void prepare_environment(char** environment)
+{
+    size_t used = 1;
+    for (size_t i = 0; i < sizeof(login_fields) / sizeof(login_fields[0]); ++i)
+    {
+        size_t length = strlen(login_fields[i]);
+        for (char** entry = environment; entry && *entry; ++entry)
+        {
+            if (!strncmp(*entry, login_fields[i], length))
+            {
+                child_env[used++] = *entry;
+                break;
+            }
+        }
+    }
+}
+
 static void execute(struct command* command, int previous_status)
 {
     if (is_builtin(command))
@@ -1274,7 +1295,6 @@ static void execute(struct command* command, int previous_status)
     /* A bare name is looked up in /bin, then in /usr/pkg/bin, where pkg
      * publishes the commands of installed packages (docs/PACKAGES.md). */
     static const char* const directories[] = {"/bin/", "/usr/pkg/bin/"};
-    char* env[] = {"PATH=/bin:/usr/pkg/bin", NULL};
     if (strlen(name) + sizeof("/usr/pkg/bin/") > sizeof(path))
     {
         _Exit(126);
@@ -1282,7 +1302,7 @@ static void execute(struct command* command, int previous_status)
     if (strchr(name, '/'))
     {
         strcpy(path, name);
-        execve(path, command->argv, env);
+        execve(path, command->argv, child_env);
     }
     else
     {
@@ -1291,7 +1311,7 @@ static void execute(struct command* command, int previous_status)
             size_t prefix = strlen(directories[i]);
             memcpy(path, directories[i], prefix);
             strcpy(path + prefix, name);
-            execve(path, command->argv, env);
+            execve(path, command->argv, child_env);
             if (errno != ENOENT)
             {
                 break;
@@ -1586,8 +1606,9 @@ static int run_line(const char* line, int previous_status, int* exit_requested)
     return status;
 }
 
-int main(int argc, char** argv)
+int main(int argc, char** argv, char** environment)
 {
+    prepare_environment(environment);
     if (argc != 1)
     {
         if (argc != 3 || strcmp(argv[1], "-c") || strlen(argv[2]) >= LINE_CAPACITY)

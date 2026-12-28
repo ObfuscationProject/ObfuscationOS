@@ -11,7 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
+from kernel_sdk import (module_exports, NATIVE_PROCESS_JOBS_DEFINES, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
+                        scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
+                        ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
                         NATIVE_UDP_PROFILE, LINUX_UDP_PROFILE, CONNECTED_UDP_PROFILE,
@@ -39,9 +41,9 @@ from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS
                         NATIVE_TTY_PROFILE, NATIVE_TTY_PROFILE_HEADER, NATIVE_TTY_HEADERS,
                         NATIVE_JOB_CONTROL_PROFILE, NATIVE_JOB_CONTROL_PROFILE_HEADER, NATIVE_JOB_CONTROL_HEADERS)
 
-UNIX_PATHNAME_HEADER = 'inline constexpr std::string_view native_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr std::string_view linux_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr u32 unix_pathname_module_abi = 102;\ninline constexpr usize unix_pathname_endpoint_capacity = 128;\ninline constexpr usize unix_pathname_backlog_capacity = 16;\ninline constexpr usize unix_pathname_address_capacity = 110;\ninline constexpr usize unix_pathname_text_capacity = 107;\ninline constexpr usize unix_pathname_peer_credentials_bytes = 12;\n'
+UNIX_PATHNAME_HEADER = 'inline constexpr std::string_view native_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr std::string_view linux_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr u32 unix_pathname_module_abi = 103;\ninline constexpr usize unix_pathname_endpoint_capacity = 128;\ninline constexpr usize unix_pathname_backlog_capacity = 16;\ninline constexpr usize unix_pathname_address_capacity = 110;\ninline constexpr usize unix_pathname_text_capacity = 107;\ninline constexpr usize unix_pathname_peer_credentials_bytes = 12;\n'
 
-DIRECTORY_CREATE_HEADER = 'inline constexpr std::string_view ext4_directory_create_profile = "bounded-journalled-single-block-directory-create-ordered-free-init-v2";\ninline constexpr u32 ext4_directory_create_module_abi = 102;\ninline constexpr usize ext4_directory_create_home_capacity = 8;\ninline constexpr usize ext4_directory_create_owner_buffers = 9;\n'
+DIRECTORY_CREATE_HEADER = 'inline constexpr std::string_view ext4_directory_create_profile = "bounded-journalled-single-block-directory-create-ordered-free-init-v2";\ninline constexpr u32 ext4_directory_create_module_abi = 103;\ninline constexpr usize ext4_directory_create_home_capacity = 8;\ninline constexpr usize ext4_directory_create_owner_buffers = 9;\n'
 
 BOOT_ARCHIVE_DIRECTORY_HEADER = ('#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\n'
     'namespace ok::fs\n{\n'
@@ -75,7 +77,7 @@ POWER_DEFINITIONS = (
     ('OK_POWER_HALT', '1U'), ('OK_POWER_REBOOT', '2U'), ('OK_POWER_POWEROFF', '3U'),
     ('OK_SYS_POWER_PREPARE', '1032ULL'), ('OK_SYS_POWER_COMMIT', '1033ULL'))
 
-METADATA_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_metadata_profile = "checked-mode-root-owner-u32-v1";\ninline constexpr u32 native_metadata_version = 1;\ninline constexpr u32 native_metadata_module_abi = 102;\n} // namespace ok::user\n'
+METADATA_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_metadata_profile = "checked-mode-root-owner-u32-v1";\ninline constexpr u32 native_metadata_version = 1;\ninline constexpr u32 native_metadata_module_abi = 103;\n} // namespace ok::user\n'
 METADATA_DEFINITIONS = (('OK_NATIVE_METADATA_VERSION', '1'), ('OK_SYS_CHMOD', '90ULL'), ('OK_SYS_FCHMOD', '91ULL'), ('OK_SYS_CHOWN', '92ULL'), ('OK_SYS_FCHOWN', '93ULL'), ('OK_SYS_FCHOWNAT', '260ULL'), ('OK_SYS_FCHMODAT', '268ULL'), ('OK_AT_EMPTY_PATH', '0x1000U'), ('OK_AT_SYMLINK_NOFOLLOW', '0x0100U'))
 
 EXPECTED_CREDENTIALS_PROFILE = 'bootcpu-single-live-thread-real-effective-saved-v1'
@@ -89,8 +91,11 @@ CREDENTIALS_DEFINITIONS = (
     ('OK_SYS_GETRESUID', '118ULL'), ('OK_SYS_SETRESGID', '119ULL'),
     ('OK_SYS_GETRESGID', '120ULL'), ('OK_ID_UNCHANGED', 'UINT32_C(0xffffffff)'))
 UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <stdint.h>\n'
-               '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 22\n'
-               '#define OK_UAPI_VERSION_PATCH 0\n' +
+               '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 23\n'
+               '#define OK_UAPI_VERSION_PATCH 0\n'
+               '#define OK_SYS_FORK 57ULL\n#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
+               '#define OK_SYS_CHILD_EVENTS 1036ULL\n#define OK_NATIVE_CHILD_EVENTS_VERSION 1U\n' +
+               ''.join(f'#define {name} {value}\n' for name, value in NATIVE_PROCESS_JOBS_DEFINES.items()) +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
                                           PERSISTENT_SYNC_DEFINITIONS + POWER_DEFINITIONS + METADATA_DEFINITIONS) + '#endif\n')
@@ -122,37 +127,40 @@ def invalid_credentials_sources():
     yield 'digraph conditional', '%:if 0\n' + UAPI_HEADER + '%:endif\n'
     yield 'trigraph continuation', '// hidden contract??/\n' + UAPI_HEADER
 TERMINATION_HEADER = '#ifndef OK_UAPI_SIGNAL_H\n#define OK_UAPI_SIGNAL_H\n#define OK_SIGKILL 9\n#define OK_SIGTERM 15\n#define OK_NATIVE_SIGNAL_MAX 64\n#define OK_NATIVE_TERMINATION_VERSION 1\n#endif\n'
-COMMON_HEADER = 'inline constexpr std::string_view ext4_common_opening_profile = "serialized-common-eight-family-directory-create-ordered-free-init-zero-refill-optional-revoke-legacy-v4";\ninline constexpr u32 ext4_common_module_abi = 102;\ninline constexpr u32 ext4_common_session_counter_bits = 64;\n'
+COMMON_HEADER = 'inline constexpr std::string_view ext4_common_opening_profile = "serialized-common-eight-family-directory-create-ordered-free-init-zero-refill-optional-revoke-legacy-v4";\ninline constexpr u32 ext4_common_module_abi = 103;\ninline constexpr u32 ext4_common_session_counter_bits = 64;\n'
 
 
-UDP_HEADER = 'inline constexpr std::string_view native_udp_profile = "bootcpu-static-peer-ipv4-polling-captured-connected-zero-send-v3";\ninline constexpr std::string_view linux_udp_profile = "bootcpu-static-peer-ipv4-captured-connected-zero-send-v3";\ninline constexpr std::string_view native_udp_connected_profile = "bounded-static-peer-association-zero-destination-output-v2";\ninline constexpr u32 native_udp_module_abi = 102;\ninline constexpr usize native_udp_socket_capacity = 16;\ninline constexpr usize native_udp_queue_capacity = 2;\ninline constexpr usize native_udp_datagram_capacity = 1472;\ninline constexpr usize native_udp_frame_capacity = 1514;\n'
+UDP_HEADER = 'inline constexpr std::string_view native_udp_profile = "bootcpu-static-peer-ipv4-polling-captured-connected-zero-send-v3";\ninline constexpr std::string_view linux_udp_profile = "bootcpu-static-peer-ipv4-captured-connected-zero-send-v3";\ninline constexpr std::string_view native_udp_connected_profile = "bounded-static-peer-association-zero-destination-output-v2";\ninline constexpr u32 native_udp_module_abi = 103;\ninline constexpr usize native_udp_socket_capacity = 16;\ninline constexpr usize native_udp_queue_capacity = 2;\ninline constexpr usize native_udp_datagram_capacity = 1472;\ninline constexpr usize native_udp_frame_capacity = 1514;\n'
 
 
-TCP_HEADER = 'inline constexpr std::string_view native_tcp_profile = "bootcpu-static-peer-ipv4-captured-nonblocking-immediate-v1";\ninline constexpr std::string_view linux_tcp_profile = "bootcpu-direct-static-peer-ipv4-captured-nonblocking-immediate-v1";\ninline constexpr std::string_view native_tcp_accept_profile = "bootcpu-explicit-ipv4-captured-nonblocking-reserved-accept-v1";\ninline constexpr std::string_view linux_tcp_accept_profile = "bootcpu-direct-explicit-ipv4-captured-nonblocking-reserved-accept-v1";\ninline constexpr u32 native_tcp_module_abi = 102;\ninline constexpr usize native_tcp_stream_capacity = 16;\ninline constexpr usize native_tcp_connection_capacity = 8;\ninline constexpr usize native_tcp_listener_capacity = 4;\ninline constexpr usize native_tcp_backlog_capacity = 4;\ninline constexpr usize native_tcp_send_capacity = 1024;\ninline constexpr usize native_tcp_receive_capacity = 1024;\ninline constexpr usize native_tcp_segment_capacity = 536;\ninline constexpr usize native_tcp_poll_budget = 8;\n'
+TCP_HEADER = 'inline constexpr std::string_view native_tcp_profile = "bootcpu-static-peer-ipv4-captured-nonblocking-immediate-v1";\ninline constexpr std::string_view linux_tcp_profile = "bootcpu-direct-static-peer-ipv4-captured-nonblocking-immediate-v1";\ninline constexpr std::string_view native_tcp_accept_profile = "bootcpu-explicit-ipv4-captured-nonblocking-reserved-accept-v1";\ninline constexpr std::string_view linux_tcp_accept_profile = "bootcpu-direct-explicit-ipv4-captured-nonblocking-reserved-accept-v1";\ninline constexpr u32 native_tcp_module_abi = 103;\ninline constexpr usize native_tcp_stream_capacity = 192;\ninline constexpr usize native_tcp_connection_capacity = 160;\ninline constexpr usize native_tcp_listener_capacity = 32;\ninline constexpr usize native_tcp_backlog_capacity = 64;\ninline constexpr usize native_tcp_send_capacity = 16384;\ninline constexpr usize native_tcp_receive_capacity = 16384;\ninline constexpr usize native_tcp_segment_capacity = 1460;\ninline constexpr usize native_tcp_poll_budget = 8;\n'
 
 
-SHARED_FILE_HEADER = 'inline constexpr std::string_view native_shared_file_profile = "bootcpu-volatile-sealed-size-write-eager-pages-v3";\ninline constexpr std::string_view linux_shared_file_profile = "bootcpu-volatile-sealed-size-write-eager-pages-v3";\ninline constexpr u32 native_shared_file_module_abi = 102;\ninline constexpr usize native_shared_file_page_size = 4096;\ninline constexpr u32 native_shared_file_supported_seals = 15;\n'
+SHARED_FILE_HEADER = 'inline constexpr std::string_view native_shared_file_profile = "bootcpu-volatile-sealed-size-write-eager-pages-v3";\ninline constexpr std::string_view linux_shared_file_profile = "bootcpu-volatile-sealed-size-write-eager-pages-v3";\ninline constexpr u32 native_shared_file_module_abi = 103;\ninline constexpr usize native_shared_file_page_size = 4096;\ninline constexpr u32 native_shared_file_supported_seals = 15;\n'
 
 
-FUTEX_WAKE_OPERATION_HEADER = 'inline constexpr std::string_view native_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr std::string_view linux_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr u32 native_futex_wake_operation_module_abi = 102;\ninline constexpr usize native_futex_wake_operation_word_bits = 32;\ninline constexpr usize native_futex_wake_operation_operand_bits = 12;\ninline constexpr usize native_futex_wake_operation_shift_bits = 5;\ninline constexpr usize native_futex_wake_operation_arithmetic_count = 5;\ninline constexpr usize native_futex_wake_operation_comparison_count = 6;\ninline constexpr usize native_futex_wake_operation_wake_passes = 2;\ninline constexpr usize native_futex_wake_operation_key_domains = 2;\ninline constexpr usize native_futex_wake_operation_nonpositive_wake_minimum = 1;\ninline constexpr u32 native_futex_wake_operation_smp_atomic = 1;\ninline constexpr u32 native_futex_wake_operation_file_backed = 0;\ninline constexpr u32 native_futex_wake_operation_cross_process_clone_vm = 0;\n'
+FUTEX_WAKE_OPERATION_HEADER = 'inline constexpr std::string_view native_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr std::string_view linux_futex_wake_operation_profile = "kernel-lock-atomic-word-two-key-private-anonymous-shared-signed-wrap-legacy-count-v2";\ninline constexpr u32 native_futex_wake_operation_module_abi = 103;\ninline constexpr usize native_futex_wake_operation_word_bits = 32;\ninline constexpr usize native_futex_wake_operation_operand_bits = 12;\ninline constexpr usize native_futex_wake_operation_shift_bits = 5;\ninline constexpr usize native_futex_wake_operation_arithmetic_count = 5;\ninline constexpr usize native_futex_wake_operation_comparison_count = 6;\ninline constexpr usize native_futex_wake_operation_wake_passes = 2;\ninline constexpr usize native_futex_wake_operation_key_domains = 2;\ninline constexpr usize native_futex_wake_operation_nonpositive_wake_minimum = 1;\ninline constexpr u32 native_futex_wake_operation_smp_atomic = 1;\ninline constexpr u32 native_futex_wake_operation_file_backed = 0;\ninline constexpr u32 native_futex_wake_operation_cross_process_clone_vm = 0;\n'
 
 
-FUTEX_REQUEUE_HEADER = 'inline constexpr std::string_view native_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr std::string_view linux_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr u32 native_futex_requeue_module_abi = 102;\ninline constexpr usize native_futex_requeue_word_bits = 32;\ninline constexpr usize native_futex_requeue_operation_count = 2;\ninline constexpr usize native_futex_requeue_linux_operation = 3;\ninline constexpr usize native_futex_cmp_requeue_linux_operation = 4;\ninline constexpr usize native_futex_requeue_private_flag = 128;\ninline constexpr usize native_futex_requeue_key_domains = 2;\ninline constexpr usize native_futex_requeue_waiter_capacity = 64;\ninline constexpr usize native_futex_requeue_sequence_bits = 64;\ninline constexpr u32 native_futex_requeue_original_continuation_preserved = 1;\ninline constexpr u32 native_futex_requeue_same_key_sequence_preserved = 1;\ninline constexpr u32 native_futex_requeue_zero_wake_minimum = 0;\ninline constexpr u32 native_futex_requeue_signed_negative_counts_rejected = 1;\ninline constexpr u32 native_futex_requeue_transfer_pin_owners_retained = 1;\ninline constexpr u32 native_futex_requeue_smp_atomic = 1;\ninline constexpr u32 native_futex_requeue_priority_inheritance = 0;\ninline constexpr u32 native_futex_requeue_realtime_priority = 0;\ninline constexpr u32 native_futex_requeue_file_backed = 0;\ninline constexpr u32 native_futex_requeue_cross_process_clone_vm = 0;\n'
+PROCESS_CAPACITY = 1024
+DESCRIPTOR_CAPACITY = 64
 
-SESSIONS_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_sessions_profile = "bootcpu-serialized-process-group-session-console-pty-jobctl-lifecycle-v4";\ninline constexpr u32 native_sessions_version = 4;\ninline constexpr u32 native_sessions_module_abi = 102;\ninline constexpr u32 native_sessions_pid_bits = 32;\ninline constexpr u32 native_sessions_process_capacity = 64;\ninline constexpr u32 native_sessions_fork_inherits = 1;\ninline constexpr u32 native_sessions_exec_preserves = 1;\ninline constexpr u32 native_sessions_reparent_preserves = 1;\ninline constexpr u32 native_sessions_controlling_tty = 1;\ninline constexpr u32 native_sessions_ctty_derived = 1;\ninline constexpr u32 native_sessions_orphaned_group_hup = 1;\ninline constexpr u32 native_sessions_pty = 1;\ninline constexpr u32 native_sessions_job_control = 1;\n} // namespace ok::user\n'
-GROUP_SIGNAL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_group_signal_profile = "bootcpu-signed32-current-negative-pgid-probe-all-signals-stop-continue-orphan-hupcont-same-session-cont-partial-v3";\ninline constexpr u32 native_group_signal_version = 3;\ninline constexpr u32 native_group_signal_module_abi = 102;\ninline constexpr u32 native_group_signal_pid_bits = 32;\ninline constexpr u32 native_group_signal_process_capacity = 64;\ninline constexpr u32 native_group_signal_current_group = 1;\ninline constexpr u32 native_group_signal_negative_group = 1;\ninline constexpr u32 native_group_signal_probe = 1;\ninline constexpr u32 native_group_signal_term = 15;\ninline constexpr u32 native_group_signal_kill = 9;\ninline constexpr u32 native_group_signal_deferred_fatal = 1;\ninline constexpr u32 native_group_signal_partial_success = 1;\ninline constexpr u32 native_group_signal_default_actions = 1;\ninline constexpr u32 native_group_signal_same_session_continue = 1;\ninline constexpr u32 native_group_signal_orphan_hangup = 1;\ninline constexpr u32 native_group_signal_broadcast = 0;\ninline constexpr u32 native_group_signal_stop_continue = 1;\ninline constexpr u32 native_group_signal_controlling_tty = 1;\ninline constexpr u32 native_group_signal_job_control = 1;\ninline constexpr u32 native_group_signal_smp = 0;\n} // namespace ok::user\n'
+FUTEX_REQUEUE_HEADER = 'inline constexpr std::string_view native_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr std::string_view linux_futex_requeue_profile = "kernel-lock-atomic-compare-nonpi-read-keys-signed-counts-exact-origin-ticket-sequence-owned-transfer-v2";\ninline constexpr u32 native_futex_requeue_module_abi = 103;\ninline constexpr usize native_futex_requeue_word_bits = 32;\ninline constexpr usize native_futex_requeue_operation_count = 2;\ninline constexpr usize native_futex_requeue_linux_operation = 3;\ninline constexpr usize native_futex_cmp_requeue_linux_operation = 4;\ninline constexpr usize native_futex_requeue_private_flag = 128;\ninline constexpr usize native_futex_requeue_key_domains = 2;\ninline constexpr usize native_futex_requeue_waiter_capacity = %d;\ninline constexpr usize native_futex_requeue_sequence_bits = 64;\ninline constexpr u32 native_futex_requeue_original_continuation_preserved = 1;\ninline constexpr u32 native_futex_requeue_same_key_sequence_preserved = 1;\ninline constexpr u32 native_futex_requeue_zero_wake_minimum = 0;\ninline constexpr u32 native_futex_requeue_signed_negative_counts_rejected = 1;\ninline constexpr u32 native_futex_requeue_transfer_pin_owners_retained = 1;\ninline constexpr u32 native_futex_requeue_smp_atomic = 1;\ninline constexpr u32 native_futex_requeue_priority_inheritance = 0;\ninline constexpr u32 native_futex_requeue_realtime_priority = 0;\ninline constexpr u32 native_futex_requeue_file_backed = 0;\ninline constexpr u32 native_futex_requeue_cross_process_clone_vm = 0;\n' % PROCESS_CAPACITY
+
+SESSIONS_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_sessions_profile = "bootcpu-serialized-process-group-session-console-pty-jobctl-lifecycle-v4";\ninline constexpr u32 native_sessions_version = 4;\ninline constexpr u32 native_sessions_module_abi = 103;\ninline constexpr u32 native_sessions_pid_bits = 32;\ninline constexpr u32 native_sessions_process_capacity = %d;\ninline constexpr u32 native_sessions_fork_inherits = 1;\ninline constexpr u32 native_sessions_exec_preserves = 1;\ninline constexpr u32 native_sessions_reparent_preserves = 1;\ninline constexpr u32 native_sessions_controlling_tty = 1;\ninline constexpr u32 native_sessions_ctty_derived = 1;\ninline constexpr u32 native_sessions_orphaned_group_hup = 1;\ninline constexpr u32 native_sessions_pty = 1;\ninline constexpr u32 native_sessions_job_control = 1;\n} // namespace ok::user\n' % PROCESS_CAPACITY
+GROUP_SIGNAL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_group_signal_profile = "bootcpu-signed32-current-negative-pgid-probe-all-signals-stop-continue-orphan-hupcont-same-session-cont-partial-v3";\ninline constexpr u32 native_group_signal_version = 3;\ninline constexpr u32 native_group_signal_module_abi = 103;\ninline constexpr u32 native_group_signal_pid_bits = 32;\ninline constexpr u32 native_group_signal_process_capacity = %d;\ninline constexpr u32 native_group_signal_current_group = 1;\ninline constexpr u32 native_group_signal_negative_group = 1;\ninline constexpr u32 native_group_signal_probe = 1;\ninline constexpr u32 native_group_signal_term = 15;\ninline constexpr u32 native_group_signal_kill = 9;\ninline constexpr u32 native_group_signal_deferred_fatal = 1;\ninline constexpr u32 native_group_signal_partial_success = 1;\ninline constexpr u32 native_group_signal_default_actions = 1;\ninline constexpr u32 native_group_signal_same_session_continue = 1;\ninline constexpr u32 native_group_signal_orphan_hangup = 1;\ninline constexpr u32 native_group_signal_broadcast = 0;\ninline constexpr u32 native_group_signal_stop_continue = 1;\ninline constexpr u32 native_group_signal_controlling_tty = 1;\ninline constexpr u32 native_group_signal_job_control = 1;\ninline constexpr u32 native_group_signal_smp = 0;\n} // namespace ok::user\n' % PROCESS_CAPACITY
 SESSIONS_DEFINITIONS = (("OK_NATIVE_SESSIONS_VERSION", "4"), ("OK_SYS_SETPGID", "109ULL"), ("OK_SYS_GETPGRP", "111ULL"), ("OK_SYS_SETSID", "112ULL"), ("OK_SYS_GETPGID", "121ULL"), ("OK_SYS_GETSID", "124ULL"), ("OK_ESRCH", "3"))
 UAPI_HEADER = UAPI_HEADER.replace("#endif", "".join("#define " + n + " " + v + "\n" for n,v in SESSIONS_DEFINITIONS) + "#endif")
 
-CONSOLE_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_console_control_profile = "bootcpu-lease-epoch-explicit-console-pty-session-foreground-sigttin-sigttou-pid32-ioctl-v2";\ninline constexpr u32 native_console_control_version = 2;\ninline constexpr u32 native_console_control_module_abi = 102;\ninline constexpr u32 native_console_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_console_control_lease_epoch = 1;\ninline constexpr u32 native_console_control_explicit_acquire = 1;\ninline constexpr u32 native_console_control_original_lease_session_leader = 1;\ninline constexpr u32 native_console_control_foreground_read = 1;\ninline constexpr u32 native_console_control_background_eio = 0;\ninline constexpr u32 native_console_control_background_sigttin = 1;\ninline constexpr u32 native_console_control_background_sigttou = 1;\ninline constexpr u32 native_console_control_same_session_background_control = 1;\ninline constexpr u32 native_console_control_zombie_group_until_reap = 1;\ninline constexpr u32 native_console_control_pid_bytes = 4;\ninline constexpr u32 native_console_control_native_uniform_requests = 1;\ninline constexpr u32 native_console_control_linux_generated_requests = 1;\ninline constexpr u32 native_console_control_auto_open_acquire = 1;\ninline constexpr u32 native_console_control_console_auto_open_acquire = 0;\ninline constexpr u32 native_console_control_dev_tty = 1;\ninline constexpr u32 native_console_control_noctty_open = 1;\ninline constexpr u32 native_console_control_force_steal = 0;\ninline constexpr u32 native_console_control_empty_foreground_replaced = 0;\ninline constexpr u32 native_console_control_pty = 1;\ninline constexpr u32 native_console_control_termios = 1;\ninline constexpr u32 native_console_control_stop_continue = 1;\ninline constexpr u32 native_console_control_job_control = 1;\ninline constexpr u32 native_console_control_smp = 0;\n} // namespace ok::user\n'
+CONSOLE_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_console_control_profile = "bootcpu-lease-epoch-explicit-console-pty-session-foreground-sigttin-sigttou-pid32-ioctl-v2";\ninline constexpr u32 native_console_control_version = 2;\ninline constexpr u32 native_console_control_module_abi = 103;\ninline constexpr u32 native_console_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_console_control_lease_epoch = 1;\ninline constexpr u32 native_console_control_explicit_acquire = 1;\ninline constexpr u32 native_console_control_original_lease_session_leader = 1;\ninline constexpr u32 native_console_control_foreground_read = 1;\ninline constexpr u32 native_console_control_background_eio = 0;\ninline constexpr u32 native_console_control_background_sigttin = 1;\ninline constexpr u32 native_console_control_background_sigttou = 1;\ninline constexpr u32 native_console_control_same_session_background_control = 1;\ninline constexpr u32 native_console_control_zombie_group_until_reap = 1;\ninline constexpr u32 native_console_control_pid_bytes = 4;\ninline constexpr u32 native_console_control_native_uniform_requests = 1;\ninline constexpr u32 native_console_control_linux_generated_requests = 1;\ninline constexpr u32 native_console_control_auto_open_acquire = 1;\ninline constexpr u32 native_console_control_console_auto_open_acquire = 0;\ninline constexpr u32 native_console_control_dev_tty = 1;\ninline constexpr u32 native_console_control_noctty_open = 1;\ninline constexpr u32 native_console_control_force_steal = 0;\ninline constexpr u32 native_console_control_empty_foreground_replaced = 0;\ninline constexpr u32 native_console_control_pty = 1;\ninline constexpr u32 native_console_control_termios = 1;\ninline constexpr u32 native_console_control_stop_continue = 1;\ninline constexpr u32 native_console_control_job_control = 1;\ninline constexpr u32 native_console_control_smp = 0;\n} // namespace ok::user\n'
 CONSOLE_CONTROL_DEFINITIONS = (('OK_NATIVE_CONSOLE_CONTROL_VERSION', '2'), ('OK_SYS_IOCTL', '16ULL'), ('OK_TIOCSCTTY', '0x540eU'), ('OK_TIOCGSID', '0x5429U'), ('OK_TIOCGPGRP', '0x540fU'), ('OK_TIOCSPGRP', '0x5410U'), ('OK_EBADF', '9'), ('OK_EACCES', '13'), ('OK_EFAULT', '14'), ('OK_EIO', '5'), ('OK_EPERM', '1'), ('OK_ENOTTY', '25'), ('OK_EOPNOTSUPP', '95'))
 UAPI_HEADER = UAPI_HEADER.replace("#endif", "".join("#define " + n + " " + v + "\n" for n,v in CONSOLE_CONTROL_DEFINITIONS) + "#endif")
 
-PTY_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_pty_profile = "bootcpu-native-pair-devpts-counted-endpoints-ntty-hangup-v2";\ninline constexpr u32 native_pty_version = 2;\ninline constexpr u32 native_pty_module_abi = 102;\ninline constexpr u32 native_pty_pair_capacity = 8;\ninline constexpr u32 native_pty_queue_capacity = 4096;\ninline constexpr u32 native_pty_canonical_capacity = 4096;\ninline constexpr u32 native_pty_echo_capacity = 512;\ninline constexpr u32 native_pty_generation_bits = 64;\ninline constexpr u32 native_pty_descriptor_bytes = 4;\ninline constexpr u32 native_pty_pair_output_bytes = 8;\ninline constexpr u32 native_pty_serialized_boot_cpu = 1;\ninline constexpr u32 native_pty_raw = 1;\ninline constexpr u32 native_pty_retained_ofd_waits = 1;\ninline constexpr u32 native_pty_unconditional_hangup = 1;\ninline constexpr u32 native_pty_slave_master_closed_poll_error = 1;\ninline constexpr u32 native_pty_master_slave_closed_poll_error = 0;\ninline constexpr u32 native_pty_open_counts = 1;\ninline constexpr u32 native_pty_dormant_slave_read_block = 1;\ninline constexpr u32 native_pty_master_slave_closed_eio = 1;\ninline constexpr u32 native_pty_ptmx_hangup_discard = 1;\ninline constexpr u32 native_pty_raw_hangup_drain = 1;\ninline constexpr u32 native_pty_scm_rights = 0;\ninline constexpr u32 native_pty_linux_creation = 1;\ninline constexpr u32 native_pty_slave_reopen = 1;\ninline constexpr u32 native_pty_termios = 1;\ninline constexpr u32 native_pty_controlling_terminal = 1;\ninline constexpr u32 native_pty_terminal_signals = 1;\ninline constexpr u32 native_pty_job_control = 1;\ninline constexpr u32 native_pty_devpts = 1;\ninline constexpr u32 native_pty_smp = 0;\n} // namespace ok::user\n'
+PTY_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_pty_profile = "bootcpu-native-pair-devpts-counted-endpoints-ntty-hangup-v2";\ninline constexpr u32 native_pty_version = 2;\ninline constexpr u32 native_pty_module_abi = 103;\ninline constexpr u32 native_pty_pair_capacity = 8;\ninline constexpr u32 native_pty_queue_capacity = 4096;\ninline constexpr u32 native_pty_canonical_capacity = 4096;\ninline constexpr u32 native_pty_echo_capacity = 512;\ninline constexpr u32 native_pty_generation_bits = 64;\ninline constexpr u32 native_pty_descriptor_bytes = 4;\ninline constexpr u32 native_pty_pair_output_bytes = 8;\ninline constexpr u32 native_pty_serialized_boot_cpu = 1;\ninline constexpr u32 native_pty_raw = 1;\ninline constexpr u32 native_pty_retained_ofd_waits = 1;\ninline constexpr u32 native_pty_unconditional_hangup = 1;\ninline constexpr u32 native_pty_slave_master_closed_poll_error = 1;\ninline constexpr u32 native_pty_master_slave_closed_poll_error = 0;\ninline constexpr u32 native_pty_open_counts = 1;\ninline constexpr u32 native_pty_dormant_slave_read_block = 1;\ninline constexpr u32 native_pty_master_slave_closed_eio = 1;\ninline constexpr u32 native_pty_ptmx_hangup_discard = 1;\ninline constexpr u32 native_pty_raw_hangup_drain = 1;\ninline constexpr u32 native_pty_scm_rights = 0;\ninline constexpr u32 native_pty_linux_creation = 1;\ninline constexpr u32 native_pty_slave_reopen = 1;\ninline constexpr u32 native_pty_termios = 1;\ninline constexpr u32 native_pty_controlling_terminal = 1;\ninline constexpr u32 native_pty_terminal_signals = 1;\ninline constexpr u32 native_pty_job_control = 1;\ninline constexpr u32 native_pty_devpts = 1;\ninline constexpr u32 native_pty_smp = 0;\n} // namespace ok::user\n'
 PTY_DEFINITIONS = (('OK_SYS_PTY_PAIR', '1035ULL'), ('OK_NATIVE_PTY_PAIR_VERSION', '1U'), ('OK_NATIVE_PTY_NONBLOCK', '0x0800U'), ('OK_NATIVE_PTY_CLOEXEC', '0x080000U'))
 UAPI_HEADER = UAPI_HEADER.replace("#endif", "".join("#define " + n + " " + v + "\n" for n, v in PTY_DEFINITIONS) + "#endif")
 
-TTY_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_tty_profile = "bootcpu-ntty-template-console-pts8-devfs-ptmx-tty-console-v1";\ninline constexpr u32 native_tty_version = 1;\ninline constexpr u32 native_tty_module_abi = 102;\ninline constexpr u32 native_tty_serialized_boot_cpu = 1;\ninline constexpr u32 native_tty_terminal_capacity = 9;\ninline constexpr u32 native_tty_pts_capacity = 8;\ninline constexpr u32 native_tty_pts_major = 136;\ninline constexpr u32 native_tty_read_capacity = 4096;\ninline constexpr u32 native_tty_echo_capacity = 512;\ninline constexpr u32 native_tty_master_queue_capacity = 4096;\ninline constexpr u32 native_tty_signal_outbox_capacity = 8;\ninline constexpr u32 native_tty_console_write_limit = 65536;\ninline constexpr u32 native_tty_native_termios_bytes = 36;\ninline constexpr u32 native_tty_native_nccs = 19;\ninline constexpr u32 native_tty_winsize_bytes = 8;\ninline constexpr u32 native_tty_linux_codec_revision = 3;\ninline constexpr u32 native_tty_canonical = 1;\ninline constexpr u32 native_tty_echo = 1;\ninline constexpr u32 native_tty_isig = 1;\ninline constexpr u32 native_tty_opost = 1;\ninline constexpr u32 native_tty_iutf8 = 1;\ninline constexpr u32 native_tty_vmin_vtime = 1;\ninline constexpr u32 native_tty_pty_vtime = 1;\ninline constexpr u32 native_tty_pty_ixon = 1;\ninline constexpr u32 native_tty_console_compat_default = 1;\ninline constexpr u32 native_tty_console_vtime = 0;\ninline constexpr u32 native_tty_console_vhangup = 0;\ninline constexpr u32 native_tty_console_ixon = 0;\ninline constexpr u32 native_tty_parity = 0;\ninline constexpr u32 native_tty_ixany_ixoff = 0;\ninline constexpr u32 native_tty_imaxbel = 0;\ninline constexpr u32 native_tty_case_mapping = 0;\ninline constexpr u32 native_tty_vdiscard = 0;\ninline constexpr u32 native_tty_baud_reprogramming = 0;\ninline constexpr u32 native_tty_dev_tty = 1;\ninline constexpr u32 native_tty_dev_console = 1;\ninline constexpr u32 native_tty_dev_ptmx = 1;\ninline constexpr u32 native_tty_pts_mode = 0620;\ninline constexpr u32 native_tty_pts_owner_opener = 1;\ninline constexpr u32 native_tty_grantpt_noop = 1;\ninline constexpr u32 native_tty_locked_listed = 1;\ninline constexpr u32 native_tty_separate_devpts_mount = 0;\ninline constexpr u32 native_tty_stat_rdev_linux = 1;\ninline constexpr u32 native_tty_stat_rdev_native = 0;\ninline constexpr u32 native_tty_tiocgptpeer = 0;\ninline constexpr u32 native_tty_packet_mode = 0;\ninline constexpr u32 native_tty_tiocsti = 0;\ninline constexpr u32 native_tty_termios2 = 0;\ninline constexpr u32 native_tty_smp = 0;\n} // namespace ok::user\n'
+TTY_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_tty_profile = "bootcpu-ntty-template-console-pts8-devfs-ptmx-tty-console-v1";\ninline constexpr u32 native_tty_version = 1;\ninline constexpr u32 native_tty_module_abi = 103;\ninline constexpr u32 native_tty_serialized_boot_cpu = 1;\ninline constexpr u32 native_tty_terminal_capacity = 9;\ninline constexpr u32 native_tty_pts_capacity = 8;\ninline constexpr u32 native_tty_pts_major = 136;\ninline constexpr u32 native_tty_read_capacity = 4096;\ninline constexpr u32 native_tty_echo_capacity = 512;\ninline constexpr u32 native_tty_master_queue_capacity = 4096;\ninline constexpr u32 native_tty_signal_outbox_capacity = 8;\ninline constexpr u32 native_tty_console_write_limit = 65536;\ninline constexpr u32 native_tty_native_termios_bytes = 36;\ninline constexpr u32 native_tty_native_nccs = 19;\ninline constexpr u32 native_tty_winsize_bytes = 8;\ninline constexpr u32 native_tty_linux_codec_revision = 3;\ninline constexpr u32 native_tty_canonical = 1;\ninline constexpr u32 native_tty_echo = 1;\ninline constexpr u32 native_tty_isig = 1;\ninline constexpr u32 native_tty_opost = 1;\ninline constexpr u32 native_tty_iutf8 = 1;\ninline constexpr u32 native_tty_vmin_vtime = 1;\ninline constexpr u32 native_tty_pty_vtime = 1;\ninline constexpr u32 native_tty_pty_ixon = 1;\ninline constexpr u32 native_tty_console_compat_default = 1;\ninline constexpr u32 native_tty_console_vtime = 0;\ninline constexpr u32 native_tty_console_vhangup = 0;\ninline constexpr u32 native_tty_console_ixon = 0;\ninline constexpr u32 native_tty_parity = 0;\ninline constexpr u32 native_tty_ixany_ixoff = 0;\ninline constexpr u32 native_tty_imaxbel = 0;\ninline constexpr u32 native_tty_case_mapping = 0;\ninline constexpr u32 native_tty_vdiscard = 0;\ninline constexpr u32 native_tty_baud_reprogramming = 0;\ninline constexpr u32 native_tty_dev_tty = 1;\ninline constexpr u32 native_tty_dev_console = 1;\ninline constexpr u32 native_tty_dev_ptmx = 1;\ninline constexpr u32 native_tty_pts_mode = 0620;\ninline constexpr u32 native_tty_pts_owner_opener = 1;\ninline constexpr u32 native_tty_grantpt_noop = 1;\ninline constexpr u32 native_tty_locked_listed = 1;\ninline constexpr u32 native_tty_separate_devpts_mount = 0;\ninline constexpr u32 native_tty_stat_rdev_linux = 1;\ninline constexpr u32 native_tty_stat_rdev_native = 0;\ninline constexpr u32 native_tty_tiocgptpeer = 0;\ninline constexpr u32 native_tty_packet_mode = 0;\ninline constexpr u32 native_tty_tiocsti = 0;\ninline constexpr u32 native_tty_termios2 = 0;\ninline constexpr u32 native_tty_smp = 0;\n} // namespace ok::user\n'
 TTY_DEFINITIONS = (('OK_NATIVE_TTY_VERSION', '1'), ('OK_TCGETS', '0x5401U'), ('OK_TCSETS', '0x5402U'), ('OK_TCSETSW', '0x5403U'), ('OK_TCSETSF', '0x5404U'), ('OK_TCSBRK', '0x5409U'), ('OK_TCFLSH', '0x540bU'), ('OK_TIOCGWINSZ', '0x5413U'), ('OK_TIOCSWINSZ', '0x5414U'), ('OK_FIONREAD', '0x541bU'), ('OK_TIOCNOTTY', '0x5422U'), ('OK_TIOCGPTN', '0x80045430U'), ('OK_TIOCSPTLCK', '0x40045431U'), ('OK_PTS_MAJOR', '136U'), ('OK_PTS_CAPACITY', '8U'), ('OK_O_NOCTTY', '0x0100U'), ('OK_EINTR', '4'), ('OK_ENXIO', '6'), ('OK_ENOSPC', '28'))
 UAPI_HEADER = UAPI_HEADER.replace("#endif", "".join("#define " + n + " " + v + "\n" for n, v in TTY_DEFINITIONS) + "#endif")
 TERMIOS_DEFINITIONS = (('OK_VINTR', '0'), ('OK_VQUIT', '1'), ('OK_VERASE', '2'), ('OK_VKILL', '3'), ('OK_VEOF', '4'), ('OK_VTIME', '5'), ('OK_VMIN', '6'), ('OK_VSWTC', '7'), ('OK_VSTART', '8'), ('OK_VSTOP', '9'), ('OK_VSUSP', '10'), ('OK_VEOL', '11'), ('OK_VREPRINT', '12'), ('OK_VDISCARD', '13'), ('OK_VWERASE', '14'), ('OK_VLNEXT', '15'), ('OK_VEOL2', '16'), ('OK_ICRNL', '0x00000100U'), ('OK_IXON', '0x00000400U'), ('OK_IUTF8', '0x00004000U'), ('OK_OPOST', '0x00000001U'), ('OK_ONLCR', '0x00000004U'), ('OK_CS8', '0x00000030U'), ('OK_CREAD', '0x00000080U'), ('OK_HUPCL', '0x00000400U'), ('OK_CLOCAL', '0x00000800U'), ('OK_B38400', '0x0000000fU'), ('OK_B115200', '0x00001002U'), ('OK_ISIG', '0x00000001U'), ('OK_ICANON', '0x00000002U'), ('OK_ECHO', '0x00000008U'), ('OK_ECHOE', '0x00000010U'), ('OK_ECHOK', '0x00000020U'), ('OK_ECHONL', '0x00000040U'), ('OK_NOFLSH', '0x00000080U'), ('OK_TOSTOP', '0x00000100U'), ('OK_ECHOCTL', '0x00000200U'), ('OK_ECHOKE', '0x00000800U'), ('OK_IEXTEN', '0x00008000U'), ('OK_TCIFLUSH', '0'), ('OK_TCOFLUSH', '1'), ('OK_TCIOFLUSH', '2'))
@@ -164,7 +172,7 @@ TERMIOS_UAPI = ('#ifndef OK_UAPI_TERMIOS_H\n#define OK_UAPI_TERMIOS_H\n#include 
                 '_Static_assert(sizeof(struct ok_termios) == 36, "size");\n#endif\n' +
                 ''.join('#define ' + n + ' ' + v + '\n' for n, v in TERMIOS_DEFINITIONS) + '#endif\n')
 
-JOB_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_job_control_profile = "bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1";\ninline constexpr u32 native_job_control_version = 1;\ninline constexpr u32 native_job_control_module_abi = 102;\ninline constexpr u32 native_job_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_job_control_process_capacity = 64;\ninline constexpr u32 native_job_control_signal_max = 64;\ninline constexpr u32 native_job_control_owed_kernel_records = 64;\ninline constexpr u32 native_job_control_sigaction_bytes = 24;\ninline constexpr u32 native_job_control_cld_stopped = 5;\ninline constexpr u32 native_job_control_cld_continued = 6;\ninline constexpr u32 native_job_control_stop_overlay = 1;\ninline constexpr u32 native_job_control_wait_untraced = 1;\ninline constexpr u32 native_job_control_wait_continued = 1;\ninline constexpr u32 native_job_control_group_wait = 1;\ninline constexpr u32 native_job_control_waitid_pgid = 1;\ninline constexpr u32 native_job_control_nowait = 1;\ninline constexpr u32 native_job_control_waitid_rv32_only = 1;\ninline constexpr u32 native_job_control_nocldstop = 1;\ninline constexpr u32 native_job_control_orphaned_stop_discard = 1;\ninline constexpr u32 native_job_control_orphan_hangup = 1;\ninline constexpr u32 native_job_control_same_session_continue = 1;\ninline constexpr u32 native_job_control_native_dfl_ign = 1;\ninline constexpr u32 native_job_control_init_protection = 1;\ninline constexpr u32 native_job_control_owed_kernel_signals = 1;\ninline constexpr u32 native_job_control_native_handlers = 0;\ninline constexpr u32 native_job_control_native_masks = 0;\ninline constexpr u32 native_job_control_native_child_sigchld = 0;\ninline constexpr u32 native_job_control_broadcast = 0;\ninline constexpr u32 native_job_control_ptrace = 0;\ninline constexpr u32 native_job_control_core_dump = 0;\ninline constexpr u32 native_job_control_smp = 0;\n} // namespace ok::user\n'
+JOB_CONTROL_HEADER = '#pragma once\n#include "ok/core/types.hpp"\n#include <string_view>\nnamespace ok::user\n{\ninline constexpr std::string_view native_job_control_profile = "bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1";\ninline constexpr u32 native_job_control_version = 1;\ninline constexpr u32 native_job_control_module_abi = 103;\ninline constexpr u32 native_job_control_serialized_boot_cpu = 1;\ninline constexpr u32 native_job_control_process_capacity = %d;\ninline constexpr u32 native_job_control_signal_max = 64;\ninline constexpr u32 native_job_control_owed_kernel_records = %d;\ninline constexpr u32 native_job_control_sigaction_bytes = 24;\ninline constexpr u32 native_job_control_cld_stopped = 5;\ninline constexpr u32 native_job_control_cld_continued = 6;\ninline constexpr u32 native_job_control_stop_overlay = 1;\ninline constexpr u32 native_job_control_wait_untraced = 1;\ninline constexpr u32 native_job_control_wait_continued = 1;\ninline constexpr u32 native_job_control_group_wait = 1;\ninline constexpr u32 native_job_control_waitid_pgid = 1;\ninline constexpr u32 native_job_control_nowait = 1;\ninline constexpr u32 native_job_control_waitid_rv32_only = 1;\ninline constexpr u32 native_job_control_nocldstop = 1;\ninline constexpr u32 native_job_control_orphaned_stop_discard = 1;\ninline constexpr u32 native_job_control_orphan_hangup = 1;\ninline constexpr u32 native_job_control_same_session_continue = 1;\ninline constexpr u32 native_job_control_native_dfl_ign = 1;\ninline constexpr u32 native_job_control_init_protection = 1;\ninline constexpr u32 native_job_control_owed_kernel_signals = 1;\ninline constexpr u32 native_job_control_native_handlers = 0;\ninline constexpr u32 native_job_control_native_masks = 0;\ninline constexpr u32 native_job_control_native_child_sigchld = 0;\ninline constexpr u32 native_job_control_broadcast = 0;\ninline constexpr u32 native_job_control_ptrace = 0;\ninline constexpr u32 native_job_control_core_dump = 0;\ninline constexpr u32 native_job_control_smp = 0;\n} // namespace ok::user\n' % (PROCESS_CAPACITY, PROCESS_CAPACITY)
 JOB_CONTROL_DEFINITIONS = (('OK_SIGHUP', '1'), ('OK_SIGINT', '2'), ('OK_SIGQUIT', '3'), ('OK_SIGCHLD', '17'), ('OK_SIGCONT', '18'), ('OK_SIGSTOP', '19'), ('OK_SIGTSTP', '20'), ('OK_SIGTTIN', '21'), ('OK_SIGTTOU', '22'), ('OK_SIGWINCH', '28'), ('OK_SIG_DFL', '0'), ('OK_SIG_IGN', '1'), ('OK_NATIVE_SIGNAL_ACTION_VERSION', '1'), ('OK_WNOHANG', '1'), ('OK_WUNTRACED', '2'), ('OK_WCONTINUED', '8'))
 JOB_CONTROL_UAPI = ('#ifndef OK_UAPI_JOB_CONTROL_H\n#define OK_UAPI_JOB_CONTROL_H\n#include <stdint.h>\n' +
                     ''.join('#define ' + n + ' ' + v + '\n' for n, v in JOB_CONTROL_DEFINITIONS) +
@@ -207,7 +215,134 @@ def nondeclaration_marker_sources(declaration):
         sources.append(declaration + "[[maybe_unused]] int (" + field + ") = 0;\n")
     return sources
 
+AUDIO_UAPI = ("#ifndef OK_UAPI_AUDIO_H\n#define OK_UAPI_AUDIO_H\n" +
+              "".join(f"#define {key} {value}\n" for key, value in NATIVE_AUDIO_DEFINES.items()) +
+              "".join(f"struct {key} {value};\n" for key, value in NATIVE_AUDIO_RECORDS.items()) + "#endif\n")
+AUDIO_DEVICE = """constexpr std::string_view playback_interface{"ok.audio.playback.v1"};
+constexpr u32 position_uncertain = 1;
+constexpr u32 position_underrun = 2;
+enum class Outcome : u32 { consumed, underrun, lost, missed_refill, };
+struct Position { u64 submitted; u64 completed; u64 timestamp_ns; u32 available; u32 latency_frames; u32 flags{}; };
+class PlaybackDevice {};
+"""
+
+
+# Linkage names from the x86_64 module objects.
+DRIVER_EXPORTS = ("_ZN2ok4arch15pci_config_readENS0_11PciFunctionEt",
+                  "_ZN2ok4arch16pci_config_writeENS0_11PciFunctionEtj",
+                  "_ZN2ok4arch17pci_config_updateENS0_11PciFunctionEtjj",
+                  "_ZN2ok7display21settle_rescue_consoleEb",
+                  "_ZN2ok31native_module_register_shutdownERKNS_19NativeModuleContextEPFNS_6StatusENS_19ModuleShutdownPhaseEE",
+                  "_ZN2ok9interrupt15bind_device_irqERNS0_13DeviceBindingEtNS0_10IrqTriggerE",
+                  "_ZN2ok9interrupt17unbind_device_irqERNS0_13DeviceBindingE",
+                  "_ZN2ok9interrupt14bind_input_irqERNS0_8InputIrqEtNS0_10IrqTriggerENS0_8InputArmE",
+                  "_ZN2ok9interrupt16unbind_input_irqERNS0_8InputIrqE",
+                  "_ZN2ok9interrupt17count_device_waitERNS0_16DeviceCompletionE",
+                  "_ZN2ok7display17lend_rescue_inputEbRNS0_10Ps2FramingE")
+X86_EXPORTS = ("_ZN2ok9interrupt13bind_ps2_irqsERNS0_7Ps2IrqsE",
+               "_ZN2ok9interrupt15unbind_ps2_irqsERNS0_7Ps2IrqsE",
+               "_ZN2ok9interrupt12isa_irq_lineEhNS0_10IrqTriggerE")
+INPUT_HEADER = ('constexpr std::string_view input_interface{"ok.input.device.v2"};\n'
+                'enum class InputOrigin : u8 { poll, interrupt };\n'
+                'struct InputSample { InputRecord record{}; InputOrigin origin{}; };\n'
+                'virtual usize poll(std::span<InputSample> events) = 0;\nvoid report_loss() {}\n')
+EXTENSION_HEADER = "".join(f"virtual Status {name}() = 0;\n" for name in (
+    "shutdown_storage_capability", "shutdown_storage_preflight", "shutdown_storage_seal",
+    "shutdown_capability", "shutdown_transmit_idle", "shutdown_preflight", "shutdown_stop_producers"))
+
+
 class KernelSdkTests(unittest.TestCase):
+    def test_driver_service_contract(self):
+        for name in ("include/ok/arch/pci_config.hpp", "include/ok/display/device.hpp",
+                     "include/ok/interrupt/platform.hpp", "include/ok/core/extension.hpp"):
+            digest = self.manifest["files"].pop(name)
+            self.save()
+            with self.subTest(header=name), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][name] = digest
+        name = "module/exports.txt"
+        exports = self.sdk / name
+        original = exports.read_text()
+        for symbol in DRIVER_EXPORTS + X86_EXPORTS:
+            exports.write_text(original.replace(symbol, symbol.replace("2ok", "2os")))
+            self.manifest["files"][name] = hashlib.sha256(exports.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(symbol=symbol), self.assertRaisesRegex(ValueError, "module export"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+
+        exports.write_text("\n".join(DRIVER_EXPORTS))
+        for arch in ARCH_TRIPLES:
+            with self.subTest(arch=arch):
+                if arch in ("i386", "x86_64"):
+                    with self.assertRaisesRegex(ValueError, "bind_ps2_irqs"):
+                        module_exports(self.sdk, arch)
+                else:
+                    self.assertEqual(module_exports(self.sdk, arch), set(DRIVER_EXPORTS))
+        for old in ("_ZN2ok9interrupt17count_device_waitENS0_10DeviceWaitEb", "_ZN2ok7display17lend_rescue_inputEb"):
+            prefix = old.split("E", 1)[0] + "E"
+            symbol = next(name for name in DRIVER_EXPORTS if name.startswith(prefix))
+            exports.write_text(original.replace(symbol, old))
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "module export"):
+                module_exports(self.sdk, "x86_64")
+
+    def test_driver_interface_markers(self):
+        for name, source in (("include/ok/display/device.hpp", INPUT_HEADER),
+                             ("include/ok/core/extension.hpp", EXTENSION_HEADER)):
+            path = self.sdk / name
+            for line in source.splitlines():
+                path.write_text(source.replace(line, "// " + line))
+                self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                self.save()
+                with self.subTest(line=line), self.assertRaisesRegex(ValueError, "interface mismatch"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+            path.write_text(source)
+            self.manifest["files"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_playback_requires_profile_and_hashed_headers(self):
+        validate_sdk(self.sdk, "x86_64", "debug")
+        del self.manifest["native_audio_profile"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "native_audio_profile"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        for marker in (None, True, "ok.audio.playback.v2"):
+            self.manifest["native_audio_profile"] = marker
+            self.save()
+            with self.assertRaisesRegex(ValueError, "native_audio_profile"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+        self.manifest["native_audio_profile"] = "ok.audio.playback.v1"
+        for name in NATIVE_AUDIO_HEADERS:
+            relative = "include/" + name
+            digest = self.manifest["files"].pop(relative)
+            self.save()
+            with self.assertRaisesRegex(ValueError, relative):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][relative] = digest
+            self.save()
+            header = self.sdk / relative
+            original = header.read_bytes()
+            header.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_bytes(original)
+
+    def test_rehashed_stale_playback_contract(self):
+        for name, old, new in (("audio/device.hpp", "missed_refill,", ""),
+                               ("audio/device.hpp", "position_uncertain = 1", "position_uncertain = 2"),
+                               ("core/module_abi.hpp", "input, audio,", "input,"),
+                               ("uapi/audio.h", "uint32_t flags;", "uint32_t reserved;"),
+                               ("uapi/audio.h", "OK_AUDIO_UAPI_VERSION 1U", "OK_AUDIO_UAPI_VERSION 2U")):
+            relative = "include/ok/" + name
+            header = self.sdk / relative
+            original = header.read_text()
+            self.assertIn(old, original)
+            header.write_text(original.replace(old, new))
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "audio"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_text(original)
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
+
     def test_native_module_profile_is_required(self):
         validate_sdk(self.sdk, "x86_64", "debug")
         for field, value, diagnostic in (("module_profile", "okmod-elf-rel-v0", "native module profile"),
@@ -232,7 +367,7 @@ class KernelSdkTests(unittest.TestCase):
     def test_module_descriptor_is_read_from_the_object(self):
         from kernel_sdk import module_descriptor
         import struct
-        def elf(name=b"virtio-rng", abi=102, magic=0x4F4B4D44, machine=62):
+        def elf(name=b"virtio-rng", abi=103, magic=0x4F4B4D44, machine=62):
             descriptor = struct.pack("<IIII", magic, abi, 96, 0) + name.ljust(48, b"\0") + bytes(32)
             names = b"\0.ok_module\0.shstrtab\0"
             body = descriptor + names
@@ -247,7 +382,7 @@ class KernelSdkTests(unittest.TestCase):
             return bytes(header) + body + sections
         module = self.root / "virtio-rng.okmod"
         module.write_bytes(elf())
-        self.assertEqual(module_descriptor(module, "x86_64"), ("virtio-rng", 102))
+        self.assertEqual(module_descriptor(module, "x86_64"), ("virtio-rng", 103))
         for image, diagnostic in ((elf(magic=0), "magic"), (elf(machine=183), "relocatable object"),
                                   (elf(name=b"x" * 48), "unterminated")):
             module.write_bytes(image)
@@ -311,12 +446,12 @@ class KernelSdkTests(unittest.TestCase):
                  ("include/" + DIRECTORY_CREATE_PROFILE_HEADER, DIRECTORY_CREATE_HEADER),
                  ("include/" + FUTEX_WAKE_OPERATION_PROFILE_HEADER, FUTEX_WAKE_OPERATION_HEADER),
                  ("include/" + FUTEX_REQUEUE_PROFILE_HEADER, FUTEX_REQUEUE_HEADER))
-        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 102)
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 103)
         for name, declaration in cases:
-            self.assertIn("module_abi = 102;", declaration)
+            self.assertIn("module_abi = 103;", declaration)
             header = self.sdk / name
-            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 103):
-                header.write_text(declaration.replace("module_abi = 102;", f"module_abi = {version};"))
+            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 104):
+                header.write_text(declaration.replace("module_abi = 103;", f"module_abi = {version};"))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
                 self.save()
                 with self.subTest(marker=name, version=version), self.assertRaises(ValueError):
@@ -413,8 +548,8 @@ class KernelSdkTests(unittest.TestCase):
         lines = FUTEX_WAKE_OPERATION_HEADER.splitlines(keepends=True)
         invalid = [FUTEX_WAKE_OPERATION_HEADER.replace(line, "") for line in lines]
         invalid += [FUTEX_WAKE_OPERATION_HEADER + line for line in lines]
-        invalid += [FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 102", "module_abi = 65"),
-                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 102", "module_abi = 103"),
+        invalid += [FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 103", "module_abi = 65"),
+                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 103", "module_abi = 104"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("word_bits = 32", "word_bits = 64"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("operand_bits = 12", "operand_bits = 16"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("shift_bits = 5", "shift_bits = 6"),
@@ -472,7 +607,7 @@ class KernelSdkTests(unittest.TestCase):
                 self.save()
                 with self.subTest(arch=arch, mode=mode):
                     admitted = validate_sdk(self.sdk, arch, mode)
-                    self.assertEqual(admitted["abi_version"], 102)
+                    self.assertEqual(admitted["abi_version"], 103)
                     self.assertEqual(admitted['native_credentials_profile'], EXPECTED_CREDENTIALS_PROFILE)
                     self.assertEqual(admitted["native_futex_wake_operation_profile"], FUTEX_WAKE_OPERATION_PROFILE)
                     self.assertEqual(admitted["linux_futex_wake_operation_profile"], FUTEX_WAKE_OPERATION_PROFILE)
@@ -498,11 +633,11 @@ class KernelSdkTests(unittest.TestCase):
         header = self.sdk / name
         invalid = [SHARED_FILE_HEADER.replace(line, "") for line in SHARED_FILE_HEADER.splitlines(keepends=True)]
         invalid += [SHARED_FILE_HEADER + line for line in SHARED_FILE_HEADER.splitlines(keepends=True)]
-        invalid += [SHARED_FILE_HEADER.replace("module_abi = 102", "module_abi = 59"),
-                    SHARED_FILE_HEADER.replace("module_abi = 102", "module_abi = 58"),
-                    SHARED_FILE_HEADER.replace("module_abi = 102", "module_abi = 64"),
-                    SHARED_FILE_HEADER.replace("module_abi = 102", "module_abi = 65"),
-                    SHARED_FILE_HEADER.replace("module_abi = 102", "module_abi = 103"),
+        invalid += [SHARED_FILE_HEADER.replace("module_abi = 103", "module_abi = 59"),
+                    SHARED_FILE_HEADER.replace("module_abi = 103", "module_abi = 58"),
+                    SHARED_FILE_HEADER.replace("module_abi = 103", "module_abi = 64"),
+                    SHARED_FILE_HEADER.replace("module_abi = 103", "module_abi = 65"),
+                    SHARED_FILE_HEADER.replace("module_abi = 103", "module_abi = 104"),
                     SHARED_FILE_HEADER.replace("write-eager-pages-v3", "write-eager-pages-v2"),
                     SHARED_FILE_HEADER.replace("page_size = 4096", "page_size = 8192"),
                     SHARED_FILE_HEADER.replace("supported_seals = 15", "supported_seals = 7"),
@@ -568,15 +703,21 @@ class KernelSdkTests(unittest.TestCase):
         header = self.sdk / name
         invalid = [TCP_HEADER.replace(line, "") for line in TCP_HEADER.splitlines(keepends=True)]
         invalid += [TCP_HEADER + line for line in TCP_HEADER.splitlines(keepends=True)]
-        invalid += [TCP_HEADER.replace("module_abi = 102", "module_abi = 59"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 55"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 56"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 58"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 64"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 65"),
-                    TCP_HEADER.replace("module_abi = 102", "module_abi = 103"),
+        invalid += [TCP_HEADER.replace("module_abi = 103", "module_abi = 59"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 55"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 56"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 58"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 64"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 65"),
+                    TCP_HEADER.replace("module_abi = 103", "module_abi = 104"),
                     TCP_HEADER.replace("nonblocking-immediate-v1", "blocking-full-v1"),
-                    TCP_HEADER.replace("segment_capacity = 536", "segment_capacity = 1460")]
+                    TCP_HEADER.replace("stream_capacity = 192", "stream_capacity = 16"),
+                    TCP_HEADER.replace("connection_capacity = 160", "connection_capacity = 8"),
+                    TCP_HEADER.replace("listener_capacity = 32", "listener_capacity = 4"),
+                    TCP_HEADER.replace("backlog_capacity = 64", "backlog_capacity = 4"),
+                    TCP_HEADER.replace("send_capacity = 16384", "send_capacity = 1024"),
+                    TCP_HEADER.replace("receive_capacity = 16384", "receive_capacity = 1024"),
+                    TCP_HEADER.replace("segment_capacity = 1460", "segment_capacity = 536")]
         for source in invalid:
             header.write_text(source)
             self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
@@ -611,10 +752,10 @@ class KernelSdkTests(unittest.TestCase):
             header = self.sdk / name
             bad = ["// " + declaration.replace("\n", "\n// "), "/*\n" + declaration + "*/\n",
                    declaration.replace("inline constexpr", "extern"),
-                   declaration.replace("module_abi = 102", "module_abi = 59"),
-                   declaration.replace("module_abi = 102", "module_abi = 64"),
-                   declaration.replace("module_abi = 102", "module_abi = 65"),
-                   declaration.replace("module_abi = 102", "module_abi = 103")]
+                   declaration.replace("module_abi = 103", "module_abi = 59"),
+                   declaration.replace("module_abi = 103", "module_abi = 64"),
+                   declaration.replace("module_abi = 103", "module_abi = 65"),
+                   declaration.replace("module_abi = 103", "module_abi = 104")]
             for line in declaration.splitlines(keepends=True):
                 field = line.split(" = ", 1)[0].rsplit(" ", 1)[1]
                 bad.append(declaration.replace(field, "unrelated_" + field))
@@ -652,13 +793,13 @@ class KernelSdkTests(unittest.TestCase):
     def test_comment_only_and_untyped_native_module_declarations_are_refused(self):
         name = "include/ok/core/module.hpp"
         header = self.sdk / name
-        for source in ("// inline constexpr u32 kernel_module_abi_version = 102;\n",
-                       "/* inline constexpr u32 kernel_module_abi_version = 102; */\n",
-                       "kernel_module_abi_version = 102;\n"):
+        for source in ("// inline constexpr u32 kernel_module_abi_version = 103;\n",
+                       "/* inline constexpr u32 kernel_module_abi_version = 103; */\n",
+                       "kernel_module_abi_version = 103;\n"):
             header.write_text(source)
             self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
             self.save()
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "ABI102 header"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "ABI103 header"):
                 validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_all_native_markers_reject_conditional_raw_string_and_malformed_duplicate_declarations(self):
@@ -667,7 +808,7 @@ class KernelSdkTests(unittest.TestCase):
                  ("include/" + TCP_PROFILE_HEADER, TCP_HEADER),
                  ("include/" + SHARED_FILE_PROFILE_HEADER, SHARED_FILE_HEADER),
                  ("include/" + FUTEX_WAKE_OPERATION_PROFILE_HEADER, FUTEX_WAKE_OPERATION_HEADER),
-                 ("include/ok/core/module.hpp", "inline constexpr u32 kernel_module_abi_version = 102;\n"))
+                 ("include/ok/core/module.hpp", "inline constexpr u32 kernel_module_abi_version = 103;\n"))
         for name, declaration in cases:
             header = self.sdk / name
             for source in nondeclaration_marker_sources(declaration):
@@ -690,7 +831,7 @@ class KernelSdkTests(unittest.TestCase):
         files = {}
         for name in ("lib/libokernel.a", "lib/libokernel_boot.a", "boot/linker.ld",
                      "image/kernel.bin", "image/kernel.elf", "include/ok/uapi/syscall.h",
-                     "include/ok/uapi/signal.h",
+                     "include/ok/uapi/signal.h", "include/" + TASK_TABLE_HEADER,
                      *("include/" + name for name in EXPECTED_CREDENTIALS_HEADERS),
                      *("include/" + name for name in BOOT_ARCHIVE_DIRECTORY_PROFILE_HEADERS),
                      *("include/" + name for name in NATIVE_CONSOLE_INPUT_HEADERS),
@@ -705,6 +846,8 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in NATIVE_TTY_HEADERS),
                      *("include/" + name for name in NATIVE_JOB_CONTROL_HEADERS),
                      "include/ok/core/module.hpp", "boot/boot16.bin",
+                     "include/ok/display/device.hpp", "include/ok/display/seat.hpp",
+                     "include/ok/uapi/display.h", "include/ok/uapi/input.h",
                      "include/ok/fs/ext4_mounted_common_profile.hpp",
                      "include/ok/fs/ext4/mount.hpp",
                      "include/ok/block/session_counters.hpp",
@@ -715,18 +858,30 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in DIRECTORY_CREATE_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS),
-                     "include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
+                     *("include/" + name for name in NATIVE_AUDIO_HEADERS),
+                     "include/ok/core/module_loader.hpp", "include/ok/display/device.hpp", "include/ok/core/extension.hpp",
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
             content = (bytes(510) + b"\x55\xaa" if name.endswith("boot16.bin") else
+                       f"inline constexpr usize max_processes = {PROCESS_CAPACITY};\n".encode()
+                       if name == "include/" + TASK_TABLE_HEADER else
+                       (f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n"
+                        f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n").encode()
+                       if name == "include/" + RESOURCES_HEADER else
+                       AUDIO_UAPI.encode() if name.endswith("uapi/audio.h") else
+                       AUDIO_DEVICE.encode() if name.endswith("audio/device.hpp") else
+                       b"enum class ModuleDeviceClass : u8 { generic, entropy, block, network, display, input, audio, };"
+                       if name.endswith("core/module_abi.hpp") else
+                       INPUT_HEADER.encode() if name.endswith("display/device.hpp") else
+                       EXTENSION_HEADER.encode() if name.endswith("core/extension.hpp") else
                        UAPI_HEADER.encode() if name.endswith("syscall.h") else
                        TERMINATION_HEADER.encode() if name == "include/ok/uapi/signal.h" else
                        TERMIOS_UAPI.encode() if name == "include/ok/uapi/termios.h" else
                        JOB_CONTROL_UAPI.encode() if name == "include/ok/uapi/job_control.h" else
                        TTY_HEADER.encode() if name == "include/" + NATIVE_TTY_PROFILE_HEADER else
                        JOB_CONTROL_HEADER.encode() if name == "include/" + NATIVE_JOB_CONTROL_PROFILE_HEADER else
-                       b"inline constexpr u32 kernel_module_abi_version = 102;\n"
+                       b"inline constexpr u32 kernel_module_abi_version = 103;\n"
                        if name.endswith("module.hpp") else
                        COMMON_HEADER.encode() if name.endswith("ext4_mounted_common_profile.hpp") else
                        UDP_HEADER.encode() if name == "include/" + UDP_PROFILE_HEADER else
@@ -746,10 +901,11 @@ class KernelSdkTests(unittest.TestCase):
                        BOOT_ARCHIVE_DIRECTORY_HEADER.encode() if name == "include/" + BOOT_ARCHIVE_DIRECTORY_PROFILE_HEADER else
                        FUTEX_WAKE_OPERATION_HEADER.encode() if name == "include/" + FUTEX_WAKE_OPERATION_PROFILE_HEADER else
                        FUTEX_REQUEUE_HEADER.encode() if name == "include/" + FUTEX_REQUEUE_PROFILE_HEADER else
-                       b"memcpy\nmemset\n" if name == "module/exports.txt" else name.encode())
+                       ("memcpy\nmemset\n" + "\n".join(DRIVER_EXPORTS + X86_EXPORTS)).encode() if name == "module/exports.txt" else name.encode())
             path.write_bytes(content)
             files[name] = hashlib.sha256(content).hexdigest()
-        self.manifest = {"schema": 1, "abi_version": 102, "kernel_version": "0.1.0",
+        self.manifest = {"schema": 1, "abi_version": 103, "kernel_version": "0.1.0",
+                         "native_audio_profile": "ok.audio.playback.v1",
                          "native_udp_profile": NATIVE_UDP_PROFILE, "linux_udp_profile": LINUX_UDP_PROFILE,
                          "native_udp_connected_profile": CONNECTED_UDP_PROFILE,
                          "native_tcp_profile": NATIVE_TCP_PROFILE, "linux_tcp_profile": LINUX_TCP_PROFILE,
@@ -793,6 +949,16 @@ class KernelSdkTests(unittest.TestCase):
                          "module_profile": "okmod-elf-rel-v1", "module_cxxflags": ["-fno-common"],
                          "module_ldflags": [], "module_exports": "module/exports.txt",
                          "compiler": {"family": "gcc", "version": "14.2.0"}, "files": files}
+        import kernel_sdk
+        for name, defines, records in (("window", kernel_sdk.WINDOW_DEFINES, kernel_sdk.WINDOW_RECORDS),
+                                        ("display", kernel_sdk.DISPLAY_DEFINES, kernel_sdk.DISPLAY_RECORDS)):
+            guard = "OK_UAPI_" + name.upper() + "_H"
+            lines = ["#ifndef " + guard, "#define " + guard]
+            lines.extend(f"#define {key} {value}" for key, value in defines.items())
+            lines.extend(f"struct {key} {value};" for key, value in records.items())
+            path = self.sdk / f"include/ok/uapi/{name}.h"
+            path.write_text("\n".join([*lines, "#endif", ""]))
+            files[str(path.relative_to(self.sdk))] = hashlib.sha256(path.read_bytes()).hexdigest()
         self.save()
 
     def save(self):
@@ -885,18 +1051,18 @@ class KernelSdkTests(unittest.TestCase):
     def test_rehashed_udp_contract_mixed_markers_are_rejected(self):
         name = "include/" + UDP_PROFILE_HEADER
         header = self.sdk / name
-        for content in (UDP_HEADER.replace("module_abi = 102", "module_abi = 49"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 51"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 52"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 53"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 54"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 55"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 56"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 57"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 58"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 64"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 65"),
-                        UDP_HEADER.replace("module_abi = 102", "module_abi = 103"),
+        for content in (UDP_HEADER.replace("module_abi = 103", "module_abi = 49"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 51"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 52"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 53"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 54"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 55"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 56"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 57"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 58"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 64"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 65"),
+                        UDP_HEADER.replace("module_abi = 103", "module_abi = 104"),
                         UDP_HEADER.replace("capacity = 16", "capacity = 15"),
                         UDP_HEADER.replace("capacity = 2", "capacity = 1"),
                         UDP_HEADER.replace("capacity = 1472", "capacity = 1500"),
@@ -932,17 +1098,17 @@ class KernelSdkTests(unittest.TestCase):
     def test_rehashed_common_header_cannot_admit_old_or_duplicate_layout_markers(self):
         name = "include/ok/fs/ext4_mounted_common_profile.hpp"
         header = self.sdk / name
-        for content in (COMMON_HEADER.replace("module_abi = 102", "module_abi = 51"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 52"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 53"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 54"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 55"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 56"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 57"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 58"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 64"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 65"),
-                        COMMON_HEADER.replace("module_abi = 102", "module_abi = 103"),
+        for content in (COMMON_HEADER.replace("module_abi = 103", "module_abi = 51"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 52"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 53"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 54"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 55"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 56"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 57"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 58"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 64"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 65"),
+                        COMMON_HEADER.replace("module_abi = 103", "module_abi = 104"),
                         COMMON_HEADER.replace("counter_bits = 64", "counter_bits = 32"),
                         COMMON_HEADER.replace("optional-revoke-legacy-v4", "unrestricted-v1"),
                         COMMON_HEADER + COMMON_HEADER,
@@ -1241,8 +1407,34 @@ class KernelSdkTests(unittest.TestCase):
             with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'next-data profile mismatch'):
                 validate_sdk(self.sdk, 'x86_64', 'debug')
 
+    def test_shell_sdk_needs_the_whole_new_contract(self):
+        window = "include/ok/uapi/window.h"
+        display = "include/ok/uapi/display.h"
+        header = self.sdk / window
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 103)
+        for key, marker in ((window, "EVENT_REPEAT_STOP"), (window, "uint64_t field"),
+                            (window, "IOC_DESIGNATE_INPUT_METHOD"), (window, "uint64_t shell"),
+                            (window, "KEY_DISPATCHED"), (window, "pair_pixels"), (window, "service_pixels"),
+                            (window, "IOC_DESIGNATE_SHELL"), (window, "uint32_t token"),
+                            (window, "BUFFER_SERVICE"), (window, "uint32_t pitch"),
+                            (window, "uint32_t padding"), (window, "DESIGNATE_NEXT_OPEN"), (display, "uint32_t scene")):
+            path = self.sdk / key
+            good = path.read_text()
+            path.write_text(good.replace(marker, marker + "_old"))
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "UAPI"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            path.write_text(good)
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        header.write_text(header.read_text().replace("SHELL 4U", "SHELL 3U"))
+        self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "ROLE_SHELL"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_reject_mismatched_native_interface_abi(self):
-        for version in (*range(1, 102), 103):
+        for version in (*range(1, 103), 104):
             self.manifest["abi_version"] = version
             self.save()
             with self.subTest(abi_version=version), self.assertRaisesRegex(ValueError, "abi_version mismatch"):
@@ -1251,7 +1443,7 @@ class KernelSdkTests(unittest.TestCase):
     def test_schema_and_native_abi_require_json_integer_identity(self):
         # 1.0 == 1, True == 1 and 71.0 == 71 in Python; these exact-value
         # impostors previously passed the manifest equality comparison.
-        for field, accepted in (("schema", 1), ("abi_version", 102)):
+        for field, accepted in (("schema", 1), ("abi_version", 103)):
             for value in (True, False, float(accepted), float(accepted) + 0.5,
                           str(accepted), None, [], {}):
                 self.manifest[field] = value
@@ -1301,26 +1493,188 @@ class KernelSdkTests(unittest.TestCase):
                        "inline constexpr u32 kernel_module_abi_version = 69;\n",
                        "inline constexpr u32 kernel_module_abi_version = 71;\n",
                        "inline constexpr u32 unrelated = 49;\n",
-                       "inline constexpr u32 kernel_module_abi_version = 102;\n" * 2):
+                       "inline constexpr u32 kernel_module_abi_version = 103;\n" * 2):
             header.write_text(source)
             self.manifest["files"]["include/ok/core/module.hpp"] = hashlib.sha256(header.read_bytes()).hexdigest()
             self.save()
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "ABI102 header"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "ABI103 header"):
                 validate_sdk(self.sdk, "x86_64", "debug")
+
+    def test_scheduler_limits_follow_the_hashed_sdk(self):
+        def put(header, source):
+            name = "include/" + header
+            (self.sdk / name).write_text(source)
+            self.manifest["files"][name] = hashlib.sha256(source.encode()).hexdigest()
+            self.save()
+
+        headers = self.sdk / "include"
+        put(TASK_TABLE_HEADER, "inline constexpr usize max_processes = 128;\n")
+        children = "inline constexpr usize max_process_children = 127;\n"
+        put(RESOURCES_HEADER, children + "inline constexpr usize max_process_fds = 64;\n")
+        with self.assertRaisesRegex(ValueError, "futex requeue contract mismatch"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        put(FUTEX_REQUEUE_PROFILE_HEADER, FUTEX_REQUEUE_HEADER.replace(f"waiter_capacity = {PROCESS_CAPACITY};",
+                                                                      "waiter_capacity = 128;"))
+        with self.assertRaisesRegex(ValueError, "sessions profile"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        for profile in (NATIVE_SESSIONS_PROFILE_HEADER, NATIVE_GROUP_SIGNAL_PROFILE_HEADER, NATIVE_JOB_CONTROL_PROFILE_HEADER):
+            put(profile, (headers / profile).read_text().replace(f"process_capacity = {PROCESS_CAPACITY};",
+                                                                "process_capacity = 128;")
+                .replace(f"owed_kernel_records = {PROCESS_CAPACITY};", "owed_kernel_records = 128;"))
+        put(RESOURCES_HEADER, children + f'#include "{FILE_LIMITS_HEADER}"\n')
+        with self.assertRaisesRegex(ValueError, "hashed file limits"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        put(FILE_LIMITS_HEADER, "#if defined(OK_HOSTED_MAX_PROCESS_FDS) && __STDC_HOSTED__ && "
+            "!defined(OK_KERNEL_FREESTANDING)\ninline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n"
+            "#else\ninline constexpr usize max_process_fds = 256;\n#endif\n")
+        manifest = validate_sdk(self.sdk, "x86_64", "debug")
+        self.assertEqual(scheduler_limits(headers, manifest["files"]),
+                         {"OK_SDK_MAX_PROCESSES": 128, "OK_SDK_MAX_PROCESS_FDS": 256})
+        for header, name in ((FILE_LIMITS_HEADER, "max_process_fds"), (TASK_TABLE_HEADER, "max_processes")):
+            good = (headers / header).read_text()
+            line = f"inline constexpr usize {name} = 128;\n"
+            for bad in ("", line * 2, line.replace("128", "0"), "#if 0\n" + line + "#endif\n", "/*\n" + line + "*/\n"):
+                put(header, bad)
+                with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+            put(header, good)
+
+    def test_device_headers_require_manifest_hashes(self):
+        for header in ("display/device.hpp", "display/seat.hpp", "uapi/input.h", "uapi/display.h"):
+            key = "include/ok/" + header
+            digest = self.manifest["files"].pop(key)
+            self.save()
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][key] = digest
+
+    def test_scheduler_replacement_during_validation_and_after_admission(self):
+        from kernel_sdk import capacity_contract
+        header = self.sdk / "include" / RESOURCES_HEADER
+        original = header.read_bytes()
+        replacement = original.replace(b"max_process_fds = 64;", b"max_process_fds = 128;")
+        self.assertNotEqual(original, replacement)
+        read = Path.read_bytes
+
+        def replace_after_hash(path):
+            data = read(path)
+            if path == header:
+                header.write_bytes(replacement)
+            return data
+
+        with patch.object(Path, "read_bytes", replace_after_hash), self.assertRaisesRegex(ValueError, "checksum"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        header.write_bytes(original)
+        manifest = validate_sdk(self.sdk, "x86_64", "debug")
+        header.write_bytes(replacement)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            capacity_contract(self.sdk, manifest)
+
+    def scheduler_header(self, header, source):
+        data = source.encode()
+        (self.sdk / "include" / header).write_bytes(data)
+        self.manifest["files"]["include/" + header] = hashlib.sha256(data).hexdigest()
+
+    def test_adoption_bound(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        children = f"inline constexpr usize max_process_children = {PROCESS_CAPACITY - 1};\n"
+        brace = "inline constexpr usize max_process_children{16};\n"
+        for source in ("", brace, children + brace, children * 2,
+                       children.replace(str(PROCESS_CAPACITY - 1), str(PROCESS_CAPACITY - 2)),
+                       "#if 0\n" + children + "#endif\n", "/*\n" + children + "*/\n",
+                       'auto old = R"(\n' + children + ')";\n'):
+            self.scheduler_header(RESOURCES_HEADER, direct + source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        self.scheduler_header(RESOURCES_HEADER, direct + children)
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], PROCESS_CAPACITY)
+        files.pop("include/" + RESOURCES_HEADER)
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
+    def test_scheduler_limit_selection_and_layout(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        children = f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n"
+        split = f'#include "{FILE_LIMITS_HEADER}"\n'
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        self.scheduler_header(FILE_LIMITS_HEADER, direct.replace("64", "32"))
+        for decoy in ("/*\n" + split + "*/\n", 'auto old = R"(\n' + split + ')";\n'):
+            self.scheduler_header(RESOURCES_HEADER, children + decoy + direct)
+            self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 64)
+        self.scheduler_header(RESOURCES_HEADER, children + split + 'auto old = "max_process_fds = 64;";\n')
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 32)
+        for source in ("#if 0\n" + split + "#endif\n", direct + split, split + direct,
+                       direct + split.replace("include ", "include"),
+                       split + "static_assert(max_process_fds == 64);\n",
+                       direct + "inline constexpr usize max_process_children = 16;\n"):
+            self.scheduler_header(RESOURCES_HEADER, children + source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        self.scheduler_header(RESOURCES_HEADER, children + direct)
+        self.scheduler_header("ok/sched/scheduler.hpp", "static_assert(max_processes == 128);\n")
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
+    def test_syscall_width(self):
+        from kernel_sdk import validate_uapi_version
+        header = self.sdk / "include/ok/uapi/syscall.h"
+        for number in (2**31, 2**32 + 61):
+            for source in (UAPI_HEADER.replace("57ULL", f"{number}ULL"),
+                           UAPI_HEADER.replace("#endif", f"#define OK_SYS_OTHER {number}ULL\n#endif")):
+                header.write_text(source)
+                with self.subTest(number=number), self.assertRaises(ValueError):
+                    validate_uapi_version(header)
+        header.write_text(UAPI_HEADER.replace("#endif", "#define OK_SYS_OTHER 2147483647ULL\n#endif"))
+        validate_uapi_version(header)
+
+    def test_child_event_contract(self):
+        name = "include/ok/uapi/syscall.h"
+        header = self.sdk / name
+        for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U"),
+                              ("OK_SYS_FORK", "57ULL"), ("OK_SYS_WAIT4", "61ULL"), ("OK_SYS_POLL", "7ULL")):
+            line = f"#define {symbol} {value}\n"
+            self.assertIn(line, UAPI_HEADER)
+            for replacement in ("", line * 2, "// " + line, line.replace(value, "0"),
+                                line.replace(value, "(1035ULL + 1ULL)"),
+                                line + "#define OK_SYS_OTHER 61ULL\n",
+                                line + "#define OK_SYS_OTHER (6ULL + 1ULL)\n",
+                                line + "#define OK_SYS_OTHER 1036ULL\n"):
+                header.write_text(UAPI_HEADER.replace(line, replacement))
+                self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
+                self.save()
+                with self.subTest(symbol=symbol, replacement=replacement), self.assertRaisesRegex(ValueError, "child events"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+
+    def test_process_job_contract(self):
+        name = "include/ok/uapi/syscall.h"
+        header = self.sdk / name
+        for symbol, value in NATIVE_PROCESS_JOBS_DEFINES.items():
+            line = f"#define {symbol} {value}\n"
+            self.assertIn(line, UAPI_HEADER)
+            for replacement in ("", line * 2, "// " + line, line.replace(value, "9" + value)):
+                header.write_text(UAPI_HEADER.replace(line, replacement))
+                self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
+                self.save()
+                with self.subTest(symbol=symbol, replacement=replacement), self.assertRaisesRegex(ValueError, "process jobs"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_reject_wrong_hashed_uapi_version(self):
         header = self.sdk / "include/ok/uapi/syscall.h"
-        for source in (UAPI_HEADER.replace("MINOR 22", "MINOR 9"),
-                       UAPI_HEADER.replace("MINOR 22", "MINOR 16"),
-                       UAPI_HEADER.replace("MINOR 22", "MINOR 23"),
+        for source in (UAPI_HEADER.replace("MINOR 23", "MINOR 9"),
+                       UAPI_HEADER.replace("MINOR 23", "MINOR 16"),
+                       UAPI_HEADER.replace("MINOR 23", "MINOR 22"),
+                       UAPI_HEADER.replace("MINOR 23", "MINOR 24"),
                        UAPI_HEADER.replace("PATCH 0", "PATCH 1"),
                        UAPI_HEADER.replace("MAJOR 0", "MAJOR 1"),
-                       UAPI_HEADER.replace("#define OK_UAPI_VERSION_MINOR 22\n", ""),
-                       UAPI_HEADER + "#define OK_UAPI_VERSION_MINOR 22\n"):
+                       UAPI_HEADER.replace("#define OK_UAPI_VERSION_MINOR 23\n", ""),
+                       UAPI_HEADER + "#define OK_UAPI_VERSION_MINOR 23\n"):
             header.write_text(source)
             self.manifest["files"]["include/ok/uapi/syscall.h"] = hashlib.sha256(header.read_bytes()).hexdigest()
             self.save()
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "UAPI 0.22.0"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "UAPI 0.23.0"):
                 validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_all_ten_profile_contracts(self):

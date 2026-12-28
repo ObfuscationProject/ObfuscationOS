@@ -14,22 +14,21 @@ static const char* text(const prefs_app* app, const char* en, const char* zh)
     return app->chinese ? zh : en;
 }
 
-static void save(prefs_app* app)
+static int save(prefs_app* app, const char* key, const char* value)
 {
-    int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
+    int error = app->io.save(app->io.context, key, value);
     char line[160];
-    if (error)
+    if (error == ESTALE || error == EEXIST)
     {
-        snprintf(
-            line,
-            sizeof(line),
-            text(
-                app,
-                "Not saved (errno %d). Nothing changed, as far as we know.",
-                "没有保存（错误 %d）。据我们所知，什么都没变。"
-            ),
-            error
-        );
+        snprintf(line, sizeof(line), "%s", text(app, "Save conflict: settings changed", "保存冲突：设置已更改"));
+    }
+    else if (error)
+    {
+        const char* format =
+            error < 0
+                ? text(app, "Changed, but directory sync failed (errno %d).", "已更改，但目录同步失败（错误 %d）。")
+                : text(app, "Not saved (errno %d).", "没有保存（错误 %d）。");
+        snprintf(line, sizeof(line), format, error < 0 ? -error : error);
     }
     else
     {
@@ -45,6 +44,7 @@ static void save(prefs_app* app)
         );
     }
     gui_set_text(app->status, line);
+    return error <= 0;
 }
 
 static void show_title(prefs_app* app)
@@ -60,33 +60,158 @@ static void show_title(prefs_app* app)
 
 static void names_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "names", index == 1 ? "plain" : "fun"))
+    {
+        widget->selected = app->plain;
+        return;
+    }
     app->plain = index == 1;
     show_title(app);
-    save(app);
 }
 
 static void language_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "locale", index == PREFS_LOCALE_AUTO ? NULL : index == PREFS_LOCALE_ZH ? "zh" : "en"))
+    {
+        widget->selected = app->locale_mode;
+        return;
+    }
     app->locale_mode = index;
-    save(app);
 }
 
 static void wallpaper_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "wallpaper", gui_wallpaper_name(index)))
+    {
+        widget->selected = app->wallpaper_choice;
+        return;
+    }
     app->wallpaper_choice = index;
-    save(app);
 }
 
 static void done_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
     ((prefs_app*)user)->quit = 1;
+}
+
+static void show_page(prefs_app* app, int display)
+{
+    gui_ui_pointer_cancel(&app->ui);
+    app->display_page = display;
+    app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
+        app->display->visible = !display;
+    app->sizes->visible = app->apply->visible = app->back->visible = display;
+    gui_focus(&app->ui, display ? (app->apply->disabled ? app->back : app->sizes) : app->display);
+    app->ui.dirty = 1;
+}
+
+static void page_action(gui_widget* widget, int index, void* user)
+{
+    (void)index;
+    prefs_app* app = user;
+    gui_display* output = &app->output;
+    if (widget == app->display)
+    {
+        show_page(app, 1);
+    }
+    else if (output->status == GUI_DISPLAY_TRIAL)
+    {
+        if (widget == app->back || (widget == app->apply && !widget->disabled))
+        {
+            output->finish(output->context, widget == app->apply);
+        }
+    }
+    else if (widget == app->back)
+    {
+        show_page(app, 0);
+    }
+    else if (!app->apply->disabled && (unsigned)app->sizes->selected < output->count)
+    {
+        output->try_mode(output->context, (unsigned)app->sizes->selected);
+    }
+}
+
+void prefs_display(prefs_app* app, const gui_display* output)
+{
+    const int trial = output->status == GUI_DISPLAY_TRIAL;
+    const int was_trial = app->output.status == GUI_DISPLAY_TRIAL;
+    const int busy = output->status == GUI_DISPLAY_BUSY;
+    int selected = app->sizes->selected;
+    if (!app->output.count || output->active != app->output.active || trial != was_trial)
+    {
+        selected = (int)output->active;
+    }
+    if (!app->output.count || output->active != app->output.active || output->suggested != app->output.suggested)
+    {
+        gui_list_clear(app->sizes);
+        for (unsigned i = 0; i < output->count; ++i)
+        {
+            char row[96];
+            snprintf(
+                row,
+                sizeof(row),
+                "%u x %u%s%s",
+                output->modes[i].width,
+                output->modes[i].height,
+                i == output->active ? text(app, "   Current", "   当前") : "",
+                (int)i == output->suggested ? text(app, "   Host suggestion", "   主机建议") : ""
+            );
+            if (gui_list_add(app->sizes, row))
+            {
+                break;
+            }
+        }
+    }
+    app->sizes->selected = selected;
+    if (trial && (!was_trial || app->output.active != output->active))
+    {
+        ++app->trial;
+        app->visible_trial = app->trial - 1;
+    }
+    app->output = *output;
+    app->sizes->disabled = trial || busy || !output->count;
+    app->apply->disabled = busy || !output->count || (trial && app->visible_trial != app->trial);
+    gui_set_text(app->apply, trial ? text(app, "Keep", "保留") : text(app, "Try size", "试用"));
+    gui_set_text(app->back, trial ? text(app, "Revert", "还原") : text(app, "Back", "返回"));
+    if (!app->display_page)
+    {
+        return;
+    }
+    if (trial != was_trial || busy)
+    {
+        gui_ui_pointer_cancel(&app->ui);
+        gui_focus(&app->ui, trial || busy ? app->back : app->sizes);
+    }
+    app->ui.dirty = 1;
+}
+
+static const char* display_status(prefs_app* app)
+{
+    if (!app->output.count)
+    {
+        return text(app, "Display controls unavailable.", "无法调整显示器。");
+    }
+    switch (app->output.status)
+    {
+        case GUI_DISPLAY_BUSY:
+            return text(app, "Display change in progress.", "正在调整显示器。");
+        case GUI_DISPLAY_FAILED:
+            return text(app, "Could not switch. Try a smaller size.", "切换失败。请尝试较小的尺寸。");
+        case GUI_DISPLAY_SAVED:
+            return text(app, "Saved for this machine.", "已为本机保存。");
+        case GUI_DISPLAY_UNSAVED:
+            return text(app, "Kept for now. Could not save.", "暂时保留。无法保存。");
+        case GUI_DISPLAY_REVERTED:
+            return text(app, "Previous size restored.", "已恢复原来的尺寸。");
+        case GUI_DISPLAY_TRIAL:
+            return text(app, "Keep saves this size for all users.", "保留会为所有用户保存此尺寸。");
+        default:
+            return text(app, "Choose a size, then press Enter.", "选择尺寸后按回车。");
+    }
 }
 
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height)
@@ -126,6 +251,18 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     {
         return -1;
     }
+    int y = app->done->y;
+    app->display = gui_button(ui, left, y, 116, 30, text(app, "Display", "显示器"), page_action, app);
+    app->sizes = gui_list(ui, left, SECTION_NAMES + 46, right - left, y - SECTION_NAMES - 62, page_action, app);
+    app->back = gui_button(ui, left, y, 96, 30, text(app, "Back", "返回"), page_action, app);
+    app->apply = gui_button(ui, right - 112, y, 112, 30, text(app, "Try size", "试用"), page_action, app);
+    if (!app->display || !app->sizes || !app->back || !app->apply)
+    {
+        return -1;
+    }
+    app->sizes->visible = app->back->visible = app->apply->visible = 0;
+    app->sizes->disabled = app->apply->disabled = 1;
+    app->apply->primary = 1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
     app->names->selected = 1;
@@ -176,6 +313,11 @@ void prefs_key(prefs_app* app, const gui_key* key)
         app->quit = 1;
         return;
     }
+    if (app->display_page && key->sym == GUI_KEY_ESCAPE)
+    {
+        page_action(app->back, 0, app);
+        return;
+    }
     gui_ui_key(&app->ui, key);
 }
 
@@ -201,48 +343,96 @@ static void heading(prefs_app* app, gui_canvas* canvas, int y, const char* title
     }
 }
 
+/* okgui allows one submitted frame awaiting presentation. */
+int prefs_presented(prefs_app* app)
+{
+    if (app->output.status != GUI_DISPLAY_TRIAL || !app->display_page || app->drawn_trial != app->trial
+        || !app->apply->disabled)
+    {
+        return 0;
+    }
+    app->visible_trial = app->trial;
+    app->apply->disabled = 0;
+    app->ui.dirty = 1;
+    return 1;
+}
+
 void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
+    app->drawn_trial = app->trial - 1;
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    heading(
-        app,
-        canvas,
-        SECTION_NAMES,
-        text(app, "Display names", "显示名称"),
-        text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。")
-    );
-    heading(
-        app,
-        canvas,
-        SECTION_LANGUAGE,
-        text(app, "Language", "语言"),
-        text(app, "Auto follows $LANG. Applies to every window.", "自动即跟随 $LANG。对所有窗口生效。")
-    );
-    heading(
-        app,
-        canvas,
-        SECTION_WALLPAPER,
-        text(app, "Wallpaper", "壁纸"),
-        text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。")
-    );
-    gui_fill(
-        canvas,
-        GUI_CONTENT_X + 16,
-        SECTION_LANGUAGE - 12,
-        app->width - 2 * GUI_CONTENT_X - 32,
-        1,
-        OK_THEME_AGED_LINE
-    );
-    gui_fill(
-        canvas,
-        GUI_CONTENT_X + 16,
-        SECTION_WALLPAPER - 12,
-        app->width - 2 * GUI_CONTENT_X - 32,
-        1,
-        OK_THEME_AGED_LINE
-    );
+    if (app->display_page)
+    {
+        char note[128];
+        if (app->output.status == GUI_DISPLAY_TRIAL)
+        {
+            app->drawn_trial = app->trial;
+            snprintf(
+                note,
+                sizeof(note),
+                text(app, "Keep this size? Reverting in %u s.", "保留此尺寸？%u 秒后还原。"),
+                app->output.seconds
+            );
+        }
+        else
+        {
+            snprintf(
+                note,
+                sizeof(note),
+                "%s",
+                text(app, "Try a size for 15 seconds before saving.", "保存前可试用 15 秒。")
+            );
+        }
+        heading(app, canvas, SECTION_NAMES, text(app, "Screen size", "屏幕尺寸"), note);
+    }
+    else
+    {
+        heading(
+            app,
+            canvas,
+            SECTION_NAMES,
+            text(app, "Display names", "显示名称"),
+            text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。")
+        );
+        heading(
+            app,
+            canvas,
+            SECTION_LANGUAGE,
+            text(app, "Language", "语言"),
+            text(app, "Auto follows $LANG. Applies to every window.", "自动即跟随 $LANG。对所有窗口生效。")
+        );
+        heading(
+            app,
+            canvas,
+            SECTION_WALLPAPER,
+            text(app, "Wallpaper", "壁纸"),
+            text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。")
+        );
+        gui_fill(
+            canvas,
+            GUI_CONTENT_X + 16,
+            SECTION_LANGUAGE - 12,
+            app->width - 2 * GUI_CONTENT_X - 32,
+            1,
+            OK_THEME_AGED_LINE
+        );
+        gui_fill(
+            canvas,
+            GUI_CONTENT_X + 16,
+            SECTION_WALLPAPER - 12,
+            app->width - 2 * GUI_CONTENT_X - 32,
+            1,
+            OK_THEME_AGED_LINE
+        );
+    }
     gui_ui_draw(&app->ui, canvas);
-    gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
+    gui_chrome_status(
+        app->chrome,
+        canvas,
+        app->width,
+        app->height,
+        app->display_page ? display_status(app) : app->status->text
+    );
     if (app->chrome)
     {
         gui_chrome_draw(app->chrome, canvas, app->width, app->height, NULL);

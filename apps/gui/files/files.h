@@ -33,7 +33,26 @@ typedef struct files_io
     /* Open a file in the editor (a separate process). */
     int (*open)(void* context, const char* path);
     void* context;
+    gui_io_queue queue;
 } files_io;
+
+enum files_operation
+{
+    FILES_LIST,
+    FILES_COPY,
+    FILES_RENAME,
+    FILES_MKDIR,
+    FILES_REMOVE
+};
+
+typedef struct files_request
+{
+    enum files_operation operation;
+    char cwd[FILES_PATH_MAX], from[FILES_PATH_MAX], to[FILES_PATH_MAX], name[FILES_NAME_MAX];
+    int directory, error, list_error, refresh;
+    files_entry* entries;
+    size_t count;
+} files_request;
 
 typedef struct files_app
 {
@@ -41,6 +60,9 @@ typedef struct files_app
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     files_io io;
+    files_request request;
+    int pending, write_requested, write_error;
+    char name_before[FILES_NAME_MAX], path_before[FILES_PATH_MAX], chosen[FILES_NAME_MAX];
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;
     gui_widget *open_button, *copy_button, *rename_button, *delete_button, *folder_button;
@@ -49,13 +71,15 @@ typedef struct files_app
     size_t count;
     int last_selected;
     int confirm_delete; /* index awaiting a second Delete, or -1 */
-    int quit;
+    int quit_after_write, quit, force_quit;
     char message[256];
 } files_app;
 
 int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const files_io* io, int width, int height);
 void files_free(files_app* app);
 void files_chdir(files_app* app, const char* path);
+int files_writing(const files_app* app);
+void files_request_quit(files_app* app);
 void files_key(files_app* app, const gui_key* key);
 void files_pointer_button(files_app* app, int x, int y, unsigned button, int pressed);
 /* The pointer while a field's text is being selected; pasted text. */

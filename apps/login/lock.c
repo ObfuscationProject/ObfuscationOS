@@ -65,6 +65,8 @@ static int now_ms(uint64_t* now)
     return 0;
 }
 
+#define SOMEONE UINT32_MAX
+
 static int open_directory(void)
 {
     struct stat info;
@@ -89,7 +91,8 @@ static int open_directory(void)
 /* The lowest other live claimant, 0 when there is none. Reads the directory
  * from the start through a fresh descriptor: one call returns its entries as
  * one snapshot, and removals between two calls could hide a claim, so a
- * listing that needs a second call to show an entry is refused. */
+ * listing that needs a second call to show an entry says nothing: a claim came
+ * meanwhile, and the caller looks again (SOMEONE, no real PID). */
 static int other_claim(int directory, uint32_t self, uint32_t* other)
 {
     char buffer[LISTING];
@@ -151,9 +154,9 @@ static int other_claim(int directory, uint32_t self, uint32_t* other)
     } while (count < 0 && errno == EINTR);
     if (count > 0)
     {
-        errno = EOVERFLOW;
+        *other = SOMEONE;
     }
-    result = count ? -1 : 0;
+    result = count < 0 ? -1 : 0;
 done:
 {
     int saved = errno;
@@ -176,6 +179,15 @@ void ok_account_unlock(struct ok_account_lock* lock)
     close(lock->directory);
     lock->directory = -1;
     errno = saved;
+}
+
+void ok_account_lock_keep(struct ok_account_lock* lock)
+{
+    if (lock->directory >= 0)
+    {
+        close(lock->directory);
+        lock->directory = -1;
+    }
 }
 
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)

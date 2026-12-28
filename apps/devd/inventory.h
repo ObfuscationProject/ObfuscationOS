@@ -76,6 +76,8 @@ unsigned dd_diff(
     void (*report)(void* context, enum dd_change change, const struct dd_entry* entry),
     void* context
 );
+/* Record verified policy changes without absorbing a replacement node. */
+void dd_policy_applied(struct dd_snapshot* snapshot, const struct dd_rule* rule, uint64_t inode);
 /* The published text; returns its length or 0 when it does not fit. */
 size_t dd_encode(const struct dd_snapshot* snapshot, uint64_t generation, char* out, size_t capacity);
 /* Parse cpulist text ("0-3,5\n") into a bitmask of CPUs 0..63; -1 malformed. */

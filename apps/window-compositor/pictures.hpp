@@ -11,7 +11,7 @@ public:
     // Release old mappings before competing for slots in the new scene.
     void drop_unused(std::span<const ok_window_scene_window> scene);
 
-    // A missing picture leaves an empty frame until its next attempt.
+    // A missing picture delays completion of the whole scene.
     const std::uint32_t* get(int windows, const ok_window_scene_window& window, std::uint64_t now_ms);
 
     // Milliseconds to the next attempt, or -1 for an indefinite poll.

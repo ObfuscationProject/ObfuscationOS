@@ -15,6 +15,11 @@ import kernel_checkout
 producer = kernel_checkout.load_producer('console_control_sdk_producer')
 
 
+def consumer_validate(headers):
+    """The consumer checks the limits that go with the process table."""
+    consumer.validate_native_console_control_profile(headers, fixtures.PROCESS_CAPACITY)
+
+
 @kernel_checkout.requires_checkout
 class NativeConsoleControlSdkTests(unittest.TestCase):
     def setUp(self):
@@ -34,7 +39,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
 
     def refused(self):
         for validate in (producer.validate_native_console_control_profile,
-                         consumer.validate_native_console_control_profile):
+                         consumer_validate):
             with self.assertRaises(ValueError):
                 validate(self.sdk / 'include')
         with self.assertRaises(ValueError):
@@ -47,12 +52,12 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
         self.assertEqual(consumer.NATIVE_CONSOLE_CONTROL_HEADERS, producer.NATIVE_CONSOLE_CONTROL_HEADERS)
         self.assertEqual(consumer.NATIVE_CONSOLE_CONTROL_DEFINES, producer.NATIVE_CONSOLE_CONTROL_DEFINES)
         for validate in (producer.validate_native_console_control_profile,
-                         consumer.validate_native_console_control_profile):
+                         consumer_validate):
             validate(self.sdk / 'include')
             validate(kernel_checkout.INCLUDE)
         self.assertEqual(self.good, (kernel_checkout.INCLUDE /
                                     consumer.NATIVE_CONSOLE_CONTROL_PROFILE_HEADER).read_text())
-        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 102)
+        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 103)
         self.fixture.test_all_ten_profile_contracts()
 
     def test_manifest_requires_explicit_console_capability(self):
@@ -86,9 +91,9 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
         attacks = [self.good + self.good, '/*\n' + self.good + '*/\n',
                    '#if 0\n' + self.good + '#endif\n',
                    'const char *example = R"(\n' + self.good + ')";\n',
-                   '#define native_console_control_module_abi 102\n' + self.good,
-                   self.good.replace('module_abi = 102', 'module_abi = 72'),
-                   self.good.replace('module_abi = 102', 'module_abi = 103'),
+                   '#define native_console_control_module_abi 103\n' + self.good,
+                   self.good.replace('module_abi = 103', 'module_abi = 72'),
+                   self.good.replace('module_abi = 103', 'module_abi = 104'),
                    self.good.replace('ioctl-v2', 'ioctl-v1'), self.good.replace('ioctl-v2', 'ioctl-v3'),
                    self.good.replace('\n', '\u2028'),
                    self.good.replace('#pragma once', '#pragma once\\\n')]
@@ -119,15 +124,15 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
     def test_old_future_and_mixed_cohorts_are_refused(self):
         module = self.sdk / 'include/ok/core/module.hpp'
         good_module = module.read_text()
-        for abi in (72, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 103):
-            module.write_text(good_module.replace('= 102;', '= ' + str(abi) + ';'))
+        for abi in (72, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 104):
+            module.write_text(good_module.replace('= 103;', '= ' + str(abi) + ';'))
             self.rehash(module)
             with self.subTest(abi=abi):
                 self.refused()
         module.write_text(good_module)
         self.rehash(module)
-        for minor in (14, 15, 16, 17, 18, 19, 20, 21, 23):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 22', 'MINOR ' + str(minor)))
+        for minor in (14, 15, 16, 17, 18, 19, 20, 21, 22, 24):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 23', 'MINOR ' + str(minor)))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()
@@ -154,7 +159,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
         marker.write_bytes(b'prior SDK')
         args = argparse.Namespace(headers=self.sdk / 'include', output=output, mode='debug',
                                   arch='x86_64', define=['OK_NATIVE_SIGNAL_RUNTIME'], asflag=[], cxxflag=[])
-        for attack in (self.good.replace('module_abi = 102', 'module_abi = 72'),
+        for attack in (self.good.replace('module_abi = 103', 'module_abi = 72'),
                        self.good.replace('pty = 1', 'pty = 0')):
             self.header.write_text(attack)
             with self.subTest(attack=attack), self.assertRaisesRegex(ValueError, 'native console control profile'):

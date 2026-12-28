@@ -10,9 +10,11 @@
  * its present (comp_frame_presented).
  */
 #define _GNU_SOURCE
+#include "../seat/present.h"
 #include "compositor.h"
 
 #include <errno.h>
+#include <time.h>
 
 #include <string.h>
 
@@ -554,16 +556,21 @@ static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_dige
 static int32_t pending_pointer[2];
 static int pending_trace;
 
-static void retry_repaint(struct comp_server* server)
+static void retry_repaint(struct comp_server* server, int error)
 {
-    int delay = server->retry_ms ? 2 * server->retry_ms : 25;
-    server->retry_ms = delay > 1000 ? 1000 : delay;
+    server->retry_ms = present_delay(server->retry_ms);
+    server->retry_ms = display_retry_delay(&server->activation, error, comp_now_ms(), server->retry_ms);
     server->retry_waiting = 1;
     wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
 }
 
 void comp_repaint(struct comp_server* server)
 {
+    if (server->activation.busy && activation_expired(&server->activation, comp_now_ms()))
+    {
+        comp_seat_client_failed(server, EBUSY);
+        return;
+    }
     struct comp_surface* surface;
     /* Those of a frame whose vblank never came go with this one. */
     int callbacks = !wl_list_empty(&server->presenting);
@@ -588,23 +595,31 @@ void comp_repaint(struct comp_server* server)
     if ((scene_damaged && !draw_scene(server)) || !draw_scanout(server))
     {
         comp_log("OK_COMPOSITOR fail=repaint-clip\n");
-        retry_repaint(server);
+        retry_repaint(server, 0);
         return;
     }
     /* Keep damage and callbacks until the display accepts the frame. */
     if (backend_present(server) != 0)
     {
-        if (errno == EAGAIN)
+        const int error = errno;
+        if (present_retryable(error))
         {
-            retry_repaint(server);
+            if (error == EBUSY)
+            {
+                comp_damage_all(server); /* the rescue console drew here */
+            }
+            retry_repaint(server, error);
+            return;
         }
-        else if (errno != EACCES) /* Revocation has its own display event. */
+        if (error != EACCES) /* Revocation has its own display event. */
         {
-            comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
+            comp_log("OK_COMPOSITOR fail=present errno=%d\n", error);
+            server->present_failed = 1;
             server->quit = 1;
         }
         return;
     }
+    server->activation.busy = 0;
     server->retry_ms = 0;
     pending_pointer[0] = wl_fixed_to_int(server->seat.pointer_x);
     pending_pointer[1] = wl_fixed_to_int(server->seat.pointer_y);
@@ -650,6 +665,18 @@ void comp_repaint(struct comp_server* server)
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)
 {
+    if (!server->lease_presented && (int32_t)(server->frame_serial - server->picture_frame) >= 0)
+    {
+        /* Events already queued at the first vblank belong to the old picture. */
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        {
+            server->quit = 1;
+            return;
+        }
+        server->seat.input_after = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+        server->lease_presented = 1;
+    }
     ++server->presents;
     if (pending_trace && (server->frame_serial <= 400 || server->frame_serial % 600 == 0))
     {
@@ -677,6 +704,7 @@ void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_
     }
     server->present_pending = 0;
     wl_event_source_timer_update(server->present_watchdog, 0);
+    comp_seat_client_presented(server);
     comp_control_presented(server, server->frame_serial);
 }
 

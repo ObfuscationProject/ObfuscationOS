@@ -13,8 +13,10 @@
 #define main compositor_main
 #include "../../apps/compositor/main.c"
 #undef main
+#include "ok-shell-v1-client-protocol.h"
 #include "random_client.h"
 
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -46,8 +48,9 @@ int backend_acquire(struct comp_server* unused)
     return 0;
 }
 
-void backend_release(struct comp_server* unused)
+int backend_release(struct comp_server* unused)
 {
+    return 0;
 }
 
 int backend_present(struct comp_server* unused)
@@ -55,8 +58,42 @@ int backend_present(struct comp_server* unused)
     return 0;
 }
 
+int backend_dark(struct comp_server* unused)
+{
+    (void)unused;
+    return 1;
+}
+
 void backend_close(struct comp_server* unused)
 {
+}
+
+int backend_suggestion(struct comp_server* unused)
+{
+    return 1;
+}
+
+static int refuse_mode, mode_calls;
+
+int backend_mode(struct comp_server* s, unsigned index)
+{
+    ++mode_calls;
+    if (index >= 2 || refuse_mode)
+    {
+        errno = refuse_mode;
+        return -1;
+    }
+    if (index == s->modes.active)
+    {
+        return 0;
+    }
+    uint32_t* old = s->frame_pixels;
+    unsigned w = s->modes.sizes[index].width, h = s->modes.sizes[index].height;
+    uint32_t* pixels = calloc((size_t)w * h, 4);
+    assert(pixels && !comp_output_resize(s, w, h, w * 4, 60000, pixels));
+    free(old);
+    s->modes.active = index;
+    return 0;
 }
 
 static unsigned next_random(void)
@@ -135,6 +172,12 @@ static void start(void)
     assert(!comp_surface_init(&server) && !comp_subcompositor_init(&server) && !comp_xdg_init(&server));
     assert(!comp_shell_init(&server) && !comp_seat_init(&server) && !comp_data_device_init(&server));
     assert(!comp_text_input_init(&server) && !comp_input_method_init(&server) && !comp_output_init(&server));
+    server.modes.count = 2;
+    server.modes.sizes[0].width = WIDTH;
+    server.modes.sizes[0].height = HEIGHT;
+    server.modes.sizes[1].width = 512;
+    server.modes.sizes[1].height = 384;
+    assert(!comp_modes_init(&server));
     assert(!comp_launch_init(&server, 0) && !comp_session_init(&server));
     server.lease_held = 1;
     server.greeter = comp_session_create(&server, COMP_SESSION_GREETER, 0, geteuid(), NULL);
@@ -148,11 +191,193 @@ static void start(void)
     connect_client(user);
 }
 
+static unsigned create_window(void)
+{
+    return 0;
+}
+
+static unsigned paint_window(void)
+{
+    return 51;
+}
+
+static void restore_window(void)
+{
+    char what[80];
+    assert(!backend_mode(&server, 1));
+    random_client_step(clients[1], create_window, what, sizeof(what));
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(wl_list_length(&user->stack) == 1);
+    struct comp_surface* window = wl_container_of(user->stack.next, window, stack_link);
+    comp_window_move(window, 425, 310);
+    comp_window_set_maximized(window, 1);
+    assert(!backend_mode(&server, 0));
+    comp_window_set_maximized(window, 0);
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(window->x == WIDTH - window->width && window->y == HEIGHT - window->height);
+
+    assert(!backend_mode(&server, 1));
+    comp_window_move(window, 350, 100);
+    comp_window_set_maximized(window, 1);
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    comp_window_set_maximized(window, 0);
+    assert(window->xdg->place_pending);
+    assert(!backend_mode(&server, 0));
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(window->x == WIDTH - window->width && window->y == 100);
+}
+
+static void trials(void)
+{
+    struct ok_display_v1* first = random_client_modes(clients[1]);
+    struct ok_display_v1* second = random_client_modes(clients[2]);
+    assert(first && second);
+    char directory[512], path[540];
+    const char* tmp = getenv("TMPDIR");
+    assert(snprintf(directory, sizeof(directory), "%s/mode-test-XXXXXX", tmp ? tmp : ".") < (int)sizeof(directory));
+    assert(mkdtemp(directory));
+    snprintf(path, sizeof(path), "%s/size", directory);
+    server.session_dir = directory;
+    server.modes.path = path;
+
+    /* Neither a failed read nor a short replacement can erase the original. */
+    struct rlimit limit, saved;
+    assert(!remember_size(path, server.modes.sizes[0]));
+    assert(!getrlimit(RLIMIT_NOFILE, &saved));
+    limit = saved;
+    limit.rlim_cur = 0;
+    assert(!setrlimit(RLIMIT_NOFILE, &limit));
+    assert(read_size(path, server.modes.sizes, 2) == size_error);
+    assert(display_begin(&server.modes.trial, path, server.modes.sizes, 2, 1));
+    assert(!setrlimit(RLIMIT_NOFILE, &saved));
+    assert(!getrlimit(RLIMIT_FSIZE, &saved));
+    limit = saved;
+    limit.rlim_cur = 2;
+    void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    assert(handler != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &limit));
+    assert(remember_size(path, server.modes.sizes[1]));
+    assert(!setrlimit(RLIMIT_FSIZE, &saved) && signal(SIGXFSZ, handler) != SIG_ERR);
+    assert(read_size(path, server.modes.sizes, 2) == 0 && !unlink(path));
+
+    user->ready = 1;
+    comp_session_update_shown(&server);
+    ok_display_v1_try_mode(random_client_modes(clients[0]), 1);
+    ok_display_v1_try_mode(first, 99);
+    exchange();
+    assert(!server.modes.owner);
+    server.present_pending = 1;
+    refuse_mode = EAGAIN;
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    assert(server.present_pending && !server.modes.owner && server.width == WIDTH);
+    refuse_mode = 0;
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    assert(!server.present_pending && server.width == 512 && random_client_seconds(clients[1]) == 15);
+    /* A replacement lease holder knows only the active mode and files. */
+    server.modes.owner = NULL;
+    server.modes.trial = (struct display_trial){0};
+    comp_modes_resume(&server);
+    assert(server.width == WIDTH && access(path, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    ok_display_v1_keep(second);
+    exchange();
+    uint32_t deadline = server.modes.trial.deadline;
+    comp_modes_tick(&server, deadline - 1);
+    assert(server.modes.owner && server.modes.suggested == 1 && access(path, F_OK));
+    refuse_mode = EAGAIN;
+    comp_modes_tick(&server, deadline);
+    assert(!server.modes.owner && server.width == 512);
+    refuse_mode = 0;
+    comp_modes_tick(&server, deadline + 1000);
+    assert(server.width == WIDTH && !server.modes.owner);
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    refuse_mode = ENOMEM;
+    deadline = UINT32_MAX - 5000;
+    server.modes.trial.deadline = deadline;
+    comp_modes_tick(&server, deadline);
+    int before = mode_calls;
+    assert(!server.modes.owner);
+    comp_modes_tick(&server, deadline + 9999);
+    assert(mode_calls == before);
+    comp_modes_tick(&server, deadline + 10000);
+    comp_modes_tick(&server, deadline + 29999);
+    assert(mode_calls == before + 1 && server.width == 512);
+    refuse_mode = 0;
+    comp_modes_tick(&server, deadline + 30000);
+    assert(mode_calls == before + 2 && server.width == WIDTH && !server.modes.owner);
+    assert(access(server.modes.rollback, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    refuse_mode = ENOMEM;
+    comp_modes_cancel(&server);
+    refuse_mode = 0;
+    ok_display_v1_try_mode(first, 0);
+    exchange();
+    assert(!server.modes.owner && server.width == 512);
+    assert(!read_size(server.modes.rollback, server.modes.sizes, 2));
+    comp_modes_tick(&server, server.modes.trial.deadline);
+    assert(server.width == WIDTH && access(server.modes.rollback, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    before = mode_calls;
+    comp_seat_suspend(&server);
+    assert(!server.modes.owner && !server.lease_held && mode_calls == before && !access(server.modes.rollback, F_OK));
+    comp_seat_resume(&server);
+    assert(server.width == WIDTH && access(server.modes.rollback, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    user->locked = 1;
+    comp_session_update_shown(&server);
+    assert(server.width == WIDTH && !server.modes.owner);
+    user->locked = 0;
+    comp_session_update_shown(&server);
+    ok_display_v1_try_mode(second, 1);
+    ok_display_v1_destroy(second);
+    exchange();
+    assert(server.width == WIDTH && !server.modes.owner && access(path, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    ok_display_v1_keep(first);
+    exchange();
+    assert(!server.modes.owner && server.width == 512 && !access(path, F_OK));
+    assert(!backend_mode(&server, 0));
+    comp_modes_resume(&server);
+    assert(server.width == 512);
+    ok_display_v1_try_mode(first, 0);
+    ok_display_v1_revert(first);
+    exchange();
+    assert(server.width == 512 && !server.modes.owner);
+    assert(!backend_mode(&server, 0));
+    FILE* bad = fopen(path, "w");
+    assert(bad && fputs("512x384\nextra", bad) >= 0 && !fclose(bad));
+    comp_modes_resume(&server);
+    assert(server.width == WIDTH);
+    assert(!unlink(path) && !rmdir(directory));
+    assert(!backend_mode(&server, 0));
+    server.modes.path = NULL;
+    server.session_dir = NULL;
+    restore_window();
+    user->ready = 0;
+    comp_session_update_shown(&server);
+    exchange();
+}
+
 /* Input and what the session does with it */
 
 static void button(int down)
 {
-    comp_seat_input(&server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, 0);
+    comp_seat_input(&server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, UINT64_MAX);
 }
 
 static void move_pointer(char* what, size_t size)
@@ -163,13 +388,13 @@ static void move_pointer(char* what, size_t size)
     {
         if (below(4) && tablet)
         {
-            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, below(32768), 0);
-            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_Y, below(32768), 0);
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, below(32768), UINT64_MAX);
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_Y, below(32768), UINT64_MAX);
         }
         else if (!tablet)
         {
-            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, below(81) - 40, 0);
-            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, below(81) - 40, 0);
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, below(81) - 40, UINT64_MAX);
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, below(81) - 40, UINT64_MAX);
         }
         if (!below(3))
         {
@@ -178,7 +403,7 @@ static void move_pointer(char* what, size_t size)
         }
         for (unsigned device = 0; device < 2; ++device)
         {
-            comp_seat_input(&server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+            comp_seat_input(&server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
         }
     }
     snprintf(
@@ -252,20 +477,21 @@ static void step(char* what, size_t size)
 /* Repaints the damage, then everything; the number of pixels that differ. */
 static int compare(int number, const char* what)
 {
-    static uint32_t partial[WIDTH * HEIGHT];
+    static uint32_t partial[600 * 500];
+    const int width = server.width, height = server.height;
     const uint32_t* full = server.frame_pixels;
     repaint();
     assert(!server.repaint_needed);
-    memcpy(partial, full, sizeof(partial));
+    memcpy(partial, full, (size_t)width * height * 4);
     comp_damage_all(&server);
     server.cursor_changed = 1;
     repaint();
-    int count = 0, left = WIDTH, top = HEIGHT, right = 0, bottom = 0;
-    for (int i = 0; i < WIDTH * HEIGHT; ++i)
+    int count = 0, left = width, top = height, right = 0, bottom = 0;
+    for (int i = 0; i < width * height; ++i)
     {
         if ((partial[i] ^ full[i]) & 0xffffffu)
         {
-            const int x = i % WIDTH, y = i / WIDTH;
+            const int x = i % width, y = i / width;
             ++count;
             left = x < left ? x : left;
             right = x > right ? x : right;
@@ -296,10 +522,46 @@ static int run_seed(unsigned seed, int steps, int trace)
     state = (uint64_t)seed * 7919 + 1;
     next_random();
     start();
+    trials();
     char last[160] = "the start";
     for (int number = 0; number < steps; ++number)
     {
         char what[160] = "";
+        if (number % 37 == 1)
+        {
+            unsigned w = server.width == WIDTH ? 512 : WIDTH, h = w == WIDTH ? HEIGHT : 384;
+            repaint(); /* the seat takes input only for a picture on the screen */
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, 32767, UINT64_MAX);
+            comp_damage_all(&server);
+            comp_repaint(&server);
+            assert(server.present_pending);
+            uint32_t* old = server.frame_pixels;
+            uint32_t* pixels = calloc((size_t)w * h, 4);
+            assert(pixels && !comp_output_resize(&server, w, h, w * 4, 60000, pixels));
+            free(old);
+            assert(!server.present_pending && server.repaint_needed);
+            comp_seat_input(&server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
+            assert(wl_fixed_to_int(server.seat.pointer_x) == (int)w - 1);
+            exchange();
+            for (int i = 0; i < client_count; ++i)
+            {
+                random_client_check_output(clients[i], w, h);
+            }
+            struct comp_surface* surface;
+            wl_list_for_each(surface, &server.surfaces, link)
+            {
+                if (surface->mapped && surface->role == COMP_ROLE_TOPLEVEL && !surface->xdg->maximized)
+                {
+                    assert(surface->x >= 0 && surface->x < (int)w && surface->y >= 0 && surface->y < (int)h);
+                }
+                if (surface->layer && surface->layer->configured_once && !surface->layer->resize_deferred
+                    && !surface->layer->current.width)
+                {
+                    const struct comp_layer_state* layer = &surface->layer->current;
+                    assert(surface->layer->sent_width == (int)w - layer->margin_left - layer->margin_right);
+                }
+            }
+        }
         step(what, sizeof(what));
         exchange();
         if (*what)

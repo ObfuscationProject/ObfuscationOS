@@ -146,6 +146,30 @@ void comp_window_move(struct comp_surface* surface, int x, int y)
     comp_input_popup_place(surface->session);
 }
 
+static void reachable(struct comp_surface* surface, int rect[4])
+{
+    const int* usable = surface->session->usable;
+    const int top = usable[1] + (framed(surface) ? COMP_TITLE_HEIGHT : 0);
+    const int last_x = usable[0] + usable[2] - rect[2];
+    const int last_y = usable[1] + usable[3] - rect[3];
+    if (rect[0] > last_x)
+    {
+        rect[0] = last_x;
+    }
+    if (rect[1] > last_y)
+    {
+        rect[1] = last_y;
+    }
+    if (rect[0] < usable[0])
+    {
+        rect[0] = usable[0];
+    }
+    if (rect[1] < top)
+    {
+        rect[1] = top;
+    }
+}
+
 void comp_session_layout(struct comp_session* session)
 {
     struct comp_server* server = session->server;
@@ -208,10 +232,17 @@ void comp_session_layout(struct comp_session* session)
             comp_xdg_place(surface, rect[2], rect[3], rect[0], rect[1]);
             continue;
         }
-        /* A title bar under a panel could not be reached any more. */
-        const int first = usable[1] + (framed(surface) ? COMP_TITLE_HEIGHT : 0);
-        int x = surface->x < usable[0] ? usable[0] : surface->x;
-        comp_window_move(surface, x, surface->y < first ? first : surface->y);
+        int rect[4] = {surface->x, surface->y, surface->width, surface->height};
+        reachable(surface, rect);
+        if (surface->xdg->place_pending)
+        {
+            struct comp_xdg_surface* xdg = surface->xdg;
+            int pending[4] = {xdg->place[0], xdg->place[1], xdg->configure_width, xdg->configure_height};
+            reachable(surface, pending);
+            xdg->place[0] = pending[0];
+            xdg->place[1] = pending[1];
+        }
+        comp_window_move(surface, rect[0], rect[1]);
     }
 }
 
@@ -451,6 +482,10 @@ void comp_window_set_maximized(struct comp_surface* surface, int maximized)
         rect[3] = xdg->restore[3];
         rect[0] = rect[2] ? xdg->restore[0] : surface->x;
         rect[1] = rect[2] ? xdg->restore[1] : surface->y;
+        if (rect[2])
+        {
+            reachable(surface, rect);
+        }
     }
     comp_log(
         "OK_COMPOSITOR toplevel=%s surface=%u width=%d height=%d\n",
@@ -529,47 +564,6 @@ void comp_window_pressed(struct comp_server* server, struct comp_surface* root)
 
 /* Hit testing */
 
-static int contains(struct comp_surface* surface, int x, int y)
-{
-    return surface->mapped && surface->image && x >= surface->x && y >= surface->y && x < surface->x + surface->width
-           && y < surface->y + surface->height;
-}
-
-/* Hit test of one tree: children above, the surface, children below. */
-static struct comp_surface* tree_at(struct comp_surface* surface, int x, int y)
-{
-    struct comp_subsurface* sub;
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (!sub->above)
-        {
-            continue;
-        }
-        struct comp_surface* hit = tree_at(sub->surface, x, y);
-        if (hit)
-        {
-            return hit;
-        }
-    }
-    if (contains(surface, x, y))
-    {
-        return surface;
-    }
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (sub->above)
-        {
-            continue;
-        }
-        struct comp_surface* hit = tree_at(sub->surface, x, y);
-        if (hit)
-        {
-            return hit;
-        }
-    }
-    return NULL;
-}
-
 static struct comp_surface* list_at(struct wl_list* list, int x, int y)
 {
     struct comp_surface* root;
@@ -579,12 +573,12 @@ static struct comp_surface* list_at(struct wl_list* list, int x, int y)
         {
             continue;
         }
-        struct comp_surface* hit = tree_at(root, x, y);
+        struct comp_surface* hit = comp_tree_at(root, x, y);
         if (hit)
         {
             return hit;
         }
-        if (framed(root))
+        if (framed(root) && (x < root->x || y < root->y || x >= root->x + root->width || y >= root->y + root->height))
         {
             /* Its frame, and the room outside the border that resizes. */
             int box[4], margin = root->xdg->maximized ? 0 : COMP_RESIZE_MARGIN;

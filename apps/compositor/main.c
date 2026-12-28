@@ -11,8 +11,8 @@
  * The first form, the default without arguments, is the graphical session's
  * display server (docs/plans/DESKTOP_CONTRACT.md): a PID1 notify service of
  * the unprivileged `display` user. It opens the control socket DIR/control
- * (default /run/wayland) for sessiond, writes one byte to
- * OK_SERVICE_READY_FD, asks seatd (default /run/seatd.sock) for the seat, and
+ * (default /run/wayland) for sessiond, asks seatd for the seat, writes one
+ * byte to OK_SERVICE_READY_FD after the first presented frame and
  * opens the greeter's and the sessions' sockets when sessiond says so. It
  * starts no client. The hosted tests run it as their own user (--control-uid)
  * and may take the seat without a broker (--seatd none).
@@ -382,6 +382,7 @@ int main(int argc, char** argv)
         }
     }
     comp_tracing = comp_reports && (options.local || options.trace);
+    server.ready_fd = ready;
     server.background = options.background;
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;
@@ -389,7 +390,7 @@ int main(int argc, char** argv)
     server.font_dir = options.font_dir;
     server.seat.repeat_rate = options.repeat_rate;
     server.seat.repeat_delay = options.repeat_delay;
-    server.session_dir = options.session_dir;
+    server.session_dir = options.local ? options.runtime_dir : options.session_dir;
     server.seatd_path = options.local ? NULL : options.seatd_path;
     server.control_uid = options.control_uid;
     server.idle_period_ms = options.local ? 0 : options.idle_period * 1000u;
@@ -424,23 +425,15 @@ int main(int argc, char** argv)
     {
         return 1;
     }
-    server.frame = pixman_image_create_bits(
-        PIXMAN_x8r8g8b8,
-        (int)server.width,
-        (int)server.height,
-        server.frame_pixels,
-        (int)server.pitch
-    );
-    server.scene_pixels = calloc((size_t)server.width * server.height, 4);
-    server.scene = server.scene_pixels ? pixman_image_create_bits(
-                                             PIXMAN_x8r8g8b8,
-                                             (int)server.width,
-                                             (int)server.height,
-                                             server.scene_pixels,
-                                             (int)server.width * 4
-                                         )
-                                       : NULL;
-    if (!server.frame || !server.scene)
+    if (server.frame_pixels
+        && comp_output_resize(
+            &server,
+            server.width,
+            server.height,
+            server.pitch,
+            server.refresh_mhz,
+            server.frame_pixels
+        ))
     {
         return fail("frame-image", ENOMEM);
     }
@@ -454,7 +447,8 @@ int main(int argc, char** argv)
     }
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server)
         || comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server)
-        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server))
+        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server)
+        || comp_modes_init(&server))
     {
         return fail("globals", ENOMEM);
     }
@@ -486,23 +480,26 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    else
-    {
-        comp_log(
-            "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
-            server.session_dir,
-            server.output_name,
-            server.width,
-            server.height,
-            server.device_count
-        );
-        if (notify_ready(ready) != 0)
-        {
-            return fail("ready-notify", errno);
-        }
-    }
+    int announced = options.local;
     while (!server.quit)
     {
+        if (!announced && server.lease_held && server.lease_generation && server.lease_presented)
+        {
+            if (notify_ready(ready) != 0)
+            {
+                return fail("ready-notify", errno);
+            }
+            server.ready_fd = -1;
+            announced = 1;
+            comp_log(
+                "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
+                server.session_dir,
+                server.output_name,
+                server.width,
+                server.height,
+                server.device_count
+            );
+        }
         /* Let clients handle input while the synchronous present runs. */
         wl_display_flush_clients(server.display);
         if (server.lease_held && server.repaint_needed && !server.present_pending && !server.retry_waiting)
@@ -528,11 +525,18 @@ int main(int argc, char** argv)
     wl_display_destroy_clients(server.display);
     comp_session_fini(&server);
     comp_seat_client_fini(&server);
+    wl_event_source_remove(server.modes.timer);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
     wl_event_source_remove(server.signal_source);
-    pixman_image_unref(server.frame);
-    pixman_image_unref(server.scene);
+    if (server.frame)
+    {
+        pixman_image_unref(server.frame);
+    }
+    if (server.scene)
+    {
+        pixman_image_unref(server.scene);
+    }
     free(server.scene_pixels);
     if (server.default_cursor)
     {
@@ -543,7 +547,7 @@ int main(int argc, char** argv)
     comp_seat_keymap_fini(&server);
     backend_close(&server);
     wl_display_destroy(server.display);
-    int exit_code = server.revoked ? 3 : client_exit > 0 ? client_exit : 0;
+    int exit_code = server.revoked ? 3 : server.present_failed ? 1 : client_exit > 0 ? client_exit : 0;
     comp_log("OK_COMPOSITOR exit=%d client_exit=%d frames=%u\n", exit_code, client_exit, server.frame_serial);
     return exit_code;
 }

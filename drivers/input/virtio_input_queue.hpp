@@ -7,12 +7,13 @@
 // each event it reports; without one, QEMU drops the event. The harvester
 // moves every completed event into a staging ring and gives its buffer back
 // to the device at once. With an interrupt line the interrupt handler
-// refills buffers on arrival. poll() also harvests before reporting empty,
-// in case the device completed a buffer before its interrupt was served.
-// seat0 consumes the staging ring through poll(). The staging ring has one
-// producer (the harvester) and one consumer (poll), so it needs no lock.
+// refills buffers on arrival. poll() also harvests, in case the device
+// completed a buffer without its interrupt being served. seat0 consumes the
+// staging ring through poll(). The harvester and poll share a lock so a loss
+// can invalidate the entire unread backlog.
 
-#include <ok/core/types.hpp>
+#include <ok/display/device.hpp>
+#include "../virtio/io.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -21,21 +22,7 @@ namespace os::drivers::input_detail
 {
 using namespace ok;
 
-template <typename T>
-constexpr T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return __builtin_bswap16(value);
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return __builtin_bswap32(value);
-    }
-#endif
-    return value;
-}
+using virtio::little;
 
 // One event as the device writes it (little-endian evdev type/code/value).
 struct Event
@@ -46,12 +33,7 @@ struct Event
 
 static_assert(sizeof(Event) == 8);
 
-// A decoded event in host order.
-struct Staged
-{
-    u16 type, code;
-    i32 value;
-};
+using Staged = display::InputSample;
 
 template <usize Capacity>
 class Staging
@@ -77,6 +59,12 @@ public:
         }
     }
 
+    // Lease boundary, with the producer excluded.
+    void discard()
+    {
+        tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+    }
+
     // Consumer side (poll).
     [[nodiscard]] bool pop(Staged& out)
     {
@@ -95,7 +83,7 @@ public:
         return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
     }
 
-    // Deepest backlog seen, and events dropped because the ring was full.
+    // Deepest backlog seen, and records invalidated by loss.
     [[nodiscard]] u32 peak() const
     {
         return peak_.load(std::memory_order_relaxed);
@@ -106,59 +94,120 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
-    void count_drop()
+    // Both sides are excluded while the gap replaces the unread backlog.
+    void lose_event(u32 count = 1)
     {
-        dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        dropped_.store(dropped() + size() + count, std::memory_order_relaxed);
+        discard();
+    }
+
+    void retire()
+    {
+        lose_event();
+        retired_ = true;
+    }
+
+    [[nodiscard]] bool retired() const
+    {
+        return retired_;
+    }
+
+    // The device was reset and has a new queue.
+    void restart()
+    {
+        discard();
+        retired_ = false;
     }
 
 private:
+    bool retired_{};
     Staged events_[Capacity]{};
     std::atomic<u32> head_{0}, tail_{0}, peak_{0}, dropped_{0};
 };
 
-// Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring until the used ring is empty. A buffer is
-// always reposted, so the device never runs out; an event that finds the
-// staging ring full is dropped and counted (seat0 itself drops beyond its
-// own queue). `used` and `available` are the driver's running indices. Returns the
-// number moved; the caller notifies the device when it is not zero. `Ring` is
-// a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
+// Buffers given back, and records poll() can now deliver. A loss counts as
+// the one record that tells of it: the backlog it replaced is gone.
+struct Harvest
+{
+    usize moved{}, added{};
+};
+
+// Moves completed events from the used ring into `staging` and gives their
+// buffers back. The reposts are published together, only after validating one
+// used snapshot. `used` and `available` are the driver's running indices.
+// Notify the device for moved buffers and the seat for added records. `Ring`
+// is a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
 // orders the ring accesses as the transport's barrier does.
 template <u16 Size, typename Ring, usize Capacity, typename Barrier>
-usize harvest(
+Harvest harvest(
     Ring& ring,
     const Event* buffers,
     u16& used,
     u16& available,
     Staging<Capacity>& staging,
+    display::InputOrigin origin,
     Barrier&& barrier
 )
 {
-    usize moved = 0;
-    for (;;)
+    if (staging.retired())
     {
-        barrier();
-        if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
-        {
-            break;
-        }
+        return {};
+    }
+    barrier();
+    const u16 end = little(*reinterpret_cast<volatile u16*>(&ring.used.index));
+    const u16 count = static_cast<u16>(end - used);
+    if (!count)
+    {
+        return {};
+    }
+    const u16 outstanding = static_cast<u16>(available - used);
+    if (count > outstanding || outstanding > Size)
+    {
+        staging.retire();
+        return {0, 1};
+    }
+    // The device publishes the elements and payloads before the index.
+    barrier();
+    usize added = 0;
+    // The backend may have dropped releases after consuming its last buffer.
+    const bool exhausted = count == outstanding;
+    if (exhausted)
+    {
+        staging.lose_event(count);
+        added = 1;
+    }
+    bool seen[Size]{};
+    for (u16 index = 0; index < count; ++index)
+    {
         const auto element = ring.used.ring[used % Size];
         ++used;
-        const auto id = static_cast<u16>(little(element.id) % Size);
-        const auto& event = buffers[id];
-        if (staging.full())
+        const auto id = little(element.id);
+        if (id >= Size || seen[id])
         {
-            staging.count_drop();
+            staging.retire();
+            return {0, 1};
+        }
+        seen[id] = true;
+        ring.available.ring[(available + index) % Size] = little(static_cast<u16>(id));
+        if (exhausted)
+        {
+            continue;
+        }
+        if (little(element.length) != sizeof(Event) || staging.full())
+        {
+            staging.lose_event();
+            added = 1;
         }
         else
         {
-            staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
+            const auto& event = buffers[id];
+            staging.push({{little(event.type), little(event.code), static_cast<i32>(little(event.value))}, origin});
+            ++added;
         }
-        ring.available.ring[available % Size] = little(id);
-        barrier();
-        *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
-        ++moved;
     }
-    return moved;
+    available += count;
+    barrier();
+    *reinterpret_cast<volatile u16*>(&ring.available.index) = little(available);
+    return {count, added};
 }
 } // namespace os::drivers::input_detail

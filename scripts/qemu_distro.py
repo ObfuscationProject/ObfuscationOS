@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -34,6 +35,35 @@ def virtio_disk_args(disk: Path, mmio: bool = False) -> list[str]:
         "-device",
         "virtio-blk-device,drive=fsdisk" if mmio else "virtio-blk-pci,drive=fsdisk",
     ]
+
+
+def sound_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--sound", metavar="BACKEND", help="Attach Virtio sound on QEMU 8.2+ (none, sdl, ...)")
+    group.add_argument("--sound-wav", type=Path, metavar="FILE", help="Capture 48 kHz stereo S16 in a WAV file")
+
+
+def require_sound_version(qemu: Path) -> None:
+    version = subprocess.run([str(qemu), "--version"], capture_output=True, text=True, timeout=10)
+    match = re.search(r"QEMU emulator version (\d+)\.(\d+)", version.stdout)
+    if version.returncode or not match or tuple(map(int, match.groups())) < (8, 2):
+        raise ValueError(f"Virtio sound requires QEMU 8.2 or newer: {qemu}")
+
+
+def sound_args(arch: str, sound: str | None, wav: Path | None) -> list[str]:
+    if sound is None and wav is None:
+        return []
+    if wav is not None:
+        if sound is not None:
+            raise ValueError("choose one sound backend")
+        backend = "wav,id=a0,path=" + str(wav).replace(",", ",,")
+    else:
+        if not sound or not re.fullmatch(r"[a-z0-9_-]+", sound) or sound == "wav":
+            raise ValueError("supply a backend name or use --sound-wav FILE")
+        backend = f"{sound},id=a0"
+    bus = "device" if arch in {"aarch64", "arm32", "rv64", "rv32"} else "pci"
+    return ["-audiodev", backend + ",out.frequency=48000,out.channels=2,out.format=s16",
+            "-device", f"virtio-sound-{bus},audiodev=a0"]
 
 
 def ramfb_args() -> list[str]:
@@ -122,7 +152,8 @@ def smp_irqs_problem(line: str) -> str | None:
 
 
 def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
-                *, native_profile: bool = False, entropy: str = "virtio", cpus: int = 1) -> list[str]:
+                *, native_profile: bool = False, entropy: str = "virtio", cpus: int = 1,
+                sound: str | None = None, sound_wav: Path | None = None) -> list[str]:
     if arch not in {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"}:
         raise SystemExit(f"qemu-distro is not configured for {arch}")
     if entropy not in {"virtio", "none"}:
@@ -133,6 +164,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
         raise ValueError("the native PPC profile is single-CPU")
 
     common = ["-serial", "stdio", "-monitor", "none", "-no-reboot", "-display", display]
+    common += sound_args(arch, sound, sound_wav)
     if arch == "i386":
         common += ["-cpu", "max"]
     if cpus > 1:
@@ -394,6 +426,7 @@ def run_interactive(command: list[str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    sound_options(parser)
     parser.add_argument(
         "--qemu",
         required=True,
@@ -435,13 +468,19 @@ def main() -> int:
     if not rootfs.is_file():
         raise SystemExit(f"rootfs image does not exist: {rootfs}")
 
+    if args.sound is not None or args.sound_wav is not None:
+        try:
+            require_sound_version(qemu)
+        except ValueError as error:
+            parser.error(str(error))
     with tempfile.TemporaryDirectory(prefix="obfuscationos-qemu-") as temp_dir:
         runtime_rootfs = rootfs if args.persist else Path(temp_dir) / rootfs.name
         if not args.persist:
             shutil.copy2(rootfs, runtime_rootfs)
         try:
             command = command_for(qemu, arch, kernel, runtime_rootfs, args.display,
-                                  native_profile=args.native_profile, entropy=args.entropy, cpus=args.smp)
+                                  native_profile=args.native_profile, entropy=args.entropy, cpus=args.smp,
+                                  sound=args.sound, sound_wav=args.sound_wav)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         print(f"[qemu-distro] arch={arch} fs={args.fs} qemu={qemu} kernel={kernel} rootfs={rootfs}"

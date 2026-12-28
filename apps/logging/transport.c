@@ -1,10 +1,10 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "../lib/server_wait.h"
 #include "logging.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -334,7 +334,11 @@ int lg_server_step(struct lg_server* s, struct lg_store* store, uint64_t now)
         int fd = ok_accept4(s->listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
         if (fd < 0)
         {
-            return errno == EINTR || errno == EAGAIN || errno == EMFILE || errno == ENFILE ? 0 : -1;
+            if (errno == EMFILE || errno == ENFILE)
+            {
+                return SERVER_FULL;
+            }
+            return errno == EINTR || errno == EAGAIN ? 0 : -1;
         }
         *c = (struct lg_client){.fd = fd, .deadline = now + LG_DEADLINE};
         ok_socklen_t length = sizeof(c->peer);
@@ -406,7 +410,7 @@ int lg_server_step(struct lg_server* s, struct lg_store* store, uint64_t now)
     }
     if (count < 0 && errno == EINTR)
     {
-        return 0;
+        return SERVER_RETRY;
     }
     /* Only a complete validated frame earns a separate, fixed persistence and
      * reply budget. Fragment arrival never extends admission. */

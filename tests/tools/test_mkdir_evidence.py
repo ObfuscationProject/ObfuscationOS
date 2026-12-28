@@ -77,7 +77,14 @@ class CreationEvidenceTests(unittest.TestCase):
             linux_elf = bytearray(16)
             linux_elf[7] = 3
             (probe / "bootstrap.elf").write_bytes(linux_elf)
+            from kernel_sdk import image_sdk_identity
+            from build_musl_probe import pressure_sources
+            sources = pressure_sources("fds.c")
+            contract = {"kernel_sdk_manifest_sha256": "c" * 64,
+                        "scheduler_limits": {"OK_SDK_MAX_PROCESSES": 64, "OK_SDK_MAX_PROCESS_FDS": 64}}
             (probe / "manifest.json").write_text(json.dumps({
+                **contract, "mode": "debug", "pressure_probe": "fds.c", "probe_sources": sources,
+                "probe_sha256": sources["tests/musl/fds.c"],
                 "architecture": "x86_64", "musl": "1.2.5", "status": "built-not-executed",
                 "elf_sha256": hashlib.sha256(linux_elf).hexdigest()}))
             native = work / "runner.elf"
@@ -85,7 +92,8 @@ class CreationEvidenceTests(unittest.TestCase):
             # becomes a sparse extent which the bootstrap image profile rejects.
             native.write_bytes(b"\x7fELF" + bytes(12))
             kernel = work / "kernel.bin"
-            kernel.write_bytes(b"fixture preparation only")
+            identity = image_sdk_identity("x86_64", "debug", contract)
+            kernel.write_bytes(b"fixture preparation only\0" + identity.encode() + b"\0")
             qemu = work / "never-executed-qemu"
             qemu.write_bytes(b"fixture preparation stops before execution")
             def stop_at_guest(command, *args, **kwargs):

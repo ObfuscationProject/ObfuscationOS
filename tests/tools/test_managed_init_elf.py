@@ -66,6 +66,8 @@ class ManagedInitElfTests(unittest.TestCase):
             ("dynamic", lambda data: struct.pack_into("<I", data, 64, 2)),
             ("interpreter", lambda data: struct.pack_into("<I", data, 64, 3)),
             ("nonexecutable-entry", lambda data: struct.pack_into("<I", data, 68, 4)),
+            ("writable-code", lambda data: struct.pack_into("<I", data, 68, 7)),
+            ("unreadable-code", lambda data: struct.pack_into("<I", data, 68, 1)),
             ("load-too-large", lambda data: struct.pack_into("<Q", data, 96, 257)),
             ("end-at-word-limit", lambda data: struct.pack_into("<Q", data, 104,
                                                                   (1 << 64) - 0x40000000)),

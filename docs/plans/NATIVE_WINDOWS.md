@@ -1,7 +1,7 @@
 # Native windows
 
-Status: accepted by the project owner on 2026-12-22. No code yet. Decision:
-[0011](../decisions/0011-native-window-protocol.md).
+Accepted by the project owner on 2026-12-22. Steps 1–3 are implemented. Step 4
+targets window interface version 3. See decision [0011](../decisions/0011-native-window-protocol.md).
 
 ## Goal
 
@@ -61,7 +61,7 @@ message:
 | manager | root, one (`sessiond`) | create and end desktops, show, lock and unlock them |
 | compositor | the seat lease holder, one | read the shown desktop's scene, map its buffers read-only, present |
 | shell | the desktop's user, one per desktop | layer windows, the task list, minimize and close others |
-| input method | the desktop's user, one per desktop | receive keys first while a text field is active |
+| input method | the desktop's user, one per desktop | receive offered keys, check peers and present candidates |
 | program | the desktop's user | its own windows |
 
 A *desktop* is one session's set of windows. It has a number and a uid. A
@@ -77,24 +77,40 @@ desktop is the only one with a lock layer.
 | program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `ACT` (activate, move, resize) |
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
-| input method | `SET_TEXT_FIELD` (program), `RETURN_KEY` (input method) |
+| input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, update, end, check), `RETURN_KEY` |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
-Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
-outside) and `layer` (background, panel, overlay, lock). There are no child
-windows: a program draws its own controls.
+The toolkit, engine and bridge query GET_BUDGET. Fit drawable
+extents to max_pixels, the ceiling for equal replacement pictures.
+EOVERFLOW requires a smaller extent and full repaint. ENOSPC and ENOMEM
+can clear after buffer release. The bridge accounts for the other
+surfaces of the same process before accepting a resize. The snapshot
+reserves no memory. Use pair_pixels for first admission and
+available_pixels for replacements. The shell and engine can claim
+one protected picture each within service_pixels.
+
+A program creates a `toplevel` or a `popup` bound to its parent and
+draws its own controls. A popup waits for resolved parent-relative
+coordinates before drawing or repositioning again. Toplevels and layers interpret
+the third value as state. A click outside dismisses the popup. A `layer`
+can provide the background, panel, overlay or lock screen. Only the
+engine creates a `candidate` window.
 
 ### Events
 
+All roles use CONNECT version 3 and 56-byte events. TEXT_FIELD,
+KEY_CONSUMED and REPEAT_STOP coordinate the two endpoints.
+
 `read()` returns whole records: `CONFIGURE`, `CLOSE`, `FOCUS`, `KEY`,
 `POINTER`, `BUTTON`, `WHEEL`, `FRAME`, `BUFFER_RELEASED`, `CLIPBOARD`,
-`LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
+`LIST_CHANGED`, `DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
 `LOCKED` for the manager.
 
-- `CONFIGURE`, `CLOSE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
-  as state in the window they concern, not in a queue. A slow program sees the
-  latest state, not a backlog, and none of these can be lost. (Built this way
-  in step 1.)
+- `CONFIGURE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
+  as state in the window they concern. An ordinary `CLOSE` preserves
+  its first input boundary. Process earlier decisions and pending paste
+  before asking the application to close. An outside overlay close
+  identifies the press that dismissed it.
 - Keys and buttons need a bounded queue per connection, which comes with step 2.
 - They are never merged. When the queue is full they are dropped,
   and the program gets `SYNC_LOST` with the current modifiers, so no key stays
@@ -126,8 +142,9 @@ devices. `/dev/input` then delivers nothing, so the compositor cannot read keys
 although it holds the lease. Without a compositor everything is as today: the
 rescue console and Ctrl+Alt+Backspace stay in the kernel.
 
-- Keys go to the focused window of the shown desktop. The release of a key goes
-  where the press went.
+- The kernel offers eligible presses to the designated engine first.
+  Forwarded and direct keys reach the focused program. The service
+  routes releases by press serial.
 - The kernel tracks modifiers and delivers evdev key codes. Turning them into
   text stays in `lib/gui`.
 - The kernel tests hits against the window rectangle plus the frame metrics the
@@ -162,8 +179,8 @@ First values, each with its own error, checked before anything is allocated:
 | | |
 | --- | --- |
 | Desktops | 8, plus the greeter's |
-| Connections | 64 per desktop, 128 for one user other than root, 256 in the system |
-| Windows | 64 per connection, 256 per desktop |
+| Connections | 64 per opening PID, 212 programs per desktop, 212 per non-root opening uid, 256 in the system |
+| Windows | 64 per connection, 128 per opening PID, 247 ordinary slots plus eight layers and one candidate per desktop |
 | Buffers | 3 per window |
 | Buffer memory | half of RAM together, a quarter for one desktop, an eighth kept for the greeter |
 | Unread keys and buttons | 256 per connection (step 2) |
@@ -187,7 +204,7 @@ First values, each with its own error, checked before anything is allocated:
 
 ## Wayland and X11
 
-The bridge is one process per session. It runs as the session's user, not as the
+[The optional bridge](../../apps/wayland-bridge/README.md) is one process per session. It runs as the session's user, not as the
 display user, and is started when the first Wayland program connects.
 
 - It speaks Wayland to its programs and the native interface to the kernel. A
@@ -226,24 +243,47 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    Randomized request sequences run in the hosted tests with sanitizers. (Built:
    module ABI 101, UAPI 0.21.0.)
 3. **Compositor.** The native scene, frames and damage; restart without losing
-   windows. (Built: module ABI 102, UAPI 0.22.0,
-   [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).)
-4. **lib/gui.** The native backend, chosen at build time; then the desktop, the
-   greeter and the input method.
+   windows. See [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).
+4. **lib/gui.** The [native program backend](../DESKTOP_APPS.md#native-programs)
+   builds the terminal, files, editor, settings, tasks, logs, desktop,
+   greeter, settings helper and pinyin engine with
+   `xmake desktop-build --backend=native --kernel-sdk=SDK`.
+   With the paired ABI 103 shell
+   contract the [native shell](../DESKTOP_SHELL.md#native-windows) uses
+   layers, task controls and the version 3 event stream.
+   [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
+   a kernel field number. The kernel orders decisions, dispatch and recovery.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
    libwayland leaves the base image.
-6. **Wayland bridge** as a package, tested with an unmodified foreign program.
+6. **Wayland bridge** as a package. `xmake wayland-bridge-build` selects
+   the program backend for the shared Wayland protocol handlers. Hosted
+   checks include unmodified wlgrow. The native session launcher supplies
+   the listening socket for on-demand startup. Guest qualification and
+   testing an external toolkit application remain open.
 7. **X11** through XWayland.
 
 Steps 1 to 3 raise the module ABI and the public UAPI version.
 
+## Integration points for the next service
+
+The current desktop uses only validated SDK records. The following are
+the consumers to qualify against the final shell SDK export.
+
+| Service feature | Consumer |
+| --- | --- |
+| Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. `native/window.c` connects the role and dispatches events. |
+| Window list, activation, minimization and close | `native/shell.c` enumerates and controls tasks for `apps/gui/desktop/main.c`. Task activation restores minimized windows. |
+| Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
+| Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
+| Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |
+| Session policy | `apps/sessiond/native.c` owns applications and supervises the manager, shell and engine on one authenticated desktop. Login, greeter policy and bridge listener integration remain at step 5. No step 4 build changes the image default. |
+
+See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
+for program, engine and bridge coverage before that switch.
+
 ## Open points
 
-- Text around the caret for the input method: through the kernel in bounded
-  records, or over a socket between `lib/gui` and the engine with the kernel's
-  field number. The second keeps text out of the kernel and is preferred;
-  step 4 decides.
 - More than one display, scale factors, touch and drag and drop are not in the
   first version. The records leave room for an output number and a scale.
 - What the kernel gains in code must be measured after step 2, together with the

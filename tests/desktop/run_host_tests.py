@@ -38,6 +38,10 @@ tests and the reference renderer with the host compilers
              frame of the three programs, and the learned words over a
              restart, damaged ones included.
 
+With --backend native --kernel-sdk DIR instead of --scanner, run the native
+service model, program and shell unit tests and all eight repaint comparisons.
+The native programs use their actual backend on the hosted service.
+
 With --sanitize everything is built with ASan and UBSan. No guest and no
 kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 """
@@ -288,11 +292,12 @@ def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
 def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: Path, steps) -> dict:
     session = Session(work, compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]), str(path)],
                       env)
-    session.until(lambda t: "OK_EDIT ready" in t and "OK_EDIT frame=" in t, "the editor's first frame")
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t, "the editor's first load and frame")
     session.settle()
     frames = session.text().count("OK_EDIT frame=")
+    expected = ds.editor_script(session.text())[1]["events"] + 2
     session.tap("ctrl")
-    session.until(lambda t: "OK_EDIT unchanged=2 " in t, "ignored modifier and release")
+    session.until(lambda t: f"OK_EDIT unchanged={expected} " in t, "ignored modifier and release")
     session.settle()
     if frames != session.text().count("OK_EDIT frame="):
         raise AssertionError("ignored editor input redrew the window")
@@ -367,7 +372,8 @@ def two_clients(work: Path, compositor: Path, tools: dict, env: dict, document: 
     command = (f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and
                   len(ds.MAPPED.findall(t)) == 2, "both windows")
     session.settle()
     return session
@@ -559,7 +565,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     session.type("stty echo\n")
     # The document would exceed its limit: refused, unchanged.
     session.click(*where.corner(where.editor))
-    for count in range(1, 4):  # one at a time: a new request replaces one still unanswered
+    for count in range(1, 4):
         session.tap("end", "ctrl")
         session.tap("v", "ctrl")
         session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == count,
@@ -568,7 +574,9 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
     if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
         raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
+    frames = session.text().count("OK_EDIT frame=")
     session.tap("q", "ctrl")
+    session.until(lambda t: t.count("OK_EDIT frame=") > frames, "the discard warning")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
     session.type("exit\n")
@@ -584,7 +592,7 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
                                                      "--editor", str(tools["bin"] / "wledit"), str(root)], env)
-    session.until(lambda t: "OK_FILES ready" in t and "OK_FILES frame=" in t, "the file manager's first frame")
+    session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
     session.tap("n", "ctrl")
@@ -891,7 +899,8 @@ def ime_session(work: Path, compositor: Path, tools: dict, env: dict, document: 
                f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
                   len(ds.MAPPED.findall(t)) == 2, "both windows and the engine")
     session.settle()
     return session
@@ -975,17 +984,17 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
                                 for r in ds.terminal_script(t)[1]["screen"].values()), "the typed command")
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
-    session.type("nihao")
-    terminal = ime_popup(session, tools, None, "terminal")
-    session.type(" \n")
-    session.until(lambda t: any(r["text"] == "你好" for r in ds.terminal_script(t)[1]["screen"].values()),
-                  "你好 echoed in the terminal")
-    session.tap("spc", "ctrl")
+    # Only the native backend can protect a program that reads a hidden line, so here the
+    # terminal is no text field: its keys are the program's even in Chinese mode.
+    session.type("nihao\n")
+    session.until(lambda t: any(r["text"] == "nihao" for r in ds.terminal_script(t)[1]["screen"].values()),
+                  "nihao echoed in the terminal")
+    panel.toggle()
     session.until(lambda t: "OK_IME saved " in t, "the learned words' first save")
     session.until(lambda t: panel.labels == ["英", "中", "英", "中", "英"], f"the panel's labels {panel.labels}")
     first = ime_end(session, where, tools, None)
     words = learned.read_text()
-    if " wo ai bei jing tian an men 我爱北京天安门\n" not in words or " ni hao 你好\n" not in words:
+    if " wo ai bei jing tian an men 我爱北京天安门\n" not in words or " ni hao " in words:
         raise AssertionError(f"learned: {words}")
     if (learned.stat().st_mode & 0o777) != 0o600:
         raise AssertionError("others may read the learned words")
@@ -1009,26 +1018,33 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     damaged = learned.read_bytes()[:-20]
     learned.write_bytes(damaged)
     session = ime_session(work / "third", compositor, tools, env, work / "third.txt", learned)
-    if "OK_IME learned=damaged errno=22 aside=0" not in session.text():
+    if "OK_IME learned=damaged aside=0" not in session.text():
         raise AssertionError("the damaged file was not noticed")
     third = ime_end(session, Windows(session), tools, None)
     if Path(f"{learned}.bad").read_bytes() != damaged or learned.exists():
         raise AssertionError("the damaged file was not set aside")
     return {"checks": int(counts.group(1)), "frames": [first, second, third], "popup": popup, "paged": paged,
-            "terminal": terminal, "checkpoint": checkpoint, "labels": panel.labels}
+            "checkpoint": checkpoint, "labels": panel.labels}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--fonts", type=Path, required=True)
-    parser.add_argument("--scanner", type=Path, required=True)
+    parser.add_argument("--backend", choices=("wayland", "native"), default="wayland")
+    parser.add_argument("--kernel-sdk", type=Path)
+    parser.add_argument("--scanner", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--sanitize", action="store_true")
     parser.add_argument("--seeds", type=int, default=repaint_programs.SEEDS, help="of tests/desktop/repaint_programs.py")
     args = parser.parse_args()
+    native = args.backend == "native"
+    if native and not args.kernel_sdk:
+        parser.error("the native backend requires --kernel-sdk")
+    if not native and not args.scanner:
+        parser.error("the Wayland backend requires --scanner")
     out = args.output.resolve()
     if out.exists():
         raise SystemExit(f"output exists: {out}")
@@ -1037,20 +1053,35 @@ def main() -> int:
     result: dict = {"scope": "model (hosted; no guest)", "sanitize": args.sanitize, "results": {}}
     status = 0
     sanitize = ["--sanitize"] if args.sanitize else []
+    backend = ["--backend", "native", "--kernel-sdk", str(args.kernel_sdk)] if native else ["--scanner", str(args.scanner)]
     try:
-        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", "--scanner", str(args.scanner),
+        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", *backend,
              "--archives", str(args.archives), "--fonts", str(args.fonts), "--cc", args.cc, "--cxx", args.cxx,
              "--out", str(out / "build"), *sanitize], log)
-        run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
-             "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
+        if not native:
+            run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
+                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
-        run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
-        run([str(tools["bin"] / "ime_save_tests")], log)
+        programs = repaint_programs.APPLICATIONS
+        if native:
+            scratch = out / "shell"
+            scratch.mkdir()
+            run([str(tools["bin"] / "native_tests")], log, timeout=60)
+            run([str(tools["bin"] / "desktop_client_tests"), str(tools["fonts"])], log, cwd=scratch)
+            run([str(tools["bin"] / "shell_tests"), str(tools["fonts"]), str(tools["share"] / "okgui/names.tsv"),
+                 str(tools["share"] / "applications"), str(scratch)], log)
+            programs += repaint_programs.SHELL
+        else:
+            run([str(tools["bin"] / "layer_client_tests")], log)
+            run([str(tools["bin"] / "wayland_input_tests")], log)
+            run([str(tools["bin"] / "ime_save_tests")], log, cwd=out)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)
@@ -1059,7 +1090,13 @@ def main() -> int:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
         result["results"]["repaint"] = repaint_programs.compare(build, tools["fonts"], out / "repaint",
-                                                                repaint_programs.APPLICATIONS, args.seeds)
+                                                                programs, args.seeds)
+        if native:
+            result["status"] = "passed"
+            result["results"]["native"] = "passed"
+            (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print(f"PASS scope=model native desktop clients and window service: {result['results']}")
+            return 0
         env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
                "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
@@ -1099,6 +1136,9 @@ def main() -> int:
         result["status"] = "failed"
         result["error"] = repr(error)
         print(f"FAIL scope=model desktop host tests: {error}")
+        if log.is_file():
+            print("--- the end of the log")
+            print("\n".join(line[-400:] for line in log.read_text(errors="replace").splitlines()[-12:]))
         status = 1
     finally:
         for process in Session.started:  # a failed scenario leaves its session behind

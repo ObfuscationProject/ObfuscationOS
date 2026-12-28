@@ -50,6 +50,11 @@ static int event(char what)
 
 static int mock_open(const char* path, int flags, ...)
 {
+    if (!strcmp(path, LG_CONFIG_PATH))
+    {
+        errno = ENOENT;
+        return -1;
+    }
     mode_t mode = 0;
     if (flags & O_CREAT)
     {
@@ -267,7 +272,10 @@ static int mock_renameat(int a, const char* x, int b, const char* y)
 
 static void setup(void)
 {
-    char pattern[] = "/tmp/ok-logging-XXXXXX";
+    const char* tmp = getenv("TMPDIR");
+    char pattern[sizeof(fixture)];
+    int length = snprintf(pattern, sizeof(pattern), "%s/ok-logging-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    assert(length > 0 && (size_t)length < sizeof(pattern));
     char* p = mkdtemp(pattern);
     assert(p);
     strcpy(fixture, p);
@@ -948,8 +956,22 @@ static int t_clock(clockid_t id, struct timespec* out)
     return 0;
 }
 
+static int daemon_poll;
+
 static int t_poll(struct pollfd* fds, nfds_t n, int timeout)
 {
+    if (daemon_poll)
+    {
+        assert(n == 1 && fds->events == POLLIN);
+        assert(daemon_poll != 2 ? (fds->fd == 24 && timeout == -1) : (fds->fd == 25 && timeout == 200));
+        if (daemon_poll++ == 2)
+        {
+            fds->revents = POLLERR;
+            return 1;
+        }
+        errno = EIO;
+        return -1;
+    }
     assert(n == 1 && fds->fd == 24 && timeout == 10);
     milliseconds += 10;
     return 0;
@@ -957,6 +979,10 @@ static int t_poll(struct pollfd* fds, nfds_t n, int timeout)
 
 static ssize_t t_write(int fd, const void* p, size_t n)
 {
+    if (fd == STDERR_FILENO && daemon_poll)
+    {
+        return (ssize_t)n;
+    }
     if (fd != 30)
     {
         return mock_write(fd, p, n);
@@ -992,6 +1018,11 @@ static ssize_t t_write(int fd, const void* p, size_t n)
 #define poll t_poll
 #define write t_write
 #include "../apps/logging/transport.c"
+#define getppid() 1
+#define main logging_daemon_main
+#include "../apps/logd/main.c"
+#undef main
+#undef getppid
 #undef open
 #undef openat
 #undef fstat
@@ -1040,7 +1071,14 @@ static void transport_finish(struct lg_server* server, struct lg_store* store)
 static int server_at(struct lg_server* server, struct lg_store* store, uint64_t now)
 {
     milliseconds = now;
-    return lg_server_step(server, store, now);
+    int before = peek_interrupt;
+    int result = lg_server_step(server, store, now);
+    if (peek_interrupt != before)
+    {
+        assert(result == SERVER_RETRY && read_at == input_size);
+        result = lg_server_step(server, store, now);
+    }
+    return result;
 }
 
 static void server_tests(void)
@@ -1627,6 +1665,23 @@ static void client_tests(void)
 
 int main(void)
 {
+    setup();
+    transport_reset();
+    ++held;
+    daemon_poll = 1;
+    char* environment[] = {"OK_SERVICE_READY_FD=30", 0};
+    assert(logging_daemon_main(1, 0, environment) == 1 && daemon_poll == 2 && notify_closed == 1);
+    cleanup();
+    setup();
+    transport_reset();
+    ++held;
+    accept_available = 1;
+    input[0] = 'O';
+    input_size = 1;
+    receive_delay = 800;
+    assert(logging_daemon_main(1, 0, environment) == 1 && daemon_poll == 4 && notify_closed == 1);
+    daemon_poll = 0;
+    cleanup();
     parser_tests();
     storage_tests();
     server_tests();

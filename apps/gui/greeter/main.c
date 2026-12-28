@@ -7,7 +7,7 @@
  *   wlgreeter [--sessiond PATH] [--font-dir DIR]
  *
  * OK_GREETER_MODE=lock with OK_SESSION_ID=N and OK_GREETER_USER=NAME starts
- * as the lock screen of that session; otherwise sessiond's STATE decides
+ * as the lock screen of that session; otherwise sessiond's USERS decides
  * between the first account and login. WATCH events change the mode of a
  * running greeter.
  *
@@ -22,7 +22,6 @@
 #define _GNU_SOURCE
 #include "greeter.h"
 #include "shell.h"
-#include "wayland.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -121,6 +120,11 @@ static void pump(struct greeter* g)
             break; /* the next tick tries again */
         }
     }
+    if (g->app.layout_failed)
+    {
+        errno = ENOMEM;
+        gui_shell_quit(g->shell, fail("layout"));
+    }
 }
 
 static void start_watch(struct greeter* g)
@@ -213,7 +217,7 @@ static void ready(void* user, int fd, short revents)
                 gui_shell_unwatch(g->shell, fd);
                 sc_stop(&g->call);
             }
-            if (reply.kind != SC_OTHER)
+            if (reply.kind != SC_OTHER || g->app.running == SC_USERS)
             {
                 gr_reply(&g->app, &reply);
             }
@@ -222,10 +226,28 @@ static void ready(void* user, int fd, short revents)
                 break;
             }
         }
+        if (g->call.fd >= 0 && g->call.request == SC_USERS)
+        {
+            return; /* Apply the snapshot only at END. */
+        }
     }
     pump(g);
     gui_layer_redraw(g->layer);
 }
+
+#ifdef OK_GUI_NATIVE
+static int text_state(void* user, gui_text_state* out)
+{
+    return gr_text_state(&((struct greeter*)user)->app, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    struct greeter* g = user;
+    gr_text_edit(&g->app, edit);
+    damage(g, gr_card_area(&g->app));
+}
+#endif
 
 static void key(void* user, const gui_key* event)
 {
@@ -282,8 +304,9 @@ static void wheel(void* user, int x, int y, int steps)
 static void draw(void* user, gui_canvas* canvas)
 {
     struct greeter* g = user;
-    if ((canvas->width != g->app.width || canvas->height != g->app.height)
-        && gr_resize(&g->app, canvas->width, canvas->height))
+    if (g->app.layout_failed
+        || ((canvas->width != g->app.width || canvas->height != g->app.height)
+            && gr_resize(&g->app, canvas->width, canvas->height)))
     {
         gui_shell_quit(g->shell, fail("resize"));
         return;
@@ -382,11 +405,20 @@ int main(int argc, char** argv)
         session ? (unsigned)strtoul(session, NULL, 10) : 0,
         getenv("OK_GREETER_USER")
     );
+    if (g.app.layout_failed)
+    {
+        return fail("layout");
+    }
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {
+        .widgets = &g.app.ui,
         .draw = draw,
         .key = key,
+#ifdef OK_GUI_NATIVE
+        .text_state = text_state,
+        .text_edit = text_edit,
+#endif
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
         .wheel = wheel,

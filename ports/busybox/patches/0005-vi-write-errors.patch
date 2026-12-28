@@ -1,0 +1,49 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Keep :wq in the editor on short writes and delayed errors. Defer the
+SIGINT handler's jump until the descriptor has been closed. Restore
+the terminal on fatal errors, including allocation failure.
+
+--- a/editors/vi.c
++++ b/editors/vi.c
+@@ -2539,0 +2540,2 @@
++	int status, failure = 0;
++	sigset_t blocked, prior;
+@@ -2547,0 +2550,4 @@
++	sigemptyset(&blocked);
++	sigaddset(&blocked, SIGINT);
++	if (sigprocmask(SIG_BLOCK, &blocked, &prior) < 0)
++		return -1;
+@@ -2549,0 +2556,4 @@
++	{
++		failure = errno;
++		sigprocmask(SIG_SETMASK, &prior, NULL);
++		errno = failure;
+@@ -2550,0 +2561,1 @@
++	}
+@@ -2552,0 +2564,4 @@
++	if (charcnt != cnt) {
++		failure = errno ? errno : EIO;
++	} else {
++		status =
+@@ -2553,0 +2569,3 @@
++		if (status < 0 || fsync(fd) < 0)
++			failure = errno;
++	}
+@@ -2559,0 +2578,1 @@
++	status =
+@@ -2560,0 +2580,8 @@
++	if (status < 0 && !failure)
++		failure = errno;
++	if (sigprocmask(SIG_SETMASK, &prior, NULL) < 0 && !failure)
++		failure = errno;
++	if (failure) {
++		errno = failure;
++		return -1;
++	}
+@@ -5049,0 +5077,1 @@
++	void (*saved_die)(void) = die_func;
+@@ -5055,0 +5084,1 @@
++	die_func = cookmode;
+@@ -5174,0 +5204,1 @@
++	die_func = saved_die;

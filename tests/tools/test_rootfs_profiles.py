@@ -111,6 +111,7 @@ class RootfsProfileTests(unittest.TestCase):
         services = (out / "etc/services.conf").read_bytes()
         # No network programs in this tree, so no netd; everything else as configured.
         self.assertNotIn(b"service netd", services)
+        self.assertFalse((out / "etc/resolv.conf").is_symlink())
         self.assertIn(b"service compositor notify /bin/compositor sessiond 71 71\n", services)
         self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 1)
         self.assertEqual((out / "etc/devd.conf").read_bytes(), (ROOT / "config/devd-desktop.conf").read_bytes())
@@ -120,6 +121,43 @@ class RootfsProfileTests(unittest.TestCase):
         plain = self.run_stage("plain")
         self.assertFalse((plain / "etc/devd.conf").exists())
         self.assertFalse((plain / "bin/session-stand-in").exists())
+
+    def test_session_protocols_before_staging(self):
+        for name in ("services-desktop.conf", "devd-desktop.conf"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
+        for app in ("getty", "login", "init-login"):
+            (self.apps / (app + ".elf")).write_bytes(b"okcrt " + app.encode())
+        args = ["--desktop-session", "--arch", "x86_64", "--objcopy", "unused"]
+        for component in ("userland", "desktop", "compositor"):
+            args.extend([f"--{component}-build", "unused", f"--{component}-manifest-sha256", "0" * 64])
+        compositor = {"mode": "debug", "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
+        desktop = {"mode": "debug", "programs": ["wlgreeter", "wldesktop"],
+                   "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
+        native = {"sessiond": b" protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd",
+                  "seatd": b" protocols=OKSEAT1-revoked"}
+        with patch("ports.admit", return_value={"applets": [], "mode": "debug"}), \
+             patch("build_compositor.admit", return_value=compositor), \
+             patch("build_desktop.admit", return_value=desktop), \
+             patch.object(stage, "stage_userland"), patch.object(stage, "stage_desktop"):
+            for app, marker in native.items():
+                (self.apps / (app + ".elf")).write_bytes(marker + b"\0")
+            for component in (compositor, desktop):
+                capabilities = component.pop("session_protocols")
+                with self.assertRaisesRegex(SystemExit, "session protocols"):
+                    self.run_stage("mixed", *args)
+                component["session_protocols"] = capabilities
+            for app, marker in native.items():
+                path = self.apps / (app + ".elf")
+                path.write_bytes(b"old")
+                with self.assertRaisesRegex(SystemExit, "session protocols"):
+                    self.run_stage("mixed", *args)
+                path.write_bytes(marker + b"\0")
+            desktop["mode"] = "release"
+            with self.assertRaisesRegex(SystemExit, "build modes"):
+                self.run_stage("mixed", *args)
+            desktop["mode"] = "debug"
+            self.assertFalse((self.work / "mixed").exists())
+            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
 
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
@@ -367,7 +405,18 @@ int main() {
                 self.assertNotRegex(config, r"(?m)^ntp ")
                 self.assertIn("fallback none", config)
             self.assertEqual(stat.S_IMODE((out / "etc/netd.conf").stat().st_mode), 0o644)
-            self.assertFalse((out / "etc/resolv.conf").exists())
+            resolver = out / "etc/resolv.conf"
+            self.assertEqual(os.readlink(resolver), "../run/netd/resolv.conf")
+            state = out / "run/netd"
+            state.mkdir(exist_ok=True)
+            for address in ("192.0.2.1", "192.0.2.2"):
+                text = f"nameserver {address}\n"
+                (state / "resolv.conf.new").write_text(text)
+                (state / "resolv.conf.new").replace(state / "resolv.conf")
+                self.assertEqual(resolver.read_text(), text)
+            resolver.unlink()
+            resolver.write_text("nameserver 192.0.2.3\n")
+            self.assertNotEqual(resolver.read_bytes(), (state / "resolv.conf").read_bytes())
             self.assertEqual((out / "bin/resolved").read_bytes(), b"okcrt resolved")
 
     def test_network_program_refusals(self):
@@ -398,11 +447,25 @@ int main() {
 
     def test_xmake_profiles_stage_separate_trees(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
-        self.assertIn('stage_rootfs(batchcmds, "full", "rootfs")', targets)
-        self.assertIn('stage_rootfs(batchcmds, "rescue", "rootfs-rescue")', targets)
+        for name, profile, tree in (("rootfs-stage", "full", "rootfs"),
+                                    ("rootfs-rescue-stage", "rescue", "rootfs-rescue"),
+                                    ("product-boot-archive", "product-boot", "product-boot")):
+            target = targets.split(f'target("{name}")')[1].split("target_end()")[0]
+            self.assertIn(f'stage_rootfs(batchcmds, "{profile}", "{tree}")', target)
+            self.assertEqual('add_deps("app-audio-probe")' in target, profile == "full")
+        self.assertNotIn('os.audio', targets)
+        contracts = (ROOT / "xmake/contracts.lua").read_text()
+        self.assertIn('task("audio-contract-test")', contracts)
+        self.assertIn('"virtio_sound", "audio_probe", "audio_playback_harness"', contracts)
+        self.assertNotIn('OS_AUDIO_PLAYBACK', (ROOT / 'modules/boot/driver_modules.cpp').read_text())
+        self.assertIn('profile == "full" and maintenance and not login and session == nil', targets)
+        self.assertEqual(targets.count('["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"}'), 1)
+        self.assertIn('for name in pairs(driver_module_sources)', targets)
+        self.assertIn('if not fixture_modules[name] then', targets)
         self.assertIn('stage_rootfs(batchcmds, "release", "rootfs-release")', targets)
         simplefs = targets[targets.index('target("rootfs-simplefs")'):targets.index('target("boot-archive")')]
         self.assertIn('add_deps("rootfs-rescue-stage")', simplefs)
+        self.assertIn('lib_modules_virtio-snd.okmod', targets.split('local simplefs_omit =')[1].split('target(')[0])
         # Only the journalled product image packs the login tree; with
         # native_console_login unset (auto) every other tree keeps the
         # maintenance console, and only y puts login on all of them.

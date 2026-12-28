@@ -28,8 +28,13 @@ enum
     SB_CLIENTS = 4,
     SB_DISABLE_MS = 2000, /* a DISABLEd client must acknowledge within this */
     SB_EXIT_MS = 3000,    /* a killed holder must be gone within this */
+    SB_RETRY_MS = 1000,
+    SB_RETRY_CAP_MS = 8000,
+    SB_SWITCH_MS = SB_DISABLE_MS + SB_EXIT_MS + 1000,
     SB_ACTIONS = 8,
 };
+
+#define SB_NEVER UINT64_MAX
 
 enum sb_state
 {
@@ -42,8 +47,8 @@ enum sb_state
 
 enum sb_action_kind
 {
-    SB_SEND_ENABLE,  /* send "ENABLE grant=G" to slot */
-    SB_SEND_DISABLE, /* send "DISABLE grant=G" to slot */
+    SB_SEND_ENABLE,  /* send "ENABLE grant=G" to the client */
+    SB_SEND_DISABLE, /* send "DISABLE grant=G" to the client */
     SB_KILL,         /* kill(pid, SIGKILL) */
     SB_LOG,          /* log an event (text is static) */
 };
@@ -51,7 +56,6 @@ enum sb_action_kind
 struct sb_action
 {
     enum sb_action_kind kind;
-    int slot;
     uint32_t id;
     int32_t pid;
     uint64_t grant;
@@ -70,19 +74,26 @@ struct sb_client
     uint32_t id; /* nonzero, unique for the broker's lifetime */
     int32_t pid; /* SO_PEERCRED at connect */
     uint32_t uid, gid;
-    int connected;       /* the transport still has its socket */
+    uint64_t handoff;    /* the handoff its grant answers, 0: no SWITCH asked for it */
     uint64_t grant;      /* the ENABLE this client holds or held last */
     uint64_t generation; /* kernel lease generation it reported, 0 if none */
     int acquire_error;   /* errno it reported for a failed ACQUIRE */
-    uint64_t deadline;   /* DISABLING / KILLING deadline, milliseconds */
+    uint64_t deadline;   /* grant, disable or exit deadline in milliseconds */
+    unsigned retry_ms;   /* backoff after its last failed grant */
+    uint64_t retry_at;   /* no automatic grant before this, SB_NEVER: wait for a SWITCH */
 };
 
+/* Clients are named by id throughout. A slot is reused, so a late report or a
+ * closing connection could otherwise reach its next occupant. */
 struct sb_broker
 {
     struct sb_client clients[SB_CLIENTS];
-    int active; /* slot holding the seat (ACTIVE, DISABLING or KILLING), -1 if none */
-    int target; /* slot to enable once the active one is gone, -1 if none */
-    int hold;   /* after REVOKE: do not enable anyone until a SWITCH */
+    uint32_t active;   /* the client holding the seat (ACTIVE, DISABLING or KILLING), 0 if none */
+    uint32_t target;   /* the client a SWITCH asked for, until its grant */
+    uint32_t previous; /* last confirmed client */
+    int hold;          /* after REVOKE or the chord: enable nobody until a SWITCH */
+    uint64_t handoff;  /* the last one a SWITCH began; never used twice */
+    uint64_t target_deadline;
     uint32_t next_id;
     uint64_t next_grant;
     uint64_t enables, switches, revocations, forced;
@@ -90,31 +101,43 @@ struct sb_broker
 
 void sb_init(struct sb_broker* broker);
 
-/* Registration of a connected client. Returns the slot, or -1 (EBUSY: table full). */
-int sb_open(
+/* The calls below take what has happened; only sb_tick grants the seat, so the
+ * caller hands in all that a pass has read before anybody is enabled. */
+
+/* Registration of a connected client. Returns its id, or 0 (EBUSY: table full, ENOSPC: no id left). */
+uint32_t sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid);
+/* The client has shown a picture under the lease of that generation, or it failed with `error`. */
+int sb_acquired(
     struct sb_broker* broker,
-    int32_t pid,
-    uint32_t uid,
-    uint32_t gid,
+    uint32_t id,
+    uint64_t grant,
+    uint64_t generation,
+    int error,
     uint64_t now,
     struct sb_actions* actions
 );
-/* The client reports the kernel lease it acquired (or the errno of a failed ACQUIRE). */
-int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t generation, int error);
+/* The kernel took the lease, possibly before the first presentation. */
+int sb_revoked(struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* The client released the lease after DISABLE (grant must match). */
-int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now, struct sb_actions* actions);
-/* The client's socket closed. alive: the process still exists. */
-void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, struct sb_actions* actions);
+int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, struct sb_actions* actions);
+/* The client's socket closed. alive: its process still exists and may have acted on its grant. */
+void sb_closed(struct sb_broker* broker, uint32_t id, int alive, uint64_t now, struct sb_actions* actions);
 /* A killed client's process is gone. */
-void sb_gone(struct sb_broker* broker, int slot, uint64_t now, struct sb_actions* actions);
-/* Control: give the seat to client `id`. Returns 0, or -1 with *error (ENOENT, EALREADY). */
-int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions, int* error);
+void sb_gone(struct sb_broker* broker, uint32_t id, struct sb_actions* actions);
+/* Control: give the seat to client `id`. Returns the handoff that will answer,
+ * shared with an earlier SWITCH to the same client that is still under way, or
+ * 0 (ENOENT, EALREADY: it has shown its picture, EBUSY: suspended by the chord). */
+uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions);
+/* 1 once its client has shown a picture, 0 while pending, -1 after failure, cancellation or supersession. */
+int sb_switch_result(const struct sb_broker* broker, uint64_t handoff);
 /* Control: take the seat from the active client and keep it free. */
-int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error);
-/* Deadlines. */
+int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
+/* Time to the next deadline or exit probe, -1 if only input can change the seat. */
+int sb_timeout(const struct sb_broker* broker, uint64_t now);
+/* Deadlines, then the one place that grants a vacant seat. */
 void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
 
 const char* sb_state_name(enum sb_state state);
-int sb_find(const struct sb_broker* broker, uint32_t id);
+struct sb_client* sb_find(struct sb_broker* broker, uint32_t id);
 
 #endif

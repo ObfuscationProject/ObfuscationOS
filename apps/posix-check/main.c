@@ -1,5 +1,6 @@
 #include <ok/dirent.h>
 #include <ok/syscall.h>
+#include "../lib/pipe_probe.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -146,14 +147,15 @@ static int check_native_poll(void)
     CHECK(poll(fds, 4, 0) == 2);
     CHECK(fds[0].revents == 0 && fds[1].revents == POLLOUT && fds[2].revents == 0 && fds[3].revents == POLLNVAL);
     CHECK(poll((void*)1, 1, 0) == -1 && errno == EFAULT);
-    /* A process has 64 descriptors; the count is refused before the array is read. */
-    CHECK(poll(fds, 65, 0) == -1 && errno == EINVAL);
+    /* The kernel checks the descriptor count before reading the array. */
+    CHECK(poll(fds, OK_SDK_MAX_PROCESS_FDS + 1, 0) == -1 && errno == EINVAL);
     CHECK(pipe2(descriptors, 0x40000000) == -1 && errno == EINVAL);
     int64_t before = monotonic_ns();
     CHECK(poll(0, 0, 20) == 0 && monotonic_ns() - before >= 20000000);
     before = monotonic_ns();
     CHECK(poll(fds, 1, 20) == 0 && fds[0].revents == 0 && monotonic_ns() - before >= 20000000);
-    CHECK(write(descriptors[1], bytes, 4096) == 4096);
+    size_t capacity = probe_fill_pipe(descriptors[1], bytes);
+    CHECK(capacity >= 4096);
     CHECK(write(descriptors[1], bytes, 1) == -1 && errno == EAGAIN);
     CHECK(poll(fds, 2, 0) == 1 && fds[0].revents == POLLIN && fds[1].revents == 0);
     CHECK(read(descriptors[0], bytes, 100) == 100);
@@ -162,7 +164,7 @@ static int check_native_poll(void)
     CHECK(read(descriptors[0], bytes, 100) == 100);
     struct iovec large_vectors[2] = {{bytes, 2048}, {bytes + 2048, 2049}};
     CHECK(writev(descriptors[1], large_vectors, 2) == 100);
-    CHECK(read(descriptors[0], bytes, 4096) == 4096);
+    CHECK(probe_drain_pipe(descriptors[0], bytes, capacity) == 0);
     pid_t child = fork();
     CHECK(child >= 0);
     if (child == 0)
@@ -946,7 +948,7 @@ int main(int argc, char** argv)
 
     // PID 1 adopts and reaps live orphans. Exercise more than one table's worth
     // while allowing its reaper to run, and bound failures instead of spinning.
-    for (unsigned i = 0; i < 65; ++i)
+    for (unsigned i = 0; i <= OK_SDK_MAX_PROCESSES; ++i)
     {
         int done[2];
         CHECK(pipe(done) == 0);

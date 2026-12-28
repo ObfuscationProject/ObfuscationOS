@@ -10,7 +10,10 @@ of a later stage fails.
 
 A command name without a slash runs `/bin/NAME`, or `/usr/pkg/bin/NAME` when
 `/bin` has no such program (the commands of installed packages,
-docs/PACKAGES.md); children get `PATH=/bin:/usr/pkg/bin`.
+docs/PACKAGES.md); children get `PATH=/bin:/usr/pkg/bin` for both forms.
+Only `HOME`, `USER`, `LOGNAME`, `TERM` and `LANG` pass through from the
+parent environment. This applies to pipelines and `-c` too. The lease epoch,
+startup hooks and history overrides stay out of child environments.
 
 Supported forms include:
 

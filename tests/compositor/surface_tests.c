@@ -248,6 +248,31 @@ void test_focus(struct comp_server* server)
     pixman_region32_clear(&server->damage);
     comp_seat_focus_keyboard(server, NULL);
     check_outer(window);
+    window->image = pixman_image_create_bits(PIXMAN_x8r8g8b8, 32, 32, NULL, 0);
+    assert(window->image);
+    wl_list_insert(&window->session->stack, &window->stack_link);
+    server->seat.pointer_x = wl_fixed_from_int(14);
+    server->seat.pointer_y = wl_fixed_from_int(45);
+    comp_seat_pointer_update(server, 1);
+    assert(server->seat.pointer_focus == window);
+    pixman_region32_t empty;
+    pixman_region32_init(&empty);
+    apply_input(window, &empty);
+    assert(!server->seat.pointer_focus);
+    int sx, sy;
+    assert(!comp_surface_at(server, 14, 45, &sx, &sy));
+    assert(comp_surface_at(server, 14, 35, &sx, &sy) == window);
+    server->seat.pointer_focus = window;
+    server->lease_presented = 1;
+    for (int down = 1; down >= 0; --down)
+    {
+        comp_seat_input(server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, UINT64_MAX);
+        comp_seat_input(server, 0, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
+        assert(!server->seat.pointer_focus && !server->seat.button_grab);
+    }
+    pixman_region32_fini(&empty);
+    wl_list_remove(&window->stack_link);
+    wl_list_init(&window->stack_link);
     window->mapped = 0;
     window->role = COMP_ROLE_NONE;
     window->xdg = NULL;

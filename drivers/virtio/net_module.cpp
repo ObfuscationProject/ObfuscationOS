@@ -4,6 +4,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "../module_lifecycle.hpp"
 #include "net.hpp"
 
 namespace
@@ -58,6 +59,16 @@ public:
         return device().active();
     }
 
+    Status shutdown_capability() const override
+    {
+        return device().shutdown_capability();
+    }
+
+    Status shutdown_transmit_idle(usize& pending) override
+    {
+        return device().shutdown_transmit_idle(pending);
+    }
+
     Status shutdown_preflight() const override
     {
         return device().shutdown_preflight();
@@ -72,20 +83,42 @@ private:
 
 Ethernet ethernet;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    // COMMIT has counted any frames still held by the NIC.
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+            return ethernet.shutdown_capability();
+        case ModuleShutdownPhase::preflight:
+            return os::drivers::virtio_net_device().shutdown_owner();
+        case ModuleShutdownPhase::stop:
+            return ethernet.active() ? Status::busy("virtio-net still active")
+                                     : os::drivers::virtio_net_device().shutdown_owner();
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::network,
-        os::drivers::ethernet_device,
-        os::drivers::ethernet_interface,
-        static_cast<os::drivers::EthernetDriver*>(&ethernet)
+        [&]() -> Status
+        {
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::network,
+                os::drivers::ethernet_device,
+                os::drivers::ethernet_interface,
+                static_cast<os::drivers::EthernetDriver*>(&ethernet)
+            );
+        }
     );
 }
 
 Status exit(NativeModuleContext& context)
 {
-    if (os::drivers::virtio_net_device().active())
+    if (ethernet.active() || !os::drivers::virtio_net_device().shutdown_owner())
     {
         return Status::busy("virtio-net link is active");
     }

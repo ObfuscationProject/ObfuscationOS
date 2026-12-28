@@ -1,7 +1,7 @@
+#include "../lib/server_wait.h"
 #include "../resolver/resolver.h"
 
 #include <errno.h>
-#include <poll.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -27,15 +27,20 @@ int main(int argc, char** argv, char** environment)
     for (;;)
     {
         uint64_t now;
-        if (rs_clock(&now) < 0 || rs_server_step(&server, now) < 0)
+        if (rs_clock(&now) < 0)
         {
             break;
         }
-        struct pollfd wait[2] = {
-            {.fd = server.client.fd < 0 ? server.listener : -1, .events = POLLIN},
-            {.fd = server.client.fd, .events = server.client.reply.size ? POLLOUT : POLLIN}
-        };
-        if (poll(wait, 2, 10) < 0 && errno != EINTR)
+        int step = rs_server_step(&server, now);
+        if (server_wait(
+                step,
+                server.listener,
+                server.client.fd,
+                server.client.reply.size != 0,
+                &server.client.deadline,
+                rs_clock
+            )
+            < 0)
         {
             break;
         }

@@ -195,6 +195,11 @@ ssize_t account_test_write(int fd, const void* data, size_t size)
     {
         return -1;
     }
+    if (zero_write == 2)
+    {
+        /* A short draft survives a reported full write. */
+        return write(fd, data, size - 1) < 0 ? -1 : (ssize_t)size;
+    }
     if (zero_write)
     {
         return 0;

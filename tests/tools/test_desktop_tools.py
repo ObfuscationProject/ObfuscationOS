@@ -13,13 +13,15 @@ import sys
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests/tools"))
 import build_desktop  # noqa: E402
 import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
@@ -161,16 +163,121 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])
 
 
+class BackendTests(unittest.TestCase):
+    def test_native_has_no_wayland_inputs(self):
+        builder = Mock()
+        builder.objects.side_effect = lambda group, sources, flags: sources
+        builder.archive.side_effect = lambda name, objects: name
+        trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
+        result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
+        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin", "native-session"})
+        self.assertEqual(set(result["libraries"]),
+                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
+        objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
+        sources, flags = objects["okgui-window"]
+        self.assertEqual(sources, build_desktop.GUI_NATIVE)
+        self.assertIn("-Isdk/include", flags)
+        self.assertIn("-DOK_GUI_SERVER_FRAME", objects["terminal"][1])
+        self.assertNotIn("ime", objects)
+        self.assertIn("-DOK_GUI_NATIVE", flags)
+        native = build_desktop.native_ime
+        self.assertEqual(objects["native-ime"][0], native.ENGINE)
+        self.assertEqual(objects["native-session"][0], [build_desktop.NATIVE_SESSION])
+        self.assertLessEqual(set(native.CLIENT + native.COMMON), set(sources))
+        self.assertFalse(set(sources).intersection(build_desktop.GUI_WAYLAND))
+        hashes = build_desktop.source_hashes(True)
+        for path in native.CLIENT + native.COMMON + native.HEADERS + native.ENGINE + build_desktop.PINYIN:
+            self.assertEqual(hashes[str(path.relative_to(ROOT))], build_desktop.wl.digest(path))
+        self.assertNotIn("lib/gui/textinput.c", hashes)
+        self.assertNotIn("apps/gui/ime/main.c", hashes)
+        self.assertIn("desktop", objects)
+        self.assertIn("greeter", objects)
+        self.assertIn("tasks", objects)
+        for call in builder.link.call_args_list:
+            self.assertNotIn("libwayland-client.a", call.args[2])
+            self.assertIn("libokgui-runtime.a", call.args[2])
+
+    def test_wayland_default(self):
+        builder = Mock()
+        builder.objects.side_effect = lambda group, sources, flags: sources
+        builder.archive.side_effect = lambda name, objects: name
+        trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+        result = build_desktop.build_all(builder, trees, Path("generated"), [], False)
+        self.assertEqual(set(result["programs"]), set(build_desktop.PROGRAMS))
+        self.assertIn("wlime", result["programs"])
+        self.assertNotIn("pinyin", result["programs"])
+        self.assertIn("libwayland-client.a", result["libraries"])
+        for call in builder.objects.call_args_list:
+            self.assertFalse(set(call.args[1]).intersection(build_desktop.GUI_NATIVE))
+            self.assertNotIn("-DOK_GUI_NATIVE", call.args[2])
+
+    def test_explicit_inputs(self):
+        args = SimpleNamespace(backend="wayland", scanner=None, kernel_sdk=None)
+        with self.assertRaisesRegex(ValueError, "--scanner"):
+            build_desktop.backend_inputs(args)
+        args.backend = "native"
+        with self.assertRaisesRegex(ValueError, "--kernel-sdk"):
+            build_desktop.backend_inputs(args)
+
+    def test_native_sdk(self):
+        import test_kernel_sdk
+        fixture = test_kernel_sdk.KernelSdkTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        args = SimpleNamespace(backend="native", kernel_sdk=fixture.sdk, arch="x86_64", mode="debug")
+        name = build_desktop.WINDOW_HEADER
+        header = fixture.sdk / name
+        digest = fixture.manifest["files"].pop(name)
+        fixture.save()
+        with self.assertRaisesRegex(ValueError, "window.h"):
+            build_desktop.backend_inputs(args)
+        fixture.manifest["files"][name] = digest
+        input_name = "include/ok/uapi/input.h"
+        if input_name not in fixture.manifest["files"]:
+            fixture.save()
+            with self.assertRaisesRegex(ValueError, "hashed input"):
+                build_desktop.backend_inputs(args)
+            (fixture.sdk / input_name).write_text("input")
+            fixture.manifest["files"][input_name] = build_desktop.wl.digest(fixture.sdk / input_name)
+        fixture.save()
+        compiler = Path("gcc")
+        identity = [fixture.manifest["triple"], fixture.manifest["compiler"]["version"]]
+        with patch("subprocess.check_output", side_effect=identity):
+            scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
+        self.assertIsNone(scanner)
+        self.assertEqual(sdk, fixture.sdk.resolve())
+        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (103, 3))
+        self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
+        with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
+            build_desktop.backend_inputs(args, compiler)
+        with patch.object(args, "arch", "arm32"), self.assertRaisesRegex(ValueError, "arch mismatch"):
+            build_desktop.backend_inputs(args, compiler)
+        with patch.object(args, "mode", "release"), self.assertRaisesRegex(ValueError, "mode mismatch"):
+            build_desktop.backend_inputs(args, compiler)
+        header.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            build_desktop.backend_inputs(args)
+
+
 class AdmissionTests(unittest.TestCase):
     def build(self, directory: Path, **changes) -> tuple[Path, str]:
         stage = directory / "stage/bin"
         stage.mkdir(parents=True)
         files = {}
-        for program in build_desktop.PROGRAMS:
+        for program in changes.get("programs", build_desktop.PROGRAMS):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
-        manifest = {**build_desktop.build_inputs(), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
+        if changes.get("backend") == "native":
+            dictionary = stage.parent / "share/okgui/pinyin.dat"
+            dictionary.parent.mkdir(parents=True)
+            dictionary.write_bytes(b"dictionary")
+            files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
+            changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
+            changes.setdefault("window_header_sha256", "e" * 64)
+            changes.setdefault("kernel_sdk_abi", 103)
+            changes.setdefault("window_version", 3)
+        manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
         (directory / "manifest.json").write_text(json.dumps(manifest))
@@ -234,6 +341,16 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
 
+    def test_stale_session_programs(self):
+        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                sources = build_desktop.source_hashes()
+                self.assertIn(name, sources)
+                sources[name] = "0" * 64
+                build, digest = self.build(Path(directory), sources=sources)
+                with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+                    build_desktop.admit(build, digest, "x86_64")
+
     def test_release_mode_and_exact_stage_are_required(self):
         with tempfile.TemporaryDirectory() as directory:
             build, digest = self.build(Path(directory))
@@ -247,6 +364,41 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/share").symlink_to(build / "aside")
             with self.assertRaisesRegex(ValueError, "symlink"):
                 build_desktop.admit(build, digest, "x86_64")
+
+    def test_native_is_separate_from_the_wayland_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            programs = list(build_desktop.NATIVE_PROGRAMS)
+            build, digest = self.build(Path(directory), backend="native", programs=programs)
+            with self.assertRaisesRegex(ValueError, "backend mismatch"):
+                build_desktop.admit(build, digest, "x86_64")
+            self.assertEqual(build_desktop.admit(build, digest, "x86_64", "debug", "native")["programs"], programs)
+            (build / "stage/bin/wlsettings").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "artifact mismatch"):
+                build_desktop.admit(build, digest, "x86_64", "debug", "native")
+
+    def test_native_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _ = self.build(Path(directory), backend="native", programs=list(build_desktop.NATIVE_PROGRAMS))
+            path = root / "manifest.json"
+            manifest = json.loads(path.read_text())
+            for key, value in (("kernel_sdk_abi", 102), ("window_version", 2), ("window_version", 3.0)):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "window interface"):
+                    path.write_text(json.dumps({**manifest, key: value}))
+                    build_desktop.admit(root, build_desktop.wl.digest(path), "x86_64", "debug", "native")
+
+    def test_native_requires_sdk_and_dictionary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory), backend="native", programs=list(build_desktop.NATIVE_PROGRAMS),
+                                       kernel_sdk_manifest_sha256=None)
+            with self.assertRaisesRegex(ValueError, "SDK identity"):
+                build_desktop.admit(build, digest, "x86_64", "debug", "native")
+            path = build / "manifest.json"
+            manifest = json.loads(path.read_text())
+            del manifest["files"]["stage/share/okgui/pinyin.dat"]
+            (build / "stage/share/okgui/pinyin.dat").unlink()
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "dictionary"):
+                build_desktop.admit(build, build_desktop.wl.digest(path), "x86_64", "debug", "native")
 
     def test_admit_refuses_a_failed_build(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -276,7 +428,28 @@ class ReadTests(unittest.TestCase):
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra",
                             "-Werror", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections",
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
-            subprocess.run([str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
+
+    def test_chrome_fonts(self):
+        self.run_model("tests/desktop/chrome_fonts.c", "lib/gui/chrome.c")
+
+    def test_greeter_memory(self):
+        self.run_model("tests/desktop/greeter_memory_tests.c", "-Iapps/gui/greeter", "-Iapps/gui/session",
+                       "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c",
+                       "lib/gui/secret.c", "lib/gui/names.c", "lib/gui/fileio.c", "lib/gui/icons.c",
+                       "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
+
+    def test_stalled_child(self):
+        self.run_model("tests/desktop/reap_tests.c", "apps/gui/desktop/programs.c",
+                       "-Wl,--wrap=kill", "-Wl,--wrap=waitpid")
+
+    def test_overlapping_writers(self):
+        self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync", "-Wl,--wrap=write",
+                       "-Wl,--wrap=fstatat", "-Wl,--wrap=fstat", "-Wl,--wrap=fchown",
+                       "-Wl,--wrap=syscall")
+
+    def test_whole_file(self):
+        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
 
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
@@ -305,6 +478,10 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.column_of(row, "A"), 4)
         self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
 
+    def test_terminal_warning(self):
+        script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))
+        self.assertIn("frame 1 2 0 0000abcd 1 warning=2 -", script)
+
     def test_terminal_gap_is_refused(self):
         with self.assertRaises(RuntimeError):
             ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
@@ -328,6 +505,14 @@ class MarkerTests(unittest.TestCase):
                                          {"op": "save", "result": 0, "bytes": 1}])
         with self.assertRaises(RuntimeError):
             ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_file_completion(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT async\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
+                "OK_EDIT io=load path=2f61 result=2 bytes=0 fnv=0x811c9dc5 data=-\nOK_EDIT ev=1 complete\n")
+        script, counts = ds.editor_script(text)
+        self.assertEqual(script[2:], ["async", "frame 1 0 00000011 1", "load 2 -", "complete"])
+        self.assertEqual(counts["events"], 1)
 
     def test_paste_and_motion(self):
         ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \
@@ -511,6 +696,8 @@ class RegistryTests(unittest.TestCase):
         script, summary = ds.app_script(prefs, "OK_PREFS")
         self.assertEqual(script, ["settings 440 320 15 5570", "style 1", "key 106 0 1", "op 0", "frame 1 1 00000003 1"])
         self.assertEqual(summary["frames"][0]["focus"], 1)
+        uncertain = prefs.replace("result=0", "result=-5")
+        self.assertIn("op -5", ds.app_script(uncertain, "OK_PREFS")[0])
         # With the title of each style, and a retitle report the replay does not need.
         prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=53 titles=55,53\n"
                  "OK_PREFS ev=1 key=105 mods=0 pressed=1\nOK_PREFS retitle=55\n"

@@ -1,0 +1,125 @@
+/* Field numbers belong to the window service. */
+#include <ok/uapi/window.h>
+#include "textinput_protocol.h"
+#include "textinput_start.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <limits.h>
+#include <stdlib.h>
+
+static int startup_fd = -1;
+
+int ti_engine_ready(void)
+{
+    int fd = startup_fd;
+    startup_fd = -1;
+    if (fd < 0)
+    {
+        return 0;
+    }
+    int ok = ti_start_byte(fd, 1, 'S', ti_start_time() + TI_START_MS);
+    close(fd);
+    return ok;
+}
+
+int ti_engine_open(void)
+{
+    const char* desktop = getenv("OK_DESKTOP");
+    char* end;
+    errno = 0;
+    unsigned long number = desktop ? strtoul(desktop, &end, 10) : 0;
+    if (!number || number > UINT32_MAX || errno || *end || desktop[0] < '0' || desktop[0] > '9')
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!getenv("OK_IME_START_FD"))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* Keep the publication lock from before designation through process exit. */
+    int lock = ti_lock(getenv("XDG_RUNTIME_DIR"), "ime.lock");
+    if (lock < 0)
+    {
+        return -1;
+    }
+    int channel = ti_start_grant("OK_IME_START_FD");
+    int fd = channel < 0 ? -1 : open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0)
+    {
+        int error = errno;
+        close(lock);
+        if (channel >= 0)
+        {
+            close(channel);
+        }
+        errno = error;
+        return -1;
+    }
+    struct ok_window_connect role = {
+        .size = sizeof(role),
+        .version = OK_WINDOW_UAPI_VERSION,
+        .role = OK_WINDOW_ROLE_INPUT_METHOD,
+        .desktop = (uint32_t)number
+    };
+    int result;
+    do
+    {
+        result = ioctl(fd, OK_WINDOW_IOC_CONNECT, &role);
+    } while (result < 0 && errno == EINTR);
+    if (result)
+    {
+        int error = errno;
+        close(lock);
+        close(channel);
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    startup_fd = channel;
+    return fd;
+}
+
+uint64_t ti_begin(int windows, uint32_t window)
+{
+    struct ok_window_text_field record = {.size = sizeof(record), .window = window, .action = OK_WINDOW_FIELD_BEGIN};
+    return ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record) ? 0 : record.field;
+}
+
+void ti_end(int windows, uint32_t window, uint64_t field)
+{
+    struct ok_window_text_field record =
+        {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_END};
+    ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+}
+
+int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
+{
+    struct ok_window_text_field record = {
+        .size = sizeof(record),
+        .window = window,
+        .field = field,
+        .action = OK_WINDOW_FIELD_CHECK,
+        .peer_pid = (uint32_t)peer
+    };
+    return peer > 0 && field && !ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+}
+
+int ti_update(int windows, uint32_t window, uint64_t field, struct ok_window_rectangle caret)
+{
+    struct ok_window_text_field record =
+        {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_UPDATE, .caret = caret};
+    return !ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+}
+
+int ti_return(int windows, uint64_t field, uint32_t serial, uint32_t action)
+{
+    struct ok_window_return_key record = {.size = sizeof(record), .field = field, .serial = serial, .action = action};
+    return !ioctl(windows, OK_WINDOW_IOC_RETURN_KEY, &record);
+}

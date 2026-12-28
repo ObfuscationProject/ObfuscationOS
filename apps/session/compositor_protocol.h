@@ -46,7 +46,7 @@ struct cp_message
     char display[CP_DISPLAY], code[32];
     uint32_t id, seconds;
     uint32_t active, sessions;
-    int locked, greeter;
+    int locked, greeter, ready;
 };
 
 /* The request line with its LF into out[CP_LINE + 1]; returns its length. */

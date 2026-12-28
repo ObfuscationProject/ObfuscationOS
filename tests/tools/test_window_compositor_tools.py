@@ -154,11 +154,20 @@ class AdmissionTests(unittest.TestCase):
             path.write_bytes(b"\x7fELF\x02\x01\x01\x03" + name.encode())
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
+                         "kernel_sdk_abi": 103, "window_version": 3,
                          "mode": "debug", "status": "built-not-executed", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
         return build.admit(self.root, pin, arch, mode)
+
+    def test_window_contract(self):
+        for key, value in (("kernel_sdk_abi", 102), ("window_version", 2), ("window_version", None)):
+            saved = self.manifest[key]
+            self.manifest[key] = value
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "window interface"):
+                self.admit()
+            self.manifest[key] = saved
 
     def test_complete_build(self):
         self.assertEqual(self.admit()["files"], self.manifest["files"])
@@ -224,7 +233,8 @@ class AdmissionTests(unittest.TestCase):
         for name in build.INTERFACES:
             relative = f"include/ok/uapi/{name}"
             header = fixture.sdk / relative
-            header.write_text(name)
+            if not header.exists():
+                header.write_text(name)
             fixture.manifest["files"][relative] = wl.digest(header)
         fixture.save()
         return fixture
@@ -275,6 +285,70 @@ class AdmissionTests(unittest.TestCase):
         del fixture.manifest["files"][header]
         fixture.save()
         check("window.h")
+
+    def test_first_picture_fixture(self):
+        from test_desktop_tools import AdmissionTests as Desktop
+        fixture = self.sdk_fixture()
+        sdk = wl.digest(fixture.sdk / "manifest.json")
+        self.manifest.update(kernel_sdk_manifest_sha256=sdk, musl_manifest_sha256="a" * 64)
+        self.admit()
+        root = self.root.parent
+        native, _ = Desktop().build(root / "native", backend="native", programs=list(build.build_desktop.NATIVE_PROGRAMS),
+                                    kernel_sdk_manifest_sha256=sdk, musl_manifest_sha256="a" * 64,
+                                    window_header_sha256=fixture.manifest["files"]["include/ok/uapi/window.h"])
+        path = native / "manifest.json"
+        manifest = json.loads(path.read_text())
+        names = ["stage/share/okgui/names.tsv", "stage/share/applications/editor.desktop",
+                 "stage/share/licenses/harfbuzz/COPYING"]
+        for name in names + [name for name in self.manifest["files"] if name.startswith("stage/share/fonts/")]:
+            target = native / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes((self.root / name).read_bytes() if name not in names else b"fixture")
+            manifest["files"][name] = wl.digest(target)
+        rescue = root / "rescue"
+        rescue.mkdir()
+        (rescue / "init").write_bytes(b"init")
+        objcopy = root / "objcopy"
+        objcopy.write_text('#!/bin/sh\ncat "$2" > "$3"\n')
+        objcopy.chmod(0o755)
+        out = root / "first"
+
+        def package_native():
+            path.write_text(json.dumps(manifest))
+            args = ["package", "--arch", "x86_64", "--mode", "debug", "--kernel-sdk", str(fixture.sdk),
+                    "--window-compositor-build", str(self.root), "--window-compositor-manifest-sha256",
+                    wl.digest(self.root / "manifest.json"), "--native-desktop-build", str(native),
+                    "--native-desktop-manifest-sha256", wl.digest(path), "--objcopy", str(objcopy),
+                    "--rescue-root", str(rescue), "--out", str(out)]
+            with patch.object(sys, "argv", args):
+                return package.main()
+
+        mask = os.umask(0o077)
+        try:
+            self.assertEqual(package_native(), 0)
+        finally:
+            os.umask(mask)
+        for directory in ("bin", "usr", "usr/share", "usr/share/okgui", "usr/share/fonts/okgui"):
+            self.assertEqual((out / "root" / directory).stat().st_mode & 0o777, 0o755)
+        record = json.loads((out / "manifest.json").read_text())
+        self.assertEqual(record["native_desktop_manifest_sha256"], wl.digest(path))
+        for name in ("bin/native-session", "bin/pinyin", "bin/wledit", "bin/wldesktop",
+                     "usr/share/okgui/names.tsv", "usr/share/okgui/pinyin.dat",
+                     "usr/share/applications/editor.desktop", "usr/share/licenses/harfbuzz/COPYING"):
+            self.assertEqual(record["staged"]["/" + name], wl.digest(out / "root" / name))
+        self.assertFalse((out / "root/bin/wlterm").exists())
+        for key in ("kernel_sdk_manifest_sha256", "window_header_sha256", "musl_manifest_sha256"):
+            saved = manifest[key]
+            manifest[key] = "b" * 64
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "native desktop"):
+                package_native()
+            manifest[key] = saved
+        font = native / "stage/share/fonts/okgui" / build.FONTS[0]
+        font.write_bytes(b"different")
+        manifest["files"][str(font.relative_to(native))] = wl.digest(font)
+        with self.assertRaisesRegex(ValueError, "font"):
+            package_native()
+        self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
 
     def test_fixture_requires_same_validated_sdk(self):
         fixture = self.sdk_fixture()

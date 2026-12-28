@@ -7,7 +7,7 @@
  *   sessionctl activate ID                    give seat0 to session ID (root)
  *   sessionctl terminate ID                   SIGTERM session ID (root)
  *   sessionctl state                          accounts, greeter, active session
- *   sessionctl lock ID | logout ID            a graphical session (its user, root)
+ *   sessionctl lock ID | logout ID            lock as owner or root, logout as root
  *   sessionctl shutdown | reboot              end the sessions, then PID1's path
  *   sessionctl watch                          session events until sessiond ends
  *
@@ -33,6 +33,7 @@
 enum
 {
     DEADLINE_MS = 2000,
+    ACTIVATE_MS = 9000,
     LOCK_MS = 40000
 };
 
@@ -43,8 +44,11 @@ static int exchange(const struct ss_message* request, int print_all, uint64_t* c
     {
         return 3;
     }
-    const uint64_t deadline =
-        request->kind == SS_WATCH ? UINT64_MAX : now + (request->kind == SS_LOCK ? LOCK_MS : DEADLINE_MS);
+    const unsigned timeout = request->kind == SS_LOCK       ? LOCK_MS
+                             : request->kind == SS_ACTIVATE ? ACTIVATE_MS
+                             : request->kind == SS_STATE    ? SS_QUERY_MS + 1000
+                                                            : DEADLINE_MS;
+    const uint64_t deadline = request->kind == SS_WATCH ? UINT64_MAX : now + timeout;
     char line[SS_LINE + 1], buffer[2 * SP_LINE];
     size_t size = ss_encode(request, line, sizeof(line)), used = 0;
     int fd = st_connect_to(SS_PATH);

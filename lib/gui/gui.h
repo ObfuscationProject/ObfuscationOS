@@ -4,7 +4,7 @@
  * A small C11 library for the desktop applications:
  *
  *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
- *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
+ *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
  *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
@@ -23,8 +23,8 @@
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted
- * model tests (tests/desktop) render the same widgets and terminal grids headless and compare digests with the guest.
+ * native/ replaces the Wayland client at build time for /dev/windows.
+ * The hosted tests render the same widgets and grids headless.
  * Pixels are native-endian uint32 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
  * (apps/compositor) and its clients.
  */
@@ -32,6 +32,8 @@
 #define OK_GUI_H
 
 #include "theme.h"
+
+#include <errno.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -195,9 +197,7 @@ extern "C"
     size_t gui_utf8_next(const char* s, size_t length, uint32_t* codepoint);
     /* Encode; returns 1..4 bytes written (out must hold 4). */
     int gui_utf8_encode(uint32_t codepoint, char out[4]);
-    /* Number of terminal cells: 0 for combining and other zero-width code
-     * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
-     * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
+    /* Terminal cells from libc wcwidth, including -1 for nonprintable characters. */
     int gui_wcwidth(uint32_t codepoint);
 
     /* Clusters: what a user sees as one character (a letter with its marks, a
@@ -220,7 +220,7 @@ extern "C"
 
     typedef struct gui_fontset gui_fontset;
 
-    /* Open fonts from files, first match wins per code point (fallback order).
+    /* Load OpenType files in fallback order. Faces open on demand.
      * `pixel_size` is the em size in pixels. Returns NULL and sets errno. */
     gui_fontset* gui_fontset_open(const char* const* paths, int count, int pixel_size);
     /* The same from memory blobs the caller keeps alive (hosted tests). */
@@ -237,7 +237,9 @@ extern "C"
     /* Advance of a code point at its nominal glyph, in pixels (rounded). */
     int gui_fontset_advance(gui_fontset* fonts, uint32_t codepoint);
     /* Which font of the set covers the code point (-1: none, drawn as a box). */
-    int gui_fontset_cover(const gui_fontset* fonts, uint32_t codepoint);
+    int gui_fontset_cover(gui_fontset* fonts, uint32_t codepoint);
+    /* Faces initialized so far for coverage and rasterization. */
+    void gui_fontset_faces(const gui_fontset* fonts, unsigned* shaping, unsigned* raster);
     /* Glyph cache statistics. */
     void gui_fontset_stats(const gui_fontset* fonts, unsigned* glyphs, unsigned* misses);
 
@@ -277,8 +279,9 @@ extern "C"
     {
         uint16_t font;
         uint32_t id;
-        int32_t x, y;     /* pen position + offsets, 26.6 */
-        int32_t pen;      /* pen position before the glyph, 26.6 */
+        int64_t x;        /* pen position + horizontal offset, 26.6 */
+        int64_t pen;      /* pen position before the glyph, 26.6 */
+        int32_t y;        /* vertical offset, 26.6 */
         uint32_t cluster; /* byte offset of the cluster in the string */
     } gui_glyph;
 
@@ -286,7 +289,7 @@ extern "C"
     {
         gui_glyph* glyphs;
         size_t count, capacity;
-        int32_t width; /* total advance, 26.6 */
+        int64_t width; /* total advance, 26.6 */
     } gui_shaped;
 
     int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* out);
@@ -400,16 +403,22 @@ extern "C"
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
     /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    typedef struct gui_ui gui_ui;
+
     typedef struct gui_repeat
     {
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;
         uint64_t due;
+        unsigned field;
+        int menu;
     } gui_repeat;
 
     void gui_repeat_configure(gui_repeat* repeat, int rate, int delay);
     void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now);
+    void gui_repeat_input(gui_repeat* repeat, const gui_ui* ui, const gui_key* key, uint64_t now);
+    void gui_repeat_sync(gui_repeat* repeat, const gui_ui* ui);
     void gui_repeat_stop(gui_repeat* repeat);
     /* The wait for the next repetition, -1: none. */
     int gui_repeat_timeout(const gui_repeat* repeat, uint64_t now);
@@ -457,6 +466,9 @@ extern "C"
         size_t commit_length, preedit_length;
         int begin, end;
         unsigned before, after;
+        int refused; /* text was lost for want of memory: nothing else is in this edit */
+        int* applied;
+        int prepared; /* validated and reserved by gui_ui_text_reserve */
     } gui_text_edit;
 
     /* What it may know of the field: the text (NULL: not told) with the caret
@@ -510,7 +522,6 @@ extern "C"
     };
 
     typedef struct gui_widget gui_widget;
-    typedef struct gui_ui gui_ui;
 
     typedef void (*gui_action)(gui_widget* widget, int index, void* user);
 
@@ -568,7 +579,7 @@ extern "C"
         /* scroll view: its text for an input method, the caret in content
          * coordinates, and an edit (the ui keeps the preedit). */
         void (*content_text_state)(gui_widget* scroll, gui_text_state* out, void* user);
-        void (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user);
+        int (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only);
         /* menu: the button that opens it */
         gui_widget* anchor;
     };
@@ -581,8 +592,10 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;     /* index or -1 */
-        int menu_open; /* index of the open menu or -1 */
+        int focus;                      /* index or -1 */
+        int menu_open;                  /* index of the open menu or -1 */
+        int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
+        int menu_popup;                 /* drawn in a separate native window */
         int dirty;
         int pointer_x, pointer_y;
         gui_clipboard clipboard;
@@ -590,6 +603,9 @@ extern "C"
         int paste_target;    /* index of the widget that asked for the clipboard, or -1 */
         gui_preedit preedit; /* of the focused field */
         unsigned text_field; /* gui_text_state.field */
+        gui_widget* reserved;
+        size_t reserved_from, reserved_to, reserved_length;
+        unsigned revision, reserved_revision;
     };
 
     void gui_ui_init(gui_ui* ui, gui_fontset* fonts);
@@ -654,6 +670,7 @@ extern "C"
     void gui_menu_toggle(gui_ui* ui, gui_widget* menu);
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
+    void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas);
     /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
      * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);
@@ -672,6 +689,8 @@ extern "C"
      * field never does), and an edit for it. Reset drops the preedit and starts
      * the field over. */
     int gui_ui_text_state(gui_ui* ui, gui_text_state* out);
+    void gui_ui_text_cancel(gui_ui* ui);
+    int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit);
     int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit);
     void gui_ui_text_reset(gui_ui* ui);
     /* An entry's selected bytes (from == to: none). */
@@ -683,15 +702,22 @@ extern "C"
  * window of WxH is (GUI_CONTENT_X, GUI_CONTENT_Y) to (W - GUI_CONTENT_X,
  * H - GUI_CONTENT_X), less the status bar when there is one. */
 #define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
+#ifdef OK_GUI_SERVER_FRAME
+#define GUI_CONTENT_Y 0
+#else
 #define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+#endif
 
     typedef struct gui_window gui_window;
 
     typedef struct gui_chrome
     {
+        gui_font_data* data;
+        gui_fontset* content;
         gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
         gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
         char name[128];      /* the display name */
+        gui_window* window;  /* server frame with a document title */
         int focused;         /* the keyboard focus: cinnabar line, aged bar */
     } gui_chrome;
 
@@ -704,13 +730,47 @@ extern "C"
     };
 
     int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name);
+    /* All three sets, including the returned content fonts, belong to the chrome. */
+    gui_fontset* gui_chrome_open_app(
+        gui_chrome* chrome,
+        const char* font_dir,
+        const char* name,
+        enum gui_face face,
+        int size
+    );
     void gui_chrome_close(gui_chrome* chrome);
-    /* Title bar and border, drawn last (over the content's edges). */
-    void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
     /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
     void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
-    /* What a pointer press at (x, y) of a window `width` wide hits. */
-    int gui_chrome_hit(int width, int x, int y);
+#ifdef OK_GUI_SERVER_FRAME
+    /* The native frame and its hit targets lie outside the canvas. */
+    void gui_window_set_document(gui_window* window, const char* name, const char* document);
+
+    static inline void gui_chrome_draw(
+        const gui_chrome* chrome,
+        gui_canvas* canvas,
+        int width,
+        int height,
+        const char* document
+    )
+    {
+        (void)canvas, (void)width, (void)height;
+        if (chrome && chrome->window)
+        {
+            gui_window_set_document(chrome->window, chrome->name, document);
+        }
+    }
+
+    static inline int gui_chrome_hit(int width, int x, int y)
+    {
+        (void)width, (void)x, (void)y;
+        return GUI_CHROME_NONE;
+    }
+#else
+/* Title bar and border, drawn last (over the content's edges). */
+void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
+/* What a pointer press at (x, y) of a window `width` wide hits. */
+int gui_chrome_hit(int width, int x, int y);
+#endif
 
     /* ---- reports (report.c) ------------------------------------------------ */
 
@@ -718,6 +778,9 @@ extern "C"
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
     void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* From now on a message never waits for the console: file clients must keep
+     * dispatching completions, and the input method keys. */
+    void gui_best_effort_messages(void);
     /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
     int gui_reporting(void);
     void gui_operation_error(const char* marker, const char* operation, int error);
@@ -733,13 +796,76 @@ extern "C"
 
     /* ---- files (fileio.c) ---------------------------------------------------- */
 
-    /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+    /* run owns the request until done, which runs on the window thread.
+     * The hosted model can run both halves immediately or replay completion. */
+    typedef struct gui_io_work
+    {
+        void (*run)(void* data);
+        void (*done)(void* data, int start_error);
+        void* data;
+    } gui_io_work;
+
+    typedef struct gui_io_queue
+    {
+        int (*submit)(void* context, gui_io_work work);
+        void* context;
+        void (*report)(void* user);
+        void* user;
+    } gui_io_queue;
+
+    static inline void gui_io_complete(gui_io_queue queue, gui_io_work work)
+    {
+        if (queue.report)
+        {
+            queue.report(queue.user);
+        }
+        work.done(work.data, 0);
+    }
+
+    static inline void gui_io_submit(gui_io_queue queue, gui_io_work work)
+    {
+        if (queue.submit)
+        {
+            int error = queue.submit(queue.context, work);
+            if (!error)
+            {
+                return;
+            }
+            if (error == EBUSY)
+            {
+                work.done(work.data, error);
+                return;
+            }
+        }
+        work.run(work.data);
+        gui_io_complete(queue, work);
+    }
+
+    /* Read a regular file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
-    /* The durable replacement of `path`: a new PATH.okgui-tmp in the same
-     * directory, written, fsync'ed and closed, renamed over PATH, then the
-     * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+    /* The tail of a regular file, or available bytes of a kernel log stream. */
+    int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream);
+    /* A new path returns ENOENT and a target. Other errors leave *out alone. */
+    typedef struct gui_document gui_document;
+    int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    /* Refuses a link, and is saved with mode 0600 even when the old file was shared. */
+    int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
+    void gui_document_close(gui_document* doc);
+    /* Refuse a final symbolic link. */
+    int gui_read_regular(const char* path, size_t limit, char** data, size_t* length);
+    /* Publish only into a vacant name. Moves are within one directory; a folder
+     * needs a kernel that refuses an occupied name while it renames (EOPNOTSUPP). */
+    int gui_durable_create(const char* path, const void* data, size_t length);
+    int gui_move_file(const char* from, const char* to);
+    /* One name made or taken away, on the disk when they return. */
+    int gui_make_directory(const char* path);
+    int gui_remove(const char* path, int directory);
+    /* Sync the temporary, publish and sync the parent. ESTALE signals a conflict. */
     int gui_durable_write(const char* path, const void* data, size_t length);
+    /* Also reports whether publication succeeded, even on a later sync error. */
+    int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);
 
@@ -807,8 +933,10 @@ extern "C"
     int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
     /* One value: 1 when some file sets `key`. */
     int gui_settings_get(const char* key, char* value, size_t capacity);
-    /* Set (or with a NULL value remove) keys, keeping every other line. */
+    /* Set (or with a NULL value remove) keys, under a stable file lock, keeping every other line. */
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced);
 
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 
@@ -828,7 +956,43 @@ extern "C"
     /* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
     void gui_seal(gui_canvas* canvas, gui_fontset* bold, int x, int y, int size, const char* text, uint32_t rgb);
 
-    /* ---- the Wayland window (window.c) ------------------------------------ */
+    /* ---- the window (window.c) -------------------------------------------- */
+
+    /* A non-widget field must bind and deliver against the same kernel recipient. */
+    typedef struct gui_text_recipient
+    {
+        uint64_t (*begin)(void* user, int windows, uint32_t window);
+        int (*reserve)(void* user, const gui_text_edit* edit);
+        void (*cancel)(void* user);
+    } gui_text_recipient;
+
+    /* Optional display controls. The server sends one list, then updates
+     * the active index and trial state. A negative suggestion means none. */
+    enum gui_display_status
+    {
+        GUI_DISPLAY_IDLE,
+        GUI_DISPLAY_TRIAL,
+        GUI_DISPLAY_BUSY,
+        GUI_DISPLAY_FAILED,
+        GUI_DISPLAY_SAVED,
+        GUI_DISPLAY_REVERTED,
+        GUI_DISPLAY_UNSAVED
+    };
+
+    typedef struct gui_display
+    {
+        struct
+        {
+            unsigned width, height;
+        } modes[8];
+
+        unsigned count, active, seconds;
+        int suggested;
+        enum gui_display_status status;
+        void* context;
+        void (*try_mode)(void*, unsigned);
+        void (*finish)(void*, int keep);
+    } gui_display;
 
     typedef struct gui_window_handlers
     {
@@ -853,13 +1017,21 @@ extern "C"
         void (*focus)(void* user, int focused);
         /* gui_window_paste's answer: the clipboard's text as its owner sent it
          * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
-         * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
+         * GUI_PASTE_LIMIT, ETIMEDOUT the Wayland owner stopped sending,
+         * EPERM the native window lost focus. */
         void (*paste)(void* user, const char* text, size_t length, int error);
         /* The field an input method writes to (0: none) and its edits; both or
          * neither. */
         int (*text_state)(void* user, gui_text_state* out);
         void (*text_edit)(void* user, const gui_text_edit* edit);
+        void (*display)(void* user, const gui_display* display);
+        /* Optional content hints for server frames and menus. */
+        gui_ui* widgets;
+        const gui_text_recipient* recipient;
+        int text_cursor;
     } gui_window_handlers;
+
+    uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
 
     /* Connects, creates the toplevel and waits for its first configure. SIGPIPE
      * at its default action is ignored from here on: a program that starts others
@@ -886,9 +1058,9 @@ extern "C"
     int gui_window_run(gui_window* window);
     void gui_window_quit(gui_window* window, int status);
 
-/* The clipboard (clipboard.c). Nothing here blocks: transfers run in the
- * window's loop on non-blocking descriptors with a deadline of
- * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
+/* The clipboard (clipboard.c). Native pastes use a bounded GET in the loop.
+ * Wayland transfers run on non-blocking descriptors with a deadline of
+ * GUI_CLIPBOARD_TIMEOUT_MS from the paste request. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000
     /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1

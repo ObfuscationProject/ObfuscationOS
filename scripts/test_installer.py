@@ -97,14 +97,14 @@ def main() -> int:
                 guest.process.stdin.write(b"service-ctl halt\n")
                 guest.process.stdin.flush()
                 guest.wait_for(lambda: b"OK_SHUTDOWN clean=1 action=halt" in guest.serial or
-                               b"OK_SHUTDOWN failed=" in guest.serial)
+                               b"OK_SHUTDOWN clean=0 failed=" in guest.serial)
             finally:
                 guest.kill()
                 summary["boots"].append({"name": name, "seconds": round(time.monotonic() - started, 1),
                                          "transcript": guest.transcript})
             missing = [line.decode() for line in seal if line not in guest.serial]
-            if missing:
-                failed = re.search(rb"OK_SHUTDOWN failed=([^\r\n]*)", guest.serial)
+            if missing or b"OK_SHUTDOWN clean=0 failed=" in guest.serial:
+                failed = re.search(rb"OK_SHUTDOWN clean=0 failed=([^\r\n]*)", guest.serial)
                 raise RuntimeError(f"{name}: halt did not seal clean (missing {missing}): " +
                                    (failed[1].decode(errors="replace") if failed else "no shutdown verdict"))
             header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True).stdout
@@ -130,7 +130,8 @@ def main() -> int:
                 raise RuntimeError(f"the guest-formatted volume differs from the product root: {summary['formatted']}")
 
         def install(g: Guest) -> None:
-            if RECOVERY not in g.serial.decode(errors="replace"):
+            text = g.serial.decode(errors="replace")
+            if RECOVERY not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text:
                 raise RuntimeError("the recovery image did not mount the target with the durable writer")
             g.run("pkg -R /target list", refused=["OK_PKG_LIST"])
             g.run("pkg -R /target -r /srv/recovery bootstrap", ["OK_PKG op=bootstrap name=base version=0.1.0"])
@@ -142,7 +143,7 @@ def main() -> int:
 
         def installed(g: Guest) -> None:
             text = g.serial.decode(errors="replace")
-            if "writer=durable" not in text or RECOVERY in text:
+            if "writer=durable" not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text or RECOVERY in text:
                 raise RuntimeError("the installed disk was not mounted as the durable root")
             g.run("pkg list", ["OK_PKG_LIST name=base version=0.1.0 previous=- layout=system",
                                "OK_PKG_LIST name=greet version=2.0 previous=- layout=store"])

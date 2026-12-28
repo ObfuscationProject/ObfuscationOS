@@ -18,6 +18,42 @@ spec.loader.exec_module(stage)
 
 
 class StageRootfsModeTests(unittest.TestCase):
+    def test_audio_probe_is_only_in_the_selected_maintenance_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for app in (*stage.APPS, "audio-probe"):
+                (work / (app + ".elf")).write_bytes(b"app")
+            root = work / "root"
+            args = ["stage_rootfs", "--apps-dir", str(work), "--out", str(root)]
+            with patch.object(sys, "argv", args):
+                self.assertEqual(stage.main(), 0)
+            self.assertFalse((root / "bin/audio-probe").exists())
+            args.append("--audio-probe")
+            with patch.object(sys, "argv", args):
+                self.assertEqual(stage.main(), 0)
+            self.assertEqual((root / "bin/audio-probe").read_bytes(), b"app")
+            for options in (["--profile", "release"], ["--profile", "rescue"], ["--console-login"], ["--desktop-session"], ["--acceptance"], ["--no-desktop"]):
+                with patch.object(sys, "argv", args + options), self.assertRaisesRegex(SystemExit, "maintenance"):
+                    stage.main()
+
+    def test_sound_module_is_carried_in_both_boot_archives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for app in stage.APPS:
+                (work / (app + ".elf")).write_bytes(b"app")
+            module = work / "virtio-snd.okmod"
+            module.write_bytes(b"sound fixture")
+            for profile in ("rescue", "product-boot"):
+                root = work / profile
+                args = ["stage_rootfs", "--apps-dir", str(work), "--out", str(root),
+                        "--profile", profile, "--driver-module", str(module)]
+                with patch.object(sys, "argv", args):
+                    self.assertEqual(stage.main(), 0)
+                path = "lib/modules/virtio-snd.okmod"
+                self.assertIn(b"/" + path.encode(), pack(root))
+                self.assertEqual((root / path).read_bytes(), module.read_bytes())
+                self.assertEqual(stat.S_IMODE((root / path).stat().st_mode), 0o644)
+
     def test_native_release_links_drop_libgcc_debug_and_file_symbols(self):
         arch = (ROOT / "xmake/arch.lua").read_text()
         link = arch.split("function add_ok_user_linkflags()", 1)[1].split("\nend", 1)[0]

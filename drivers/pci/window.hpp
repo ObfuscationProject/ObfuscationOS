@@ -7,9 +7,7 @@
 // real hardware, so a driver asks before it programs its BARs.
 //
 // The scan covers bus 0 and, through their bridge windows, the buses behind
-// it. It reads the other functions' registers and writes only to size a BAR
-// that begins below the window and may reach it, with that function's memory
-// decoding off for the few accesses this takes.
+// it. Only the owner may disable decoding and size a BAR.
 
 #include <ok/arch/pci_window.hpp>
 #include <ok/core/types.hpp>
@@ -17,17 +15,10 @@
 namespace os::drivers::pci
 {
 
-// `slot` and `function` are the caller's selectors: `read` and `write` access
+// `slot` and `function` are the caller's selectors: `read` accesses
 // the function they name. They hold their own values again on return.
-template <typename Read, typename Write>
-[[nodiscard]] bool range_is_free(
-    ok::u8& slot,
-    ok::u8& function,
-    ok::u64 first,
-    ok::u64 size,
-    Read&& read,
-    Write&& write
-)
+template <typename Read>
+[[nodiscard]] bool range_is_free(ok::u8& slot, ok::u8& function, ok::u64 first, ok::u64 size, Read&& read)
 {
     using ok::u16;
     using ok::u32;
@@ -38,8 +29,7 @@ template <typename Read, typename Write>
     const auto overlaps = [&](u64 base, u64 bytes) { return base < end && first < base + bytes; };
     const auto bar_overlaps = [&](u8 count)
     {
-        const u32 command = read(u16{4}) & 0xffff; // The status half clears on ones.
-        if (!(command & 2))
+        if (!(read(u16{4}) & 2))
         {
             return false; // Decodes no memory.
         }
@@ -63,28 +53,20 @@ template <typename Read, typename Write>
             {
                 return true;
             }
-            // In the MiB of its own slot: these drivers put it there, so it
-            // fits that MiB, and the device may be running. It is not probed.
-            const auto in_own_slot = [&](bool spare)
-            {
-                const u64 own = ok::arch::pci_driver_slot(slot, spare);
-                return own && base >= own && base < own + ok::arch::pci_driver_slot_size;
-            };
-            if (in_own_slot(false) || in_own_slot(true))
-            {
-                continue;
-            }
             // A BAR is aligned to its size, which bounds how far it can reach.
-            if (!overlaps(base, base & (~base + 1)))
+            u64 bound = base & (~base + 1);
+            // A PC firmware BAR cannot span the fixed APIC and boot ROM mappings.
+            if constexpr (
+                ok::arch::configured_architecture() == ok::arch::Architecture::i386
+                || ok::arch::configured_architecture() == ok::arch::Architecture::x86_64
+            )
             {
-                continue;
+                if (base + bound == (u64{1} << 32))
+                {
+                    bound /= 2;
+                }
             }
-            write(u16{4}, command & ~u32{2});
-            write(offset, 0xffffffff);
-            const u32 mask = read(offset) & ~u32{15};
-            write(offset, value);
-            write(u16{4}, command);
-            if (overlaps(base, u64{static_cast<u32>(~mask)} + 1))
+            if (overlaps(base, bound))
             {
                 return true;
             }
@@ -132,7 +114,8 @@ template <typename Read, typename Write>
                     {
                         if (const u32 window = read(u16{0x60}); (window & 1) && !read(u16{0x64}))
                         {
-                            const u64 bytes = u64{0x10000000} >> ((window >> 1) & 3);
+                            const u64 bytes =
+                                0x10000000u >> ((window >> 1) & 3); // 32 bits: modules have no 64-bit shift.
                             if (overlaps(window & 0xfc000000 & ~(bytes - 1), bytes))
                             {
                                 return true;
@@ -153,6 +136,31 @@ template <typename Read, typename Write>
     return !taken;
 }
 
+// Pack downwards so small BARs need not start at a slot boundary.
+// Other modules can then bound their extent by alignment alone.
+class BarWindow
+{
+public:
+    explicit BarWindow(ok::uptr base)
+        : base_(base)
+        , next_(base + ok::arch::pci_driver_slot_size)
+    {
+    }
+
+    [[nodiscard]] ok::uptr place(ok::u32 size)
+    {
+        if (!size || (size & (size - 1)) || size > next_ - base_)
+        {
+            return 0;
+        }
+        next_ = (next_ - size) & ~ok::uptr(size - 1);
+        return next_;
+    }
+
+private:
+    ok::uptr base_, next_;
+};
+
 // The status code is no_space and nothing else a load can fail with: a module's
 // message goes away with its image, so the boot glue names the reason by code
 // (modules/boot/driver_modules.cpp).
@@ -161,8 +169,8 @@ inline constexpr auto window_covered = ok::StatusCode::no_space;
 // The MiB in which a driver may place its BARs, with the selectors and
 // accessors above: the slot's own one, or its spare where the profile has one
 // and something else decodes the first. 0 on a profile without a PCI window.
-template <typename Read, typename Write>
-[[nodiscard]] ok::Result<ok::uptr> slot_window(ok::u8& slot, ok::u8& function, Read&& read, Write&& write)
+template <typename Read>
+[[nodiscard]] ok::Result<ok::uptr> slot_window(ok::u8& slot, ok::u8& function, Read&& read)
 {
     const ok::uptr first = ok::arch::pci_driver_slot(slot);
     if (!first)
@@ -171,7 +179,7 @@ template <typename Read, typename Write>
     }
     for (const ok::uptr window : {first, ok::arch::pci_driver_slot(slot, true)})
     {
-        if (window && range_is_free(slot, function, window, ok::arch::pci_driver_slot_size, read, write))
+        if (window && range_is_free(slot, function, window, ok::arch::pci_driver_slot_size, read))
         {
             return window;
         }

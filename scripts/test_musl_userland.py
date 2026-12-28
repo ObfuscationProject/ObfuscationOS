@@ -19,7 +19,8 @@ from qemu_distro import command_for
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from musl_source import VERSION, inspect_elf
-from kernel_sdk import ARCH_TRIPLES
+from build_musl_probe import verify_pressure_sources
+from kernel_sdk import ARCH_TRIPLES, verify_image_sdk
 from realtime_evidence import fixture_seconds, validate_realtime
 from mkdir_evidence import GROUP_ID, check_metadata, creation_slots, qualify_disk
 
@@ -88,7 +89,7 @@ def validate_shared_futex_rejection(serial):
         raise RuntimeError("shared anonymous futex rejection requires two exact guest records")
 
 
-def validate_execution(serial, require_files=False, require_heap=False, require_process=False, require_paths=False, require_fds=False, require_seek=False, require_pipes=False, require_sleep=False, require_poll=False, require_open=False, require_positional=False, require_select=False, require_directory=False, require_umask=False):
+def validate_execution(serial, require_files=False, require_heap=False, require_process=False, require_paths=False, require_fds=False, require_seek=False, require_pipes=False, require_sleep=False, require_poll=False, require_open=False, require_positional=False, require_select=False, require_directory=False, require_umask=False, process_capacity=None):
     require_directory = require_directory or require_umask
     if require_umask:
         marker = b"OK_MUSL_UMASK scalar=pass creation=pass existing=pass fork=pass exec=pass isolation=pass"
@@ -111,7 +112,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl positional evidence requires two complete runs")
     if require_select:
-        marker = b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=unsupported"
+        marker = b"OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass sets=pass errors=pass mask=pass"
         lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_SELECT ")]
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl select evidence requires two complete runs")
@@ -123,7 +124,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
             raise RuntimeError("musl open evidence requires two complete runs")
     require_sleep = require_sleep or require_poll
     if require_poll:
-        marker = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported"
+        marker = b"OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass"
         lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_POLL ")]
         if len(lines) != 2 or any(not line.endswith(b"\n") or line.rstrip(b"\r\n") != marker for line in lines):
             raise RuntimeError("musl poll evidence requires two complete runs")
@@ -167,8 +168,10 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
     if require_files and serial.count(files) != 2:
         raise RuntimeError("missing musl file and sync execution evidence")
     heap = b"OK_MUSL_HEAP malloc=pass calloc=pass realloc=pass alignment=pass reuse=pass"
-    heap_vm = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass"
-    if require_heap and (serial.count(heap) != 2 or serial.count(heap_vm) != 2):
+    heap_vm = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2"
+    vm_lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_HEAP_VM ")]
+    if require_heap and (serial.count(heap) != 2 or len(vm_lines) != 2 or
+                         any(line not in (heap_vm + b"\n", heap_vm + b"\r\n") for line in vm_lines)):
         raise RuntimeError("missing musl heap and VM execution evidence")
     if require_process:
         for marker in (
@@ -182,7 +185,7 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
             raise RuntimeError("missing musl process resource-limit evidence")
         for line in limits:
             match = re.fullmatch(rb"OK_MUSL_PROCESS_LIMIT errno=(EAGAIN|ENOMEM) children=([0-9]+)", line)
-            if not match or not 0 < int(match[2]) < 64:
+            if not match or type(process_capacity) is not int or not 0 < int(match[2]) < process_capacity:
                 raise RuntimeError("invalid musl process resource-limit evidence")
 
 
@@ -339,24 +342,31 @@ def main():
         args.require_files = True
         args.require_heap = True
     args.require_files = args.require_files or args.require_file_private
-    manifest = json.loads((args.probe / "manifest.json").read_text())
+    manifest_bytes = (args.probe / "manifest.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
     executable = args.probe / "bootstrap.elf"
     if (manifest.get("architecture") != args.arch or manifest.get("musl") != VERSION or
             manifest.get("status") != "built-not-executed" or
             manifest.get("elf_sha256") != digest(executable)):
         raise ValueError("probe manifest, source version or executable hash mismatch")
-    inspect_elf(executable, args.arch)
-    inspect_elf(args.runner, args.arch)
-    if executable.read_bytes()[7] != 3 or args.runner.read_bytes()[7] != 0:
-        raise ValueError("Linux probe and native runner require explicit distinct ELF personalities")
+    verify_pressure_sources(manifest)
+    runner_sha = digest(args.runner)
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
     root = output / "root"
     shutil.copytree(args.rootfs_tree, root, symlinks=True)
-    for source, name in ((executable, "musl-bootstrap"), (args.runner, "musl-test-runner")):
+    staged = {}
+    for source, name, expected, personality in ((executable, "musl-bootstrap", manifest["elf_sha256"], 3),
+                                                 (args.runner, "musl-test-runner", runner_sha, 0)):
         destination = root / "bin" / name
         shutil.copy2(source, destination)
         destination.chmod(0o755)
+        staged[destination] = digest(destination)
+        if staged[destination] != expected:
+            raise RuntimeError(f"{name} changed during staging")
+        inspect_elf(destination, args.arch)
+        if destination.read_bytes()[7] != personality:
+            raise ValueError("Linux probe and native runner require explicit distinct ELF personalities")
     if args.require_files:
         link = root / "home/musl-link"
         if link.exists() or link.is_symlink():
@@ -383,14 +393,25 @@ def main():
     record = {"scope": "qemu-native-execution", "architecture": args.arch, "filesystem": args.fs,
               "musl": VERSION, "status": "running", "inputs": {
                   str(path.resolve()): digest(path) for path in
-                  (args.kernel, executable, args.runner, args.probe / "manifest.json", disk, Path(__file__))}}
+                  (args.kernel, args.probe / "manifest.json", disk, Path(__file__))}}
+    for path, verified in staged.items():
+        if digest(path) != verified:
+            raise RuntimeError(f"{path.name} changed during packaging")
+        record["inputs"][str(path.resolve())] = verified
     # Ordinary build paths are replaced by later matrix configurations. Boot the
     # retained bytes so failed guests remain reproducible from this directory.
     kernel_input = output / "kernel-input.bin"
     shutil.copyfile(args.kernel, kernel_input)
     if digest(kernel_input) != record["inputs"][str(args.kernel.resolve())]:
         raise RuntimeError("kernel changed while preserving guest input")
-    shutil.copyfile(args.probe / "manifest.json", output / "probe-manifest.json")
+    if hashlib.sha256(manifest_bytes).hexdigest() != record["inputs"][str((args.probe / "manifest.json").resolve())]:
+        raise RuntimeError("probe manifest changed during staging")
+    (output / "probe-manifest.json").write_bytes(manifest_bytes)
+    verify_pressure_sources(manifest)
+    verify_image_sdk(kernel_input, args.arch, manifest.get("mode"), manifest)
+    record["kernel_sdk_manifest_sha256"] = manifest["kernel_sdk_manifest_sha256"]
+    record["scheduler_limits"] = manifest["scheduler_limits"]
+    record["mode"] = manifest["mode"]
     # The guest mutates disk. Preserve its fully prepared input separately so
     # later audits can verify both ends without reconstructing host fixtures.
     initial_disk = output / ("rootfs-input." + args.fs + ".img")
@@ -436,7 +457,8 @@ def main():
         process.stdin.write(b"musl-test-runner\n")
         process.stdin.flush()
         receive(lambda: b"oksh> " in serial[start:])
-        validate_execution(serial[start:], args.require_files, args.require_heap, args.require_process, args.require_paths, args.require_fds, args.require_seek, args.require_pipes, args.require_sleep, args.require_poll, args.require_open, args.require_positional, args.require_select, args.require_directory, args.require_umask)
+        validate_execution(serial[start:], args.require_files, args.require_heap, args.require_process, args.require_paths, args.require_fds, args.require_seek, args.require_pipes, args.require_sleep, args.require_poll, args.require_open, args.require_positional, args.require_select, args.require_directory, args.require_umask,
+                           process_capacity=manifest.get("scheduler_limits", {}).get("OK_SDK_MAX_PROCESSES"))
         if args.require_file_private:
             validate_file_private(serial[start:], args.arch)
         if args.require_shared_futex:
@@ -457,7 +479,7 @@ def main():
             record["runtime_frames"] = validate_runtime_frames(serial, args.arch)
         record["status"] = "awaiting-offline" if args.require_files else "pass"
         record["pipe_checks"] = "pass" if args.require_pipes else "not-requested"
-        record["pipe_signal_scope"] = "EPIPE errno only; SIGPIPE delivery not implemented" if args.require_pipes else "not-requested"
+        record["pipe_signal_scope"] = "EPIPE with SIGPIPE temporarily ignored" if args.require_pipes else "not-requested"
         record["heap_checks"] = "pass" if args.require_heap else "not-requested"
         record["file_checks"] = "pass" if args.require_files else "not-requested"
         record["file_private_checks"] = "pass" if args.require_file_private else "not-requested"
@@ -563,10 +585,10 @@ def main():
                 record["directory_scope"] = "bounded RAM/ext4 inode providers and logical cookies; no mutation races, fdopendir/stat, SMP or physical hardware claim"
             if args.require_select:
                 record["select_checks"] = "pass"
-                record["select_scope"] = "bounded 32-FD sets and boot-CPU deadlines; null signal masks only; no sockets, signals or SMP"
+                record["select_scope"] = "bounded descriptor sets, deadlines and empty signal mask admission"
             if args.require_poll:
                 record["poll_checks"] = "pass"
-                record["poll_scope"] = "bounded boot-CPU readiness and deadlines; non-null masks unsupported; no signals, SMP or sockets"
+                record["poll_scope"] = "bounded readiness, deadlines and empty signal mask admission"
             if args.require_sleep:
                 record["sleep_checks"] = "pass"
                 record["sleep_scope"] = "monotonic deadlines; no signals, cancellation or absolute realtime"

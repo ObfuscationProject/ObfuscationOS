@@ -285,7 +285,7 @@ public:
         usize count{};
         for (const auto& process : kernel.scheduler().processes())
         {
-            if (!process.threads().empty() && process.threads()[0].native_active)
+            if (const auto* main = process.main_thread(); main && main->native_active)
             {
                 ++count;
                 pid_ = process.pid();
@@ -361,8 +361,8 @@ public:
         {
             for (const auto& child : scheduler.processes())
             {
-                if (child.parent_pid() == pid_ && !child.threads().empty() && child.threads()[0].native_active
-                    && child.resources().files.contains(6))
+                if (const auto* main = child.main_thread();
+                    child.parent_pid() == pid_ && main && main->native_active && child.resources().files.contains(6))
                 {
                     const auto& child_resources = child.resources();
                     const auto* own = scheduler.open_description(child_resources.files.entry(6)->description);

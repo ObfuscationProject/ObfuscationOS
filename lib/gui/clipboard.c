@@ -2,7 +2,7 @@
  * The window's clipboard: wl_data_device, its sources and offers, and the
  * pipes between clients. A peer may be slow, stopped or gone, so nothing
  * waits for it: descriptors are non-blocking, the window's loop polls them,
- * and a transfer without progress for GUI_CLIPBOARD_TIMEOUT_MS ends. What is
+ * and a paste ends after GUI_CLIPBOARD_TIMEOUT_MS. What is
  * received is limited to GUI_PASTE_LIMIT.
  */
 #define _GNU_SOURCE
@@ -489,7 +489,6 @@ static void read_some(struct gui_clip* clip)
             return;
         }
         clip->length += (size_t)got;
-        clip->deadline = now_ms() + GUI_CLIPBOARD_TIMEOUT_MS;
         if (clip->length > GUI_PASTE_LIMIT)
         {
             answer(clip, EFBIG);
@@ -567,20 +566,21 @@ void gui_clip_dispatch(struct gui_clip* clip, const struct pollfd* fds, int coun
     }
     if (clip->state == PASTE_READING)
     {
-        if (ready(fds, count, clip->fd))
-        {
-            read_some(clip);
-        }
-        else if (now >= clip->deadline)
+        if (now >= clip->deadline)
         {
             answer(clip, ETIMEDOUT);
+        }
+        else if (ready(fds, count, clip->fd))
+        {
+            read_some(clip);
         }
     }
     if (clip->state != PASTE_ANSWERED)
     {
         return;
     }
-    int error = clip->error;
+    /* A program that ended before it wrote its text looks like one that wrote none. */
+    int error = clip->error ? clip->error : clip->length ? 0 : ENOENT;
     char* data = clip->data;
     size_t length = error ? 0 : clip->length;
     clip->data = NULL;
@@ -590,6 +590,74 @@ void gui_clip_dispatch(struct gui_clip* clip, const struct pollfd* fds, int coun
         clip->paste(clip->context, data && !error ? data : "", length, error);
     }
     free(data);
+}
+
+/* Leave later input on the default queue. Flush receive and keep both
+ * directions of the display and all existing transfers moving. */
+void gui_clip_wait(struct gui_clip* clip, struct wl_display* display)
+{
+    struct wl_event_queue* queue = NULL;
+    if (clip->state == PASTE_READING && !(queue = wl_display_create_queue(display)))
+    {
+        answer(clip, ENOMEM);
+    }
+    while (clip->state == PASTE_READING)
+    {
+        if (wl_display_prepare_read_queue(display, queue) < 0)
+        {
+            answer(clip, EIO);
+            break;
+        }
+        struct pollfd fds[1 + GUI_CLIP_POLLS] = {{.fd = wl_display_get_fd(display), .events = POLLIN}};
+        if (wl_display_flush(display) < 0)
+        {
+            if (errno != EAGAIN)
+            {
+                wl_display_cancel_read(display);
+                answer(clip, EIO);
+                break;
+            }
+            fds[0].events |= POLLOUT;
+        }
+        int timeout = -1;
+        int count = gui_clip_prepare(clip, fds + 1, &timeout);
+        int result = poll(fds, count + 1, timeout);
+        if (result > 0 && fds[0].revents & (POLLIN | POLLERR | POLLHUP))
+        {
+            if (wl_display_read_events(display) < 0)
+            {
+                answer(clip, EIO);
+                break;
+            }
+        }
+        else
+        {
+            int error = errno;
+            wl_display_cancel_read(display);
+            if (result < 0)
+            {
+                if (error == EINTR)
+                {
+                    continue;
+                }
+                answer(clip, error);
+                break;
+            }
+        }
+        gui_clip_dispatch(clip, fds + 1, count);
+        if (clip->state == PASTE_NONE)
+        {
+            break;
+        }
+    }
+    if (queue)
+    {
+        wl_event_queue_destroy(queue);
+    }
+    if (clip->state == PASTE_ANSWERED)
+    {
+        gui_clip_dispatch(clip, NULL, 0);
+    }
 }
 
 void gui_clip_free(struct gui_clip* clip)

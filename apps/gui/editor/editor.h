@@ -22,7 +22,18 @@ typedef struct editor_io
     int (*load)(void* context, const char* path, char** data, size_t* length);
     int (*save)(void* context, const char* path, const char* data, size_t length);
     void* context;
+    gui_io_queue queue;
 } editor_io;
+
+typedef struct editor_request
+{
+    char path[512];
+    char* data;
+    size_t length;
+    int save, error;
+    uint64_t number;
+    gui_document* target;
+} editor_request;
 
 /* One undoable change: [at, at + removed) became `inserted`. */
 typedef struct editor_change
@@ -40,20 +51,34 @@ typedef struct editor
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
+    editor_request request, queued;
+    gui_document* target;
+    int pending, edited_during_load, saving_at, queued_at, quit_after_save;
+    struct editor_input *first_input, *last_input;
+    struct editor_input* spare; /* for closing when there is no memory for it */
+    int forcible;               /* Ctrl+Shift+Q was offered */
+    size_t input_bytes;
+    int applying, write_error;
+    uint64_t requested;
+    unsigned quit_warning, quit_shown;
+    char refused[160];
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
-    char path[512];
+    char path[512], open_armed[512], path_before[512];
     char* data;
     size_t length, capacity, caret;
+    size_t measured_caret;
+    int measured, caret_x, caret_line;
     size_t mark; /* the selection's other end, when `marked` */
     int marked;
     size_t press_from, press_to; /* what the press that a drag extends selected */
+    editor_change reserved;      /* undo storage for a staged conversion */
     editor_change* changes;      /* EDITOR_MAX_CHANGES */
     int change_count, change_at; /* undone ones follow change_at */
     int saved_at;                /* change_at of the saved document, -1: none */
     size_t history_bytes;
     int sealed; /* the next change starts a new entry */
-    int dirty, quit_armed, quit;
+    int dirty, quit_armed, quit, force_quit;
     char message[160];
 } editor;
 
@@ -61,7 +86,9 @@ int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor
 void editor_free(editor* ed);
 void editor_open(editor* ed, const char* path);
 void editor_save(editor* ed);
+int editor_saving(const editor* ed);
 void editor_request_quit(editor* ed);
+void editor_logout(editor* ed);
 void editor_focus(editor* ed, int focused);
 void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage);
 void editor_key(editor* ed, const gui_key* key);

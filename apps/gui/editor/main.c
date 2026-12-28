@@ -5,7 +5,7 @@
  *
  * Opens PATH (a missing file is a new document), edits UTF-8 text and saves
  * durably: the document goes to a new temporary file in the same directory,
- * which is written, fsync'ed and closed, renamed over PATH, and then the
+ * which is written, fsync'ed and closed, published at the resolved destination, and then the
  * directory is fsync'ed; success is reported only after all of that. Keys:
  * Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
  * unsaved changes), F10 the File menu, Tab moves the focus. The mouse and
@@ -14,6 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; the hosted reference renderer
  * tests/desktop/reference.c replays the events and file results):
+ *   OK_EDIT async     file results take effect at OK_EDIT ev=N complete
  *   OK_EDIT ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
@@ -27,6 +28,7 @@
  */
 #define _GNU_SOURCE
 #include "editor.h"
+#include "filejob.h"
 #include "gui.h"
 
 #include <errno.h>
@@ -43,8 +45,10 @@
 struct app
 {
     editor ed;
+    gui_file_job job;
     gui_chrome chrome;
     int drawn_focus;
+    unsigned drawn_warning;
     gui_window* window;
     unsigned events, drawn_events;
     size_t drawn_length;
@@ -68,17 +72,40 @@ static void report_path(char* out, const char* path)
 
 static int real_load(void* context, const char* path, char** data, size_t* length)
 {
-    (void)context;
+    editor* ed = context;
+    return gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
+}
+
+static int real_save(void* context, const char* path, const char* data, size_t length)
+{
+    editor* ed = context;
+    return gui_document_save(ed->target, path, data, length);
+}
+
+static void report_file(const editor_request* request)
+{
     char path_hex[2 * 512 + 1];
-    report_path(path_hex, path);
-    char* buffer = NULL;
-    size_t used = 0;
-    int error = gui_read_file(path, EDITOR_MAX_DOCUMENT, &buffer, &used);
+    report_path(path_hex, request->path);
+    int error = request->error;
+    size_t used = request->length;
+    const char* buffer = request->data;
+    if (request->save)
+    {
+        gui_operation_error("OK_EDIT", "save", error);
+        gui_report(
+            "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
+            path_hex,
+            error,
+            (unsigned long)used,
+            gui_fnv1a(buffer, used)
+        );
+        return;
+    }
     if (error)
     {
         gui_operation_error("OK_EDIT", "load", error);
         gui_report("OK_EDIT io=load path=%s result=%d bytes=0 fnv=0x%08x data=-\n", path_hex, error, gui_fnv1a("", 0));
-        return error;
+        return;
     }
     if (gui_reporting())
     {
@@ -108,33 +135,13 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
             );
         }
     }
-    *data = buffer;
-    *length = used;
-    return 0;
-}
-
-static int real_save(void* context, const char* path, const char* data, size_t length)
-{
-    (void)context;
-    char path_hex[2 * 512 + 1];
-    report_path(path_hex, path);
-    int error = gui_durable_write(path, data, length);
-    gui_operation_error("OK_EDIT", "save", error);
-    gui_report(
-        "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
-        path_hex,
-        error,
-        (unsigned long)length,
-        gui_fnv1a(data, length)
-    );
-    return error;
 }
 
 static void after_event(struct app* app)
 {
     if (app->ed.quit)
     {
-        gui_window_quit(app->window, 0);
+        gui_window_quit(app->window, app->ed.write_error != 0);
     }
     else if (app->ed.ui.dirty)
     {
@@ -144,6 +151,35 @@ static void after_event(struct app* app)
     {
         gui_report("OK_EDIT unchanged=%u drawn=%u\n", app->events, app->drawn_events);
     }
+}
+
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_file(&app->ed.request);
+    gui_report("OK_EDIT ev=%u complete\n", ++app->events);
+}
+
+static void ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    if (gui_file_exit_requested(fd))
+    {
+        gui_report("OK_EDIT ev=%u close\n", ++app->events);
+        editor_logout(&app->ed);
+        after_event(app);
+        return;
+    }
+    if (gui_file_finished(&app->job, fd, events))
+    {
+        gui_io_complete(app->ed.io.queue, app->job.work);
+        after_event(app);
+    }
+}
+
+static void timer(void* user)
+{
+    ready(user, -1, 0);
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -160,7 +196,7 @@ static void key(void* user, const gui_key* key_event)
     editor_key_damage(&app->ed, key_event, &damage);
     if (app->ed.quit)
     {
-        gui_window_quit(app->window, 0);
+        gui_window_quit(app->window, app->ed.write_error != 0);
     }
     else if (damage.count)
     {
@@ -289,6 +325,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     editor_draw(&app->ed, canvas);
+    app->drawn_warning = app->ed.quit_warning;
     if (!gui_reporting())
     {
         return;
@@ -303,6 +340,7 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    app->ed.quit_shown = app->drawn_warning;
     gui_report(
         "OK_EDIT frame=%u events=%u bytes=%lu fnv=0x%08x dirty=%d focus=%d digest=0x%08x\n",
         frame,
@@ -326,6 +364,7 @@ static void close_request(void* user)
 int main(int argc, char** argv)
 {
     static struct app app;
+    gui_best_effort_messages();
     int width = 560, height = 400 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = NULL;
     for (int index = 1; index < argc; ++index)
@@ -360,20 +399,23 @@ int main(int argc, char** argv)
         fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH\n");
         return 2;
     }
-    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
     const char* name = gui_display_name("editor", "Text Editor");
-    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
+    if (!fonts)
     {
         return fail("fonts");
     }
-    editor_io io = {.load = real_load, .save = real_save, .context = NULL};
+    editor_io io = {.load = real_load, .save = real_save, .context = &app.ed};
     if (editor_init(&app.ed, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
         return fail("init");
     }
     gui_window_handlers handlers = {
+        .widgets = &app.ed.ui,
         .draw = draw,
+        .ready = ready,
+        .timer = timer,
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
@@ -391,6 +433,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .paste = ask_paste, .context = &app};
     if (gui_reporting())
     {
@@ -407,17 +450,40 @@ int main(int argc, char** argv)
             title_hex
         );
     }
+    gui_report("OK_EDIT async\n");
+    if (gui_file_watch_exit(app.window))
+    {
+        return fail("signals");
+    }
+    app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    if (app.ed.force_quit)
+    {
+        _Exit(1);
+    }
+    app.ed.ui.clipboard = (gui_clipboard){0};
+    if (app.ed.ui.paste_target >= 0)
+    {
+        editor_paste_failed(&app.ed, EPIPE);
+    }
     if (status)
     {
         fail("dispatch");
     }
+    if (editor_saving(&app.ed))
+    {
+        gui_file_drain(&app.job, app.ed.io.queue, "OK_EDIT");
+    }
+    if (app.ed.requested)
+    {
+        status = app.ed.write_error != 0;
+    }
+    gui_file_stop(&app.job);
     gui_window_close(app.window);
     editor_free(&app.ed);
     gui_chrome_close(&app.chrome);
-    gui_fontset_close(fonts);
     gui_report("OK_EDIT exit=%d\n", status);
     return status;
 }

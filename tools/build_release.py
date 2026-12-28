@@ -188,10 +188,17 @@ def package_files(record: dict, notices: dict) -> dict:
     arch = record["arch"]
     if not isinstance(record.get("qemu_version"), str) or not record["qemu_version"].strip():
         raise SystemExit("missing qualified QEMU version")
+    catalogue = record["seed"]["sources"]["catalogue"]
+    listing = sources_list(record["pins"], record["compiler_runtime"])
+    listing += f"\nStore packages for {catalogue['track']}, minimum ABI {catalogue['minimum_abi']}\n"
+    notices = dict(notices)
+    for filename, item in sorted(catalogue["packages"].items()):
+        listing += f"{filename} ({item['license']}) sha256 {item['sha256']} recipe {item['recipe']}\n"
+        notices[f"packages/{filename}.txt"] = (ROOT / item["notice"]).read_bytes()
     return {"BUILD.json": encoded(record),
             "README.txt": readme(arch, record["commits"], record["qemu_version"]).encode(),
             "start.sh": start_sh(arch).encode(), "start.cmd": start_cmd(arch).encode(),
-            "SOURCES.txt": sources_list(record["pins"], record["compiler_runtime"]).encode(),
+            "SOURCES.txt": listing.encode(),
             **{f"LICENSES/{name}": value for name, value in notices.items()}}
 
 
@@ -244,13 +251,13 @@ def package(args) -> Path:
     return out
 
 
-def source_files(commits: dict, kernel_repo: Path, archives: Path) -> dict:
+def source_files(commits: dict, kernel_repo: Path, archives: Path, records: dict) -> dict:
     members = {}
     for name, repository in (("kernel", kernel_repo), ("os", ROOT)):
         label = REPOSITORIES[name].split("/")[-1]
         revision = commit(commits[name])
         members[f"{label}-{revision[:12]}.tar"] = git_archive(repository, revision, f"{label}/")
-    for pin in pins().values():
+    for pin in records.values():
         members[f"ports/{pin['archive']}"] = pinned(archives, pin)
     return members
 
@@ -272,7 +279,7 @@ def sources(args) -> Path:
     del images
     top = f"{PREFIX}-sources"
     out = args.out / f"{top}.tar"
-    members = source_files(record["commits"], args.kernel_repo, args.archives)
+    members = source_files(record["commits"], args.kernel_repo, args.archives, record["pins"])
     with publishing(out) as temporary:
         with tarfile.open(temporary, "x", format=tarfile.PAX_FORMAT) as archive:
             for name, data in sorted(members.items()):
@@ -290,7 +297,6 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> P
         raise SystemExit("incomplete release: require the source tar and every selected ZIP")
     os_revision = records.revision(ROOT)
     paths = {directory.resolve(), kernel_repo.resolve(), archives.resolve()}
-    notices = licences(archives, pins())
     commits = None
     for arch, path in zip(arches, files[1:]):
         with zipfile.ZipFile(path) as archive:
@@ -298,7 +304,12 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> P
         check_record(record, arch)
         if commits is None:
             commits = record["commits"]
-            verify_sources(source, source_files(commits, kernel_repo, archives), paths)
+            shared_pins = record["pins"]
+            track = record["seed"]["sources"]["catalogue"]["track"]
+            notices = licences(archives, shared_pins)
+            verify_sources(source, source_files(commits, kernel_repo, archives, shared_pins), paths)
+        if record["pins"] != shared_pins or record["seed"]["sources"]["catalogue"]["track"] != track:
+            raise SystemExit("release set has inconsistent package track or source closure")
         if record["commits"] != commits or commits["os"] != os_revision or "local" in record:
             raise SystemExit(f"{path.name} differs from the release set")
         verify_package(path, record, package_files(record, notices), paths)

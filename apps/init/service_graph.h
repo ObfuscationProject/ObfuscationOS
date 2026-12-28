@@ -6,7 +6,7 @@
 #include <stddef.h>
 
 /* Sixteen services: the desktop graph has nine, and the masks below hold no
- * more. SG_READY_MS bounds a notify service's start, from its launch to its
+ * more. SG_READY_MS bounds a notify service's start, from launch or seat wait to its
  * ready byte; the compositor probes its seat and maps its buffers first, which
  * takes many seconds under full emulation. */
 enum
@@ -65,9 +65,10 @@ struct sg_service
     enum sg_stop_reason reason;
     int pid;
     uint64_t generation;
-    uint64_t launched_ms, next_ms, stop_ms, kill_ms;
+    uint64_t launched_ms, progress_ms, next_ms, stop_ms, kill_ms;
     uint64_t dependency_generations[SG_CAPACITY];
-    unsigned launches, failures, forced_stops;
+    uint64_t launches;
+    unsigned failures, forced_stops;
     unsigned exec_confirmed : 1;
     unsigned ready_ack : 1;
     unsigned term_sent : 1;
@@ -95,6 +96,7 @@ struct service_graph
     uint8_t order[SG_CAPACITY];
     unsigned count, other_exits;
     unsigned stopping : 1;
+    unsigned retry_kill : 1;
     unsigned failed : 1;
 };
 
@@ -287,7 +289,7 @@ static inline void sg_settle(struct service_graph* graph, uint64_t now)
             sg_retire(service, SG_DEPENDENCY, now);
         }
         else if (
-            service->phase == SG_STARTING && now >= service->launched_ms && now - service->launched_ms >= SG_READY_MS
+            service->phase == SG_STARTING && now >= service->progress_ms && now - service->progress_ms >= SG_READY_MS
         )
         {
             sg_retire(service, SG_CRASH, now);
@@ -295,6 +297,12 @@ static inline void sg_settle(struct service_graph* graph, uint64_t now)
         if (service->phase == SG_RETIRING && service->kill_sent && now >= service->kill_ms
             && now - service->kill_ms >= PID1_STOP_KILL_MS)
         {
+            if (graph->retry_kill)
+            {
+                /* PID 1 retains ownership until reap or its absolute shutdown limit. */
+                service->kill_sent = 0;
+                continue;
+            }
             service->phase = SG_FAILED;
             graph->failed = 1;
         }
@@ -355,9 +363,11 @@ static inline struct sg_action sg_next(struct service_graph* graph, uint64_t now
         {
             unsigned i = graph->order[position];
             struct sg_service* service = &graph->services[i];
-            if (service->phase == SG_WAIT && now >= service->next_ms && sg_dependencies_ready(graph, i))
+            if (service->phase == SG_WAIT && now >= service->next_ms && sg_dependencies_ready(graph, i)
+                && !sg_active_dependent(graph, i))
             {
-                if (service->generation == UINT64_MAX || service->launches == ~0u || !sg_time_budget(now, SG_READY_MS))
+                if (service->generation == UINT64_MAX || service->launches == UINT64_MAX
+                    || !sg_time_budget(now, SG_READY_MS))
                 {
                     service->phase = SG_FAILED;
                     graph->failed = 1;
@@ -386,7 +396,7 @@ static inline int sg_launched(struct service_graph* graph, struct sg_token token
     struct sg_service* service = &graph->services[token.index];
     if (service->phase != SG_RESERVED || token.pid != 0 || token.generation != service->generation
         || !sg_dependency_generation_matches(graph, token.index) || now < service->next_ms
-        || !sg_time_budget(now, SG_READY_MS) || service->launches == ~0u)
+        || !sg_time_budget(now, SG_READY_MS) || service->launches == UINT64_MAX)
     {
         return -1;
     }
@@ -399,7 +409,7 @@ static inline int sg_launched(struct service_graph* graph, struct sg_token token
     }
     service->pid = pid;
     service->launches++;
-    service->launched_ms = now;
+    service->progress_ms = service->launched_ms = now;
     service->exec_confirmed = service->ready_ack = service->term_sent = service->kill_sent = 0;
     service->phase = SG_STARTING;
     return 0;

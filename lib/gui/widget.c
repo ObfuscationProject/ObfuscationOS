@@ -41,6 +41,7 @@ void gui_list_clear(gui_widget* widget)
 
 void gui_ui_free(gui_ui* ui)
 {
+    gui_ui_text_cancel(ui);
     for (int index = 0; index < ui->count; ++index)
     {
         gui_widget* widget = &ui->widgets[index];
@@ -63,6 +64,14 @@ int gui_set_text(gui_widget* widget, const char* text)
         }
         widget->text = next;
         widget->capacity = length + 1;
+    }
+    if (widget->ui && widget->kind == GUI_ENTRY && gui_focused(widget->ui) == widget)
+    {
+        gui_ui_text_reset(widget->ui);
+    }
+    if (widget->kind == GUI_ENTRY && widget->ui)
+    {
+        ++widget->ui->revision;
     }
     memcpy(widget->text, text, length + 1);
     widget->length = length;
@@ -703,11 +712,24 @@ void gui_ui_draw(gui_ui* ui, gui_canvas* canvas)
             draw_widget(ui, &ui->widgets[index], canvas);
         }
     }
-    if (ui->menu_open >= 0)
+    if (ui->menu_open >= 0 && !ui->menu_popup)
     {
         draw_widget(ui, &ui->widgets[ui->menu_open], canvas);
     }
     ui->dirty = 0;
+}
+
+void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas)
+{
+    if (ui->menu_open >= 0)
+    {
+        gui_widget* menu = &ui->widgets[ui->menu_open];
+        int x = menu->x, y = menu->y;
+        menu->x = menu->y = 0;
+        draw_widget(ui, menu, canvas);
+        menu->x = x;
+        menu->y = y;
+    }
 }
 
 static void close_menu(gui_ui* ui)
@@ -725,6 +747,7 @@ static void open_menu(gui_ui* ui, gui_widget* menu)
     menu->visible = 1;
     menu->selected = 0;
     ui->menu_open = index_of(ui, menu);
+    ui->menu_pending = ui->menu_managed;
     ui->dirty = 1;
 }
 
@@ -801,7 +824,8 @@ static void focus_step(gui_ui* ui, int step)
 
 /* Replaces an entry's selection (or nothing at the caret) with text, cut at
  * the entry's limit on a cluster boundary. */
-static void entry_replace(gui_widget* widget, const char* text, size_t length)
+/* -1: no memory, and nothing changed. */
+static int entry_replace(gui_widget* widget, const char* text, size_t length)
 {
     size_t from, to;
     gui_entry_selection(widget, &from, &to);
@@ -816,16 +840,18 @@ static void entry_replace(gui_widget* widget, const char* text, size_t length)
         char* next = realloc(widget->text, grown);
         if (!next)
         {
-            return;
+            return -1;
         }
         widget->text = next;
         widget->capacity = grown;
     }
     memmove(widget->text + from + length, widget->text + to, widget->length - to + 1);
     memcpy(widget->text + from, text, length);
+    ++widget->ui->revision;
     widget->length = kept + length;
     widget->caret = from + length;
     widget->marked = 0;
+    return 0;
 }
 
 /* Moves the caret; with `extend` the selection follows it from where it
@@ -1020,50 +1046,145 @@ int gui_ui_text_state(gui_ui* ui, gui_text_state* out)
     return 1;
 }
 
-int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit)
+static int text_change(gui_ui* ui, const gui_text_edit* edit, int reserve_only)
 {
     gui_widget* widget = gui_focused(ui);
-    ui->preedit.length = 0;
-    ui->preedit.text[0] = 0;
-    ui->dirty = 1;
     if (!widget)
     {
         return 0;
     }
-    if (widget->kind == GUI_ENTRY)
+    if (widget->kind == GUI_SCROLL && widget->content_text_edit)
     {
-        if (edit->before || edit->after)
-        {
-            size_t from = edit->before < widget->caret ? widget->caret - edit->before : 0;
-            size_t to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
-            widget->mark = gui_cluster_floor(widget->text, widget->length, from);
-            widget->caret = gui_cluster_floor(widget->text, widget->length, to);
-            widget->marked = 1;
-            entry_replace(widget, "", 0);
-        }
-        size_t used;
-        char* clean = gui_clean_text(edit->commit, edit->commit_length, 1, &used);
-        /* Composing replaces the selection, as the text it becomes would. */
-        if (clean && (used || (edit->preedit_length && widget->marked)))
-        {
-            entry_replace(widget, clean, used);
-        }
-        free(clean);
+        return widget->content_text_edit(widget, edit, widget->user, reserve_only);
     }
-    else if (widget->kind == GUI_SCROLL && widget->content_text_edit)
-    {
-        widget->content_text_edit(widget, edit, widget->user);
-    }
-    else
+    if (widget->kind != GUI_ENTRY)
     {
         return 0;
     }
-    gui_preedit_set(&ui->preedit, edit);
+    size_t from, to;
+    gui_entry_selection(widget, &from, &to);
+    if (edit->before || edit->after)
+    {
+        from = edit->before < widget->caret ? widget->caret - edit->before : 0;
+        to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
+        from = gui_cluster_floor(widget->text, widget->length, from);
+        to = gui_cluster_floor(widget->text, widget->length, to);
+    }
+    else if (!edit->commit_length)
+    {
+        return 1; /* A preedit never deletes the selection. */
+    }
+    if (reserve_only)
+    {
+        ui->reserved_from = from;
+        ui->reserved_to = to;
+    }
+    else if (edit->prepared && (from != ui->reserved_from || to != ui->reserved_to))
+    {
+        return 0;
+    }
+    size_t kept = widget->length - (to - from);
+    if (kept > GUI_ENTRY_LIMIT || edit->commit_length > GUI_ENTRY_LIMIT - kept)
+    {
+        return 0;
+    }
+    size_t need = kept + edit->commit_length + 1;
+    if (need > widget->capacity)
+    {
+        char* next = realloc(widget->text, need);
+        if (!next)
+        {
+            return 0;
+        }
+        widget->text = next;
+        widget->capacity = need;
+    }
+    if (!reserve_only)
+    {
+        widget->mark = from;
+        widget->caret = to;
+        widget->marked = 1;
+        entry_replace(widget, edit->commit, edit->commit_length);
+    }
     return 1;
+}
+
+int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit)
+{
+    if (ui->reserved || ui->drag >= 0 || !text_change(ui, edit, 1))
+    {
+        return 0;
+    }
+    if (edit->commit_length || edit->before || edit->after)
+    {
+        ui->reserved = gui_focused(ui);
+        ui->reserved_length = edit->commit_length;
+        ui->reserved_revision = ui->revision;
+    }
+    return 1;
+}
+
+void gui_ui_text_cancel(gui_ui* ui)
+{
+    gui_widget* w = ui->reserved;
+    ui->reserved = NULL;
+    if (w && w->kind == GUI_SCROLL && w->content_text_edit)
+    {
+        w->content_text_edit(w, NULL, w->user, 0);
+    }
+}
+
+int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit)
+{
+    if (ui->reserved && !edit->prepared)
+    {
+        return 0;
+    }
+    if (edit->prepared && (edit->commit_length || edit->before || edit->after)
+        && (!ui->reserved || ui->reserved != gui_focused(ui) || ui->reserved_revision != ui->revision
+            || ui->reserved_length != edit->commit_length))
+    {
+        gui_ui_text_cancel(ui);
+        return 0;
+    }
+    gui_text_edit clean = *edit;
+    char* text = NULL;
+    if (!edit->prepared && edit->commit_length)
+    {
+        gui_widget* widget = gui_focused(ui);
+        text = gui_clean_text(
+            edit->commit,
+            edit->commit_length,
+            widget && widget->kind == GUI_ENTRY,
+            &clean.commit_length
+        );
+        if (!text)
+        {
+            return 0;
+        }
+        clean.commit = text;
+    }
+    int applied = text_change(ui, &clean, 0);
+    gui_ui_text_cancel(ui);
+    if (edit->applied)
+    {
+        *edit->applied = applied;
+    }
+    free(text);
+    if (applied)
+    {
+        gui_preedit_set(&ui->preedit, edit);
+        ui->dirty = 1;
+    }
+    return applied;
 }
 
 int gui_ui_paste(gui_ui* ui, const char* text, size_t length)
 {
+    if (ui->reserved)
+    {
+        return 0;
+    }
     gui_widget* widget = ui->paste_target >= 0 ? &ui->widgets[ui->paste_target] : NULL;
     ui->paste_target = -1;
     if (!widget)
@@ -1078,8 +1199,9 @@ int gui_ui_paste(gui_ui* ui, const char* text, size_t length)
     {
         size_t used;
         char* clean = gui_clean_text(text, length, 1, &used);
-        if (!clean)
+        if (!clean || !used)
         {
+            free(clean);
             return 0;
         }
         entry_replace(widget, clean, used);
@@ -1152,6 +1274,10 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
 
 int gui_ui_key(gui_ui* ui, const gui_key* key)
 {
+    if (ui->reserved)
+    {
+        return 0;
+    }
     if (!key->pressed || key->sym == GUI_KEY_MODIFIER || key->sym == GUI_KEY_NONE)
     {
         return 0;
@@ -1168,7 +1294,10 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             close_menu(ui);
             return 1;
         }
-        rows_key(menu, key, menu->item_count);
+        if (!ui->menu_pending)
+        {
+            rows_key(menu, key, menu->item_count);
+        }
         return 1; /* an open menu takes every key */
     }
     if (key->sym == GUI_KEY_TAB)
@@ -1268,7 +1397,7 @@ int gui_ui_pointer_motion(gui_ui* ui, int x, int y)
 {
     ui->pointer_x = x;
     ui->pointer_y = y;
-    if (ui->drag < 0)
+    if (ui->reserved || ui->drag < 0)
     {
         return 0;
     }
@@ -1333,6 +1462,10 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         if (!pressed)
         {
             gui_ui_pointer_cancel(ui);
+            return 1;
+        }
+        if (ui->menu_pending)
+        {
             return 1;
         }
         if (inside(menu, x, y))

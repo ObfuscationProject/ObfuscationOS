@@ -93,6 +93,9 @@ static void secrets(void)
             assert(!((const unsigned char*)&m)[at]); /* nothing kept */
         }
     }
+    int first = sprintf(line, "OKSESS1 ENROLL_LOGIN user=ada secret=00\n");
+    assert(!ss_parse(line, (size_t)first, &m) && m.kind == SS_ENROLL_LOGIN && m.secret_size == 1);
+    assert(!ss_encode(&m, out, sizeof(out)));
     /* The longest secret is SS_SECRET bytes; a line is complete or too long. */
     int head = sprintf(line, "OKSESS1 AUTHENTICATE user=a secret=");
     memset(line + head, 'a', 2 * SS_SECRET + 2);
@@ -130,8 +133,8 @@ static void compositor(void)
     assert(!PARSE("OKCOMP1 OK display=/run/wayland/session-1\n") && !strcmp(m.display, "/run/wayland/session-1"));
     assert(!PARSE("OKCOMP1 ERROR code=busy\n") && m.kind == CP_ERROR && !strcmp(m.code, "busy"));
     assert(
-        !PARSE("OKCOMP1 STATUS active=3 locked=1 greeter=0 sessions=1\n") && m.kind == CP_STATUS_REPLY && m.active == 3
-        && m.locked == 1 && !m.greeter && m.sessions == 1
+        !PARSE("OKCOMP1 STATUS active=3 locked=1 greeter=0 sessions=1 ready=1\n") && m.kind == CP_STATUS_REPLY
+        && m.active == 3 && m.ready && m.locked == 1 && !m.greeter && m.sessions == 1
     );
     assert(!PARSE("OKCOMP1 EVENT ready id=3\n") && m.kind == CP_READY && m.id == 3);
     assert(!PARSE("OKCOMP1 EVENT idle seconds=600\n") && m.kind == CP_IDLE && m.seconds == 600);
@@ -148,7 +151,9 @@ static void compositor(void)
         "OKCOMP1 EVENT ready id=0\n",
         "OKCOMP1 EVENT ready id=01\n",
         "OKCOMP1 EVENT idle seconds=4294967296\n",
-        "OKCOMP1 STATUS active=0 locked=2 greeter=0 sessions=0\n",
+        "OKCOMP1 STATUS active=0 locked=2 greeter=0 sessions=0 ready=0\n",
+        "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0 ready=1\n",
+        "OKCOMP1 STATUS active=1 locked=0 greeter=0 sessions=1 ready=2\n",
         "OKCOMP1 ERROR code=\n",
         "OKCOMP1 OK display=/run/wayland/a b\n",
         "\n"
@@ -172,6 +177,10 @@ static void graphical(void)
         g && g->id == 1 && g->sid == 50 && g->phase == SS_RUNNING && ss_find_graphical(&t) == g
         && !strcmp(g->name, "ada")
     );
+    assert(ss_can_end(g, 1000, 50, 0) && ss_can_end(g, 0, 101, 0));
+    assert(!ss_can_end(g, 1000, 51, 0) && !ss_can_end(g, 1001, 50, 0));
+    assert(!ss_can_end(g, 72, 90, 1) && ss_can_end(NULL, 72, 90, 1));
+    assert(!ss_can_end(NULL, 1000, 50, 0));
     assert(!ss_create_graphical(&t, ss_reserve(&t), 1001, 1001, 60, "bob") && errno == EBUSY);
     assert(!ss_create_graphical(&t, 1, 1001, 1001, 60, "bob") && errno == EINVAL);
     assert(!ss_create(&t, 1000, 1000, 50, 50, "pts0") && errno == EEXIST);
@@ -191,9 +200,8 @@ static void table(void)
     struct ss_session* b = ss_create(&t, 1000, 1000, 60, 60, "pts1");
     struct ss_session* c = ss_create(&t, 0, 0, 70, 70, "console");
     assert(b && c && ss_count(&t) == 3 && ss_find_sid(&t, 60) == b && ss_find(&t, c->id) == c);
-    t.active = b->id;
     /* The uid's runtime directory goes only with its last session. */
-    assert(ss_remove(&t, b) == 0 && t.active == 0);
+    assert(ss_remove(&t, b) == 0 && !ss_find(&t, 2));
     assert(ss_remove(&t, a) == 1);
     assert(ss_create(&t, 5, 5, 80, 80, "x") && ss_create(&t, 6, 6, 81, 81, "y") && ss_create(&t, 7, 7, 82, 82, "z"));
     for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS; ++sid)

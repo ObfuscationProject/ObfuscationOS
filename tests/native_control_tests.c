@@ -2,6 +2,8 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "../apps/init/native_control_protocol.h"
+#include "../apps/login/lock.h"
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -21,23 +23,60 @@ struct endpoint
     size_t size, read, chunk;
     char output[4096];
     size_t written, send_chunk;
+    unsigned accept_ms, receive_ms, eof_ms;
     int recv_again, recv_interrupt, send_again, send_interrupt, recv_flags, recv_error, send_error, closed;
     struct ok_ucred peer;
 };
 static struct endpoint ends[32];
-static int accepts[8], accept_at, accept_count, socket_fd, socket_error, bind_error, listen_error, peer_error,
-    peer_short;
+static int accepts[8], accept_at, accept_count, accept_error, socket_fd, socket_error, bind_error, listen_error,
+    peer_error, peer_short;
 static int pid, uid, run_mode, run_uid, existing, stat_error, mask, masks[8], mask_count, restore_error;
 static unsigned accept_calls, send_calls, recv_calls, socket_calls, connect_calls, close_calls;
 static int connect_again, clock_error, clock_backwards;
+static unsigned busy_replies;
+static const char* after_busy;
 static uint64_t milliseconds;
 static unsigned power_prepares, power_commits;
 static unsigned power_prepare_advance_ms;
 static int power_prepare_error, power_commit_error, power_token;
 static uint32_t power_committed_token, power_prepared_action;
 
+static int account_error;
+static unsigned account_locks, account_unlocks, account_kept;
+
+int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
+{
+    assert(!timeout_ms && account_locks == account_unlocks); /* PID 1 never waits for an account writer */
+    if (account_error)
+    {
+        lock->directory = -1;
+        errno = account_error;
+        return -1;
+    }
+    ++account_locks;
+    lock->directory = 9;
+    return 0;
+}
+
+void ok_account_lock_keep(struct ok_account_lock* lock)
+{
+    lock->directory = -1; /* no descriptor may outlive the admission */
+    ++account_kept;
+}
+
+void ok_account_unlock(struct ok_account_lock* lock)
+{
+    if (lock->directory >= 0)
+    {
+        assert(lock->directory == 9);
+        ++account_unlocks;
+        lock->directory = -1;
+    }
+}
+
 int ok_power_prepare(uint32_t action)
 {
+    assert(account_error || account_locks == account_unlocks + 1);
     assert(action == OK_POWER_HALT || action == OK_POWER_REBOOT || action == OK_POWER_POWEROFF);
     power_prepared_action = action;
     ++power_prepares;
@@ -52,6 +91,7 @@ int ok_power_prepare(uint32_t action)
 
 int ok_power_commit(uint32_t token)
 {
+    assert(account_error || account_kept == 1);
     ++power_commits;
     power_committed_token = token;
     if (power_commit_error)
@@ -70,6 +110,18 @@ int ok_socket(int domain, int type, int protocol)
     {
         errno = socket_error;
         return -1;
+    }
+    if (busy_replies || after_busy)
+    {
+        struct endpoint* end = &ends[socket_fd];
+        assert(end->closed == (int)socket_calls - 1);
+        end->read = end->written = 0;
+        end->input = busy_replies ? NC_PREFIX "ERROR code=busy\nEND\n" : after_busy;
+        end->size = strlen(end->input);
+        if (busy_replies)
+        {
+            --busy_replies;
+        }
     }
     return socket_fd;
 }
@@ -101,12 +153,19 @@ int ok_accept4(int fd, struct ok_sockaddr_un* address, ok_socklen_t* length, int
 {
     ++accept_calls;
     assert(fd == socket_fd && !address && !length && flags == (OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC));
+    if (accept_error)
+    {
+        errno = accept_error;
+        return -1;
+    }
     if (accept_at == accept_count)
     {
         errno = EAGAIN;
         return -1;
     }
-    return accepts[accept_at++];
+    int accepted = accepts[accept_at++];
+    milliseconds += ends[accepted].accept_ms;
+    return accepted;
 }
 
 int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t length)
@@ -184,6 +243,7 @@ ssize_t ok_recvmsg(int fd, struct ok_msghdr* message, int flags)
         memcpy((void*)vector->base, end->input + end->read, count);
     }
     end->read += count;
+    milliseconds += count ? end->receive_ms : end->eof_ms;
     message->flags = end->recv_flags;
     return (ssize_t)count;
 }
@@ -308,8 +368,8 @@ static int fake_clock(clockid_t id, struct timespec* out)
 
 static int fake_sleep(const struct timespec* pause, struct timespec* remaining)
 {
-    assert(pause->tv_nsec == 10000000 && !remaining);
-    milliseconds += 10;
+    assert(pause->tv_nsec > 0 && pause->tv_nsec <= 10000000 && !remaining);
+    milliseconds += pause->tv_nsec / 1000000;
     return 0;
 }
 
@@ -329,14 +389,14 @@ static int fake_sleep(const struct timespec* pause, struct timespec* remaining)
 #undef nanosleep
 
 static struct nc_lifecycle lifecycle;
-#define nc_step(control, graph, now) nc_step((control), (graph), &lifecycle, (now))
+#define nc_step(control, graph, now) nc_step((control), (graph), &lifecycle, (milliseconds = (now)))
 
 static void reset(void)
 {
     lifecycle = (struct nc_lifecycle){0};
     memset(ends, 0, sizeof(ends));
     memset(accepts, 0, sizeof(accepts));
-    accept_at = accept_count = 0;
+    accept_error = accept_at = accept_count = 0;
     socket_fd = 3;
     socket_error = bind_error = listen_error = peer_error = peer_short = 0;
     pid = 1;
@@ -347,11 +407,15 @@ static void reset(void)
     mask_count = restore_error = 0;
     accept_calls = send_calls = recv_calls = socket_calls = connect_calls = close_calls = 0;
     connect_again = clock_error = clock_backwards = 0;
+    busy_replies = 0;
+    after_busy = 0;
     milliseconds = 1000;
     power_prepares = power_commits = 0;
     power_prepare_error = power_commit_error = 0;
     power_prepare_advance_ms = 0;
     power_token = 0x2abc1234;
+    account_error = 0;
+    account_locks = account_unlocks = account_kept = 0;
     power_committed_token = power_prepared_action = 0;
     for (unsigned i = 0; i < 32; ++i)
     {
@@ -540,6 +604,70 @@ static void queue(int fd, const char* request)
     ends[fd].peer.pid = 25;
 }
 
+static void full_status(void)
+{
+    struct service_graph graph = {.count = SG_CAPACITY};
+    char names[SG_CAPACITY][32];
+    for (unsigned i = 0; i < SG_CAPACITY; ++i)
+    {
+        snprintf(names[i], sizeof(names[i]), "s%030u", i);
+        graph.specs[i] = (struct sg_spec){names[i], "/bin/service", 0, SG_NOTIFY};
+        graph.services[i] = (struct sg_service){
+            .phase = SG_RETIRING,
+            .pid = INT32_MAX - (int)i,
+            .generation = UINT64_MAX,
+            .next_ms = UINT64_MAX,
+            .launches = UINT64_MAX
+        };
+    }
+    struct nc_buffer reply;
+    dispatch(&graph, 0, NC_PREFIX "STATUS\n", &reply);
+    assert(reply.size > 2048 && reply.size <= NC_REPLY_BYTES && !nc_response(reply.bytes, reply.size));
+}
+
+static void control_deadlines(void)
+{
+    struct native_control control;
+    struct service_graph graph = graph_ready();
+    reset();
+    nc_reset(&control);
+    assert(!nc_open(&control));
+    queue(4, NC_PREFIX "STATUS\n");
+    queue(5, NC_PREFIX "RESTART provider\n");
+    ends[4].receive_ms = 900;
+    ends[5].accept_ms = 50;
+    ends[5].recv_again = 1;
+    assert(!nc_step(&control, &graph, 1000) && control.clients[1].deadline == 2950);
+    assert(!nc_step(&control, &graph, 2010) && graph.services[0].phase == SG_RETIRING);
+    assert(!nc_close(&control));
+
+    for (unsigned late = 0; late <= 1; ++late)
+    {
+        reset();
+        graph = graph_ready();
+        nc_reset(&control);
+        assert(!nc_open(&control));
+        queue(4, NC_PREFIX "HALT\n");
+        ends[4].chunk = ends[4].size - 1;
+        assert(!nc_step(&control, &graph, 1000) && !power_prepares);
+        ends[4].receive_ms = 99 + late;
+        power_prepare_advance_ms = 10;
+        assert(!nc_step(&control, &graph, 1900) && ends[4].closed);
+        if (late)
+        {
+            assert(!power_prepares && !graph.stopping && !ends[4].written);
+        }
+        else
+        {
+            assert(
+                power_prepares == 1 && lifecycle.started_ms == 2009 && lifecycle.deadline_ms == 2009 + NC_QUIESCE_MS
+                && !ends[4].written
+            );
+        }
+        assert(!nc_close(&control));
+    }
+}
+
 static void server_transport(void)
 {
     struct native_control control;
@@ -548,6 +676,16 @@ static void server_transport(void)
     graph = graph_ready();
     nc_reset(&control);
     assert(!nc_open(&control));
+    accept_error = EMFILE;
+    assert(!nc_step(&control, &graph, 900) && accept_calls == 1 && control.retry_ms == 950);
+    accept_error = 0;
+    assert(!nc_step(&control, &graph, 949) && accept_calls == 1);
+    assert(!nc_step(&control, &graph, 950) && accept_calls == 2);
+    control.clients[1].fd = 7;
+    control.clients[1].deadline = 1900;
+    ends[7].recv_again = 1;
+    assert(!nc_step(&control, &graph, 999) && recv_calls == 1);
+    control.clients[1].fd = -1;
     queue(4, NC_PREFIX "STATUS\n");
     ends[4].chunk = 2;
     ends[4].send_chunk = 3;
@@ -737,6 +875,18 @@ static void client_transport(void)
     ends[3].recv_again = -1;
     assert(nc_exchange(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply) < 0 && errno == EAGAIN);
     assert(milliseconds == 2000 && ends[3].closed == 1);
+    reset();
+    ends[3].recv_again = -1;
+    assert(nc_exchange_until(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply, 1017) < 0);
+    assert(errno == EAGAIN && milliseconds == 1017 && ends[3].closed == 1);
+    reset();
+    assert(nc_exchange_until(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply, 1000) < 0);
+    assert(errno == EAGAIN && !socket_calls);
+    reset();
+    ends[3].input = success;
+    ends[3].size = sizeof(success) - 1;
+    ends[3].eof_ms = NC_DEADLINE_MS;
+    assert(nc_exchange(NC_PREFIX "STATUS\n", sizeof(NC_PREFIX "STATUS\n") - 1, &reply) < 0 && errno == EAGAIN);
     for (unsigned test = 0; test < 5; ++test)
     {
         reset();
@@ -791,6 +941,8 @@ int NATIVE_CONTROL_TEST_ENTRY(void)
 {
     protocol_policy();
     server_open();
+    full_status();
+    control_deadlines();
     server_transport();
     client_transport();
     cli_controls();

@@ -54,7 +54,7 @@ public:
         usize count = 0;
         for (const auto& process : kernel.scheduler().processes())
         {
-            if (!process.threads().empty() && process.threads()[0].native_active)
+            if (const auto* main = process.main_thread(); main && main->native_active)
             {
                 ++count;
                 pid_ = process.pid();

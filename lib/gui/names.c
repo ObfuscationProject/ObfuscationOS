@@ -13,9 +13,12 @@
  * `names = plain|fun` (plain by default), `locale = zh|en` (else $LANG:
  * zh* is zh, anything else en) and `wallpaper = NAME` (wallpaper.c).
  */
+#define _GNU_SOURCE
 #include "gui.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -194,7 +197,7 @@ static int read_settings(const char* path, gui_name_style* style, gui_locale* lo
 {
     char* data = NULL;
     size_t length = 0;
-    int error = gui_read_file(path, 4096, &data, &length);
+    int error = gui_read_regular(path, 4096, &data, &length);
     if (error)
     {
         return error;
@@ -388,7 +391,7 @@ int gui_settings_get(const char* key, char* value, size_t capacity)
     {
         char* data = NULL;
         size_t length = 0;
-        if (gui_read_file(paths[index], 4096, &data, &length))
+        if (gui_read_regular(paths[index], 4096, &data, &length))
         {
             continue;
         }
@@ -443,12 +446,17 @@ static int make_parents(const char* path)
     }
 }
 
-int gui_settings_set(const char* const* keys, const char* const* values, int count)
+static int update_settings(
+    const char* path,
+    const char* const* keys,
+    const char* const* values,
+    int count,
+    int* replaced
+)
 {
-    const char* path = gui_settings_path();
     char *old = NULL, text[4096];
     size_t length = 0, used = 0;
-    int error = gui_read_file(path, sizeof(text) - 512, &old, &length);
+    int error = gui_read_regular(path, sizeof(text) - 512, &old, &length);
     if (error && error != ENOENT)
     {
         return error;
@@ -494,14 +502,61 @@ int gui_settings_set(const char* const* keys, const char* const* values, int cou
             used += (size_t)wrote;
         }
     }
-    /* Every user and the greeter read the system's file, whatever umask the
-     * administrator's session has (sessiond gives it 0077). */
+    /* Readers ignore the whole file on a malformed names or locale line. */
+    text[used] = 0;
+    gui_name_style style;
+    gui_locale locale;
+    int locale_set;
+    if (gui_settings_parse(text, &style, &locale, &locale_set))
+    {
+        return EINVAL;
+    }
+    return gui_durable_write_result(path, text, used, replaced);
+}
+
+int gui_settings_set(const char* const* keys, const char* const* values, int count)
+{
+    int replaced;
+    return gui_settings_set_result(keys, values, count, &replaced);
+}
+
+int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced)
+{
+    *replaced = 0;
+    const char* path = gui_settings_path();
+    char lock[600];
+    if (snprintf(lock, sizeof(lock), "%s.lock", path) >= (int)sizeof(lock))
+    {
+        return ENAMETOOLONG;
+    }
+    /* The greeter also reads the system file under a different UID. */
     int system = !strcmp(path, GUI_SETTINGS);
     mode_t previous = system ? umask(022) : 0;
-    error = make_parents(path);
+    int error = make_parents(path);
     if (!error)
     {
-        error = gui_durable_write(path, text, used);
+        /* The settings inode changes on every rename. Keep the lock inode. */
+        int fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0)
+        {
+            error = errno;
+        }
+        else
+        {
+            while (flock(fd, LOCK_EX))
+            {
+                if (errno != EINTR)
+                {
+                    error = errno;
+                    break;
+                }
+            }
+            if (!error)
+            {
+                error = update_settings(path, keys, values, count, replaced);
+            }
+            close(fd);
+        }
     }
     if (system)
     {

@@ -18,18 +18,18 @@ namespace os::drivers
 
 // Module file names in the boot archive, descriptor names and device names.
 inline constexpr std::string_view module_directory{"/lib/modules/"};
+inline constexpr std::string_view sound_module{"virtio-snd"};
 inline constexpr std::string_view entropy_module{"virtio-rng"};
 inline constexpr std::string_view entropy_device{"virtio-rng0"};
-inline constexpr std::string_view entropy_interface{"os.driver.entropy.v1"};
+inline constexpr std::string_view entropy_interface{"os.driver.entropy.v2"};
 inline constexpr std::string_view block_module{"virtio-blk"};
 inline constexpr std::string_view block_device{"virtio-blk0"};
-inline constexpr std::string_view block_interface{"os.driver.block.v1"};
+inline constexpr std::string_view block_interface{"os.driver.block.v2"};
 inline constexpr std::string_view ethernet_module{"virtio-net"};
 inline constexpr std::string_view ethernet_device{"virtio-net0"};
-// v2: shutdown_preflight() admits a started, healthy link (v1 refused one).
-inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v2"};
+inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v4"};
 // Display and input modules publish the kernel's own interfaces
-// (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v1); the boot
+// (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v2); the boot
 // glue attaches their devices to seat0.
 inline constexpr std::string_view gpu_module{"virtio-gpu"};
 inline constexpr std::string_view gpu_device{"virtio-gpu0"};
@@ -45,6 +45,7 @@ class EntropyDriver
 public:
     virtual ok::driver::EntropySource& source() = 0;
     // Read-only admission, then one serialized stop of the published source.
+    virtual ok::Status shutdown_capability() const = 0;
     virtual ok::Status preflight_shutdown() const = 0;
     virtual ok::Status stop_shutdown() = 0;
 
@@ -56,6 +57,7 @@ class BlockDriver
 {
 public:
     virtual ok::driver::BlockDevice& device() = 0;
+    virtual ok::Status shutdown_capability() const = 0;
     virtual ok::Status preflight_shutdown() const = 0;
     virtual ok::Status stop_shutdown() = 0;
 
@@ -63,7 +65,7 @@ protected:
     ~BlockDriver() = default;
 };
 
-// The serialized boot-CPU Ethernet link of drivers/virtio/net.hpp.
+// The network service gate serializes the Ethernet link of drivers/virtio/net.hpp.
 class EthernetDriver
 {
 public:
@@ -76,7 +78,8 @@ public:
     virtual ok::Result<ok::usize> receive(std::span<std::byte> frame) = 0;
     [[nodiscard]] virtual std::array<ok::u8, 6> mac() const = 0;
     [[nodiscard]] virtual bool active() const = 0;
-    // Read-only shutdown admission; the consumer stops a started link once.
+    [[nodiscard]] virtual ok::Status shutdown_capability() const = 0;
+    [[nodiscard]] virtual ok::Status shutdown_transmit_idle(ok::usize& pending) = 0;
     [[nodiscard]] virtual ok::Status shutdown_preflight() const = 0;
 
 protected:

@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
 #include "gui.h"
+#include "ok-shell-v1-client-protocol.h"
 #include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
@@ -33,6 +34,8 @@ struct gui_window
 {
     struct wl_display* display;
     struct wl_registry* registry;
+    struct ok_display_v1* output;
+    gui_display modes;
     struct wl_compositor* compositor;
     struct wl_shm* shm;
     struct xdg_wm_base* wm_base;
@@ -61,12 +64,24 @@ struct gui_window
     int clicks, click_x, click_y;
     uint32_t click_time, click_button;
     struct gui_clip* clip;
+    struct gui_paste paste;
     struct gui_text_input* text;
     struct pollfd watched[MAX_WATCHED];
     int watched_count;
     gui_window_handlers handlers;
     void* user;
 };
+
+static void resolve_paste(gui_window* window)
+{
+    gui_clip_wait(window->clip, window->display);
+}
+
+static int before_input(gui_window* window)
+{
+    gui_paste_before_input(window, &window->paste, resolve_paste);
+    return !window->quit;
+}
 
 /* frames */
 
@@ -120,6 +135,10 @@ static void draw_frame(gui_window* window)
     wl_callback_add_listener(window->frame_callback, &frame_listener, window);
     window->frame_due = 1;
     wl_surface_commit(window->surface);
+    if (window->handlers.widgets)
+    {
+        window->handlers.widgets->menu_pending = 0;
+    }
 }
 
 /* xdg-shell */
@@ -159,6 +178,10 @@ static void toplevel_close(void* data, struct xdg_toplevel* toplevel)
 {
     (void)toplevel;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     if (window->handlers.close)
     {
         window->handlers.close(window->user);
@@ -205,6 +228,10 @@ static void keyboard_enter(
 {
     (void)keyboard, (void)surface, (void)keys;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     gui_clip_serial(window->clip, serial);
     if (window->handlers.focus)
     {
@@ -229,6 +256,10 @@ static void keyboard_leave(void* data, struct wl_keyboard* keyboard, uint32_t se
 {
     (void)keyboard, (void)serial, (void)surface;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     window->mods = 0;
     cancel_pointer(window);
     gui_repeat_stop(&window->repeat);
@@ -249,13 +280,18 @@ static void keyboard_key(
 {
     (void)keyboard, (void)time;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     gui_clip_serial(window->clip, serial);
     gui_key translated;
     gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
-    gui_repeat_key(&window->repeat, &translated, gui_now_ms());
+    gui_repeat_input(&window->repeat, window->handlers.widgets, &translated, gui_now_ms());
     if (window->handlers.key)
     {
         window->handlers.key(window->user, &translated);
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
 }
 
@@ -310,7 +346,10 @@ static void pointer_enter(
 static void pointer_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface)
 {
     (void)pointer, (void)serial, (void)surface;
-    cancel_pointer(data);
+    if (before_input(data))
+    {
+        cancel_pointer(data);
+    }
 }
 
 static int near(int a, int b)
@@ -335,6 +374,10 @@ static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time
 {
     (void)pointer, (void)time;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     window->pointer_x = wl_fixed_to_int(x);
     window->pointer_y = wl_fixed_to_int(y);
     if (window->handlers.pointer_motion)
@@ -354,6 +397,10 @@ static void pointer_button(
 {
     (void)pointer;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     gui_clip_serial(window->clip, serial);
     int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED ? count_click(window, button, time) : 0;
     /* The title bar moves the window: the compositor takes the pointer until
@@ -375,6 +422,7 @@ static void pointer_button(
     if (window->handlers.pointer_button)
     {
         window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button, pressed);
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
 }
 
@@ -382,6 +430,10 @@ static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, 
 {
     (void)pointer, (void)time;
     gui_window* window = data;
+    if (!before_input(window))
+    {
+        return;
+    }
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && window->handlers.wheel)
     {
         window->handlers.wheel(window->user, window->pointer_x, window->pointer_y, value > 0 ? 1 : -1);
@@ -449,6 +501,72 @@ static uint32_t at_most(uint32_t offered, uint32_t wanted)
     return offered < wanted ? offered : wanted;
 }
 
+static void try_size(void* context, unsigned index)
+{
+    ok_display_v1_try_mode(context, index);
+}
+
+static void finish_size(void* context, int keep)
+{
+    if (keep)
+    {
+        ok_display_v1_keep(context);
+    }
+    else
+    {
+        ok_display_v1_revert(context);
+    }
+}
+
+static void mode_added(void* data, struct ok_display_v1* output, uint32_t width, uint32_t height)
+{
+    (void)output;
+    gui_display* modes = &((gui_window*)data)->modes;
+    if (modes->count < sizeof(modes->modes) / sizeof(modes->modes[0]))
+    {
+        modes->modes[modes->count].width = width;
+        modes->modes[modes->count++].height = height;
+    }
+}
+
+static void mode_state(
+    void* data,
+    struct ok_display_v1* output,
+    uint32_t active,
+    int32_t hint,
+    uint32_t status,
+    uint32_t seconds
+)
+{
+    gui_window* window = data;
+    gui_display* modes = &window->modes;
+
+    static const enum gui_display_status states[] = {
+        [OK_DISPLAY_V1_STATUS_IDLE] = GUI_DISPLAY_IDLE,
+        [OK_DISPLAY_V1_STATUS_TRIAL] = GUI_DISPLAY_TRIAL,
+        [OK_DISPLAY_V1_STATUS_BUSY] = GUI_DISPLAY_BUSY,
+        [OK_DISPLAY_V1_STATUS_FAILED] = GUI_DISPLAY_FAILED,
+        [OK_DISPLAY_V1_STATUS_SAVED] = GUI_DISPLAY_SAVED,
+        [OK_DISPLAY_V1_STATUS_REVERTED] = GUI_DISPLAY_REVERTED,
+        [OK_DISPLAY_V1_STATUS_UNSAVED] = GUI_DISPLAY_UNSAVED,
+    };
+
+    if (active >= modes->count || status >= sizeof(states) / sizeof(states[0]))
+    {
+        return;
+    }
+    modes->active = active;
+    modes->suggested = hint;
+    modes->status = states[status];
+    modes->seconds = seconds;
+    modes->context = output;
+    modes->try_mode = try_size;
+    modes->finish = finish_size;
+    window->handlers.display(window->user, modes);
+}
+
+static const struct ok_display_v1_listener display_listener = {.mode = mode_added, .state = mode_state};
+
 static void registry_global(
     void* data,
     struct wl_registry* registry,
@@ -461,6 +579,11 @@ static void registry_global(
     if (!strcmp(interface, wl_compositor_interface.name))
     {
         window->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, at_most(version, 4));
+    }
+    else if (window->handlers.display && !strcmp(interface, ok_display_v1_interface.name))
+    {
+        window->output = wl_registry_bind(registry, name, &ok_display_v1_interface, 1);
+        ok_display_v1_add_listener(window->output, &display_listener, window);
     }
     else if (!strcmp(interface, wl_shm_interface.name))
     {
@@ -500,6 +623,14 @@ static const struct wl_registry_listener registry_listener = {
 static void clip_paste(void* context, const char* text, size_t length, int error)
 {
     gui_window* window = context;
+    int cancelled = gui_paste_error(&window->paste, window->handlers.widgets);
+    if (cancelled)
+    {
+        error = cancelled;
+        text = "";
+        length = 0;
+    }
+    window->paste.pending = 0;
     if (window->handlers.paste)
     {
         window->handlers.paste(window->user, text, length, error);
@@ -513,6 +644,7 @@ int gui_window_copy(gui_window* window, const char* text, size_t length)
 
 void gui_window_paste(gui_window* window)
 {
+    gui_paste_begin(&window->paste, window->handlers.widgets, 0);
     gui_clip_paste(window->clip);
 }
 
@@ -553,6 +685,10 @@ gui_window* gui_window_open(
     window->width = width;
     window->height = height;
     window->handlers = *handlers;
+    if (handlers->widgets)
+    {
+        handlers->widgets->menu_managed = 1;
+    }
     window->user = user;
     window->clip = gui_clip_new(clip_paste, window);
     window->text = gui_text_input_new(handlers->text_state, handlers->text_edit, user);
@@ -761,11 +897,13 @@ int gui_window_run(gui_window* window)
         {
             return 1;
         }
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
         gui_key repeated;
-        if (!window->quit && gui_pace_answered(&window->pace)
+        if (!window->quit && !window->paste.pending && gui_pace_answered(&window->pace)
             && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) && window->handlers.key)
         {
             window->handlers.key(window->user, &repeated);
+            gui_repeat_sync(&window->repeat, window->handlers.widgets);
         }
         if (!window->quit)
         {
@@ -809,6 +947,10 @@ void gui_window_close(gui_window* window)
         wl_callback_destroy(window->frame_callback);
     }
     gui_pace_drop(&window->pace);
+    if (window->output)
+    {
+        ok_display_v1_destroy(window->output);
+    }
     if (window->toplevel)
     {
         xdg_toplevel_destroy(window->toplevel);

@@ -161,6 +161,10 @@ done:
 int __wrap_renameat(int old_directory, const char* old_name, int new_directory, const char* new_name)
 {
     struct ok_account staged;
+    if (old_directory == new_directory && !strcmp(old_name, OK_ACCOUNT_DRAFT) && !strcmp(new_name, OK_ACCOUNT_STAGING))
+    {
+        return __real_renameat(old_directory, old_name, new_directory, new_name);
+    }
     if (old_directory != new_directory || strcmp(old_name, OK_ACCOUNT_STAGING) || strcmp(new_name, OK_ACCOUNT_DATABASE))
     {
         return cut_failure();

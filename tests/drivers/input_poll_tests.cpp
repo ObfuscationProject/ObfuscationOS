@@ -3,6 +3,8 @@
 
 #include <cassert>
 
+#define shutdown ps2_shutdown
+#define OS_PS2_HOSTED_PORTS
 #define init ps2_init
 #define exit ps2_exit
 #define ok_native_module_descriptor ps2_descriptor
@@ -10,6 +12,32 @@
 #undef ok_native_module_descriptor
 #undef exit
 #undef init
+#undef shutdown
+
+namespace
+{
+unsigned bytes, key_at = 129;
+bool absent;
+
+u8 inb(u16 port)
+{
+    if (port == 0x64)
+    {
+        if (absent)
+        {
+            return 0xff;
+        }
+        return bytes < key_at ? output_full | aux_output : bytes == key_at ? output_full : 0;
+    }
+    assert(!absent);
+    return bytes++ == key_at ? 30 : 8;
+}
+
+void outb(u16, u8)
+{
+    assert(false);
+}
+} // namespace
 
 namespace ok
 {
@@ -29,8 +57,9 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
     return {};
 }
 
-void display::lend_rescue_input(bool)
+void display::lend_rescue_input(bool, Ps2Framing& framing)
 {
+    framing.packet_size = 3;
 }
 
 namespace interrupt
@@ -40,12 +69,22 @@ bool platform_irqs_started()
     return false;
 }
 
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void*)
+Status bind_ps2_irqs(Ps2Irqs&)
 {
     return Status::unsupported();
 }
 
-Status unbind_platform_irq(IrqLine, IrqHandler, void*)
+Status unbind_ps2_irqs(Ps2Irqs&)
+{
+    return {};
+}
+
+Status bind_input_irq(InputIrq&, IrqLine, IrqTrigger, InputArm)
+{
+    return Status::unsupported();
+}
+
+Status unbind_input_irq(InputIrq&)
 {
     return {};
 }
@@ -64,9 +103,11 @@ Result<PlatformLine> virtio_mmio_line(usize)
 
 int main()
 {
-    display::InputRecord records[2];
+    display::InputSample records[2];
     auto& device = devices[0];
-    auto& queue = queues[0];
+    Queue queue{};
+    device.available_ = queue_size;
+    device.queue_.buffer_.cpu = &queue;
     device.ready_ = device.interrupt_bound_ = true;
     u32 registers[64]{};
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)
@@ -75,24 +116,25 @@ int main()
     device.transport_.queue_notify_[0] = reinterpret_cast<uptr>(registers);
     device.transport_.isr_ = reinterpret_cast<uptr>(registers);
 #endif
+    device.available_ = queue_size; // As after activation.
     // Completed, but the IRQ is still pending.
     queue.events[0] = {vio::little(u16{1}), vio::little(u16{30}), vio::little(u32{1})};
+    queue.ring.used.ring[0] = {0, vio::little(u32{sizeof(Event)})};
     queue.ring.used.index = vio::little(u16{1});
-    assert(device.poll(records) == 1 && records[0].code == 30);
-    VirtioInput::serve_interrupt(&device, 0);
+    assert(device.poll(records) == 1 && records[0].record.code == 30);
+    assert(!VirtioInput::serve_interrupt(device.irq_).added);
     assert(!device.poll(records) && device.used_ == 1);
 
 #if !defined(OS_PS2_ABSENT)
+    controller.ready_ = true;
     assert(keyboard.activate());
-    unsigned bytes = 0;
-    controller.pump(
-        controller.keyboard,
-        [&]() -> u8 { return bytes < 129    ? output_full | aux_output
-                             : bytes == 129 ? output_full
-                                            : 0; },
-        [&]() -> u8 { return bytes++ == 129 ? 30 : 8; }
-    );
-    assert(controller.keyboard.pop(records) == 2 && records[0].code == 30);
+    assert(keyboard.poll(records) == 2 && records[0].record.code == 30 && bytes == 130);
+    key_at = bytes + 300;
+    assert(keyboard.poll(records) == 1 && records[0].record.type == OK_INPUT_TYPE_SYN);
+    assert(records[0].origin == display::InputOrigin::poll && bytes < key_at);
+    assert(keyboard.poll(records) == 2 && records[0].record.code == 30);
+    absent = true;
+    assert(!keyboard.poll(records));
     assert(keyboard.deactivate() && keyboard.deactivate());
 #endif
 }

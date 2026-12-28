@@ -20,6 +20,15 @@ class ConsoleGateTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, check=True, timeout=8)
             self.assertIn(b'ownership and failure controls passed', result.stdout)
 
+    def test_console_exit_during_handshake(self):
+        with tempfile.TemporaryDirectory(prefix='console-exit-') as directory:
+            binary = Path(directory) / 'actor'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                            '-idirafter', str(ROOT / 'sdk/include'),
+                            str(ROOT / 'tests/native_console_supervisor_tests.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=8)
+
     def test_native_console_wrapper_word_and_errno_boundaries(self):
         sdk = Path(os.environ.get('OK_TEST_KERNEL_SDK',
                    ROOT.parent / 'ObfuscationKernel/build/sdk/x86_64/debug'))

@@ -43,7 +43,7 @@ including ignored headers. Keep build products outside those directories.
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with release mode
 throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, the scanner, font subsets, compositor,
-desktop, network programs and any optional packages using the matching SDK,
+desktop, network programs, pkg and the offline seed using the matching SDK,
 compiler ABI and pins. Each builder records its current inputs. Admission
 recomputes the complete inventory, including recipes, linker script, driver,
 configuration and patches. Release userland links discard debug sections and
@@ -51,6 +51,19 @@ local symbols before hashing because libgcc can carry absolute paths in
 both debug information and ELF file symbols. The musl driver
 marks and verifies the Linux personality after linking. Staging verifies the
 copies and strips symbols from private copies of desktop executables.
+Use the [public-key package build](PACKAGES.md#product-seed) and supply
+`--packages_build` and `--packages_manifest_sha256` to xmake. The product
+requires an executable pkg, signed store seed, matching serial and the
+admitted public keys. Image admission re-inspects the pkg ELF for the
+requested architecture, static layout and Linux personality, and checks
+its recorded ELF description. The release record rechecks their staged hashes.
+Disposable fixture builds cannot supply product trust. All profiles in one
+release set use the same source closure and track. Include the archives for
+all package ports and their dependencies in `$A`. BUILD.json records the
+per-package inventory, source pins, recipes, notices and minimum ABI.
+The product record pins the complete catalogue by SHA-256. Repackaging
+checks this digest even when several versions share all source inputs.
+SOURCES.txt lists the packages and LICENSES/packages holds their notices.
 Use the real desktop session without fixtures or
 startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.
 The mounted-metadata qualification writer requires 1 KiB blocks and cannot

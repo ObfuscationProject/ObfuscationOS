@@ -60,6 +60,9 @@ static void dependency_and_adopted_child_drain(void)
         && !memcmp(&original_graph, &runtime.graph, sizeof(original_graph))
     );
     stop_graph_with_live_child(&runtime);
+    struct ns_wait wait;
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.timed && wait.deadline == original.deadline_ms && wait.count == 2);
     time_ms(2000);
     assert(!ns_step(&runtime));
     assert(!runtime.lifecycle.completed && runtime.lifecycle.children == NC_CHILDREN_LIVE && forks == launched);
@@ -81,6 +84,9 @@ static void dependency_and_adopted_child_drain(void)
     const char *reaped = strstr(events, "event=other-child "), *quiesced = strstr(events, "event=quiesced ");
     assert(reaped && quiesced && reaped < quiesced && event_count("event=quiesced ") == 1);
     assert(runtime.control.listener == 30 && !control_closes && forks == launched);
+    ns_prepare_wait(&runtime, &wait);
+    assert(!wait.timed && wait.count == 2 && wait.fds[0].fd == 30);
+    assert(!ns_wait_events(&runtime) && poll_timeout == -1 && forks == launched);
     original = runtime.lifecycle;
     original_graph = runtime.graph;
     time_ms(25000);
@@ -119,6 +125,13 @@ static void failure_and_deadline_controls(void)
     runtime = quiesce_actor();
     begin_quiesce(&runtime);
     wait_repeated_error = EIO;
+    assert(ns_step(&runtime) < 0 && errno == EIO && !runtime.lifecycle.completed);
+    runtime = quiesce_actor();
+    begin_quiesce(&runtime);
+    stop_graph_with_live_child(&runtime);
+    poll_advance_ms = NC_QUIESCE_MS;
+    poll_error = ENOMEM;
+    assert(!ns_wait_events(&runtime) && !sleep_ms && poll_timeout == NC_QUIESCE_MS);
     assert(ns_step(&runtime) < 0 && errno == EIO && !runtime.lifecycle.completed);
     runtime = quiesce_actor();
     begin_quiesce(&runtime);
@@ -161,7 +174,9 @@ static void failure_and_deadline_controls(void)
     time_ms(2500);
     assert(!ns_step(&runtime) && signal_calls[1].pid == 11 && signal_calls[1].number == SIGKILL);
     time_ms(3000);
-    assert(ns_step(&runtime) < 0 && runtime.graph.failed && !runtime.lifecycle.completed);
+    assert(!ns_step(&runtime) && signals == 3 && signal_calls[2].number == SIGKILL && !runtime.graph.failed);
+    time_ms(1000 + NC_QUIESCE_MS);
+    assert(ns_step(&runtime) < 0 && errno == EIO && !runtime.lifecycle.completed && signals == 3);
     assert(!strstr(events, "event=quiesced ") && !strstr(events, "event=launch "));
 }
 

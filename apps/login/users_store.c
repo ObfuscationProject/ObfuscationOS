@@ -1,6 +1,6 @@
 #include "users_store.h"
 
-#include <ok/storage.h>
+#include "staging.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -84,17 +84,6 @@ static int protected_directory(int descriptor)
         errno = EACCES;
         return -1;
     }
-    return ok_sync_persistent(descriptor);
-}
-
-static int protected_file(const struct stat* info)
-{
-    if (!S_ISREG(info->st_mode) || (info->st_mode & 07777) != 0600 || info->st_uid || info->st_gid
-        || info->st_nlink != 1)
-    {
-        errno = EACCES;
-        return -1;
-    }
     return 0;
 }
 
@@ -104,9 +93,15 @@ static int same_node(const struct stat* left, const struct stat* right)
            && left->st_gid == right->st_gid && left->st_nlink == right->st_nlink && left->st_size == right->st_size;
 }
 
+enum
+{
+    LOAD_OPTIONAL = 1,
+    LOAD_DURABLE = 2 /* Preserve the publication barriers, including recovery. */
+};
+
 /* Every parent is an admitted root-owned dirfd. NONBLOCK rejects an unexpected
  * FIFO without waiting. Explicit store scratch avoids a second 4K stack frame. */
-static int load_named(struct ok_users_store* store, const char* name, struct ok_users* users, int optional)
+static int load_named(struct ok_users_store* store, const char* name, struct ok_users* users, unsigned flags)
 {
     struct stat opened, after, named;
     size_t used = 0;
@@ -114,7 +109,7 @@ static int load_named(struct ok_users_store* store, const char* name, struct ok_
     int descriptor = openat(store->directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (descriptor < 0)
     {
-        return optional && errno == ENOENT ? 1 : -1;
+        return (flags & LOAD_OPTIONAL) && errno == ENOENT ? 1 : -1;
     }
     if (fstat(descriptor, &opened) < 0 || protected_file(&opened) < 0)
     {
@@ -125,7 +120,7 @@ static int load_named(struct ok_users_store* store, const char* name, struct ok_
         errno = EIO;
         goto done;
     }
-    if (ok_sync_persistent(descriptor) < 0)
+    if ((flags & LOAD_DURABLE) && ok_sync_persistent(descriptor) < 0)
     {
         goto done;
     }
@@ -239,13 +234,13 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
         goto fail;
     }
     root = -1;
-    observed = load_named(store, OK_USERS_DATABASE, &store->observed, 1);
+    observed = load_named(store, OK_USERS_DATABASE, &store->observed, LOAD_OPTIONAL);
     if (observed < 0)
     {
         goto fail;
     }
     store->observed_present = observed == 0;
-    staged = load_named(store, OK_USERS_STAGING, &store->users, 1);
+    staged = load_named(store, OK_USERS_STAGING, &store->users, LOAD_OPTIONAL);
     if (staged < 0)
     {
         goto fail;
@@ -279,7 +274,7 @@ fail:
 
 static int current_matches(struct ok_users_store* store)
 {
-    int result = load_named(store, OK_USERS_DATABASE, &store->work, 1);
+    int result = load_named(store, OK_USERS_DATABASE, &store->work, LOAD_OPTIONAL | LOAD_DURABLE);
     if (result < 0)
     {
         return -1;
@@ -297,16 +292,53 @@ static int current_matches(struct ok_users_store* store)
     return result;
 }
 
-static int publish(struct ok_users_store* store)
+static int staged_matches(struct ok_users_store* store)
 {
-    int result = load_named(store, OK_USERS_STAGING, &store->work, 0);
+    int result = load_named(store, OK_USERS_STAGING, &store->work, LOAD_DURABLE);
     if (!result && !same_users(&store->work, &store->users))
     {
         errno = EIO;
         result = -1;
     }
     ok_password_clear(&store->work, sizeof(store->work));
-    if (result < 0 || current_matches(store) < 0)
+    return result;
+}
+
+int ok_users_store_sync_add(struct ok_users_store* store)
+{
+    if (!store || !store->ready || !store->recovering || store->recovery_kind != OK_USERS_ADD)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* Reopening cannot tell whether staging reached either barrier. */
+    if (protected_directory(store->directory) < 0 || current_matches(store) < 0 || staged_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int ok_users_store_cancel_add(struct ok_users_store* store)
+{
+    if (ok_users_store_sync_add(store) < 0)
+    {
+        return -1;
+    }
+    store->ready = 0; /* Never reuse the selected successor after unlink. */
+    if (unlinkat(store->directory, OK_USERS_STAGING, 0) < 0 || ok_sync_persistent(store->directory) < 0)
+    {
+        return OK_USERS_STORE_UNCERTAIN;
+    }
+    return 0;
+}
+
+static int publish(struct ok_users_store* store)
+{
+    int result;
+    if (staged_matches(store) < 0 || current_matches(store) < 0)
     {
         goto uncertain;
     }
@@ -315,7 +347,7 @@ static int publish(struct ok_users_store* store)
     {
         goto uncertain;
     }
-    result = load_named(store, OK_USERS_DATABASE, &store->work, 0);
+    result = load_named(store, OK_USERS_DATABASE, &store->work, LOAD_DURABLE);
     if (!result && !same_users(&store->work, &store->users))
     {
         errno = EIO;
@@ -337,6 +369,23 @@ uncertain:
     return OK_USERS_STORE_UNCERTAIN;
 }
 
+int ok_users_store_confirm(struct ok_users_store* store)
+{
+    if (!store || !store->ready || !store->observed_present)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* A visible rename may still lack its directory barrier. */
+    if (protected_directory(store->directory) < 0 || current_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int ok_users_store_recover(struct ok_users_store* store)
 {
     if (!store || !store->ready || !store->recovering)
@@ -344,7 +393,8 @@ int ok_users_store_recover(struct ok_users_store* store)
         errno = EINVAL;
         return -1;
     }
-    if (protected_directory(store->directory) < 0 || current_matches(store) < 0)
+    if (protected_directory(store->directory) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         store->ready = 0;
         return -1;
@@ -354,10 +404,9 @@ int ok_users_store_recover(struct ok_users_store* store)
 
 static int write_transaction(struct ok_users_store* store, int publish_now)
 {
-    struct stat info;
-    int descriptor = -1, size, result = -1, saved;
-    size_t used = 0;
-    if (protected_directory(store->directory) < 0 || current_matches(store) < 0)
+    int size, result = -1, saved;
+    if (protected_directory(store->directory) < 0 || ok_sync_persistent(store->directory) < 0
+        || current_matches(store) < 0)
     {
         goto done;
     }
@@ -369,55 +418,19 @@ static int write_transaction(struct ok_users_store* store, int publish_now)
         errno = EINVAL;
         goto done;
     }
-    descriptor = openat(
+    result = stage_record(
         store->directory,
+        OK_USERS_DRAFT,
         OK_USERS_STAGING,
-        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-        0600
+        store->bytes,
+        (size_t)size,
+        OK_USERS_STORE_UNCERTAIN
     );
-    if (descriptor < 0)
+    if (result < 0)
     {
         goto done;
     }
     result = OK_USERS_STORE_UNCERTAIN;
-    if (fstat(descriptor, &info) < 0 || protected_file(&info) < 0)
-    {
-        goto done;
-    }
-    while (used < (size_t)size)
-    {
-        ssize_t count = write(descriptor, store->bytes + used, (size_t)size - used);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count < 0)
-        {
-            goto done;
-        }
-        if (!count)
-        {
-            errno = EIO;
-            goto done;
-        }
-        used += (size_t)count;
-    }
-    if (ok_sync_persistent(descriptor) < 0)
-    {
-        goto done;
-    }
-    if (close(descriptor) < 0)
-    {
-        descriptor = -1;
-        goto done;
-    }
-    descriptor = -1;
-    /* Preserve the complete staging directory entry before publication. A
-     * later reopen still requires authentication before recover can rename. */
-    if (ok_sync_persistent(store->directory) < 0)
-    {
-        goto done;
-    }
     store->recovery_kind = successor(&store->observed, &store->users, &store->change_index);
     if (store->recovery_kind == OK_USERS_NO_CHANGE)
     {
@@ -428,10 +441,6 @@ static int write_transaction(struct ok_users_store* store, int publish_now)
     result = publish_now ? publish(store) : 0;
 done:
     saved = errno;
-    if (descriptor >= 0 && close(descriptor) < 0)
-    {
-        saved = errno;
-    }
     ok_password_clear(store->bytes, sizeof(store->bytes));
     if (result < 0)
     {

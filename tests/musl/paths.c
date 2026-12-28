@@ -137,7 +137,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -221,6 +221,8 @@ static int heap_tests(void)
     return 0;
 }
 
+#include "heap_pressure.h"
+
 #include <sys/syscall.h>
 
 static int musl_heap_tests(void)
@@ -251,35 +253,12 @@ static int musl_heap_tests(void)
     {
         return result;
     }
-    void* allocations[64];
-    unsigned count = 0;
-    for (; count < 64; ++count)
+    result = heap_pressure();
+    if (result)
     {
-        errno = 0;
-        allocations[count] = malloc(8192);
-        if (!allocations[count])
-        {
-            break;
-        }
-        memset(allocations[count], (unsigned char)count, 8192);
+        return result;
     }
-    if (!(count > 0 && count < 64 && errno == ENOMEM))
-    {
-        return failure(82, (int)count);
-    }
-    for (unsigned i = 0; i < count; ++i)
-    {
-        unsigned char* ptr = allocations[i];
-        for (unsigned j = 0; j < 8192; ++j)
-        {
-            REQUIRE(ptr[j] == (unsigned char)i, 83);
-        }
-        free(ptr);
-    }
-    void* again = malloc(8192);
-    REQUIRE(again != 0, 84);
-    free(again);
-    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n";
+    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 85);
     return 0;
 }
@@ -359,9 +338,9 @@ static int process_probe_main(int argc, char** argv, char** envp)
     REQUIRE(waitpid(child, &status, 0) == -1 && errno == ECHILD, 102);
     /* Reap every child before retrying; a full native page/table pool may
        report ENOMEM before the common child/process limit reports EAGAIN. */
-    pid_t children[64];
+    pid_t children[OK_SDK_MAX_PROCESSES];
     unsigned child_count = 0;
-    for (; child_count < 64; ++child_count)
+    for (; child_count < OK_SDK_MAX_PROCESSES; ++child_count)
     {
         errno = 0;
         pid_t next = fork();
@@ -375,7 +354,10 @@ static int process_probe_main(int argc, char** argv, char** envp)
         }
         children[child_count] = next;
     }
-    if (!(child_count > 0 && child_count < 64 && (errno == EAGAIN || errno == ENOMEM)))
+    int limit_error = errno;
+    REQUIRE(!pressure_reap(children, child_count, 19), 105);
+    errno = limit_error;
+    if (!(child_count > 0 && child_count < OK_SDK_MAX_PROCESSES && (errno == EAGAIN || errno == ENOMEM)))
     {
         return failure(104, (int)child_count);
     }
@@ -402,17 +384,13 @@ static int process_probe_main(int argc, char** argv, char** envp)
         line[length++] = '\n';
         REQUIRE(write(1, line, length) == (ssize_t)length, 109);
     }
-    for (unsigned i = 0; i < child_count; ++i)
-    {
-        REQUIRE(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) && WEXITSTATUS(status) == 19, 105);
-    }
     child = fork();
     REQUIRE(child >= 0, 106);
     if (!child)
     {
         _exit(23);
     }
-    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 23, 107);
+    REQUIRE(!pressure_reap(&child, 1, 23), 107);
     static const char capacity_marker[] = "OK_MUSL_PROCESS_CAPACITY bounded=pass reap=pass retry=pass\n";
     REQUIRE(write(1, capacity_marker, sizeof capacity_marker - 1) == sizeof capacity_marker - 1, 108);
     static const char marker[] =

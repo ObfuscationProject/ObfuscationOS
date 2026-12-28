@@ -16,6 +16,7 @@ struct nc_client
 struct native_control
 {
     int listener;
+    uint64_t retry_ms;
     struct nc_client clients[NC_CLIENTS];
 };
 
@@ -26,7 +27,7 @@ enum nc_children
     NC_CHILDREN_EMPTY
 };
 
-/* Enough for eight serial dependency retirements and one bounded orphan drain.
+/* Allow one retirement interval per slot and one bounded orphan drain.
  * QUIESCE remains service-only; each power action retains this absolute deadline. */
 _Static_assert((unsigned)NC_SERVICES == (unsigned)SG_CAPACITY, "a status reply names every service");
 

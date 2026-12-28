@@ -63,7 +63,7 @@ import desktop_shell as shell
 import test_desktop_apps as apps
 import test_desktop_shell as gate
 from net_services_peer import ServicesPeer  # noqa: E402
-from qemu_desktop import SIZES, desktop_command
+from qemu_desktop import SIZES, check_smp, desktop_command
 from test_tablet_input import axis_value
 
 USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
@@ -107,7 +107,8 @@ class Guest(gate.Guest):
         self.backend = backend  # open until QEMU has it
         size = tuple(int(value) for value in args.size.split("x"))
         command = desktop_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, size=size,
-                                  network=f"socket,fd={backend.fileno()}", restart=True, memory=args.memory)
+                                  network=f"socket,fd={backend.fileno()}", restart=True, memory=args.memory,
+                                  cpus=args.smp)
         base = datetime.now(timezone.utc) + self.offset
         return [*command, "-rtc", f"base={base:%Y-%m-%dT%H:%M:%S}",
                 "-qmp", f"unix:{qmp_path},server=on,wait=off"], (backend.fileno(),)
@@ -194,6 +195,8 @@ def started(g: Guest, name: str, marker: str) -> None:
     before = g.count(rf"^{marker} ready ")
     gate.launch(g, name)
     g.expect(rf"^{marker} ready ", f"{name} ready", before + 1)
+    if marker == "OK_EDIT":
+        g.expect(r"^OK_EDIT io=load ", "editor load", before + 1)
     g.until_tasks(lambda tasks: (f"org.obfuscationos.{name}", 1) in tasks, name)
     g.quiet()
 
@@ -575,6 +578,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
                                                           "loongarch64", "mips", "mips64", "ppc"))
+    parser.add_argument("--smp", type=int, default=1, help="Number of guest CPUs (default 1)")
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--rootfs", required=True, type=Path, help="pristine disk.img or rootfs.desktop.img")
@@ -589,7 +593,7 @@ def main() -> int:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
-    result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
+    result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),
                     "kernel_sha256": ds.sha256_file(args.kernel), "steps": {}}
     guest = None
@@ -603,6 +607,8 @@ def main() -> int:
 
     def finish(name: str) -> None:
         guest.stop()
+        if args.smp > 1:
+            result[f"{name}_smp"] = check_smp(guest.serial, args.arch, args.smp)
         result[f"{name}_replay"] = replays(guest, name)
         clean(disk, out, name)
 

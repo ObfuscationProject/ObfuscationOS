@@ -8,6 +8,7 @@
 
 /* One process may have half of a desktop's windows and half of its picture memory. */
 #define PROCESS_WINDOWS (OK_WINDOW_MAX_DESKTOP_WINDOWS / 2u)
+#define REMAINING_WINDOWS (OK_WINDOW_MAX_PROGRAM_WINDOWS - PROCESS_WINDOWS)
 #define SEQUENCE 300u
 #define SMALL_WIDTH 64u
 #define SMALL_HEIGHT 48u
@@ -29,7 +30,13 @@ struct drawn
 };
 
 /* How many large pictures a program has had; known after the first one. */
-static uint32_t large_pictures;
+static uint32_t large_pictures, large_height;
+
+static uint32_t hoard_height(uint32_t limit)
+{
+    uint32_t height = limit / LARGE_WIDTH;
+    return height > LARGE_HEIGHT ? LARGE_HEIGHT : height;
+}
 
 static uint32_t try_window(int fd)
 {
@@ -158,8 +165,8 @@ static void run_descriptors(const struct client* self, uint32_t desktop)
     answer(self, count);
 }
 
-/* As many windows as a process may have; draws the last one again when told to. */
-static void run_crowd(const struct client* self, uint32_t desktop)
+/* Fill a process share or the remaining ordinary slots. */
+static void draw_crowd(const struct client* self, uint32_t desktop, unsigned windows)
 {
     const uint32_t start = now_ms();
     struct drawn first = {0}, last = {0};
@@ -168,7 +175,7 @@ static void run_crowd(const struct client* self, uint32_t desktop)
     {
         fds[i] = connect_as(OK_WINDOW_ROLE_PROGRAM, desktop);
     }
-    for (unsigned i = 0; i < PROCESS_WINDOWS; ++i)
+    for (unsigned i = 0; i < windows; ++i)
     {
         while (!try_drawn(&last, fds[i / OK_WINDOW_MAX_WINDOWS]))
         {
@@ -186,7 +193,7 @@ static void run_crowd(const struct client* self, uint32_t desktop)
     need(try_drawn(&last, fds[2]), "limits-one-more");
     need(try_window(fds[2]) == 0 && errno == ENOSPC, "limits-process-again");
     wait_shown(&last, 0);
-    answer(self, PROCESS_WINDOWS);
+    answer(self, windows);
     while (ordered(self))
     {
         const uint32_t before = last.pictures[last.shown];
@@ -195,6 +202,16 @@ static void run_crowd(const struct client* self, uint32_t desktop)
         wait_shown(&last, before);
         answer(self, 1);
     }
+}
+
+static void run_crowd(const struct client* self, uint32_t desktop)
+{
+    draw_crowd(self, desktop, PROCESS_WINDOWS);
+}
+
+static void run_remaining(const struct client* self, uint32_t desktop)
+{
+    draw_crowd(self, desktop, REMAINING_WINDOWS);
 }
 
 /* A desktop that is full takes the program and refuses its window. */
@@ -210,6 +227,10 @@ static void run_hoard(const struct client* self, uint32_t desktop)
 {
     const uint32_t start = now_ms();
     int fd = connect_as(OK_WINDOW_ROLE_PROGRAM, desktop);
+    struct ok_window_budget budget = {.size = sizeof(budget)};
+    need(!ioctl(fd, OK_WINDOW_IOC_GET_BUDGET, &budget), "limits-budget");
+    uint32_t height = hoard_height(budget.max_pixels);
+    need(height && (!large_height || height == large_height), "limits-height");
     uint32_t count = 0, window = 0, picture = 0;
     for (;; ++count)
     {
@@ -219,7 +240,7 @@ static void run_hoard(const struct client* self, uint32_t desktop)
             need(window != 0, "limits-hoard-window");
         }
         uint32_t next;
-        while ((next = try_picture(fd, window, LARGE_WIDTH, LARGE_HEIGHT)) == 0)
+        while ((next = try_picture(fd, window, LARGE_WIDTH, height)) == 0)
         {
             if (count >= large_pictures || refused_for_good(start))
             {
@@ -235,8 +256,9 @@ static void run_hoard(const struct client* self, uint32_t desktop)
     need(errno == ENOSPC && count > 0, "limits-memory");
     /* Mapped still, so the destroyed picture keeps its charge. */
     need(ioctl(fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture) == 0, "limits-destroy");
-    need(try_picture(fd, window, LARGE_WIDTH, LARGE_HEIGHT) == 0 && errno == ENOSPC, "limits-mapped-charge");
+    need(try_picture(fd, window, LARGE_WIDTH, height) == 0 && errno == ENOSPC, "limits-mapped-charge");
     answer(self, count);
+    answer(self, height);
 }
 
 typedef void (*client_run)(const struct client* self, uint32_t desktop);
@@ -262,7 +284,7 @@ static struct client start_client(int manager, client_run run, uint32_t desktop,
         close(answers[0]);
         need(setuid(USER) == 0, "limits-setuid");
         run(&self, desktop);
-        if (run != run_crowd)
+        if (run != run_crowd && run != run_remaining)
         {
             need(!ordered(&self), "limits-unexpected-order");
         }
@@ -303,7 +325,7 @@ static int limits(void)
     int manager = connect_as(OK_WINDOW_ROLE_MANAGER, 0);
     const uint32_t desktop = create_desktop(manager, USER, 0);
     need(ioctl(manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)desktop) == 0, "limits-show");
-    pid_t compositor = start_compositor(NULL);
+    pid_t compositor = start_compositor(NULL, desktop);
     struct client one, two, three;
     uint32_t descriptors = 0, value = 0;
     one = start_client(manager, run_sequence, desktop, &value);
@@ -314,7 +336,9 @@ static int limits(void)
     for (int killed = 0; killed < 2; ++killed)
     {
         one = start_client(manager, run_crowd, desktop, &value);
-        two = start_client(manager, run_crowd, desktop, &value);
+        need(value == PROCESS_WINDOWS, "limits-pid-slots");
+        two = start_client(manager, run_remaining, desktop, &value);
+        need(value == REMAINING_WINDOWS, "limits-program-slots");
         three = start_client(manager, run_refused, desktop, &value);
         end_client(&three, 0);
         draw_again(&two);
@@ -334,11 +358,13 @@ static int limits(void)
         one = start_client(manager, run_hoard, desktop, &value);
         need(!large_pictures || value == large_pictures, "limits-memory-one");
         large_pictures = value;
+        large_height = client_answer(&one);
         two = start_client(manager, run_hoard, desktop, &value);
-        need(value == large_pictures, "limits-memory-two");
+        /* Protected services can leave less than two full PID shares. */
+        need(value && value <= large_pictures && client_answer(&two) == large_height, "limits-memory-two");
         end_client(&one, killed);
         one = start_client(manager, run_hoard, desktop, &value);
-        need(value == large_pictures, "limits-memory-back");
+        need(value == large_pictures && client_answer(&one) == large_height, "limits-memory-back");
         end_client(&one, killed);
         end_client(&two, killed);
     }
@@ -351,8 +377,8 @@ static int limits(void)
         descriptors,
         OK_WINDOW_MAX_WINDOWS,
         PROCESS_WINDOWS,
-        OK_WINDOW_MAX_DESKTOP_WINDOWS,
-        large_pictures * (LARGE_WIDTH * LARGE_HEIGHT * 4u / 1024u)
+        OK_WINDOW_MAX_PROGRAM_WINDOWS,
+        large_pictures * (LARGE_WIDTH * large_height * 4u / 1024u)
     );
     return 0;
 }

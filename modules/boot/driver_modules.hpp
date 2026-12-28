@@ -11,8 +11,8 @@
 namespace os::boot
 {
 
-// Loads the module unless it is already loaded. not_found from the module's
-// init means its device is absent (the loader has already unloaded it).
+// Only a live module can satisfy a repeated load. Sound uses no_device
+// for a discovery miss because not_found can also mean a missing file.
 ok::Status load_driver_module(std::string_view module);
 
 // Loads every driver module while the boot archive is still the root (the
@@ -30,6 +30,14 @@ ok::Status attach_seat_devices();
 ok::Result<drivers::BlockDriver*> acquire_block_driver();
 ok::Result<drivers::EntropyDriver*> acquire_entropy_driver();
 ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver();
+
+// Under the BKL, without changing the loader or the retained references.
+ok::Status shutdown_driver_inventory();
+
+// A sound output that the kernel's playback service does not own. A failed
+// stop must not prevent the storage seal: the status is asked for after it.
+void stop_unused_playback();
+ok::Status unused_playback_status();
 
 // The drivers acquired so far (nullptr until then, or when absent).
 drivers::BlockDriver* block_driver();

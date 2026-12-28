@@ -15,7 +15,7 @@
  *
  * Markers never hold what was typed, except with --trace (tests):
  *   OK_IME ready syllables=S characters=C bytes=B learned=N
- *   OK_IME learned=damaged errno=E (set aside) | saved entries=N result=E
+ *   OK_IME learned=damaged errno=E (set aside) | saved entries=N result=0 | error=save errno=E
  *   OK_IME mode=chinese|english
  *   OK_IME exit=N | fail=STEP errno=E
  * and with --trace, which the hosted reference renderer replays
@@ -28,6 +28,7 @@
 #include "gui.h"
 #include "input-method-unstable-v2-client-protocol.h"
 #include "panel.h"
+#include "store.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "wayland.h"
@@ -67,7 +68,10 @@ struct ime
     struct zwp_virtual_keyboard_v1* keyboard;
     struct wl_surface* surface;
     struct zwp_input_popup_surface_v2* popup;
-    struct gui_shm pool;
+    struct gui_shm pools[2]; /* Release listeners point into the pool. */
+    int pool;
+    struct wl_callback* frame;
+    uint64_t draw_retry;
     int pool_width, pool_height, shown, redraw;
     int pointer_x, pointer_y;
     /* zwp_input_method_v2: the state events announce, applied at done */
@@ -83,8 +87,8 @@ struct ime
     ime_engine engine;
     ime_panel panel;
     int preedit_shown;
-    char learned_path[512]; /* "": in memory only */
-    uint64_t save_at;       /* 0: nothing to save */
+    ime_store store;
+    uint64_t save_at; /* 0: nothing to save */
     char panel_path[108], panel_line[96];
     size_t panel_used;
     int panel_fd, panel_label; /* the mode the panel knows, -1: none */
@@ -105,81 +109,47 @@ static int fail(const char* step)
 
 static void learned_open(struct ime* ime, const char* option)
 {
+    char path[sizeof(ime->store.path)] = "";
     const char* home = getenv("HOME");
     if (option && strcmp(option, "-"))
     {
-        snprintf(ime->learned_path, sizeof(ime->learned_path), "%s", option);
+        snprintf(path, sizeof(path), "%s", option);
     }
     else if (!option && home && home[0] == '/' && strlen(home) < 400)
     {
-        snprintf(ime->learned_path, sizeof(ime->learned_path), "%s/.config/okgui/pinyin-learned", home);
+        snprintf(path, sizeof(path), "%s/.config/okgui/pinyin-learned", home);
     }
-    if (!ime->learned_path[0])
+    if (!path[0])
     {
         return;
     }
-    char* data;
-    size_t size;
-    int error = gui_read_file(ime->learned_path, IME_LEARNED_FILE, &data, &size);
-    if (error == ENOENT)
+    int error = ime_store_open(&ime->store, path, &ime->learn, &ime->dict);
+    if (ime->store.aside)
     {
-        return;
-    }
-    if (!error)
-    {
-        error = ime_learn_parse(&ime->learn, &ime->dict, data, size) ? EINVAL : 0;
-        free(data);
+        gui_message("OK_IME learned=%s aside=%d\n", ime->store.aside, ime->store.unsynced ? EIO : 0);
     }
     if (error)
     {
-        char aside[sizeof(ime->learned_path) + 4];
-        snprintf(aside, sizeof(aside), "%s.bad", ime->learned_path);
-        int moved = rename(ime->learned_path, aside) ? errno : gui_sync_parent(aside);
-        gui_message("OK_IME learned=damaged errno=%d aside=%d\n", error, moved);
-        if (moved)
-        {
-            ime->learned_path[0] = 0; /* never written over */
-        }
+        gui_message("OK_IME error=load errno=%d\n", error);
     }
 }
 
 static void learned_save(struct ime* ime)
 {
     ime->save_at = 0;
-    if (!ime->learn.changed || !ime->learned_path[0])
+    if (!ime->learn.changed || !ime->store.path[0])
     {
         return;
     }
-    size_t size;
-    char* data = ime_learn_format(&ime->learn, &ime->dict, &size);
-    int error = data ? gui_durable_write(ime->learned_path, data, size) : ENOMEM;
-    if (error == ENOENT)
-    { /* a new user: $HOME/.config/okgui */
-        char directory[sizeof(ime->learned_path)];
-        snprintf(directory, sizeof(directory), "%s", ime->learned_path);
-        char* last = strrchr(directory, '/');
-        *last = 0;
-        char* parent = strrchr(directory, '/');
-        if (parent && parent != directory)
-        {
-            *parent = 0;
-            if (mkdir(directory, 0755) == 0)
-            {
-                gui_sync_parent(directory);
-            }
-            *parent = '/';
-        }
-        if (mkdir(directory, 0755) == 0)
-        {
-            gui_sync_parent(directory);
-        }
-        error = gui_durable_write(ime->learned_path, data, size);
-    }
-    free(data);
-    if (error || gui_reporting())
+    int error = ime_store_save(&ime->store, &ime->learn, &ime->dict);
+    if (error)
     {
-        gui_message("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+        /* Without a path the file is another's now and stays as it is. */
+        ime->save_at = ime->store.path[0] ? gui_now_ms() + SAVE_MS : 0;
+        gui_message("OK_IME error=%s errno=%d\n", ime->store.path[0] ? "save" : "conflict", error);
+        return;
     }
+    gui_report("OK_IME saved entries=%d result=0\n", ime->learn.count);
 }
 
 /* ---- the panel's indicator: OKPANEL1 ------------------------------------------------------ */
@@ -232,34 +202,64 @@ static void panel_sync(struct ime* ime)
 
 /* ---- the candidate window ------------------------------------------------------------------ */
 
+static void drop_frame(struct ime* ime)
+{
+    if (ime->frame)
+    {
+        wl_callback_destroy(ime->frame);
+        ime->frame = NULL;
+    }
+}
+
+static void presented(void* data, struct wl_callback* frame, uint32_t time)
+{
+    (void)time;
+    struct ime* ime = data;
+    if (frame == ime->frame)
+    {
+        drop_frame(ime);
+    }
+}
+
+static const struct wl_callback_listener frame_listener = {.done = presented};
+
+static void hide(struct ime* ime)
+{
+    drop_frame(ime);
+    if (ime->shown)
+    {
+        wl_surface_attach(ime->surface, NULL, 0, 0);
+        wl_surface_commit(ime->surface);
+        ime->shown = 0;
+    }
+}
+
 static void draw(struct ime* ime)
 {
     ime->redraw = 0;
+    ime->draw_retry = 0;
     if (!ime->active || !ime_engine_candidates(&ime->engine))
     {
-        if (ime->shown)
-        {
-            wl_surface_attach(ime->surface, NULL, 0, 0);
-            wl_surface_commit(ime->surface);
-            ime->shown = 0;
-        }
+        hide(ime);
         return;
     }
     int width, height;
     ime_panel_size(&ime->panel, &ime->engine, &width, &height);
     if (width != ime->pool_width || height != ime->pool_height)
     {
-        gui_shm_destroy(&ime->pool);
-        ime->pool_width = ime->pool_height = 0;
-        if (gui_shm_create(&ime->pool, ime->shm, width, height, 2, WL_SHM_FORMAT_XRGB8888))
+        int next = 1 - ime->pool;
+        if (gui_shm_create(&ime->pools[next], ime->shm, width, height, 2, WL_SHM_FORMAT_XRGB8888))
         {
-            fail("shm"); /* typing goes on without the window */
+            hide(ime);
+            ime->draw_retry = gui_now_ms() + 1000;
             return;
         }
+        gui_shm_destroy(&ime->pools[ime->pool]);
+        ime->pool = next;
         ime->pool_width = width;
         ime->pool_height = height;
     }
-    struct gui_shm_buffer* buffer = gui_shm_idle(&ime->pool);
+    struct gui_shm_buffer* buffer = gui_shm_idle(&ime->pools[ime->pool]);
     if (!buffer)
     {
         ime->redraw = 1; /* after the release */
@@ -281,6 +281,16 @@ static void draw(struct ime* ime)
             ime->engine.selected,
             gui_canvas_digest(&canvas)
         );
+    }
+    /* The callback itself identifies this submission. */
+    drop_frame(ime);
+    ime->frame = wl_surface_frame(ime->surface);
+    if (!ime->frame || wl_callback_add_listener(ime->frame, &frame_listener, ime) < 0)
+    {
+        buffer->busy = 0;
+        hide(ime);
+        ime->draw_retry = gui_now_ms() + 1000;
+        return;
     }
     wl_surface_attach(ime->surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(ime->surface, 0, 0, width, height);
@@ -305,7 +315,7 @@ static void publish(struct ime* ime, const char* commit)
         zwp_input_method_v2_commit(ime->method, ime->serial);
         ime->preedit_shown = length != 0;
     }
-    if (ime->learn.changed && !ime->save_at)
+    if (ime->learn.changed && !ime->save_at && ime->store.path[0])
     {
         ime->save_at = gui_now_ms() + SAVE_MS;
     }
@@ -606,7 +616,8 @@ static void pointer_button(
 {
     (void)pointer, (void)serial, (void)time;
     struct ime* ime = data;
-    if (button != 0x110u || state != WL_POINTER_BUTTON_STATE_PRESSED || !ime->shown || !ime->active)
+    if (button != 0x110u || state != WL_POINTER_BUTTON_STATE_PRESSED || !ime->shown || !ime->active || ime->redraw
+        || ime->frame)
     {
         return;
     }
@@ -802,7 +813,7 @@ static int run(struct ime* ime)
                 break;
             }
         }
-        if (ime->redraw)
+        if (ime->redraw || (ime->draw_retry && gui_now_ms() >= ime->draw_retry))
         {
             draw(ime);
         }
@@ -825,6 +836,7 @@ static int run(struct ime* ime)
         const uint64_t now = gui_now_ms();
         int timeout = gui_pace_timeout(&ime->pace, &ime->repeat);
         timeout = sooner(timeout, ime->save_at, now);
+        timeout = sooner(timeout, ime->draw_retry, now);
         if (ime->panel_fd < 0 && ime->panel_path[0])
         {
             timeout = sooner(timeout, ime->panel_retry, now);
@@ -881,7 +893,8 @@ static int run(struct ime* ime)
 
 static void disconnect(struct ime* ime)
 {
-    gui_shm_destroy(&ime->pool);
+    drop_frame(ime);
+    gui_shm_destroy(&ime->pools[ime->pool]);
     gui_pace_drop(&ime->pace);
     if (ime->popup)
     {
@@ -942,7 +955,7 @@ int main(int argc, char** argv)
 {
     static struct ime ime;
     const char *dictionary = DICTIONARY, *font_dir = NULL, *learned = NULL;
-    ime.panel_fd = ime.panel_label = -1;
+    ime.panel_fd = ime.panel_label = ime.store.lock = -1;
     for (int index = 1; index < argc; ++index)
     {
         if (!strcmp(argv[index], "--dict") && index + 1 < argc)
@@ -967,7 +980,8 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    umask(077); /* what a user writes is nobody else's */
+    gui_best_effort_messages(); /* a full console must not hold up the keyboard */
+    umask(077);                 /* what a user writes is nobody else's */
     signal(SIGPIPE, SIG_IGN);
     if (pipe2(stop_pipe, O_CLOEXEC | O_NONBLOCK))
     {
@@ -1030,6 +1044,7 @@ int main(int argc, char** argv)
     gui_fontset_close(ime.panel.fonts);
     gui_fontset_close(ime.panel.small);
     gui_font_data_free(fonts);
+    ime_store_close(&ime.store);
     ime_engine_free(&ime.engine);
     ime_learn_free(&ime.learn);
     free(data);

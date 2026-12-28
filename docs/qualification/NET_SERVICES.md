@@ -17,7 +17,7 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 | `resolve [-4\|-6] [-s SERVER] NAME...` | Address literal, then `/etc/hosts`, then DNS A and AAAA over UDP to the servers of `/etc/resolv.conf` (or netd's file when it is absent), with the `timeout` and `attempts` options; CNAME chains, NXDOMAIN and NODATA are reported. |
 | `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
 | `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | iproute2-style views and changes through the kernel's interface ioctls (`apps/net/netcfg.c`): flags, MTU, hardware address, IPv4 address and prefix; changes need root, and `addr add` replaces the one address. IPv6 addresses are the source addresses the kernel selects (a connected UDP socket sends nothing). The kernel has no route listing call, so `ip route` shows the connected route and, when the kernel routes a non-local destination, the default route with netd's gateway. |
-| `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll, every address in turn; Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. |
+| `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll, every address in turn; Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. The output and private sibling path (directory prefix plus nine bytes) must fit 255 bytes. A private sibling directory holds the download until HTTP 200, complete framing, digest, fsync and close succeed. New files use 0600. Replacing a regular file preserves its ordinary permission bits (0777 mask), even with a restrictive umask. Other destination types are refused. |
 
 The library is pure functions over caller buffers (no system calls,
 allocation, floating point or stdio): DHCPv4 messages and the RFC 2131
@@ -88,7 +88,15 @@ admission requires ABI 84 and refuses 83 and 85.
   route (`SIOCADDRT`; EEXIST is fine). It reports `applied` once
   `SIOCGIFADDR`/`SIOCGIFNETMASK` return the address, otherwise the failed
   request and its errno, and writes the name servers to
-  `/run/netd/resolv.conf`.
+  `/run/netd/resolv.conf`. Full and release roots with netd link
+  `/etc/resolv.conf` to `../run/netd/resolv.conf`. The link can dangle
+  until first publication. An administrator can replace the link with a
+  regular file for a static override. The separate rescue archive fixture
+  still exercises the fallback path.
+- This exposes the configuration to stock musl. DNS replies still require
+  Internet `recvmsg` with source addresses in the kernel. Check a DNS-only
+  name with `getaddrinfo` after that change, including after lease renewal.
+  A successful `fetch` uses the OS resolver and does not test that path.
 - Reconfiguration and open sockets: a socket bound to the wildcard follows
   the new address; one bound or connected to the old address stops
   receiving and its sends are EINVAL; a TCP connection on the old address

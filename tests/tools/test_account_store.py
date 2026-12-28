@@ -161,9 +161,7 @@ class AccountStoreTests(unittest.TestCase):
             self.assert_active(store.observed, database)
             self.close(store)
         else:
-            self.assertEqual(database, ACTIVE_A)
-            self.assertEqual(result, -1)
-            self.assertEqual(bytes(store), bytes(Store(directory=-1)))
+            self.fail("incomplete recovery record")
         self.assertEqual(self.namespace(), before)
 
     def assert_poisoned(self, store, candidate):
@@ -173,6 +171,33 @@ class AccountStoreTests(unittest.TestCase):
         self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), -1)
         self.assertEqual(self.lib.account_test_trace(), b'')
 
+    def test_short_draft_never_becomes_an_activation(self):
+        self.reset(configured(b'pending'))
+        store = self.open()
+        self.lib.account_test_options(0, 0, 0, 0, 0, 2)
+        result = self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(self.account(b'active')))
+        self.close(store)
+        self.assertEqual(result, -2)
+        self.assertFalse(self.next.exists())
+        store = self.open()
+        self.assertEqual(store.account.state, 1)
+        self.close(store)
+
+    def test_activation_restarts_from_pending_after_abandoned_write(self):
+        for raw in (b'', configured()[:17], configured()):
+            self.reset(configured(b'pending'))
+            draft = self.root / 'etc/.accounts.tmp'
+            draft.write_bytes(raw)
+            draft.chmod(0o600)
+            store = self.open()
+            self.assertEqual(draft.read_bytes(), raw)
+            self.assertFalse(store.recovering)
+            self.assertEqual(store.account.state, 1)
+            self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(self.account(b'active'))), 0)
+            self.assertFalse(draft.exists())
+            self.close(store)
+            self.assertEqual(self.db.read_bytes(), configured())
+
     def test_ordered_pending_active_publication_and_reopen(self):
         store = self.open()
         pending = self.account()
@@ -180,6 +205,9 @@ class AccountStoreTests(unittest.TestCase):
         self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(pending)), 0)
         trace = self.lib.account_test_trace().decode().splitlines()
         rename = trace.index('rename:accounts.db')
+        self.assertEqual([op for op in trace if op.startswith('sync:')], [
+            'sync:etc', 'sync:accounts.db', 'sync:.accounts.tmp', 'sync:etc',
+            'sync:.accounts.next', 'sync:accounts.db', 'sync:etc', 'sync:accounts.db'])
         self.assertIn('sync:.accounts.next', trace[:rename])
         self.assertIn('close:.accounts.next', trace[:rename])
         self.assertEqual(trace[rename + 1], 'sync:etc')
@@ -196,8 +224,49 @@ class AccountStoreTests(unittest.TestCase):
         self.assertFalse(store.recovering)
         self.close(store)
 
-    def test_unsupported_sync_and_protected_path_attacks_fail_closed(self):
-        def unsupported(): self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+    def test_confirm_after_uncertain_rename(self):
+        for fault in (False, True):
+            self.reset(configured(b"pending"), configured())
+            store = self.open()
+            self.lib.account_test_fault(0, errno.EIO)
+            self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), 0)
+            trace = self.lib.account_test_trace().decode().splitlines()
+            self.close(store)
+            self.reset(configured(b"pending"), configured())
+            store = self.open()
+            self.lib.account_test_fault(trace.index('rename:accounts.db') + 2, errno.EIO)
+            self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), -2)
+            self.close(store)
+            self.lib.account_test_fault(0, errno.EIO)
+            store = self.open()
+            self.assertFalse(store.recovering)
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            self.lib.account_test_options(0, 0, int(fault), 0, 0, 0)
+            self.assertEqual(self.lib.ok_account_store_confirm(ctypes.byref(store)), -1 if fault else 0)
+            self.assertEqual(store.ready, int(not fault))
+            if not fault:
+                self.assertEqual([op for op in self.lib.account_test_trace().splitlines() if op.startswith(b'sync:')],
+                                 [b'sync:accounts.db', b'sync:etc'])
+            self.close(store)
+
+    def test_inspection_does_not_sync_but_commit_and_recovery_require_it(self):
+        for stage in (None, configured(b'pending')):
+            self.reset(SEED, stage)
+            self.lib.account_test_options(0, 0, 1, 0, 0, 0)
+            store = self.open()
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            if stage:
+                result = self.lib.ok_account_store_recover(ctypes.byref(store))
+            else:
+                result = self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(self.account()))
+            self.assertEqual(result, -1)
+            self.assertFalse(store.ready)
+            self.assertIn(b'sync:etc', self.lib.account_test_trace())
+            self.assertEqual(self.db.read_bytes(), SEED)
+            self.assertEqual(self.next.exists(), bool(stage))
+            self.close(store)
+
+    def test_protected_path_attacks_fail_closed(self):
         def wrong_owner(): self.lib.account_test_options(0, 0, 0, 1, 0, 0)
         def missing(): self.db.unlink()
         def corrupt(): self.db.write_bytes(b'not an account database\n')
@@ -211,7 +280,7 @@ class AccountStoreTests(unittest.TestCase):
         def directory(): self.db.unlink(); self.db.mkdir(mode=0o600)
         def parent_symlink(): (self.root / 'etc').rename(self.root / 'real'); (self.root / 'etc').symlink_to('real')
         def home_symlink(): (self.root / 'root').rename(self.root / 'home'); (self.root / 'root').symlink_to('home')
-        for attack in (unsupported, wrong_owner, missing, corrupt, permissions, special, home,
+        for attack in (wrong_owner, missing, corrupt, permissions, special, home,
                        writable_etc, symlink, hardlink, fifo, directory, parent_symlink, home_symlink):
             with self.subTest(attack=attack.__name__):
                 self.reset(); attack(); store = Store()
@@ -220,7 +289,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertNotIn('write:', self.lib.account_test_trace().decode())
 
     def test_complete_staging_recovers_chosen_identity(self):
-        for original, staged, state in ((SEED, configured(b'pending'), 1),
+        for original, staged, state in ((SEED, configured(b'pending'), 1), (SEED, configured(), 2),
                 (configured(b'pending'), configured(), 2), (configured(), configured(), 2)):
             with self.subTest(state=state):
                 self.reset(original, staged)
@@ -234,7 +303,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.close(store)
 
     def test_incomplete_conflicting_and_reversing_transactions_refuse(self):
-        for original, staged in ((SEED, b''), (SEED, configured()),
+        for original, staged in ((SEED, b''), (SEED, configured()[:-1]),
                 (SEED, configured(b'pending')[:-1]), (configured(), SEED),
                 (configured(), configured(b'pending')),
                 (configured(b'pending'), configured(name=b'other'))):
@@ -246,8 +315,9 @@ class AccountStoreTests(unittest.TestCase):
 
     def test_stale_writer_and_illegal_transition_cannot_replace_account(self):
         store = self.open()
-        active = self.account(b'active')
-        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(active)), -1)
+        illegal = self.account()
+        illegal.state = 0
+        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(illegal)), -1)
         self.assertFalse(self.next.exists())
         self.db.write_bytes(configured(name=b'other'))
         pending = self.account()
@@ -266,7 +336,7 @@ class AccountStoreTests(unittest.TestCase):
 
     def test_partial_io_and_interrupted_read_write_retry(self):
         pending = self.account()
-        for interrupted in (None, 'read:accounts.db', 'write:.accounts.next'):
+        for interrupted in (None, 'read:accounts.db', 'write:.accounts.tmp'):
             self.reset()
             store = self.open()
             self.lib.account_test_options(7, 11, 0, 0, 0, 0)
@@ -298,17 +368,12 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertFalse(store.ready)
                 self.lib.account_test_fault(0, errno.EIO)
                 self.close(store)
-                reopened = Store()
-                result = self.lib.ok_account_store_open(ctypes.byref(reopened))
-                if not result:
-                    self.assertIn(reopened.account.state, (0, 1))
-                    if self.next.exists():
-                        self.assertEqual(reopened.account.state, 1)
-                        self.assertTrue(reopened.recovering)
-                    self.close(reopened)
-                else:
-                    self.assertTrue(self.next.exists())
-                    self.assertNotEqual(self.next.read_bytes(), configured(b'pending'))
+                reopened = self.open()
+                self.assertIn(reopened.account.state, (0, 1))
+                if self.next.exists():
+                    self.assertEqual(reopened.account.state, 1)
+                    self.assertTrue(reopened.recovering)
+                self.close(reopened)
         for after_effect, zero_write in ((1, 0), (0, 1)):
             self.reset(); store = self.open()
             self.lib.account_test_options(0, 0, 0, 0, after_effect, zero_write)
@@ -321,7 +386,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.close(reopened)
             else:
                 self.assertEqual(self.db.read_bytes(), SEED)
-                self.assertEqual(self.next.read_bytes(), b'')
+                self.assertFalse(self.next.exists())
 
     def test_every_open_failure_releases_descriptors_and_clears_state(self):
         for database, staged in ((SEED, None), (ACTIVE_A, ACTIVE_B)):
@@ -391,8 +456,7 @@ class AccountStoreTests(unittest.TestCase):
         self.close(reopened)
 
     def test_commit_keeps_enrollment_rules_and_cannot_rotate(self):
-        for original, next_raw in ((SEED, ACTIVE_B),
-                (ACTIVE_A.replace(b'state active', b'state pending'), ACTIVE_B),
+        for original, next_raw in ((ACTIVE_A.replace(b'state active', b'state pending'), ACTIVE_B),
                 (ACTIVE_A, ACTIVE_B), (ACTIVE_A, ACTIVE_A)):
             with self.subTest(original=original.splitlines()[1], candidate=next_raw.splitlines()[1]):
                 self.reset(original)
@@ -405,6 +469,24 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertEqual(self.db.read_bytes(), original)
                 self.assertFalse(self.next.exists())
                 self.close(store)
+
+    def test_enrollment_publishes_an_active_account_at_once(self):
+        """A full disk after the first publication must not lock its owner out."""
+        self.reset(SEED)
+        store = self.open()
+        candidate = self.parse(ACTIVE_B)
+        self.assertEqual(self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(candidate)), 0)
+        self.assertEqual(self.lib.account_test_trace().count(b'rename:'), 2)  # draft to stage, stage to database
+        self.assertEqual(self.db.read_bytes(), ACTIVE_B)
+        self.assertFalse(self.next.exists())
+        self.close(store)
+        # Cut before the last rename: whoever knows the password completes it.
+        self.reset(SEED, ACTIVE_B)
+        store = self.open()
+        self.assertTrue(store.recovering)
+        self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), 0)
+        self.assertEqual(self.db.read_bytes(), ACTIVE_B)
+        self.close(store)
 
     def test_rotate_requires_active_nonrecovering_same_canonical_principal(self):
         cases = [(SEED, None, ACTIVE_B, None),
@@ -522,10 +604,10 @@ class AccountStoreTests(unittest.TestCase):
         self.reset(ACTIVE_A)
         store = self.open()
         candidate = self.parse(ACTIVE_B)
-        self.lib.account_test_owner_target(b'.accounts.next')
+        self.lib.account_test_owner_target(b'.accounts.tmp')
         self.assertEqual(self.lib.ok_account_store_rotate(ctypes.byref(store), ctypes.byref(candidate)), -2)
         self.assertEqual(self.db.read_bytes(), ACTIVE_A)
-        self.assertEqual(self.next.read_bytes(), b'')
+        self.assertFalse(self.next.exists())
         self.assertNotIn(b'write:', self.lib.account_test_trace())
         self.assert_poisoned(store, candidate)
         self.close(store)
@@ -554,7 +636,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.assertEqual(self.namespace(), before)
                 self.close(store)
 
-    def test_every_rotation_failure_reopens_exact_A_B_or_closed_partial_stage(self):
+    def test_every_rotation_failure_reopens_exact_A_or_B(self):
         candidate = self.parse(ACTIVE_B)
         self.reset(ACTIVE_A)
         store = self.open()
@@ -574,7 +656,7 @@ class AccountStoreTests(unittest.TestCase):
 
     def test_short_interrupted_and_zero_rotation_writes_preserve_reopen_table(self):
         candidate = self.parse(ACTIVE_B)
-        for interrupted in (None, 'read:accounts.db', 'write:.accounts.next', 'read:.accounts.next'):
+        for interrupted in (None, 'read:accounts.db', 'write:.accounts.tmp', 'read:.accounts.next'):
             self.reset(ACTIVE_A)
             store = self.open()
             self.lib.account_test_options(7, 11, 0, 0, 0, 0)
@@ -599,7 +681,7 @@ class AccountStoreTests(unittest.TestCase):
                 self.lib.account_test_fault(0, errno.EIO)
                 self.assertEqual(self.lib.ok_account_store_rotate(ctypes.byref(store), ctypes.byref(candidate)), 0)
                 operations = self.lib.account_test_trace().decode().splitlines()
-                point = [i for i, op in enumerate(operations, 1) if op == 'write:.accounts.next'][1]
+                point = [i for i, op in enumerate(operations, 1) if op == 'write:.accounts.tmp'][1]
                 self.close(store)
                 self.reset(ACTIVE_A)
                 store = self.open()
@@ -610,11 +692,11 @@ class AccountStoreTests(unittest.TestCase):
             self.close(store)
             self.lib.account_test_options(0, 0, 0, 0, 0, 0)
             if after_effect:
-                self.assertEqual(self.db.read_bytes(), ACTIVE_B)
-                self.assertFalse(self.next.exists())
+                self.assertEqual(self.next.read_bytes(), ACTIVE_B)
             else:
                 self.assertEqual(self.db.read_bytes(), ACTIVE_A)
-                self.assertEqual(self.next.read_bytes(), ACTIVE_B[:11] if partial else b'')
+                self.assertFalse(self.next.exists())
+                self.assertEqual((self.root / 'etc/.accounts.tmp').read_bytes(), ACTIVE_B[:11] if partial else b'')
             self.assert_rotation_reopen()
 
     def test_every_active_recovery_failure_keeps_B_selected_or_already_published(self):

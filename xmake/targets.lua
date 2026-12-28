@@ -38,7 +38,14 @@ target("okcrt")
     set_targetdir(path.join(build, "lib"))
     add_ok_user_toolchain()
     add_ok_user_include_dirs()
-    on_load(add_sdk_identity)
+    on_load(function (target)
+        add_sdk_identity(target)
+        local limits = os.iorunv("python3", {"-B", path.join(project, "tools/kernel_sdk.py"), "limits",
+            "--sdk", sdk, "--arch", arch, "--mode", mode})
+        for define in limits:gmatch("%S+") do
+            target:add("defines", define, {public = true})
+        end
+    end)
     add_deps("kernel-sdk-check")
     add_files(path.join(project, "lib", "okcrt", "src", "*.c"))
     add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "syscall.S"))
@@ -135,6 +142,8 @@ local function define_app(name, login)
             add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
                       path.join(project, "apps", "sessiond", "accounts.c"),
                       path.join(project, "apps", "sessiond", "process.c"),
+                      path.join(project, "apps", "sessiond", "runtime.c"),
+                      path.join(project, "apps", "sessiond", "members.c"),
                       path.join(project, "apps", "init", "native_control_client.c"))
             for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))
@@ -154,7 +163,8 @@ local function define_app(name, login)
             add_files(path.join(project, "apps", "init", "native_supervisor.c"))
             if get_config("native_init_control") then
                 add_defines("OK_NATIVE_INIT_CONTROL=1")
-                add_files(path.join(project, "apps", "init", "native_control.c"))
+                add_files(path.join(project, "apps", "init", "native_control.c"),
+                          path.join(project, "apps", "login", "lock.c"))
             end
             -- The compiled fallback is the console service when /etc/services.conf
             -- is missing: a login PID1 must never fall back to a root oksh.
@@ -191,6 +201,7 @@ end
 for _, name in ipairs(app_names) do
     define_app(name, false)
 end
+define_app("audio-probe", false)
 if login_product or not startup_acceptance then
     define_app("init", true)
 end
@@ -514,8 +525,7 @@ target("virtio-net-inactive-test")
         batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             "-I" .. path.join(sdk, "include"), "-I" .. project,
-            path.join(project, "tests/drivers/virtio_net_inactive_tests.cpp"),
-            path.join(project, "drivers/virtio/net.cpp"), "-o", out})
+            path.join(project, "tests/drivers/virtio_net_inactive_tests.cpp"), "-o", out})
         batchcmds:vrunv(out, {})
     end)
 target_end()
@@ -565,13 +575,13 @@ target_end()
 -- the console; it feeds only the journalled product image.
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
-local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng", "virtio-gpu", "ramfb", "virtio-input", "ps2", "xhci", "usb-hid"}
 local driver_module_sources = {
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
     ["ps2"] = {"drivers/input/ps2.cpp"},
     ["xhci"] = {"drivers/usb/xhci.cpp"},
@@ -582,10 +592,11 @@ local driver_module_sources = {
 -- profile, but never staged in the rescue tree (so no product image carries
 -- or preloads them). Fixture images stage them explicitly
 -- (xmake/module_files_fixture.lua).
-local fixture_module_names = {"files-fixture"}
-local all_module_names = {}
-for _, name in ipairs(driver_module_names) do table.insert(all_module_names, name) end
-for _, name in ipairs(fixture_module_names) do table.insert(all_module_names, name) end
+local fixture_modules = {["files-fixture"] = true}
+local module_names = {}
+for name in pairs(driver_module_sources) do table.insert(module_names, name) end
+table.sort(module_names)
+local maintenance = not login_everywhere and not startup_acceptance
 
 local function stage_rootfs(batchcmds, profile, out, login, session)
     local project = os.projectdir()
@@ -595,14 +606,19 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
         "--profile", profile,
     }
     if profile == "rescue" or profile == "product-boot" then
-        for _, name in ipairs(driver_module_names) do
-            table.insert(args, "--driver-module")
-            table.insert(args, path.join(build, "modules", name .. ".okmod"))
+        for _, name in ipairs(module_names) do
+            if not fixture_modules[name] then
+                table.insert(args, "--driver-module")
+                table.insert(args, path.join(build, "modules", name .. ".okmod"))
+            end
         end
     end
     if profile == "product-boot" then
         run_python(batchcmds, "stage_rootfs.py", args)
         return
+    end
+    if profile == "full" and maintenance and not login and session == nil then
+        table.insert(args, "--audio-probe")
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
@@ -719,6 +735,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
 end
 
 target("rootfs-stage")
+    if maintenance then add_deps("app-audio-probe") end
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
@@ -807,10 +824,10 @@ if product then
             assert(not get_config("net_probe"), "rootfs-product requires --net_probe=n")
             assert(not get_config("virtio_polling"), "rootfs-product requires interrupt-driven virtio")
             assert(get_config("net_services_build"), "rootfs-product requires the network programs")
+            assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "compositor", "desktop", "net_services"}
-            if get_config("packages_build") then table.insert(inputs, "packages") end
+            local inputs = {"userland", "compositor", "desktop", "net_services", "packages"}
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))
@@ -844,7 +861,7 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
-    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod"
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"
 
 target("rootfs-simplefs")
     set_kind("phony")
@@ -951,8 +968,9 @@ target_end()
 -- are immutable inputs supplied by the selected kernel SDK.
 local function add_kernel_sdk_flags(target)
     import("core.base.json")
-    os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "validate",
-        "--sdk", sdk, "--arch", arch, "--mode", mode})
+    local identity = os.iorunv("python3", {path.join(project, "tools", "kernel_sdk.py"), "identity",
+        "--sdk", sdk, "--arch", arch, "--mode", mode}):trim()
+    target:add("defines", 'OK_DISTRO_SDK_ID="' .. identity .. '"')
     local manifest = json.loadfile(path.join(sdk, "manifest.json"))
     add_sdk_identity(target)
     target:add("includedirs", path.join(sdk, "include"))
@@ -965,7 +983,7 @@ end
 -- Each driver module compiles against one validated SDK with the SDK's module
 -- flags; driver-modules merges each set of objects with `ld -r` and checks the
 -- result (descriptor name and ABI, imports against the kernel export list).
-for _, name in ipairs(all_module_names) do
+for _, name in ipairs(module_names) do
     target("module-" .. name)
         set_kind("object")
         set_default(false)
@@ -997,13 +1015,13 @@ end
 target("driver-modules")
     set_kind("phony")
     set_default(false)
-    for _, name in ipairs(all_module_names) do
+    for _, name in ipairs(module_names) do
         add_deps("module-" .. name)
     end
     on_build(function (target)
         -- `project` is this file's project directory; alias the API.
         import("core.project.project", {alias = "project_api"})
-        for _, name in ipairs(all_module_names) do
+        for _, name in ipairs(module_names) do
             local objects = project_api.target("module-" .. name)
             local argv = {path.join(project, "tools", "kernel_sdk.py"), "module",
                 "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", objects:tool("cxx"),
@@ -1041,10 +1059,7 @@ local function distribution_image(name, directory, prelinked_desktop)
     -- Drivers are native modules in the boot archive, not linked here.
     add_ok_distribution_sources(project, prelinked_desktop)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. archive .. ".inc" .. '"')
-    -- musl programs need Linux stat, which the kernel answers only for a root
-    -- with maintained timestamps (modules/boot/storage.cpp); the console login
-    -- needs it for the chmod of /home when it creates an ordinary account.
-    if get_config("userland_build") or get_config("shared_musl_build") or desktop_session then add_defines("OK_MAINTAINED_ROOT=1") end
+    add_ok_root_timestamps(desktop_session)
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end
@@ -1077,7 +1092,7 @@ local function distribution_image(name, directory, prelinked_desktop)
     after_build(function (target)
         os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "assemble",
             "--sdk", sdk, "--arch", arch, "--mode", mode,
-            "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
+            "--verify-image-sdk", "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
             "--objcopy", path.join(path.directory(target:tool("cxx")), arch_spec.triple .. "-objcopy")})
     end)
     target_end()

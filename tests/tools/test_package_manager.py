@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import okpkg  # noqa: E402
+from test_fetch_output import PEER, URL, response  # noqa: E402
 
 LIBRARY = sorted(str(p) for p in (ROOT / "lib/okpkg/src").glob("*.c")) + [str(ROOT / "lib/netproto/src/sha256.c")]
 FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
@@ -120,6 +121,33 @@ class PythonFormat(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "component"):
                 okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
 
+    def test_guest_bounds_before_signing(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp)
+            cmd = "bin/" + "x" * 25
+            tree = make_tree(repo / "tree", {cmd: "x"})
+            for name, version, exports in (("a" * 24, "1", []), ("a", "1", [cmd]),
+                                            ("a", "12345.12345.12345.12345-1", [])):
+                with self.assertRaises(ValueError):
+                    okpkg.pack(name, version, ARCH, "store", tree, exports)
+            path = repo / "a-1.okpkg"
+            path.write_bytes(okpkg.pack("a", "1", ARCH, "store", tree, []))
+            with patch.object(okpkg, "admit_bytes", side_effect=ValueError("guest rejection")), \
+                    patch.object(okpkg, "sign") as sign:
+                with self.assertRaisesRegex(ValueError, "guest rejection"):
+                    okpkg.write_index(repo, ARCH, 1, bytes(32))
+                sign.assert_not_called()
+            with (tree / cmd).open("wb") as f:
+                f.truncate(17 * 1024 * 1024)
+            with self.assertRaisesRegex(ValueError, "payload"):
+                okpkg.pack("a", "1", ARCH, "store", tree, [])
+            for i in range(128):
+                (repo / f"p{i}-1.okpkg").touch()
+            with self.assertRaisesRegex(ValueError, "rows"):
+                okpkg.write_index(repo, ARCH, 1, bytes(32))
+            self.assertFalse((repo / "INDEX.sig").exists())
+
     def test_version_order(self):
         ordered = ["0.9", "1.0", "1.0-1", "1.0.1", "1.2", "1.10", "2", "2.0.0.1", "10.0"]
         for a, b in zip(ordered, ordered[1:]):
@@ -157,8 +185,11 @@ class HostedPackages(unittest.TestCase):
         cls.pkg = base / "pkg"
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
-        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
-                        "-o", str(cls.pkg)], check=True)
+        import build_packages
+        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
+                        str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
+                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=link,--wrap=rename",
+                        "-Wl,--wrap=lstat,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -181,14 +212,15 @@ class HostedPackages(unittest.TestCase):
         return subprocess.run([str(self.cli_path), *map(str, args)], capture_output=True, text=True,
                               check=True).stdout.strip()
 
-    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None):
+    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None, **env):
         command = [str(self.pkg), "-R", str(self.root), "-K", str(keys or self.keys)]
         if repo:
             command += ["-r", str(repo)]
-        result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True)
+        result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True,
+                                env={**os.environ, **env}, timeout=120)
         if ok and result.returncode:
             self.fail(f"pkg {args} failed: {result.stdout}{result.stderr}")
-        if not ok and result.returncode == 0:
+        if ok is False and result.returncode == 0:
             self.fail(f"pkg {args} unexpectedly succeeded: {result.stdout}")
         return result
 
@@ -204,9 +236,13 @@ class HostedPackages(unittest.TestCase):
     def greet(self) -> str:
         return (self.root / "usr/pkg/bin/greet").read_text().split()[-1]
 
+    def pending(self):
+        path = self.root / "var/pkg/txn"
+        return path.exists() and not path.read_bytes().startswith(b"OKPKGTXN 2\n-")
+
     def assert_consistent(self):
         """No transaction left, no staging trees, verify passes, exports follow cur."""
-        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertFalse(self.pending())
         cur, prev, exports, versions = self.state()
         self.assertFalse([v for v in versions if not okpkg.VERSION.fullmatch(v)], versions)
         self.assertEqual(sorted(v for v in (cur, prev) if v), versions)
@@ -253,6 +289,35 @@ class HostedPackages(unittest.TestCase):
                 path.write_bytes(message)
                 forged = signature[:32] + s.to_bytes(32, "little")
                 self.assertEqual(self.cli("verify", public.hex(), forged.hex(), path), "invalid")
+
+    def test_exports_resolve_inside_manifest(self):
+        for i, (target, mode, valid) in enumerate((
+                ("real", 0o644, False), ("real", 0o700, False), ("absent", 0o755, False),
+                ("../bin", 0o755, False), ("alias", 0o755, False), ("real/../real", 0o755, False),
+                ("../link/real", 0o555, True), ("../top/../bin/real", 0o755, False),
+                ("step01", 0o755, True), ("step00", 0o755, False))):
+            links = {"bin/alias": target, "link": "bin", "top": "."}
+            if target.startswith("step"):
+                links.update({f"bin/step{n:02}": f"step{n+1:02}" if n < 37 else "real" for n in range(38)})
+            tree = make_tree(self.work / str(i), {"bin/real": "#!/bin/sh\necho real\n"}, links)
+            (tree / "bin/real").chmod(mode)
+            args = ("tool", "1", ARCH, "store", tree)
+            raw = okpkg.pack(*args, [])
+            _, _, rest = raw.split(b"\n", 2)
+            text, payload = rest.split(b"end\n", 1)
+            text += b"export bin/alias\nend\n"
+            blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+            path = self.work / "tool-1.okpkg"
+            path.write_bytes(blob)
+            if valid:
+                self.assertEqual(okpkg.pack(*args, ["bin/alias"]), blob)
+                self.assertEqual(okpkg.parse(blob)["exports"], ["bin/alias"])
+            else:
+                with self.assertRaises(ValueError):
+                    okpkg.pack(*args, ["bin/alias"])
+                with self.assertRaises(ValueError):
+                    okpkg.parse(blob)
+            self.assertEqual(self.cli("package", path).startswith("ok "), valid, (target, mode))
 
     def test_parsers_agree_with_reference(self):
         good = (self.repo2 / "greet-2.0.okpkg").read_bytes()
@@ -317,8 +382,864 @@ class HostedPackages(unittest.TestCase):
         for name in ("", "Upper", "-x", "x" * 25):
             self.assertEqual(self.cli("check-name", name), "invalid")
 
+    def test_cleanup_without_allocated_blocks(self):
+        files = {f"large/{i:031}": "x" for i in range(110)}
+        repo = build_repo(self.work / "wide", self.secret, 1, {"1": {"files": files}})
+        cut = self.run_pkg("--fault", "extracted", "install", "greet", repo=repo, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        large = self.root / "var/pkg/store/greet/1/files/large"
+        (large / "link").symlink_to(self.keys)
+        self.run_pkg("recover", PKG_NO_BLOCKS="/files/large")
+        self.assertFalse(large.exists())
+        self.run_pkg("install", "greet", repo=repo)
+        self.run_pkg("remove", "greet", PKG_NO_BLOCKS="/files/large/")
+        self.assertFalse(large.exists())
+
+    def test_export_preflight_for_every_transaction(self):
+        repo = build_repo(self.work / "data", self.secret, 2, {"1": {"files": {"data": "one"}}}, name="data")
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        for path in (directory, directory.parent, directory.parent.parent):
+            saved = path.with_suffix(".saved")
+            path.rename(saved)
+            path.touch()
+            for command in (("install", "data"), ("remove", "greet")):
+                result = self.run_pkg("--fault", "journal", *command, repo=repo, ok=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertFalse(self.pending())
+            path.unlink()
+            saved.rename(path)
+        self.assert_consistent()
+        self.run_pkg("remove", "greet")
+        directory.rmdir()
+        self.run_pkg("install", "data", repo=repo)
+        self.run_pkg("remove", "data")
+
+    def test_duplicate_links_before_rollback(self):
+        self.run_pkg("install", "greet", repo=self.repo2)
+        store = self.root / "var/pkg/store/greet"
+        (store / "prev").symlink_to("2.0")
+        for command in (("rollback", "greet"), ("upgrade",)):
+            result = self.run_pkg("--fault", "journal", *command, repo=self.repo3, ok=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(self.pending())
+        self.run_pkg("recover")
+        self.run_pkg("remove", "greet")
+
+    def test_legacy_removal(self):
+        for cut in ("journal", "unlinked"):
+            self.root = self.work / cut
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            store = self.root / "var/pkg/store/greet"
+            txn = self.root / "var/pkg/txn"
+            record = ("OKPKGTXN 1\nop remove\nname greet\nfrom 2.0\nto -\n"
+                      "prev-before -\nprev-after -\nfresh 0\nend\n")
+            txn.write_bytes(record.replace("TXN 1\n", "TXN 2\n+").encode().ljust(256, b"\0"))
+            self.run_pkg("recover", ok=False)
+            txn.write_text(record)
+            if cut == "unlinked":
+                (store / "cur").unlink()
+            (store / "prev").unlink()
+            (store / "prev").symlink_to("3.0")
+            self.run_pkg("recover", ok=False)
+            (store / "prev").unlink()
+            (store / "prev").symlink_to("1.0")
+            self.run_pkg("recover", PKG_DENY="B1")
+            self.assertEqual(self.state(), (None, None, [], []))
+
+    def test_legacy_admin_command(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        generation = self.root / "var/pkg/store/greet/1.0"
+        info = generation / "info"
+        info.write_bytes(info.read_bytes().replace(b"file bin/greet 0755", b"file bin/greet 0700"))
+        (generation / "files/bin/greet").chmod(0o700)
+        self.run_pkg("info", "greet")
+        self.run_pkg("verify", ok=False)
+        result = self.run_pkg("--fault", "journal", "upgrade", repo=self.repo2, ok=False)
+        self.assertEqual(result.returncode, 99)
+        txn = self.root / "var/pkg/txn"
+        txn.write_bytes(txn.read_bytes().rstrip(b"\0").replace(b"TXN 2\n+", b"TXN 1\n"))
+        self.run_pkg("recover", PKG_DENY="B1")
+        self.assertEqual(self.greet(), "1.0")
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet", ok=False)
+        self.assertEqual(self.greet(), "2.0")
+
+    def test_export_needs_literal_entry(self):
+        tree = make_tree(self.work / "tree", {"tools/cmd": "cmd"}, {"bin": "tools"})
+        (tree / "tools/cmd").chmod(0o755)
+        args = ("tool", "1", ARCH, "store", tree)
+        raw = okpkg.pack(*args, [])
+        _, _, rest = raw.split(b"\n", 2)
+        text, payload = rest.split(b"end\n", 1)
+        text += b"export bin/cmd\nend\n"
+        blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+        with self.assertRaises(ValueError):
+            okpkg.pack(*args, ["bin/cmd"])
+        with self.assertRaises(ValueError):
+            okpkg.parse(blob)
+        path = self.work / "tool-1.okpkg"
+        path.write_bytes(blob)
+        self.assertIn("error", self.cli("package", path))
+
+    def test_searchable_command_chain(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        for relative in ("usr", "usr/pkg", "usr/pkg/bin", "var", "var/pkg", "var/pkg/store",
+                         "var/pkg/store/greet", "var/pkg/store/greet/1.0", "var/pkg/store/greet/1.0/files"):
+            directory = self.root / relative
+            for mode in (0o700, 0o777, 0o1777):
+                directory.chmod(mode)
+                self.run_pkg("verify", "greet", ok=False)
+                self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+                directory.chmod(0o755)
+        self.run_pkg("--fault", "flip", "upgrade", repo=self.repo2, ok=False)
+        directory = self.root / "usr/pkg/bin"
+        directory.rename(self.root / "redirected")
+        directory.symlink_to("../../redirected")
+        self.run_pkg("recover", ok=False)
+        directory.unlink()
+        (self.root / "redirected").rename(directory)
+        self.run_pkg("recover")
+        self.assert_consistent()
+
+    def test_offline_archive_across_local_advance(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("install", "greet=2.0", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        cut = self.run_pkg("--fault", "serial", "install", "greet=1.0", repo=self.repo3, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        self.run_pkg("recover", PKG_DENY="B1")
+        for path in self.repo3.iterdir():
+            if path.name.startswith("INDEX"):
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet=2.0")
+        self.assertEqual(self.greet(), "2.0")
+
+    def test_newer_local_media_after_downloads(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("install", "greet=2.0", repo=URL, HTTP_PEER=str(peer))
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo3, seed)
+        self.run_pkg("upgrade", repo=seed)
+        self.assertEqual(self.greet(), "1.0")  # 3.0 carries the files of 1.0.
+        self.run_pkg("remove", "greet")
+        # Serial 3 has archives in the cache, but its metadata is in the local directory.
+        self.assertIn("serial=3", self.run_pkg("search").stdout)
+        self.run_pkg("install", "greet")
+        self.assertIn("first update needs", self.run_pkg("update", ok=False).stderr)
+        self.assertEqual(self.state()[0], "3.0")
+
+    def test_reclaim_before_extract(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for repo in (self.repo1, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            if repo == self.repo1:
+                self.run_pkg("install", "greet", repo=URL, HTTP_PEER=str(peer))
+        cache = self.root / "var/pkg/cache"
+        self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer),
+                     PKG_OBSOLETE=str(cache / "1"), PKG_SELECTED=str(cache / "2"))
+        self.assertEqual(self.greet(), "2.0")
+        self.assertFalse((cache / "1").exists())
+
+    def test_remove_without_room_to_journal(self):
+        for denial in ("I1", "B1"):
+            self.run_pkg("install", "greet", repo=self.repo2)
+            journal = self.root / "var/pkg/txn"
+            inode = journal.stat().st_ino
+            self.run_pkg("remove", "greet", PKG_DENY=denial, PKG_SYNC="unsupported")
+            self.assertEqual(journal.stat().st_ino, inode)
+            self.assertFalse(self.pending())
+            self.assertEqual(self.state(), (None, None, [], []))
+
+    def test_damaged_program_does_not_hold_up_recovery(self):
+        # A cut before the commit point keeps 1.0, a later one publishes 2.0.
+        for step, live in (("prev", "1.0"), ("flip", "2.0")):
+            for damage in ("mode", "file", "info", "command"):
+                self.root = self.work / f"{step}-{damage}"
+                self.root.mkdir()
+                self.run_pkg("install", "greet", repo=self.repo1)
+                self.run_pkg("--fault", step, "upgrade", repo=self.repo2, ok=False)
+                generation = self.root / "var/pkg/store/greet" / live
+                command = self.root / "usr/pkg/bin/greet"
+                if damage == "mode":
+                    (generation / "files/bin/greet").chmod(0o644)
+                elif damage == "file":
+                    (generation / "files/bin/greet").unlink()
+                elif damage == "info":
+                    (generation / "info").write_bytes(b"")
+                else:
+                    command.unlink()
+                    command.write_text("foreign")
+                self.run_pkg("recover", PKG_DENY="B1")
+                self.assertFalse(self.pending())
+                self.assertEqual(self.state()[0], live)
+                self.run_pkg("verify", ok=False)
+                if step == "flip" and damage in ("mode", "file"):
+                    self.run_pkg("rollback", "greet")
+                    self.assert_consistent()
+                self.run_pkg("remove", "greet")
+                self.assertEqual(self.state()[2], ["greet"] if damage == "command" else [])
+
+    def test_directory_entry_model(self):
+        from package_cuts import explore_entries
+        explore_entries(self)
+
+    def test_refused_switch_leaves_nothing_pending(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        before = self.state()
+        for denial in range(1, 100):
+            refused = self.run_pkg("upgrade", repo=self.repo2, ok=None, PKG_DENY=f"B{denial}")
+            if not refused.returncode:
+                break
+            self.assertIn("result=ok", self.run_pkg("verify").stdout)
+            self.assertEqual(self.state(), before)
+        self.assertGreater(denial, 20)
+        self.assertEqual(self.state()[:2], ("2.0", "1.0"))
+        self.assert_consistent()
+
+    def test_unnamed_trees_never_block(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        state = self.root / "var/pkg"
+        store = state / "store/greet"
+
+        def clutter():
+            # Directories stand where the manager writes. Nobody can empty stuck.
+            for path in (store / "cur.tmp", store / "prev.tmp", store / "_", store / "9", state / "cache/7",
+                         state / "txn.tmp", state / "serial.tmp"):
+                (path / "child").mkdir(parents=True)
+            for path in (state / "cache/stuck/deep", store / "stuck/deep"):
+                path.mkdir(parents=True)
+                path.parent.chmod(0o500)
+
+        def release():
+            for path in (state / "cache/stuck", store / "stuck"):
+                if path.exists():
+                    path.chmod(0o700)
+                    shutil.rmtree(path)
+
+        for command, step, expected in (
+                (("rollback", "greet"), "prev", ("2.0", "1.0")), (("rollback", "greet"), "flip", ("1.0", "2.0")),
+                (("remove", "greet"), "journal", (None, None))):
+            self.run_pkg("--fault", step, *command, ok=False)
+            moved = store / "prev.tmp"
+            prepared = os.readlink(moved) if moved.is_symlink() else None
+            moved.unlink(missing_ok=True)
+            clutter()
+            if prepared:
+                shutil.rmtree(moved)
+                moved.symlink_to(prepared)
+            self.run_pkg("recover")
+            self.assertFalse(self.pending())
+            self.assertEqual(self.state()[:2], expected)
+            self.assertFalse((state / "cache/7").exists())
+            if expected[0]:
+                # A new switch needs the names, so it refuses before it records anything.
+                self.assertEqual(self.run_pkg("--fault", "journal", "rollback", "greet", ok=False).returncode, 1)
+                self.assertFalse(self.pending())
+            release()
+        self.assertEqual({p.name for p in store.iterdir()} if store.exists() else set(), set())
+        clutter()
+        release()
+        self.run_pkg("install", "greet", repo=self.repo2)
+        self.assert_consistent()
+
+    def test_version_left_without_a_link_is_replaced(self):
+        # The tree is incomplete, and prev outlived cur.
+        for lost in (("cur",), ("cur", "prev")):
+            self.root = self.work / lost[-1]
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            store = self.root / "var/pkg/store/greet"
+            for link in lost:
+                (store / link).unlink()
+            (store / "2.0/info").unlink()
+            self.run_pkg("install", "greet", repo=self.repo2)
+            self.assertEqual(self.state()[:2], ("2.0", None))
+            self.assert_consistent()
+
+    def test_export_cleanup_without_stat(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        (directory / "other").symlink_to("x" * 600)
+        self.run_pkg("remove", "greet", PKG_NO_BLOCKS="/usr/pkg/bin")
+        self.assertEqual([p.name for p in directory.iterdir()], ["other"])
+        self.run_pkg("install", "greet", repo=self.repo2)
+        for path in (directory, self.root / "var/pkg/store"):
+            path.chmod(0o777)
+        self.run_pkg("verify", ok=False)
+        self.run_pkg("remove", "greet")
+        self.assertEqual([p.name for p in directory.iterdir()], ["other"])
+
+    def test_users_can_read_package_state(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        state = self.root / "var/pkg"
+        for path in state.rglob("*"):
+            if not path.is_symlink() and path != state / ".commit":
+                self.assertTrue(path.stat().st_mode & 0o004, path)
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
+
+    def test_format_lock_survives_manager(self):
+        import fcntl
+        import select
+        device = self.work / "disk"
+        device.touch()
+        self.assertIn("does not accept -R", self.run_pkg("format", device, ok=False).stderr)
+        command = [self.pkg, "format", device]
+        with device.open() as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn("lock device", held.stderr)
+        for program in ("/bin/mke2fs", "/bin/e2fsck"):
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=dict(os.environ, PKG_FORMAT_CHILD=program)) as manager:
+                try:
+                    self.assertTrue(select.select([manager.stdout], [], [], 10)[0])
+                    self.assertEqual(manager.stdout.readline(), b"ready\n")
+                    manager.kill()
+                    manager.wait(timeout=10)
+                    other = subprocess.run(command, capture_output=True, text=True)
+                    self.assertIn("lock device", other.stderr)
+                finally:
+                    manager.stdin.close()
+                    self.assertTrue(select.select([manager.stdout], [], [], 10)[0])
+                    self.assertEqual(manager.stdout.read(), b"")
+
+    def test_root_lock(self):
+        import fcntl
+        fd = os.open(self.root, os.O_RDONLY)
+        try:
+            for held in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                fcntl.flock(fd, held)
+                for cmd in (("recover",), ("install", "greet"), ("upgrade",), ("remove", "greet"),
+                            ("rollback", "greet"), ("bootstrap",)):
+                    self.assertIn("lock root", self.run_pkg(*cmd, repo=self.repo1, ok=False).stderr)
+                self.run_pkg("list", ok=held == fcntl.LOCK_SH)
+                self.assertFalse((self.root / "var").exists())
+        finally:
+            os.close(fd)
+        self.run_pkg("--fault", "journal", "install", "greet", repo=self.repo1, ok=False)
+        self.assertIn("recover", self.run_pkg("list", ok=False).stderr)
+        self.run_pkg("recover")
+
+    def test_sync_errors(self):
+        for mode in ("io", "marker"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, PKG_SYNC=mode)
+            self.assertIn("durability uncertain", result.stderr)
+            self.assertTrue((self.root / "var/pkg/.commit").is_file())
+            self.run_pkg("recover")
+        self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="unsupported")
+        self.assert_consistent()
+
+    def test_serial_before_publication(self):
+        for step in ("serial", "flip", "cleanup"):
+            self.root = self.work / step
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            cut = self.run_pkg("--fault", step, "upgrade", repo=self.repo2, ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.run_pkg("recover")
+            self.assertEqual(self.state()[0], "1.0" if step == "serial" else "2.0")
+            self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"2\n")
+            self.run_pkg("remove", "greet")
+            self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+
+    def test_bad_serial(self):
+        serial = self.root / "var/pkg/serial"
+        serial.parent.mkdir(parents=True)
+        for value in (b"", b"1", b"0\n", b"01\n", b"1x\n", b"1\0\n", b"4294967296\n", b"7" * 40):
+            serial.write_bytes(value)
+            self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+        serial.unlink()
+        serial.mkdir()
+        self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+        serial.rmdir()
+        serial.symlink_to("missing")
+        self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+
+    def test_private_command_transitions(self):
+        for public in ("1", "2"):
+            self.root = self.work / public
+            self.root.mkdir()
+            versions = {v: {"files": {"bin/helper": f"#!/bin/sh\necho {v}\n"},
+                            "exports": ["bin/helper"] if v == public else []} for v in ("1", "2")}
+            repo = build_repo(self.work / ("transition" + public), self.secret, 1, versions)
+            self.run_pkg("install", "greet=1", repo=repo)
+            result = self.run_pkg("--fault", "exports", "upgrade", repo=repo, ok=False)
+            self.assertIn("private", result.stderr)
+            self.assertEqual(self.state()[:2], ("1", None))
+            self.assertFalse(self.pending())
+            helper = self.root / "usr/pkg/bin/helper"
+            if public == "1":
+                self.assertEqual(subprocess.check_output([helper]), b"1\n")
+            else:
+                self.assertFalse(helper.is_symlink())
+            self.run_pkg("verify")
+
+    def test_shadowed_command(self):
+        (self.root / "bin").mkdir()
+        (self.root / "bin/greet").write_text("system")
+        self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+        spec = {"files": {"bin/cd": "builtin"}, "exports": ["bin/cd"]}
+        repo = build_repo(self.work / "builtin", self.secret, 1, {"1": spec})
+        self.run_pkg("install", "greet", repo=repo, ok=False)
+        self.assertEqual(self.state()[2], [])
+
+    def test_export_names_do_not_collide(self):
+        spec = {"files": {"bin/greet.tmp": "mine", "bin/.hidden": "also mine"},
+                "exports": ["bin/greet.tmp", "bin/.hidden"]}
+        other = build_repo(self.work / "other", self.secret, 1, {"1": spec}, name="other")
+        self.run_pkg("install", "other", repo=other)
+        self.run_pkg("install", "greet=1.0", repo=self.repo2)
+        self.run_pkg("remove", "greet")
+        self.assertEqual((self.root / "usr/pkg/bin/greet.tmp").read_text(), "mine")
+        self.run_pkg("verify", "other")
+        self.run_pkg("remove", "other")
+        self.assertEqual(self.state()[2], [])
+
+    def test_live_directory_cursor(self):
+        files = {f"bin/tool{i:04}": "x" for i in range(200)}
+        repo = build_repo(self.work / "large", self.secret, 1, {"1": {"files": files, "exports": list(files)}})
+        self.run_pkg("install", "greet", repo=repo)
+        self.run_pkg("remove", "greet", PKG_LIVE_CURSOR="1")
+        self.assertEqual(self.state(), (None, None, [], []))
+
+    def test_large_catalogue_and_read_errors(self):
+        for i in range(130):
+            name = f"p{i:03}"
+            store = self.root / "var/pkg/store" / name
+            (store / "1/files/bin").mkdir(parents=True)
+            (store / "cur").symlink_to("1")
+            (store / "1/info").write_text(f"name {name}\nversion 1\narch {ARCH}\nlayout store\ndir bin 0755\nend\n")
+        for cmd in ("list", "verify", "upgrade"):
+            self.run_pkg(cmd, repo=self.repo1, ok=False, PKG_READ_ERROR="1")
+        self.assertFalse((self.root / "var/pkg/serial").exists())
+        for cmd in ("list", "verify"):
+            self.assertEqual(len(self.run_pkg(cmd).stdout.splitlines()), 130)
+        repo = build_repo(self.work / "last", self.secret, 2, {"2": GREET["1.0"]}, name="p129")
+        self.assertIn("name=p129", self.run_pkg("upgrade", repo=repo).stdout)
+
+    def test_recovery_checks_links_before_cleanup(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("--fault", "prev", "upgrade", repo=self.repo2, ok=False)
+        directory = self.root / "var/pkg/store/greet"
+        for link in ("cur", "prev"):
+            path = directory / link
+            path.unlink()
+            path.write_text("oops")
+            self.run_pkg("recover", ok=False)
+            path.unlink()
+            path.symlink_to("9")
+            self.run_pkg("recover", ok=False)
+            self.assertTrue((directory / "2.0/info").exists())
+            path.unlink()
+            path.symlink_to("1.0")
+        self.run_pkg("recover")
+        self.assert_consistent()
+        (directory / "cur").unlink()
+        (directory / "cur").touch()
+        self.run_pkg("list", ok=False)
+        self.run_pkg("remove", "greet", ok=False)
+
+    def test_full_disk_rollback_cuts(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet")
+        store = self.root / "var/pkg/store/greet"
+        for step in ("prev", "flip"):
+            cut = self.run_pkg("--fault", step, "rollback", "greet", ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.assertEqual(self.state()[:2], ("1.0" if step == "prev" else "2.0", "2.0"))
+            self.assertEqual(os.readlink(store / "prev.tmp"), "1.0")
+            self.run_pkg("recover", PKG_DENY="B1", PKG_SYNC="unsupported")
+            self.assertEqual(self.state()[:2], ("1.0", "2.0") if step == "prev" else ("2.0", "1.0"))
+            self.assert_consistent()
+
+    def test_full_disk_switch(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        for step in ("prev", "flip"):
+            cut = self.run_pkg("--fault", step, "upgrade", repo=self.repo3, ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.run_pkg("recover", PKG_DENY="B1")
+            self.assertEqual(self.state()[:2], ("2.0", "1.0") if step == "prev" else ("3.0", "2.0"))
+            self.assert_consistent()
+
+    def test_recovery_path_budget(self):
+        name = "x" * 23
+        # Vary the effective root prefix but hold the final path at the guest limit.
+        base = self.root / "var/pkg/store" / name / "1/files"
+        length = min(200, 255 - len(os.fsencode(base)) - 1)
+        if length == 200:
+            self.root = self.root / ("r" * (255 - len(os.fsencode(base)) - 202))
+            self.root.mkdir(exist_ok=True)
+        path = "a" * length
+        path = "/".join(path[i:i+15] for i in range(0, length, 16))
+        path += "a" * (length - len(path))
+        self.assertEqual(len(os.fsencode(self.root / "var/pkg/store" / name / "1/files" / path)), 255)
+        repo = build_repo(self.work / "long", self.secret, 1, {"1": {"files": {path: "yes"}}}, name=name)
+        self.run_pkg("install", name, repo=repo, PKG_PATH_LIMIT="1")
+        self.run_pkg("verify", name, PKG_PATH_LIMIT="1")
+        self.run_pkg("remove", name, PKG_PATH_LIMIT="1")
+        self.root = self.root / "deeper"
+        self.root.mkdir()
+        result = self.run_pkg("--fault", "journal", "install", name, repo=repo, ok=False)
+        self.assertIn("255", result.stderr)
+        self.assertFalse(self.pending())
+
+    def test_preflight_and_short_write(self):
+        for limit in ("PKG_BLOCKS", "PKG_INODES", "PKG_FULL"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, **{limit: "1"})
+            self.assertIn("write" if limit == "PKG_FULL" else "free blocks", result.stderr)
+            self.assert_consistent()
+            self.assertEqual(self.state(), (None, None, [], []))
+            self.run_pkg("recover")
+            self.assert_consistent()
+
+    def test_unreadable_current_before_journal(self):
+        for damage in ("missing", "short", "wrong"):
+            self.root = self.work / damage
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            info = self.root / "var/pkg/store/greet/2.0/info"
+            if damage == "missing":
+                info.unlink()
+            elif damage == "short":
+                info.write_bytes(info.read_bytes()[:-4])
+            else:
+                info.write_bytes((info.parents[1] / "1.0/info").read_bytes())
+            for cmd in (("upgrade",), ("rollback", "greet")):
+                refused = self.run_pkg("--fault", "journal", *cmd, repo=self.repo3, ok=False)
+                self.assertEqual(refused.returncode, 1)
+                self.assertFalse(self.pending())
+                self.assertEqual(self.state()[:2], ("2.0", "1.0"))
+            self.run_pkg("remove", "greet")
+            self.assert_consistent()
+
+    def test_retained_damage(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet")
+        tree = self.root / "var/pkg/store/greet/2.0/files/bin"
+        tool = tree / "greet"
+        for damage in ("mode", "hash", "size", "type", "link"):
+            data = tool.read_bytes()
+            if damage == "mode":
+                tool.chmod(0o644)
+            elif damage in ("hash", "size"):
+                tool.write_bytes(b"!" * len(data) if damage == "hash" else b"!")
+            elif damage == "type":
+                tool.rename(tree / "real")
+                tool.symlink_to("real")
+            else:
+                (tree / "greet-extra").unlink()
+                (tree / "greet-extra").symlink_to("missing")
+            self.run_pkg("rollback", "greet", ok=False)
+            self.run_pkg("upgrade", repo=self.repo2, ok=False)
+            self.assert_consistent()
+            self.assertEqual(self.state()[:2], ("1.0", "2.0"))
+            if damage == "type":
+                (tree / "real").unlink()
+            if damage == "link":
+                (tree / "greet-extra").unlink()
+                (tree / "greet-extra").symlink_to("greet")
+            tool.unlink()
+            tool.write_bytes(data)
+            tool.chmod(0o755)
+
+    def test_extra_generation_entries(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        tree = self.root / "var/pkg/store/greet/2.0/files"
+        for directory in (tree, tree / "bin"):
+            extra = directory / ".unlisted"
+            extra.write_bytes(b"extra")
+            self.run_pkg("verify", ok=False)
+            self.run_pkg("rollback", "greet")
+            self.run_pkg("rollback", "greet", ok=False)
+            self.run_pkg("upgrade", repo=self.repo2, ok=False)
+            self.assert_consistent()
+            extra.unlink()
+            self.run_pkg("upgrade", repo=self.repo2)
+            self.assert_consistent()
+        tree.rename(tree.parent / "other")
+        tree.symlink_to("other")
+        self.run_pkg("verify", ok=False)
+
+    def test_sticky_and_exact_modes(self):
+        tree = make_tree(self.work / "tree", {"bin/mode": "test"})
+        (tree / "bin").chmod(0o1777)
+        system = okpkg.pack("mode", "1", ARCH, "system", tree, [])
+        self.assertEqual(okpkg.parse(system)["entries"][0]["mode"], 0o1777)
+        with self.assertRaises(ValueError):
+            okpkg.pack("mode", "1", ARCH, "store", tree, [])
+        (tree / "bin").chmod(0o755)
+        bad = okpkg.pack("mode", "1", ARCH, "store", tree, []).replace(b"dir bin 0755", b"dir bin 1777")
+        with self.assertRaises(ValueError):
+            okpkg.parse(bad)
+        archive = self.work / "mode-1.okpkg"
+        archive.write_bytes(bad)
+        self.assertIn("error", self.cli("package", archive))
+
+    def test_legacy_writable_generation(self):
+        cut = self.run_pkg("--fault", "flip", "install", "greet", repo=self.repo1, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        txn = self.root / "var/pkg/txn"
+        txn.write_bytes(txn.read_bytes().rstrip(b"\0").replace(b"TXN 2\n+", b"TXN 1\n"))
+        generation = self.root / "var/pkg/store/greet/1.0"
+        info = generation / "info"
+        info.write_bytes(info.read_bytes().replace(b"dir share 0755", b"dir share 1777"))
+        scratch = generation / "files/share"
+        scratch.chmod(0o1777)
+        (scratch / "state").touch()
+        self.run_pkg("recover", PKG_DENY="B1")
+        self.run_pkg("verify", ok=False)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet", ok=False)
+        self.run_pkg("remove", "greet")
+
+    def test_cut_and_contention_model(self):
+        from package_cuts import explore
+        explore(self)
+
+    def test_two_managers_in_both_orders(self):
+        from package_cuts import explore_pairs
+        explore_pairs(self)
+
+    def test_unchanged_checks_selected_archive(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        peer = self.work / "peer"
+        peer.mkdir()
+        changed = build_repo(self.work / "changed", self.secret, 4, {"1.0": GREET["2.0"]})
+        for repo in (self.repo2, changed):
+            for path in repo.iterdir():
+                if repo == changed or path.suffix != ".okpkg":
+                    (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("install", "greet=1.0", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
+            self.assertFalse(list((self.root / "var/pkg/cache").iterdir()))
+        self.run_pkg("upgrade", "greet", repo=changed, ok=False)
+        self.assert_consistent()
+
+    def test_redirected_export_directory(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        directory.rename(self.root / "redirected")
+        directory.symlink_to("../../redirected")
+        self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+        self.run_pkg("upgrade", repo=self.repo2, ok=False)
+
+    def test_unchanged_checks_exports(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        tool = self.root / "usr/pkg/bin/greet"
+        tool.unlink()
+        self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="io", ok=False)
+        tool.unlink(missing_ok=True)
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.assertEqual(subprocess.check_output([tool]), b"greet 1.0\n")
+        tool.unlink()
+        tool.symlink_to("other")
+        self.run_pkg("install", "greet=1.0", repo=self.repo2, ok=False)
+        self.assertEqual(os.readlink(tool), "other")
+        self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
+
+    def test_remote_update_and_offline_reuse(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+
+        def serve(repo):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+
+        serve(self.repo1)
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.assertIn("version=1.0", self.run_pkg("search", "ree").stdout)
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        self.run_pkg("install", "greet")
+        serve(self.repo2)
+        archive = peer / "greet-2.0.okpkg"
+        for payload in (b"short", b"x" * 5000, bytes((self.repo2 / archive.name).stat().st_size)):
+            archive.write_bytes(response(payload))
+            self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual(self.greet(), "1.0")
+            self.assertNotIn("version=2.0", self.run_pkg("search").stdout)
+        serve(self.repo2)
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.run_pkg("upgrade", HTTP_PEER=str(peer))
+        self.assertEqual(self.greet(), "2.0")
+        serve(self.repo1)
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=False)
+        self.assertIn("version=2.0", self.run_pkg("search").stdout)
+        self.run_pkg("rollback", "greet")
+        self.assertEqual(self.greet(), "1.0")
+
+    def test_remote_refusals_and_cut(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), keys=self.work, ok=False)
+        result = self.run_pkg("--fault", "snapshot", "update", repo=URL, HTTP_PEER=str(peer), ok=False)
+        self.assertEqual(result.returncode, 99)
+        self.run_pkg("recover")
+        self.assertNotIn("version=2.0", self.run_pkg("search").stdout)
+        for name, data in (("INDEX.sig", b"bad"), ("INDEX", b"x" * 32769)):
+            (peer / name).write_bytes(response(data))
+            self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual([p.name for p in (self.root / "var/pkg/cache").iterdir()], ["1"])
+
+    def test_snapshot_cut_model(self):
+        from package_cuts import explore_update
+        explore_update(self)
+
+    def test_download_cut_model(self):
+        from package_cuts import explore_download
+        explore_download(self)
+
+    def test_update_preserves_matching_archives(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for repo in (self.repo1, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+            if repo == self.repo1:
+                self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+                self.run_pkg("remove", "greet")
+                copy = (self.root / "var/pkg/cache/1/greet-1.0.okpkg").stat().st_ino
+        self.run_pkg("install", "greet=1.0")
+        self.assertEqual(self.greet(), "1.0")
+        from package_cuts import image, restore
+        cache = self.root / "var/pkg/cache"
+        self.assertEqual((cache / "2/greet-1.0.okpkg").stat().st_ino, copy)  # No room for two copies needed.
+        self.assertFalse((cache / "1").exists())
+        archive = cache / "2/greet-1.0.okpkg"
+        # Stat can fail on fragmented files. A damaged download is only a lost copy.
+        for damage in (None, "data", "directory"):
+            before = image(self.root)
+            if damage:
+                data = archive.read_bytes()
+                archive.unlink()
+                archive.mkdir() if damage == "directory" else archive.write_bytes(b"x" * len(data))
+            for path in self.repo3.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("update", HTTP_PEER=str(peer), PKG_NO_BLOCKS=archive.name)
+            self.assertEqual((cache / "3" / archive.name).exists(), not damage)
+            restore(self.root, before)
+
+    def test_equal_serial_changes_mirror_and_signer(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        keys = self.work / "keys"
+        shutil.copytree(self.keys, keys)
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        mirror = URL.replace("192.0.2.1", "192.0.2.2")
+        rotated = bytes(range(1, 33))
+        public = okpkg.public_key(rotated)
+        (keys / f"{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
+        other = self.work / "other"
+        shutil.copytree(self.repo1, other)
+        okpkg.write_index(other, ARCH, 1, rotated)
+        signature = (other / "INDEX.sig").read_bytes()
+        (peer / "INDEX.sig").write_bytes(response(signature))
+        self.run_pkg("update", repo=mirror, keys=keys, HTTP_PEER=str(peer), PKG_SYNC="io", ok=False)
+        self.run_pkg("update", repo=mirror, keys=keys, HTTP_PEER=str(peer))
+        snapshot = self.root / "var/pkg/cache/1"
+        self.assertEqual((snapshot / "origin").read_text(), mirror)
+        self.assertEqual((snapshot / "INDEX.sig").read_bytes(), signature)
+        (keys / f"{okpkg.key_id(self.public)}.pub").unlink()
+        self.run_pkg("install", "greet", keys=keys, HTTP_PEER=str(peer))
+
+    def test_local_to_http_identity(self):
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo1, seed)
+        (seed.parent / "serial").write_text("1\n")
+        self.run_pkg("install", "greet", repo=self.repo2)
+        peer = self.work / "peer"
+        peer.mkdir()
+        conflict = build_repo(self.work / "conflict", self.secret, 2, {"2.0": GREET["2.0"]})
+        self.run_pkg("install", "greet", repo=conflict, ok=False)
+        for repo in (conflict, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            result = self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=repo == self.repo2)
+            if repo == conflict:
+                self.assertIn("different index", result.stderr)
+        self.assertIn("version=2.0", self.run_pkg("search").stdout)
+
+    def test_remote_seed_handoff(self):
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo1, seed)
+        (seed.parent / "serial").write_text("1\n")
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet")  # No peer, read the matching seed archive.
+        self.run_pkg("remove", "greet")
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        cached = self.root / "var/pkg/cache/2/greet-2.0.okpkg"
+        cached.write_bytes(b"damaged")
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.assertEqual(cached.read_bytes(), (self.repo2 / cached.name).read_bytes())
+        self.assertEqual(self.greet(), "2.0")
+        conflict = build_repo(self.work / "different", self.secret, 2, {"1.0": GREET["1.0"]})
+        for path in conflict.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        result = self.run_pkg("update", HTTP_PEER=str(peer), ok=False)
+        self.assertIn("different index", result.stderr)
+
+    def test_uncertain_flush_stops_extraction(self):
+        for number in ("3", "4", "5"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, PKG_FAIL_AT=number, ok=False)
+            self.assertIn("recover", result.stderr)
+            self.assertTrue(self.pending())
+            self.run_pkg("recover")
+            self.assert_consistent()
+
+    def test_recovery_refuses_inconsistent_metadata(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        store = self.root / "var/pkg/store/greet"
+        txn = self.root / "var/pkg/txn"
+        txn.unlink()
+        txn.symlink_to("gone")
+        self.run_pkg("recover", ok=False)
+        txn.unlink()
+        (store / "prev").symlink_to("9")
+        self.run_pkg("list", ok=False)
+        self.run_pkg("remove", "greet", ok=False)
+        (store / "prev").unlink()
+        self.run_pkg("--fault", "flip", "upgrade", repo=self.repo2, ok=False)
+        (self.root / "usr/pkg/bin/greet").unlink()
+        self.run_pkg("recover")
+        self.assert_consistent()
 
     # apps/pkg ----------------------------------------------------------------------
 
@@ -383,11 +1304,11 @@ class HostedPackages(unittest.TestCase):
         refused("upgrade", repo=self.repo2, message="is not a package export")
         self.assertEqual(self.state()[0], "1.0")
         self.assert_consistent_after_foreign()
-        squatter = build_repo(self.work / "squat", self.secret, 2, {"1.0": GREET["1.0"]}, name="other")
+        squatter = build_repo(self.work / "squat", self.secret, 3, {"1.0": GREET["1.0"]}, name="other")
         refused("install", "other", repo=squatter, message="is exported by greet")
 
     def assert_consistent_after_foreign(self):
-        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertFalse(self.pending())
         self.assertIn("result=ok", self.run_pkg("verify").stdout)
 
     def test_fault_at_every_step_recovers(self):
@@ -401,8 +1322,8 @@ class HostedPackages(unittest.TestCase):
                          ("rollback", "greet"), None, ("2.0", "1.0"), ("1.0", "2.0")),
         }
         for label, (setup, args, repo, before, after) in operations.items():
-            for step in ("extracted", "journal", "exports", "prev", "flip", "cleanup"):
-                if label == "rollback" and step == "extracted":
+            for step in ("staging", "extracted", "journal", "exports", "prev", "flip", "cleanup"):
+                if label == "rollback" and step in ("staging", "extracted"):
                     continue  # rollback unpacks nothing
                 with self.subTest(operation=label, step=step):
                     shutil.rmtree(self.root)
@@ -412,12 +1333,13 @@ class HostedPackages(unittest.TestCase):
                     self.assertEqual(self.state()[:2], before)
                     result = self.run_pkg("--fault", step, *args, repo=repo, ok=False)
                     self.assertIn(f"OK_PKG_FAULT step={step}", result.stdout)
-                    self.assertTrue((self.root / "var/pkg/txn").exists() or step == "extracted")
+                    self.assertTrue((self.root / "var/pkg/txn").exists())
                     recovered = self.run_pkg("recover").stdout
                     committed = step in ("flip", "cleanup")
-                    expected = "action=forward" if committed else "state=clean" if step == "extracted" else "action=back"
+                    expected = "action=forward" if committed else "action=back"
                     self.assertIn(expected, recovered)
                     self.assertEqual(self.state()[:2], after if committed else before)
+                    self.assert_consistent()
                     if not committed:
                         self.run_pkg(*args, repo=repo)
                     self.assertEqual(self.state()[:2], after)
@@ -434,7 +1356,7 @@ class HostedPackages(unittest.TestCase):
         (rescue / "tmp").mkdir()
         (rescue / "tmp").chmod(0o1777)
         tree = self.work / "recovery"
-        recovery_repo.stage(ARCH, build, pin, rescue, tree)
+        recovery_repo.stage(ARCH, build, pin, rescue, tree, mode="debug")
         keys = tree / "etc/pkg/keys"
         self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0",
                       self.run_pkg("bootstrap", repo=tree / "srv/recovery", keys=keys).stdout)
@@ -451,6 +1373,35 @@ class HostedPackages(unittest.TestCase):
         self.assertIn("name=greet version=2.0 previous=- layout=store", listing)
         self.assertIn("result=ok", self.run_pkg("verify").stdout)
 
+    def test_bootstrap_refuses_existing_entries_before_writing(self):
+        from package_cuts import image, restore
+        tree = make_tree(self.work / "base", {"bin/tool": "tool", "init": "init"})
+        (tree / "tmp").mkdir()
+        (tree / "tmp").chmod(0o1777)
+        repo = self.work / "system"
+        repo.mkdir()
+        (repo / "base-1.okpkg").write_bytes(okpkg.pack("base", "1", ARCH, "system", tree, []))
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        for entry in ("unrelated", "init", "tmp", "link", "nonempty", "mode", "read"):
+            restore(self.root, ())
+            lost = self.root / "lost+found"
+            if entry == "link":
+                lost.symlink_to(tree)
+            elif entry == "nonempty":
+                lost.mkdir(mode=0o700)
+                (lost / "saved").touch()
+            elif entry == "mode":
+                lost.mkdir()
+                lost.chmod(0o755)
+            elif entry == "tmp":
+                (self.root / "tmp").mkdir(mode=0o755)
+            elif entry != "read":
+                (self.root / entry).touch()
+            before = image(self.root)
+            faults = {"PKG_READ_ERROR": "1"} if entry == "read" else {}
+            self.run_pkg("bootstrap", repo=repo, ok=False, **faults)
+            self.assertEqual(image(self.root), before)
+
     def test_bootstrap_lays_down_system_packages(self):
         tree = {"init": "init", "bin/sh": "shell", "etc/os-release": "NAME=test\n"}
         system = build_repo(self.work / "system", self.secret, 4,
@@ -461,8 +1412,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet", repo=system, ok=True)  # store packages still install normally
         shutil.rmtree(self.root)
         self.root.mkdir()
-        (self.root / "tmp").mkdir()
-        (self.root / "tmp").chmod(0o1777)
+        (self.root / "lost+found").mkdir(mode=0o700)
         output = self.run_pkg("bootstrap", repo=system).stdout
         self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0", output)
         self.assertEqual((self.root / "etc/os-release").read_text(), "NAME=test\n")
@@ -477,7 +1427,9 @@ class HostedPackages(unittest.TestCase):
         result = subprocess.run([str(self.pkg), "-R", str(fresh), "-K", str(self.keys), "-r", str(system),
                                  "bootstrap"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("create", result.stderr)
+        self.assertIn("fresh root", result.stderr)
+        self.assertEqual(list(fresh.iterdir()), [fresh / "init"])
+        self.assertEqual((fresh / "init").read_text(), "existing")
 
 
 def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
@@ -492,7 +1444,8 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     (build / "key").mkdir()
     (build / "key/signing.key").write_text(secret.hex() + "\n")
     public = okpkg.public_key(secret)
-    (build / "stage/bin/pkg").write_bytes(b"\x7fELF\x02\x01\x01\x03" + bytes(56))
+    from musl_source import inspect_elf
+    (build / "stage/bin/pkg").write_bytes(minimal_exec())
     (build / f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
     packages = {}
     for version, spec in GREET.items():
@@ -504,6 +1457,7 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (build / "stage").rglob("*") if p.is_file()}
     manifest = {**build_packages.build_inputs(), "schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
+                "elf": {"pkg": inspect_elf(build / "stage/bin/pkg", ARCH)},
                 "status": "built-not-executed", "personality": {"elf_osabi": 3, "name": "linux"},
                 "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": "generated"},
                 "repositories": [], "packages": packages, "files": files}
@@ -511,13 +1465,20 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
 
 
-def minimal_exec(osabi: int = 3) -> bytes:
-    """A 64-bit little-endian x86_64 ET_EXEC header with one PT_LOAD: enough
-    for musl_source.inspect_elf, never executed."""
+def minimal_exec(osabi: int = 3, arch: str = ARCH) -> bytes:
+    """Profile-specific ET_EXEC header with one PT_LOAD, never executed."""
     import struct
-    header = b"\x7fELF" + bytes((2, 1, 1, osabi)) + bytes(8)
-    header += struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
-    return header + struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)
+    machine = {"i386": 3, "x86_64": 62, "aarch64": 183, "arm32": 40, "rv64": 243,
+               "rv32": 243, "loongarch64": 258, "mips": 8, "mips64": 8, "ppc": 20}[arch]
+    wide = arch in ("x86_64", "aarch64", "rv64", "loongarch64", "mips64")
+    big = arch in ("mips", "mips64", "ppc")
+    endian = ">" if big else "<"
+    header = b"\x7fELF" + bytes((2 if wide else 1, 2 if big else 1, 1, osabi, int(arch in ("mips", "mips64")))) + bytes(7)
+    if wide:
+        header += struct.pack(endian + "HHIQQQIHHHHHH", 2, machine, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+        return header + struct.pack(endian + "IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)
+    header += struct.pack(endian + "HHIIIIIHHHHHH", 2, machine, 1, 0x400000, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+    return header + struct.pack(endian + "IIIIIIII", 1, 0, 0x400000, 0x400000, 84, 84, 5, 0x1000)
 
 
 def fake_e2fsprogs_build(base: Path) -> tuple[Path, str]:
@@ -537,7 +1498,7 @@ def fake_e2fsprogs_build(base: Path) -> tuple[Path, str]:
         elf[program] = inspect_elf(build / "stage/bin" / program, ARCH)
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (build / "stage").rglob("*") if p.is_file()}
-    manifest = {"schema_version": 1, "name": "e2fsprogs", "version": port["version"], "archive_sha256": port["sha256"],
+    manifest = {**ports.configure_inputs(port), "schema_version": 1, "name": "e2fsprogs", "version": port["version"], "archive_sha256": port["sha256"],
                 "architecture": ARCH, "mode": "debug", "status": "built-not-executed", "executed": False,
                 "programs": sorted(port["build"]["programs"]), "elf": elf, "files": files}
     (build / "manifest.json").write_text(json.dumps(manifest))
@@ -580,7 +1541,7 @@ class RecoveryTree(unittest.TestCase):
     def test_recovery_tree_and_repository(self):
         import recovery_repo
         out = self.base / "recovery"
-        result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out)
+        result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, mode="debug")
         self.assertGreater(result["base_bytes"], 0)
         for relative in ("init", "bin/oksh", "bin/pkg", f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(self.secret))}.pub"):
             self.assertTrue((out / relative).is_file(), relative)
@@ -606,23 +1567,69 @@ class RecoveryTree(unittest.TestCase):
         e2fs, e2fs_pin = fake_e2fsprogs_build(self.base)
         self.assertEqual(ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")["programs"], ["e2fsck", "mke2fs"])
         out = self.base / "recovery"
-        recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, e2fs, e2fs_pin)
+        recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, e2fs, e2fs_pin, mode="debug")
         for relative in ("bin/mke2fs", "bin/e2fsck", "share/licenses/e2fsprogs/NOTICE"):
             self.assertTrue((out / relative).is_file(), relative)
         self.assertTrue((out / "disk").is_dir())
         base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
         with self.assertRaisesRegex(ValueError, "together"):
-            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None)
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
         (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
         with self.assertRaisesRegex(ValueError, "mismatch"):
             ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
+
+    def test_mode_and_configure_inputs(self):
+        import json
+        import ports
+        import recovery_repo
+        with self.assertRaisesRegex(ValueError, "profile"):
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r", mode="release")
+        build, pin = fake_e2fsprogs_build(self.base)
+        with self.assertRaisesRegex(ValueError, "profile"):
+            recovery_repo.add_e2fsprogs(self.rescue, build, pin, ARCH, "release")
+        extra = build / "stage/extra"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            ports.admit_programs(build, pin, ARCH, "e2fsprogs", "debug")
+        extra.unlink()
+        path = build / "manifest.json"
+        manifest = json.loads(path.read_text())
+        for key in ("patches", "shims", "driver_sha256", "descriptor_sha256", "linker_script_sha256"):
+            path.write_text(json.dumps({**manifest, key: "stale"}))
+            with self.assertRaisesRegex(ValueError, key):
+                ports.admit_programs(build, hashlib.sha256(path.read_bytes()).hexdigest(), ARCH, "e2fsprogs", "debug")
+
+    def test_unsigned_snapshot_and_public_only_builder(self):
+        import build_packages
+        from unittest.mock import patch
+        repo = self.build / "packages"
+        okpkg.unsigned_index(repo, ARCH, 1)
+        self.assertFalse((repo / "INDEX.sig").exists())
+        key = self.build / "key/signing.key"
+        with self.assertRaisesRegex(ValueError, "outside"):
+            okpkg.sign_index(repo, repo / "secret")
+        okpkg.sign_index(repo, key)
+        self.assertEqual(len(okpkg.verify_repo(repo, okpkg.public_key(self.secret))), 2)
+        out = self.base / "product"
+        directory = out / "stage/etc/pkg/keys"
+        directory.mkdir(parents=True)
+        public = self.base / "public"
+        public.write_text(okpkg.public_key(self.secret).hex())
+        other = self.base / "rotation"
+        other.write_text(okpkg.public_key(bytes(32)).hex())
+        with patch.object(okpkg, "read_secret", side_effect=AssertionError):
+            trust, secret = build_packages.trust(out, public, other)
+        self.assertIsNone(secret)
+        self.assertEqual(len(trust["trusted"]), 2)
+        self.assertEqual(len(list(directory.glob("*.pub"))), 2)
+        self.assertFalse((out / "key").exists())
 
     def test_signing_key_must_match(self):
         import recovery_repo
         (self.build / "key/signing.key").write_text(bytes(32).hex() + "\n")
         with self.assertRaisesRegex(ValueError, "signing key"):
-            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "recovery")
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "recovery", mode="debug")
 
 
 if __name__ == "__main__":

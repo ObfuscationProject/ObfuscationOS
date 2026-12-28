@@ -10,12 +10,14 @@ namespace os::drivers
 // The original attempt is one-shot; failed queue ownership is never reconstructed.
 ok::Result<ok::driver::BlockDevice*> probe_virtio_block();
 
-// Read-only singleton/FLUSH/idle admission for the exact published transport.
+// Only the drained check requires an idle queue.
 // This neither stops producers nor releases the device's static DMA storage.
+ok::Status capability_virtio_block_shutdown(const ok::driver::BlockDevice& device);
 ok::Status preflight_virtio_block_shutdown(const ok::driver::BlockDevice& device);
 
 // Called only after the original mounted provider has sealed clean. Closes
 // request admission and checks reset acknowledgment; queue storage stays static.
 ok::Status stop_virtio_block_shutdown(const ok::driver::BlockDevice& device);
 
+ok::Status abort_virtio_block_probe();
 } // namespace os::drivers

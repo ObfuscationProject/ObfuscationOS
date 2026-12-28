@@ -46,6 +46,7 @@
 
 struct held_key
 {
+    unsigned device;
     uint32_t time_ms, code;
     int32_t value;
 };
@@ -63,6 +64,8 @@ struct comp_input_method
     int sent;                                                     /* a press since the activation */
     int holding;                                                  /* until `hold_done` is acknowledged */
     uint32_t hold_done;
+    int unacknowledged, resetting;
+    uint32_t deactivated;
     struct wl_event_source* hold_timer;
     struct held_key held[HOLD_KEYS];
     unsigned held_count;
@@ -296,7 +299,7 @@ int comp_input_method_key(
 )
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
-    if (!method || !method->grab || code >= 8 * sizeof(method->grab_keys))
+    if (!method || method->resetting || !method->grab || code >= 8 * sizeof(method->grab_keys))
     {
         return 0;
     }
@@ -360,7 +363,13 @@ static void hold_end(struct comp_input_method* method)
     wl_event_source_timer_update(method->hold_timer, 0);
     for (unsigned index = 0; index < count; ++index)
     {
-        comp_seat_key(method->session->server, held[index].time_ms, held[index].code, held[index].value);
+        comp_seat_key(
+            method->session->server,
+            held[index].device,
+            held[index].time_ms,
+            held[index].code,
+            held[index].value
+        );
     }
 }
 
@@ -372,7 +381,7 @@ static int hold_timeout(void* data)
     return 0;
 }
 
-int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+int comp_input_method_hold(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
     if (!method || !method->holding)
@@ -384,29 +393,35 @@ int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_
         hold_end(method);
         return 0;
     }
-    method->held[method->held_count++] = (struct held_key){time_ms, code, value};
+    method->held[method->held_count++] = (struct held_key){device, time_ms, code, value};
     return 1;
 }
 
-void comp_input_method_hidden(struct comp_session* session)
-{
-    struct comp_input_method* method = session->input_method;
-    if (!method)
-    {
-        return;
-    }
-    hold_end(method); /* typed before the switch, for this session */
-    method->sent = 0;
-    memset(method->grab_keys, 0, sizeof(method->grab_keys));
-    memset(method->owed, 0, sizeof(method->owed));
-}
-
-void comp_input_method_forget(struct comp_server* server)
+void comp_input_method_forget(struct comp_server* server, int device)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
     if (method)
     {
-        method->held_count = 0;
+        if (method->active)
+        {
+            comp_input_method_update(method->session, NULL, 0);
+        }
+        /* A timeout releases the queue, but the reply can still arrive. */
+        method->resetting = method->unacknowledged;
+        unsigned kept = 0;
+        for (unsigned i = 0; device >= 0 && i < method->held_count; ++i)
+        {
+            if (method->held[i].device != (unsigned)device)
+            {
+                method->held[kept++] = method->held[i];
+            }
+        }
+        method->held_count = kept;
+        hold_end(method);
+        method->sent = 0;
+        memset(method->grab_keys, 0, sizeof(method->grab_keys));
+        memset(method->owed, 0, sizeof(method->owed));
+        edit_clear(&method->pending);
     }
 }
 
@@ -477,6 +492,23 @@ static void method_commit(struct wl_client* client, struct wl_resource* resource
     struct comp_input_method* method = method_of(resource);
     if (!method)
     {
+        return;
+    }
+    if (method->unacknowledged && (int32_t)(serial - method->deactivated) >= 0 && (int32_t)(method->done - serial) >= 0)
+    {
+        method->unacknowledged = 0;
+    }
+    if (method->resetting)
+    {
+        /* Virtual keys have no serial. The deactivation ack fences old replies. */
+        method->resetting = method->unacknowledged;
+        if (!method->resetting && method->active && method->grab && method->session->server->shown == method->session)
+        {
+            /* The seat may have changed modifiers behind the fence. */
+            grab_send_modifiers(method);
+        }
+        comp_trace("OK_COMPOSITOR input_method=stale serial=%u\n", serial);
+        edit_clear(&method->pending);
         return;
     }
     const struct comp_text_edit* pending = &method->pending;
@@ -650,13 +682,30 @@ void comp_input_method_update(struct comp_session* session, struct comp_text_inp
     {
         return;
     }
+    /* A copied popup belongs to one activation, even across a resize. */
+    if (!input || restarted || !method->active)
+    {
+        struct input_popup* popup;
+        wl_list_for_each(popup, &method->popups, link)
+        {
+            struct comp_surface* surface = popup->surface;
+            if (surface && surface->image)
+            {
+                popup_unmap(surface);
+                pixman_image_unref(surface->image);
+                surface->image = NULL;
+                surface->width = surface->height = 0;
+            }
+        }
+    }
     if (!input)
     {
         method->active = 0;
         zwp_input_method_v2_send_deactivate(method->resource);
         zwp_input_method_v2_send_done(method->resource);
         ++method->done;
-        place_popups(method);
+        method->deactivated = method->done;
+        method->unacknowledged = 1;
         if (method->grab)
         {
             comp_seat_sync_modifiers(session->server);
@@ -760,7 +809,7 @@ static void bind_manager(struct wl_client* client, void* data, uint32_t version,
 static struct comp_input_method* shown_engine(struct comp_server* server, struct wl_client* client)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
-    return method && wl_resource_get_client(method->resource) == client ? method : NULL;
+    return method && !method->resetting && wl_resource_get_client(method->resource) == client ? method : NULL;
 }
 
 static void keyboard_keymap(

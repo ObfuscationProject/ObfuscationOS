@@ -175,14 +175,13 @@ class Sessiond(threading.Thread):
             reply = (f"OKSESS1 STATE accounts={'ready' if self.accounts else 'unconfigured'} greeter=1 "
                      f"active={max(self.sessions, default=0)}")
         elif verb == "USERS":
-            reply = "".join(f"USER uid={1000 + i} name={n}\n" for i, n in enumerate(self.accounts)) + "END"
-        elif verb == "ENROLL":
-            self.accounts[fields["user"]] = bytes.fromhex(fields["secret"]).decode()
-            reply = "OKSESS1 OK"
-        elif verb in ("AUTHENTICATE", "UNLOCK"):
+            reply = "".join(f"USER uid={1000 + i if i else 0} name={n}\n" for i, n in enumerate(self.accounts)) + "END"
+        elif verb in ("ENROLL_LOGIN", "AUTHENTICATE", "UNLOCK"):
             time.sleep(self.delay)
             number = int(fields.get("id", 0))
             user = fields.get("user") or self.sessions[number]["user"]
+            if verb == "ENROLL_LOGIN" and not self.accounts:
+                self.accounts[user] = bytes.fromhex(fields["secret"]).decode()
             good = self.accounts.get(user) == bytes.fromhex(fields["secret"]).decode()
             reply = "OKSESS1 ERROR code=denied"
             if good and verb == "UNLOCK":
@@ -428,6 +427,8 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     d.start()
     d.start_greeter()
     s.until("greeter", r"frame=\d+ secret=empty .*mode=enroll ", "the first-account form")
+    if d.requests.count("USERS") != 1 or "STATE" in d.requests:
+        raise AssertionError(f"expected one account snapshot: {d.requests}")
     s.move(20, 300)
     s.type("ann")
     s.tap("ret")
@@ -439,8 +440,10 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.screen("first-account", {"greeter": (0, 0)}, ["users -", "name ann", f"dots {len(PASSWORD)} 0"])
     s.type(PASSWORD)
     s.tap("ret")
-    s.until("greeter", r"busy=1 running=3 elapsed=1", "the waiting state")
+    s.until("greeter", r"mode=enroll .*busy=1 running=2 elapsed=1", "the waiting state")
     s.until("desktop", r"OK_DESKTOP ready output=%dx%d entries=7 skipped=1 session=1" % mode, "the desktop")
+    if d.requests.count("ENROLL_LOGIN") != 1 or "AUTHENTICATE" in d.requests:
+        raise AssertionError(f"expected one first login: {d.requests}")
     s.until("desktop", r"frame=1 surface=panel", "the panel")
     s.until("compositor", r"shown=user id=1", "the session on the screen")
     s.until("desktop", r"start=input-method pid=\d+ result=0", "the input method's engine")
@@ -558,7 +561,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("ret")
     s.until("desktop", r"request=lock result=ok", "the lock")
     s.until("greeter", r"mode=lock message=none", "the lock screen")
-    s.screen("lock", {"greeter": (0, 0)}, ["users ann", "lock ann", "dots 0 0"])
+    s.screen("lock", {"greeter": (0, 0)}, ["users -", "lock ann", "dots 0 0"])
     s.type(WRONG)
     s.tap("ret")
     s.until("greeter", r"mode=lock message=denied", "the refusal")
@@ -592,6 +595,9 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until("desktop", r"open=confirm", "the confirmation", 2)
     s.settle()
     s.tap("tab")
+    s.tap("ret")
+    s.until("desktop", r"frame=1 surface=confirm .*windows=-2 ", "the force decision")
+    s.tap("right")
     s.tap("ret")
     s.until("desktop", r"OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
     if not d.ended.wait(20) or d.leader.returncode != 0:
@@ -644,6 +650,8 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     s.until("greeter", r"mode=starting message=no-service", "the missing service")
     hidden.rename(path)
     s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen")
+    if d.requests.count("USERS") != 1 or "STATE" in d.requests:
+        raise AssertionError(f"expected one account snapshot: {d.requests}")
     s.type(PASSWORD)
     s.tap("ret")
     s.until("desktop", r"OK_DESKTOP ready .* session=1", "the desktop")

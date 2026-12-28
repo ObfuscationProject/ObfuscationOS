@@ -7,10 +7,15 @@
 
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_size.h"
+#include "../seat/present.h"
+#include "../seat/scanout.h"
+#include "controls.hpp"
 #include "pictures.hpp"
 #include "scene.hpp"
 #include "titles.hpp"
 
+#include <algorithm>
 #include <new>
 
 #include <errno.h>
@@ -25,6 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef DISPLAY_PREFERENCE
+#define DISPLAY_PREFERENCE "/var/display/size"
+#define DISPLAY_ROLLBACK "/run/wayland/display-previous"
+#endif
+
 namespace ok::screen
 {
 namespace
@@ -34,6 +44,7 @@ struct Options
     const char* display{};
     const char* fonts{"/usr/share/fonts/okgui"};
     bool trace{};
+    UserDesktops users{};
 };
 
 [[noreturn]] void fail(const char* step)
@@ -66,11 +77,7 @@ struct Retry
 
     void schedule(std::uint64_t now)
     {
-        delay = delay ? 2 * delay : 25;
-        if (delay > 1000)
-        {
-            delay = 1000;
-        }
+        delay = present_delay(delay);
         due = now + delay;
     }
 
@@ -103,8 +110,6 @@ public:
             fail("seat");
         }
         open_display();
-        damage_ = Damage(canvas_.clip);
-        damage_.add_everything();
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ok_window_connect connect{};
         connect.version = OK_WINDOW_UAPI_VERSION;
@@ -122,20 +127,22 @@ public:
             }
             fail("connect");
         }
-        ok_window_screen screen{};
-        screen.width = static_cast<std::uint32_t>(canvas_.clip.width);
-        screen.height = static_cast<std::uint32_t>(canvas_.clip.height);
-        screen.title = title_height;
-        screen.button = button_width;
-        screen.border = border;
-        screen.grip = grip;
-        if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
+        if (!set_screen())
         {
-            if (errno == ENXIO)
+            return false;
+        }
+        if (controls_.trial.phase != display_idle)
+        {
+            if (controls_.trial.phase != display_returning || controls_.trial.previous != frame_.index
+                || display_end(&controls_.trial, DISPLAY_ROLLBACK))
             {
-                return false;
+                retry_return();
             }
-            fail("set-screen");
+        }
+        if (!controls_.start())
+        {
+            printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
+            controls_.stop();
         }
         const int fonts = titles_.open_fonts(options_.fonts);
         printf(
@@ -148,6 +155,11 @@ public:
         return true;
     }
 
+    void stop()
+    {
+        controls_.stop();
+    }
+
     // Until the lease is taken away.
     void run()
     {
@@ -158,20 +170,32 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
+            pollfd sources[2 + DisplayControls::watch_count] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
             int timeout = -1;
-            if (!presenting_ && scene_retry_.due)
+            if (!presenting_ && !unmapped_ && scene_retry_.due)
             {
                 // Neither a queued SCENE nor an overdue picture may defeat the backoff.
                 timeout = scene_retry_.timeout(milliseconds());
             }
-            else if (!presenting_)
+            else if (!presenting_ && !unmapped_)
             {
                 sources[1].events = POLLIN;
                 const auto now = milliseconds();
                 timeout = title_retry_.timeout(now, pictures_.timeout(now));
             }
-            const int ready = poll(sources, 2, timeout);
+            const int work_timeout = timeout;
+            if (check_at_)
+            {
+                timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
+            }
+            const auto count = controls_.watch(sources + 2, sources[1].events & POLLIN);
+            const auto& trial = controls_.trial;
+            if (trial.phase != display_idle)
+            {
+                const int wait = display_wait(&trial, milliseconds());
+                timeout = timeout < 0 ? wait : std::min(timeout, wait);
+            }
+            const int ready = poll(sources, 2 + count, timeout);
             if (ready < 0)
             {
                 if (errno == EINTR)
@@ -188,25 +212,55 @@ public:
             {
                 return;
             }
-            if (presenting_)
+            if (check_at_ && milliseconds() >= check_at_)
+            {
+                check_at_ = milliseconds() + 1000;
+                if (!refresh(true))
+                {
+                    return;
+                }
+            }
+            if (count || trial.phase != display_idle)
+            {
+                const auto now = milliseconds();
+                if (count)
+                {
+                    repaint_ |= controls_.dispatch(sources + 2, options_.users, shown_, now);
+                }
+                if (trial.phase != display_idle
+                    && (display_left(&trial, now) <= 0 || (controls_.owner && controls_.owner->fd < 0)))
+                {
+                    restore();
+                }
+                else if (controls_.owner && controls_.reported_seconds != display_seconds(&trial, now))
+                {
+                    controls_.tell(*controls_.owner, GUI_DISPLAY_TRIAL, now);
+                }
+                if (lost_)
+                {
+                    return;
+                }
+            }
+            if (presenting_ || unmapped_)
             {
                 continue;
             }
-            bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
+            bool changed = repaint_ || (ready == 0 && timeout == work_timeout)
+                           || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
             {
                 ok_window_event event{};
                 const auto count = read(windows_, &event, sizeof(event));
-                if (count < 0 && (errno == EAGAIN || errno == EINTR))
+                if (count == static_cast<ssize_t>(sizeof(event)) && event.size == sizeof(event))
                 {
-                    continue;
+                    changed |= event.type == OK_WINDOW_EVENT_SCENE;
                 }
-                if (count != static_cast<ssize_t>(sizeof(event)))
+                else if (count >= 0 || (errno != EAGAIN && errno != EINTR))
                 {
                     return;
                 }
-                changed = event.type == OK_WINDOW_EVENT_SCENE;
             }
+            repaint_ = false;
             if (changed && !show_scene())
             {
                 return;
@@ -214,21 +268,31 @@ public:
         }
     }
 
+    void release_views()
+    {
+        pictures_.drop_unused({});
+        titles_.drop_others({});
+        if (frame_.pixels)
+        {
+            munmap(frame_.pixels, static_cast<std::size_t>(frame_.buffer.length));
+            frame_.pixels = nullptr;
+        }
+    }
+
 private:
     void open_display()
     {
-        for (unsigned index = 0; index < OK_DISPLAY_MAX_DEVICES; ++index)
+        for (unsigned device = 0; device < OK_DISPLAY_MAX_DEVICES; ++device)
         {
             char node[24];
-            snprintf(node, sizeof(node), "/dev/display%u", index);
+            snprintf(node, sizeof(node), "/dev/display%u", device);
             display_ = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
             ok_display_info info{};
             if (display_ < 0)
             {
                 continue;
             }
-            if (request(display_, OK_DISPLAY_IOC_GET_INFO, info) != 0 || info.version != OK_DISPLAY_UAPI_VERSION
-                || info.active_mode >= info.mode_count || info.mode_count > OK_DISPLAY_MAX_MODES)
+            if (scanout_info(display_, &info) != 0)
             {
                 close(display_);
                 continue;
@@ -239,43 +303,343 @@ private:
                 close(display_);
                 continue;
             }
-            const auto& mode = info.modes[info.active_mode];
-            ok_display_buffer_request buffer{};
-            buffer.width = mode.width;
-            buffer.height = mode.height;
-            buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
-            if (request(display_, OK_DISPLAY_IOC_CREATE_BUFFER, buffer) != 0)
-            {
-                fail("create-buffer");
-            }
-            void* const pixels = mmap(
-                nullptr,
-                static_cast<std::size_t>(buffer.length),
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                display_,
-                static_cast<off_t>(buffer.offset)
-            );
-            if (pixels == MAP_FAILED)
-            {
-                fail("map-buffer");
-            }
             snprintf(display_name_, sizeof(display_name_), "%s", info.name);
-            handle_ = buffer.handle;
-            canvas_ = {
-                static_cast<std::uint32_t*>(pixels),
-                static_cast<int>(buffer.pitch / 4),
-                {0, 0, static_cast<int>(mode.width), static_cast<int>(mode.height)}
-            };
+            mode_count_ = info.mode_count;
+            for (unsigned i = 0; i < mode_count_; ++i)
+            {
+                sizes_[i] = {info.modes[i].width, info.modes[i].height};
+                controls_.reply.width[i] = sizes_[i].width;
+                controls_.reply.height[i] = sizes_[i].height;
+            }
+            controls_.reply.count = mode_count_;
+            controls_.reply.suggested = -1;
+            const int previous = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
+            display_recover(&controls_.trial, previous);
+            const int choice = previous != size_missing ? previous : read_size(DISPLAY_PREFERENCE, sizes_, mode_count_);
+            auto index = info.active_mode;
+            if (choice >= 0 && static_cast<unsigned>(choice) != index)
+            {
+                if (!scanout_set(display_, choice))
+                {
+                    index = choice;
+                }
+            }
+            auto active = index;
+            bool preferred = active != info.active_mode;
+            for (;;)
+            {
+                if (index == active || scanout_set(display_, index) == 0)
+                {
+                    active = index;
+                    if (scanout_map(display_, &info, index, &frame_) == 0)
+                    {
+                        break;
+                    }
+                }
+                if (preferred)
+                {
+                    preferred = false;
+                    index = info.active_mode;
+                    continue;
+                }
+                if (!index)
+                {
+                    fail("display-buffer");
+                }
+                --index;
+                printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", info.modes[index].width, info.modes[index].height);
+            }
+            use_buffer();
+            if (!strcmp(info.name, "virtio-gpu0"))
+            {
+                check_at_ = milliseconds() + 1000;
+            }
             return;
         }
         errno = ENODEV;
         fail("display");
     }
 
+    bool set_screen()
+    {
+        ok_window_screen screen{};
+        screen.width = static_cast<std::uint32_t>(canvas_.clip.width);
+        screen.height = static_cast<std::uint32_t>(canvas_.clip.height);
+        screen.title = title_height;
+        screen.button = button_width;
+        screen.border = border;
+        screen.grip = grip;
+        if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
+        {
+            if (errno == ENXIO)
+            {
+                return false;
+            }
+            fail("set-screen");
+        }
+
+        return true;
+    }
+
+    void use_buffer()
+    {
+        controls_.reply.active = frame_.index;
+        const auto& buffer = frame_.buffer;
+        canvas_ = {
+            frame_.pixels,
+            static_cast<int>(buffer.pitch / 4),
+            {0, 0, static_cast<int>(buffer.width), static_cast<int>(buffer.height)}
+        };
+        damage_ = Damage(canvas_.clip);
+        damage_.add_everything();
+    }
+
+    bool refresh(bool poll_host)
+    {
+        if (frame_.retry_restore || unmapped_)
+        {
+            return true;
+        }
+        ok_display_info info{};
+        if (scanout_info(display_, &info) != 0)
+        {
+            return errno != EACCES;
+        }
+        const auto hint = poll_host ? scanout_hint(&info) : 0;
+        const int suggestion = hint ? static_cast<int>(hint) : -1;
+        bool changed = info.active_mode != frame_.index;
+        if (changed && !install(info, info.active_mode))
+        {
+            return false;
+        }
+        if (changed && controls_.owner)
+        {
+            restore();
+            return !lost_;
+        }
+        if (poll_host && controls_.reply.suggested != suggestion)
+        {
+            controls_.reply.suggested = suggestion;
+            changed = true;
+        }
+        if (changed)
+        {
+            controls_.broadcast(GUI_DISPLAY_IDLE, milliseconds());
+        }
+        return true;
+    }
+
+    bool install(const ok_display_info& info, unsigned index)
+    {
+        if (index == frame_.index)
+        {
+            if (unmapped_)
+            {
+                repaint_ = true;
+            }
+            unmapped_ = false;
+            return true;
+        }
+        // SET_MODE cancels a pending flip. Only the replacement frame may
+        // acknowledge the new scene, even if an old vblank is queued.
+        presenting_ = false;
+        repaint_ = true;
+        scene_retry_ = {};
+        scanout next{};
+        if (scanout_map(display_, &info, index, &next) != 0)
+        {
+            damage_.add_everything();
+            if (controls_.trial.phase != display_idle)
+            {
+                unmapped_ = true;
+                return true;
+            }
+            if (!scanout_restore(display_, &frame_))
+            {
+                return true;
+            }
+            if (frame_.retry_restore)
+            {
+                repaint_ = false;
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
+            for (;;)
+            {
+                if (errno == EACCES)
+                {
+                    return false;
+                }
+                if (!index)
+                {
+                    fail("display-buffer");
+                }
+                --index;
+                if (index != frame_.index && scanout_set(display_, index) == 0
+                    && scanout_map(display_, &info, index, &next) == 0)
+                {
+                    printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", next.buffer.width, next.buffer.height);
+                    break;
+                }
+            }
+        }
+        scanout_drop(display_, &frame_);
+        unmapped_ = false;
+        frame_ = next;
+        use_buffer();
+        return set_screen();
+    }
+
+    int change(unsigned index)
+    {
+        if (frame_.retry_restore)
+        {
+            errno = EAGAIN;
+            return -1;
+        }
+        ok_display_info info{};
+        if (scanout_info(display_, &info) || (index != info.active_mode && scanout_set(display_, index)))
+        {
+            lost_ = errno == EACCES;
+            return -1;
+        }
+        lost_ = !install(info, index);
+        if (lost_ || frame_.index != index)
+        {
+            errno = ENOMEM;
+            return display_unmapped;
+        }
+        return 0;
+    }
+
+    void retry_return()
+    {
+        auto now = milliseconds();
+        display_retry(&controls_.trial, now, present_retryable(errno));
+    }
+
+    void restore()
+    {
+        auto& control = controls_;
+        auto& trial = control.trial;
+        if (control.owner)
+        {
+            control.owner->command = -1;
+            control.owner = nullptr;
+        }
+        if (trial.phase == display_reading)
+        {
+            display_recover(&trial, read_size(DISPLAY_ROLLBACK, sizes_, mode_count_));
+        }
+        else
+        {
+            trial.phase = display_returning;
+        }
+        if (trial.phase == display_reading
+            || (trial.phase == display_returning && (change(trial.previous) || display_end(&trial, DISPLAY_ROLLBACK))))
+        {
+            retry_return();
+        }
+        control.broadcast(trial.phase == display_idle ? GUI_DISPLAY_REVERTED : GUI_DISPLAY_BUSY, milliseconds());
+    }
+
+    // Authorize against this GET_SCENE, even when a lock raced the request.
+    void commands(uint32_t desktop)
+    {
+        auto& control = controls_;
+        shown_ = desktop;
+        if (control.owner && (desktop != control.desktop || display_left(&control.trial, milliseconds()) <= 0))
+        {
+            restore();
+        }
+        for (auto& peer : control.clients)
+        {
+            if (peer.command < 0 || lost_)
+            {
+                continue;
+            }
+            unsigned cmd = peer.command;
+            peer.command = -1;
+            if (desktop != peer.desktop || !options_.users.allowed(desktop, peer.uid))
+            {
+                control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+            }
+            else if (control.owner == &peer && cmd == GUI_DISPLAY_REVERT)
+            {
+                restore();
+            }
+            else if (control.owner == &peer && cmd == GUI_DISPLAY_KEEP)
+            {
+                if (display_left(&control.trial, milliseconds()) <= 0 || display_end(&control.trial, DISPLAY_ROLLBACK))
+                {
+                    restore();
+                    continue;
+                }
+                control.owner = nullptr;
+                int error = save_size(DISPLAY_PREFERENCE, sizes_[frame_.index]);
+                control.broadcast(error ? GUI_DISPLAY_UNSAVED : GUI_DISPLAY_SAVED, milliseconds());
+            }
+            else if (
+                cmd < mode_count_ && !frame_.retry_restore
+                && !display_begin(&control.trial, DISPLAY_ROLLBACK, sizes_, mode_count_, frame_.index)
+            )
+            {
+                const int result = change(cmd);
+                if (result)
+                {
+                    if (result == display_unmapped || display_end(&control.trial, DISPLAY_ROLLBACK))
+                    {
+                        restore();
+                    }
+                    else
+                    {
+                        control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+                    }
+                    continue;
+                }
+                control.desktop = desktop;
+                control.owner = &peer;
+                auto now = milliseconds();
+                control.trial.deadline = now + display_trial_ms;
+                control.broadcast(GUI_DISPLAY_TRIAL, now);
+            }
+            else
+            {
+                control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+            }
+        }
+    }
+
     // False when the service has ended this connection with the lease.
     bool show_scene()
     {
+        static_assert(sizeof(ok_window_scene_window) == 336);
+        if (activation_.busy && activation_expired(&activation_, milliseconds()))
+        {
+            // The rescue console may still be giving the display back.
+            if (ioctl(seat_, OK_SEAT_IOC_RELEASE, nullptr) != 0 && errno != EACCES)
+            {
+                fail("release");
+            }
+            return false;
+        }
+        if (frame_.retry_restore && scanout_restore(display_, &frame_))
+        {
+            if (frame_.retry_restore)
+            {
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
+            if (errno == EACCES || !refresh(false))
+            {
+                return false;
+            }
+            if (frame_.retry_restore)
+            {
+                return true;
+            }
+            repaint_ = false;
+        }
         static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
         ok_window_scene record{};
         for (;;)
@@ -284,6 +648,24 @@ private:
             record.windows = reinterpret_cast<std::uintptr_t>(entries);
             if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
             {
+                if (controls_.listener >= 0)
+                {
+                    commands(record.desktop);
+                    if (lost_)
+                    {
+                        return false;
+                    }
+                    if (frame_.retry_restore || unmapped_)
+                    {
+                        return true;
+                    }
+                    if (repaint_)
+                    {
+                        // SET_SCREEN may have moved every window.
+                        repaint_ = false;
+                        continue;
+                    }
+                }
                 break;
             }
             if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
@@ -294,6 +676,12 @@ private:
                     capacity_ = OK_WINDOW_MAX_DESKTOP_WINDOWS;
                 }
                 continue;
+            }
+            if (errno == EFAULT)
+            {
+                damage_.add_everything();
+                scene_retry_.schedule(milliseconds());
+                return true;
             }
             if (errno == ENOMEM)
             {
@@ -306,6 +694,10 @@ private:
             {
                 fail("get-scene");
             }
+            return false;
+        }
+        if (!record.serial || record.count > record.capacity)
+        {
             return false;
         }
         auto& now = scenes_[newest_ ^ 1];
@@ -321,6 +713,10 @@ private:
         const auto now_ms = milliseconds();
         for (std::size_t i = 0; i < now.count; ++i)
         {
+            if (entries[i].size != sizeof(entries[i]))
+            {
+                return false;
+            }
             now.items[i] = item_of(entries[i], now_ms);
         }
         if (titles_.needs_retry())
@@ -334,25 +730,40 @@ private:
         // GET_SCENE consumes damage even when the display refuses the result.
         // Keep every overwritten area until the display accepts a frame.
         difference(before, now, damage_);
+        for (const auto& item : now.windows())
+        {
+            if (!item.pixels)
+            {
+                // FRAME_DONE would also acknowledge the omitted picture.
+                damage_.add_everything();
+                scene_retry_ = {};
+                return true;
+            }
+        }
         compose(now, canvas_, damage_);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
-        present.handle = handle_;
+        present.handle = frame_.buffer.handle;
         present.flags = OK_DISPLAY_PRESENT_EVENT;
+        present.scene = record.serial;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
-            if (errno == EAGAIN)
+            const int error = errno;
+            if (present_retryable(error))
             {
-                scene_retry_.schedule(milliseconds());
+                const auto now = milliseconds();
+                scene_retry_.schedule(now);
+                scene_retry_.due = now + display_retry_delay(&activation_, error, now, scene_retry_.delay);
                 return true;
             }
-            if (errno != EACCES)
+            if (errno != EACCES && errno != ENXIO)
             {
                 fail("present");
             }
             return false; // The display lease is gone.
         }
         scene_retry_ = {};
+        activation_ = {};
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
@@ -371,6 +782,8 @@ private:
         item.window = window.window;
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
         item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
+        item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
+        item.unresponsive = window.flags & OK_WINDOW_SCENE_UNRESPONSIVE;
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;
@@ -413,7 +826,11 @@ private:
             {
                 return false;
             }
-            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence < sequence_)
+            if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED && !refresh(false))
+            {
+                return false;
+            }
+            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence != sequence_)
             {
                 continue;
             }
@@ -472,12 +889,21 @@ private:
     int display_{-1};
     int windows_{-1};
     char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
-    std::uint32_t handle_{};
+    display_size sizes_[OK_DISPLAY_MAX_MODES]{};
+    unsigned mode_count_{};
+    bool unmapped_{};
+    scanout frame_{};
+    std::uint64_t check_at_{};
+    DisplayControls controls_{};
+    std::uint32_t shown_{};
+    bool lost_{};
+    bool repaint_{};
     Canvas canvas_{};
     Pictures pictures_{};
     Titles titles_{};
     static constexpr std::uint32_t initial_capacity = 8;
     std::uint32_t capacity_{initial_capacity};
+    activation activation_{};
     Retry scene_retry_{}, title_retry_{};
     std::array<Scene, 2> scenes_{};
     std::size_t newest_{};
@@ -497,6 +923,10 @@ int run(int argc, char** argv)
         {
             options.trace = true;
         }
+        else if (strcmp(argv[i], "--user-desktop") == 0 && i + 2 < argc && options.users.add(argv[i + 1], argv[i + 2]))
+        {
+            i += 2;
+        }
         else if (strcmp(argv[i], "--display") == 0 && i + 1 < argc)
         {
             options.display = argv[++i];
@@ -507,7 +937,10 @@ int run(int argc, char** argv)
         }
         else
         {
-            fprintf(stderr, "usage: window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]\n");
+            fprintf(
+                stderr,
+                "usage: window-compositor [--display NAME] [--fonts DIRECTORY] [--user-desktop ID UID] [--trace]\n"
+            );
             return 2;
         }
     }
@@ -518,6 +951,8 @@ int run(int argc, char** argv)
     {
         compositor.run();
     }
+    compositor.stop();
+    compositor.release_views();
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }

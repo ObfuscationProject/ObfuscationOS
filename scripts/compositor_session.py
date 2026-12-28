@@ -143,7 +143,7 @@ def run_scenario(peer: Peer) -> dict:
         checks.append(name)
 
     # The control protocol: state, refusals, order.
-    peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0")
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0 ready=0")
     for request in ("HELLO", "GREETER", "GREETER uid=", "GREETER uid=4294967295", "GREETER uid=07", "GREETER uid=1 x",
                     "START id=0 uid=1", "START id=1", "START uid=1 id=1", "LOCK id=01", "LOCK", "STATUS ", "status"):
         peer.ctl(request, "OKCOMP1 ERROR code=invalid")
@@ -172,7 +172,7 @@ def run_scenario(peer: Peer) -> dict:
     peer.ctl(f"START id=1 uid={peer.user_uid}", "OKCOMP1 ERROR code=exists")
     if display == greeter or not display.endswith("/session-1"):
         raise AssertionError(f"session display {display}")
-    peer.ctl("STATUS", "OKCOMP1 STATUS active=1 locked=0 greeter=1 sessions=1")
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=1 locked=0 greeter=1 sessions=1 ready=0")
     # A peer of another uid is closed at accept, in both directions.
     if peer.user_uid != peer.greeter_uid:
         for name, uid, path in (("spy1", peer.user_uid, greeter), ("spy2", peer.greeter_uid, display),
@@ -301,7 +301,7 @@ def run_scenario(peer: Peer) -> dict:
     peer.act()
     peer.connect()
     peer.wait(r"control=connected pid=\d+\n", "sessiond back")
-    peer.ctl("STATUS", "OKCOMP1 STATUS active=1 locked=1 greeter=1 sessions=1")
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=1 locked=1 greeter=1 sessions=1 ready=1")
     peer.tell("greeter", "exit")
     peer.wait(r"layer=unmapped", "the greeter's end")
     time.sleep(0.3)
@@ -330,7 +330,7 @@ def run_scenario(peer: Peer) -> dict:
     if listed != [("1", "guest")]:
         raise AssertionError(f"the second session's task list: {listed}")
     peer.pixels({(4, 4): peer.background, (4, height - 4): peer.background}, "only the second session")
-    peer.ctl("STATUS", "OKCOMP1 STATUS active=2 locked=0 greeter=1 sessions=2")
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=2 locked=0 greeter=1 sessions=2 ready=1")
     peer.tell("guest", "stubborn solo")
     began = time.monotonic()
     peer.act()
@@ -358,7 +358,7 @@ def run_scenario(peer: Peer) -> dict:
     peer.ctl("END id=1")
     if time.monotonic() - began > 4:
         raise AssertionError("END waited although every window closed")
-    peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=1 sessions=0")
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=1 sessions=0 ready=0")
     peer.pixels({centre: LOCK}, "the greeter at the end")
     passed("end")
     return {"checks": checks, "lock": {"after": lock_record.group(1), "frame": int(lock_record.group(2))},

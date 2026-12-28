@@ -39,7 +39,7 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
-                        r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})\n")
+                        r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
 TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
 EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) "
@@ -47,7 +47,7 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
-              r"|(?P<action>cancel|blur|close)"
+              r"|(?P<action>cancel|blur|close|complete)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
               r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
@@ -151,8 +151,9 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
             frames.append({"frame": int(match.group(1)), "consumed": int(match.group(2)),
                            "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
                            "focus": int(match.group(6)), "select": match.group(7), "digest": match.group(8)})
+            warning = f"warning={match.group(9)} " if match.group(9) in ("1", "2") else ""
             lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(8)} {match.group(6)} "
-                         f"{match.group(7)}")
+                         f"{warning}{match.group(7)}")
     rows: dict[int, dict] = {}
     for match in TERM_ROW.finditer(text):
         rows[int(match.group(1))] = {"text": bytes.fromhex(match.group(2)).decode("utf-8", errors="replace"),
@@ -224,6 +225,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     if ready["language"] is not None:
         lines.append(f"language {ready['language']}")
     events, frames, io = 0, [], []
+    if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
+        lines.append("async")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
@@ -418,7 +421,9 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         if not started:
             continue
-        if body.startswith("io=list "):
+        if body == "async":
+            lines.append("async")
+        elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
                 raise RuntimeError("a listing too large to replay")
@@ -439,7 +444,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"op {m.group(3)}")
             io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
-            m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(\d+)$", body)
+            m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
             lines.append(f"op {m.group(4)}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),

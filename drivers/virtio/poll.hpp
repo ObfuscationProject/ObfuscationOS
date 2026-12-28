@@ -34,6 +34,41 @@ inline constexpr bool polling_selected = false;
 // registers a live device updates at once and keep their own short deadlines.
 inline constexpr ok::u64 request_deadline_ns = 120'000'000'000;
 
+// The device gate serializes attachment. Only a successful binding sticks.
+template <class Transport>
+bool attach_device(ok::interrupt::DeviceBinding& irq, Transport& transport)
+{
+    if (polling_selected || irq.bound() || !ok::interrupt::platform_irqs_started())
+    {
+        return false;
+    }
+    auto line = transport.interrupt_line();
+    if (!line || !ok::interrupt::bind_device_irq(irq, line.value().line, line.value().trigger))
+    {
+        return false;
+    }
+    transport.enable_interrupts();
+    return true;
+}
+
+inline ok::Status detach_device(ok::interrupt::DeviceBinding& irq)
+{
+    return irq.bound() ? ok::interrupt::unbind_device_irq(irq) : ok::Status{};
+}
+
+// PREPARE shares PID 1's retirement deadline with service teardown.
+template <class Probe>
+ok::Status request_capability(ok::interrupt::DeviceBinding::RequestGate& gate, Probe probe)
+{
+    if (!gate.try_enter())
+    {
+        return ok::Status::busy("Virtio request in progress");
+    }
+    const auto result = probe();
+    gate.leave();
+    return result;
+}
+
 // What a failed wait reports, naming the device and the wait.
 struct WaitSubject
 {
@@ -53,7 +88,26 @@ inline constexpr WaitSubject network_transmit{
 };
 inline constexpr WaitSubject network_reset{"Virtio net monotonic clock regressed", "Virtio net reset timed out"};
 
-// Serialized boot-CPU polling. Completion wins a deadline tie; a clock error
+// A stalled clock must not strand the last CPU. Moving clocks keep the full host deadline.
+struct PollLimit
+{
+    static constexpr ok::u32 max_stalled = 1u << 20;
+    ok::u64 last;
+    ok::u32 stalled{};
+
+    bool expired(ok::u64 now)
+    {
+        if (now <= last)
+        {
+            return now < last || ++stalled >= max_stalled;
+        }
+        last = now;
+        stalled = 0;
+        return false;
+    }
+};
+
+// Bounded polling on the calling CPU. Completion wins a deadline tie; a clock error
 // is explicit. Iteration count and CPU speed are not elapsed-time measures.
 // Inside a free syscall (KERNEL_FREE: no kernel lock) every pass serves this
 // CPU's pending top halves, so a kernel-lock holder waiting for a line routed
@@ -65,6 +119,7 @@ requires requires(Ready ready, Clock clock) {
 }
 ok::Status poll_until(const WaitSubject& subject, Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
 {
+    PollLimit limit{start};
     for (;;)
     {
         if (ready())
@@ -77,22 +132,19 @@ ok::Status poll_until(const WaitSubject& subject, Ready ready, Clock clock, ok::
         {
             return now.status();
         }
-        if (now.value() < start)
+        if (now.value() < limit.last)
         {
             return ok::Status::fault(subject.regressed);
         }
-        if (now.value() - start >= timeout)
+        if (now.value() - start >= timeout || limit.expired(now.value()))
         {
             return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
         }
     }
 }
 
-// Interrupt-driven completion: ready() is checked once, then again only after
-// signalled() reports that the device's own line fired; other wakes (the tick,
-// other lines) only advance the deadline. wait() sleeps until an interrupt has
-// been taken and its bottom halves have run, and returns false when the
-// platform cannot sleep: the rest of the deadline is then polled.
+// Check the used ring every 16 wakes in case the device lost an interrupt.
+// A refused sleep switches to polling for the rest of the original deadline.
 //
 // SMP: the caller may hold the kernel lock or run a free syscall without it
 // (kernel smp-scaling WP7a), on any CPU. The device's line may be routed to
@@ -117,7 +169,10 @@ ok::Status wait_until(
     Wait wait
 )
 {
-    for (bool check = true;; check = signalled())
+    PollLimit limit{start};
+    ok::u32 wakes{};
+    bool polling = false;
+    for (bool check = true;; check = polling || signalled() || (++wakes % 16 == 0))
     {
         if (check && ready())
         {
@@ -128,17 +183,21 @@ ok::Status wait_until(
         {
             return now.status();
         }
-        if (now.value() < start)
+        if (now.value() < limit.last)
         {
             return ok::Status::fault(subject.regressed);
         }
-        if (now.value() - start >= timeout)
+        if (now.value() - start >= timeout || limit.expired(now.value()))
         {
             return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
         }
-        if (!wait())
+        if (polling)
         {
-            return poll_until(subject, ready, clock, start, timeout);
+            ok::smp::serve_while_polling();
+        }
+        else if (!wait())
+        {
+            polling = true;
         }
     }
 }
@@ -194,15 +253,4 @@ inline bool wait_for_device_interrupt()
     return true;
 }
 
-// The same for a driver waiting on its own bound line: top halves of other
-// lines on other CPUs do not end the halt (the kernel's waiting_line).
-inline bool wait_for_device_line(ok::interrupt::IrqLine line)
-{
-    if (!ok::interrupt::wait_for_line(line))
-    {
-        return false;
-    }
-    static_cast<void>(ok::interrupt::drain_platform_irqs());
-    return true;
-}
 } // namespace os::drivers::detail

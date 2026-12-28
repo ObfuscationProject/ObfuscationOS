@@ -2,12 +2,83 @@
 
 `wlgreeter`, the login and lock screen, and `wldesktop`, the desktop: the
 wallpaper, the panel with the launcher and the task list, the power menu and
-notices. Both are static musl Wayland clients on okgui (docs/DESKTOP_APPS.md)
+notices. The default builds are static musl Wayland clients on okgui (docs/DESKTOP_APPS.md)
 in the look of docs/design/ART_DIRECTION.md. How they meet the compositor and
 `sessiond` is fixed in docs/plans/DESKTOP_CONTRACT.md. In a fresh install the
 names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
 
-## Processes
+## Native windows
+
+The [native build](DESKTOP_APPS.md#native-programs) uses a manager-selected
+desktop. The greeter runs only on its dedicated desktop. The manager selects one shell connection for each, with shared watches and timer.
+The client subscribes to output changes and waits for a nonzero extent
+before laying out the first form. Each surface waits for its own configure.
+
+The background anchors to all four edges. The background or greeter lock
+can take the shell's protected picture for full output coverage.
+Further pictures use ordinary space while that picture is held.
+Full output coverage needs a suitable manager mode.
+The greeter still requires a separate isolated desktop. The top panel reserves 34 pixels after
+its first accepted picture. Updating the clock repaints only the panel.
+Menus and confirmations use exclusive overlays. Notices leave focus alone.
+An outside press closes the overlay and its serial prevents reopening it
+on the same panel button. The greeter takes the exclusive lock layer.
+Only the manager can isolate, show or lock desktops. READY means a root
+picture was presented. It cannot prove scanout, completed lock coverage
+or successful startup of other programs.
+
+The shell follows the service cursor up to 256 toplevels, refreshing on
+list changes. A reused slot removes the previous full ID. Activation,
+minimization and close use the geometry, full ID and state of the last
+completed panel frame. Clicks on vanished tasks do nothing. Focus, minimized state and
+unresponsive status come from the service. Process inspection in
+`wltasks` is separate.
+
+The native build stages Pinyin. Session management owns its startup and
+authorization. The greeter suppresses password frame digests. Passwords
+stay out of [native text input](NATIVE_IME.md). The manager switch and
+default image remain step 5.
+
+## Closing windows and leaving a session
+
+The desktop and greeter ignore an ordinary frame close. A task close
+asks just that program. The editor keeps dirty text until a fresh Ctrl+Q
+confirms a completed warning frame, even after several close requests.
+Terminal uses the same warning and confirmation before signaling a live
+program. Cancelling or repeating Close leaves the PTY alone.
+
+Log out, Restart and Shut down start on Cancel. The affirmative action
+asks each listed window to close once. Desktop keeps dispatching input
+but blocks launches while asking, waiting and requesting teardown.
+Until enumeration completes, or after overflow, the window count is
+unknown. The panel and direct children cannot establish session membership.
+Until the session manager can check a session job, the process count is
+unknown even with an empty panel. When the last window closes, or after
+five seconds, a separate warning offers Force exit with Cancel selected.
+Only explicit force consent can end a session with an unknown count.
+Force exit requires fresh input after the warning frame completes.
+On native connections, the toolkit defers presentation callbacks and the
+next draw until reads reach EAGAIN, even across a full dispatch quota.
+This also keeps older Ctrl+Q presses from confirming an editor or
+terminal warning.
+A frame callback cannot establish physical scanout. Only an explicit
+force decision accepts loss of unsaved work.
+On native desktops the root session service owns the programs. A shell
+requests launches, lock and explicit logout on its private stream.
+The manager checks the observed desktop, shell PID and generation
+before forwarding a launch or accepting a session action. Programs
+start with the account's credentials and environment. Retiring the
+shell or losing its stream leaves them running. After explicit logout
+the manager retries END_DESKTOP while display retirement is pending,
+then the owner stops and reaps its application children. A failed lock
+leaves the session alive. Native power control is unavailable.
+
+On Wayland sessiond accepts ordinary logout and power requests for a graphical
+session only from its leader. A lock greeter must unlock first.
+An administrator ending a session, service loss or a fatal signal can
+still terminate programs without this exchange.
+
+## Wayland processes
 
 ```
  sessiond (root) --- OKCOMP1 --- compositor (ok_shell_v1)
@@ -46,18 +117,46 @@ greeter's own socket, with exclusive keyboard focus.
 
 | Mode | Screen |
 | --- | --- |
-| starting | "waiting for the login service"; asks again every second |
-| enroll | no account yet: name, password, password again; then logs that account in |
+| starting | "waiting for the login service"; one greeter-only `USERS` snapshot, retry on the next tick after failure |
+| enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` opens the session and both fields are wiped at send |
 | login | the accounts (more than one: a list), the password field |
 | lock | the account that locked the session and its password field |
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
 
+The greeter waits for `END` before showing a form. An empty snapshot selects
+enrollment. Otherwise the list starts with the administrator. An interrupted
+reply is discarded and never enables enrollment. Escape can dismiss a
+discovery error without cancelling the next retry. Idle enrollment and login
+refresh every ten seconds, on `created` and when `WATCH` reconnects. This
+also covers a console registration or late enrollment with no event.
+A refresh uses a separate list until `END`, preserves the selected name
+and waits while someone is typing, confirming power or awaiting a reply.
+Only a complete `OKSESS1 CREATED id=N` line with one nonzero decimal
+session ID opens the desktop. Extra fields and embedded NULs are invalid.
+If the enrollment reply is lost or malformed, the greeter clears both
+passwords and asks for the accounts again before offering either form.
+An enrollment error survives discovery retries. An empty list restores the
+error on the form. If an account exists, the login screen says so and asks
+the user to try opening the desktop again. Sessiond cancels the launch
+if the enrolling connection closes before it can send the whole reply.
+A successful send cannot prove that the greeter read the reply.
+
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong
 password says so, empties the field and keeps the focus there. Caps Lock is
-shown at the field. Restart and Shut down ask first. The button at the
+shown at the field. Restart and Shut down ask first; the lock screen does not
+offer them, a session is ended by its own user. The button at the
 bottom left switches between Chinese and English for this greeter only.
+Resizing or switching languages restores the active form field, including
+either password field during enrollment. A held key cannot repeat into
+another field after a focus change or a layout rebuild.
+
+A rebuild needs every field, button and account row. A failed language
+change keeps the old form. A failed resize returns an error to the client,
+which exits. If a mode change cannot build its form, the greeter wipes
+the secrets, stops issuing requests and exits with an error. The supervisor
+can restart it while the session remains locked.
 
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
 lock screen of a session; a running greeter also follows `sessiond`'s `WATCH`
@@ -75,6 +174,16 @@ frames presented after a session switch.
 
 `wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH] [--input-method PATH]`
 
+When launched by sessiond, the shell acknowledges startup with `R` on
+`OK_DESKTOP_START_FD`, an inherited socket that can be any valid descriptor
+above standard error, and clears the variable. It waits there for `G` before it
+opens a window or starts an application, and closes the descriptor. End of file
+means that the login was given up; the shell then exits (failure code `start`).
+
+Sessiond owns the graphical session. Today it ends the session when
+the shell leader exits. The planned job-based design keeps applications
+in the service's session across replacement of the shell.
+
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
@@ -84,7 +193,7 @@ frames presented after a session switch.
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
-  how many windows are open, and keep the focus on Cancel, so a bare Enter
+  how many windows are open when known, and keep the focus on Cancel, so a bare Enter
   never ends the session. Confirmation requires a fresh key press or a
   completed click. Losing the pointer or keyboard focus cancels a held
   button without activating it.
@@ -93,7 +202,10 @@ frames presented after a session switch.
 - **Programs** start in the home directory with the session's environment
   and a clean descriptor table and signal state. The leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
-  two seconds, sends SIGKILL, and exits with 0. After a granted log out,
+  two seconds, sends SIGKILL, reaps without waiting and exits with 0.
+  Sessiond reports processes that outlive the KILL once and keeps the
+  session's resources until the last one is gone. The greeter does not show
+  that yet. After a granted log out,
   restart or shut down the compositor closes the session before that signal
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
@@ -108,7 +220,10 @@ panel and every open popup; an open notice keeps what it said.
 `$HOME/.config/okgui/settings.conf`, which wins key by key and is the file
 written. A program that saves one key keeps the lines it does not know. The
 greeter reads the system's file only. `wlsettings` chooses names, language and
-wallpaper.
+wallpaper. Its Display page uses the compositor's `ok_display_v1` global.
+The compositor keeps the confirmed screen size in `/var/display/size` for
+all accounts. The greeter and panel resize with the output, including
+during a trial and its 15-second rollback.
 
 ## Markers and tests
 
@@ -118,6 +233,12 @@ A button activates only when the left press and release hit the same button.
 Releasing elsewhere cancels the press and repaints it.
 A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
+Resizing the greeter keeps the focused field and clears pending gestures
+and preedit. It builds the replacement form before releasing the old one.
+The first layer draw may cache up to 786,432 wallpaper pixels. A larger
+layer or a failed allocation uses a solid background. A failed form
+ends the greeter without submitting the incomplete native picture.
+
 The greeter updates both old and new clock bounds and clips field edits
 to the card. Resizing resets both buffers. Layers with a transparency
 key still repaint in full.

@@ -12,6 +12,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
+ *   OK_LOGS async     file results take effect at OK_LOGS ev=N complete
  *   OK_LOGS ready window=WxH font=PX files=HEX,...|- language=0|1 title=HEX (1: Chinese)
  *   OK_LOGS io=size path=HEX result=E size=N
  *   OK_LOGS io=read path=HEX result=E bytes=N data=HEX|-
@@ -20,6 +21,7 @@
  *   OK_LOGS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "filejob.h"
 #include "gui.h"
 #include "logs.h"
 
@@ -43,6 +45,7 @@ struct app
     gui_chrome chrome;
     int drawn_focus;
     logs_app logs;
+    gui_file_job job;
     gui_window* window;
     unsigned events, drawn_events;
     int drawn_source, drawn_lines;
@@ -75,58 +78,42 @@ static int real_size(void* context, const char* path, unsigned long long* size)
     struct stat status;
     int error = stat(path, &status) ? errno : 0;
     *size = error ? 0 : (unsigned long long)status.st_size;
-    char* path_hex = hex_of(path, strlen(path));
-    gui_report("OK_LOGS io=size path=%s result=%d size=%llu\n", path_hex ? path_hex : "", error, *size);
-    free(path_hex);
     return error;
 }
 
 static int real_read(void* context, const char* path, char** data, size_t* length)
 {
     (void)context;
-    int error = 0;
-    char* buffer = malloc(LOGS_TAIL_BYTES + 1);
-    size_t used = 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (!buffer)
+    int stream = !strcmp(path, "/dev/kmsg") || !strcmp(path, "/proc/kmsg");
+    return gui_read_tail(path, LOGS_TAIL_BYTES, data, length, stream);
+}
+
+static void report_log(const logs_request* r)
+{
+    if (!gui_reporting())
     {
-        error = ENOMEM;
+        return;
     }
-    else if (fd < 0)
+    for (int i = 0; i < r->source.path_count && i <= r->index; ++i)
     {
-        error = errno;
+        const char* path = r->source.paths[i];
+        char* path_hex = hex_of(path, strlen(path));
+        gui_report(
+            "OK_LOGS io=size path=%s result=%d size=%llu\n",
+            path_hex ? path_hex : "",
+            r->errors[i],
+            r->errors[i] ? 0 : r->size
+        );
+        free(path_hex);
     }
-    else
+    if (!r->read)
     {
-        /* The tail: devices such as /dev/kmsg are read from their start. */
-        struct stat status;
-        if (fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > (off_t)LOGS_TAIL_BYTES)
-        {
-            lseek(fd, status.st_size - (off_t)LOGS_TAIL_BYTES, SEEK_SET);
-        }
-        while (used < LOGS_TAIL_BYTES)
-        {
-            ssize_t got = read(fd, buffer + used, LOGS_TAIL_BYTES - used);
-            if (got < 0)
-            {
-                if (errno == EINTR)
-                {
-                    continue;
-                }
-                error = errno;
-                break;
-            }
-            if (got == 0)
-            {
-                break;
-            }
-            used += (size_t)got;
-        }
+        return;
     }
-    if (fd >= 0)
-    {
-        close(fd);
-    }
+    const char* path = r->source.paths[r->index];
+    int error = r->error;
+    const char* buffer = r->data;
+    size_t used = r->length;
     char *path_hex = hex_of(path, strlen(path)), *hex = error ? NULL : hex_of(buffer, used);
     gui_report(
         "OK_LOGS io=read path=%s result=%d bytes=%lu data=%s\n",
@@ -137,15 +124,6 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
     );
     free(path_hex);
     free(hex);
-    if (error)
-    {
-        free(buffer);
-        return error;
-    }
-    buffer[used] = 0;
-    *data = buffer;
-    *length = used;
-    return 0;
 }
 
 static void real_failed(void* context, const char* step, int error)
@@ -179,6 +157,23 @@ static void after_event(struct app* app)
     else
     {
         gui_report("OK_LOGS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
+}
+
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_log(&app->logs.request);
+    gui_report("OK_LOGS ev=%u complete\n", ++app->events);
+}
+
+static void ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    if (gui_file_finished(&app->job, fd, events))
+    {
+        gui_io_complete(app->logs.io.queue, app->job.work);
+        after_event(app);
     }
 }
 
@@ -238,7 +233,7 @@ static void wheel(void* user, int x, int y, int steps)
 static void timer(void* user)
 {
     struct app* app = user;
-    if (!app->logs.follow)
+    if (!app->logs.follow || app->logs.pending)
     {
         return;
     }
@@ -331,9 +326,9 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
     const char* name = gui_display_name("logs", "Logs");
-    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
+    if (!fonts)
     {
         return fail("fonts");
     }
@@ -359,7 +354,9 @@ int main(int argc, char** argv)
         free(hex);
     }
     gui_window_handlers handlers = {
+        .widgets = &app.logs.ui,
         .draw = draw,
+        .ready = ready,
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
@@ -374,6 +371,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     char* title_hex = hex_of(name, strlen(name));
     gui_report(
         "OK_LOGS ready window=%dx%d font=%d files=%s language=%d title=%s\n",
@@ -385,6 +383,8 @@ int main(int argc, char** argv)
         title_hex ? title_hex : ""
     );
     free(title_hex);
+    gui_report("OK_LOGS async\n");
+    app.logs.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);
     logs_select(&app.logs, source);
     app.interval = interval > 0 ? interval : 500;
@@ -395,10 +395,10 @@ int main(int argc, char** argv)
     {
         fail("dispatch");
     }
+    gui_file_stop(&app.job);
     gui_window_close(app.window);
     logs_free(&app.logs);
     gui_chrome_close(&app.chrome);
-    gui_fontset_close(fonts);
     gui_report("OK_LOGS exit=%d\n", status);
     return status;
 }

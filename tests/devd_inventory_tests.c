@@ -38,6 +38,29 @@ static void record(void* context, enum dd_change change, const struct dd_entry* 
     );
 }
 
+static void policy(void)
+{
+    static struct dd_snapshot published, scan;
+    const struct dd_rule rule = {.path = "/dev/seat0", .uid = 71, .gid = 71, .mode = 0600};
+    struct dd_entry seat = node(rule.path, 'c', 10, 242, 0666);
+    seat.inode = 42;
+    assert(!dd_add(&published, &seat));
+    scan = published;
+    scan.entries[0].uid = scan.entries[0].gid = 71;
+    scan.entries[0].mode = 0600;
+    dd_policy_applied(&published, &rule, 43);
+    assert(dd_diff(&published, &scan, 0, 0) == 1);
+    dd_policy_applied(&published, &rule, seat.inode);
+    assert(!dd_diff(&published, &scan, 0, 0));
+    char text[DD_SNAPSHOT_BYTES];
+    assert(dd_encode(&published, 1, text, sizeof(text)) && strstr(text, "mode=0600 uid=71 gid=71"));
+    scan.entries[0].uid = 0;
+    assert(dd_diff(&published, &scan, 0, 0) == 1);
+    scan = published;
+    ++scan.entries[0].inode;
+    assert(dd_diff(&published, &scan, 0, 0) == 1);
+}
+
 static void inventory(void)
 {
     static struct dd_snapshot a, b;
@@ -155,6 +178,7 @@ static void configuration(void)
 int main(void)
 {
     inventory();
+    policy();
     cpulists();
     configuration();
     puts("devd inventory, cpulist and configuration controls passed");

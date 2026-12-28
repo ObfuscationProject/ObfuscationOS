@@ -53,16 +53,14 @@ Date: 2026-12-15. Status: accepted.
 
 ## Limits and consequences
 
-- Names are at most 24 bytes, versions 23, path components 31 (the kernel's
-  VFS name limit) and paths 200; at most 256 entries, a 64 KiB manifest and
-  a 16 MiB payload per package; modes are a short allow list (no set-id
-  bits; the only group/world-writable mode is the sticky 1777 directory).
-- oksh runs only `/bin/NAME`, so exported commands are run by path
-  (`/usr/pkg/bin/NAME`) until a shell with `PATH` search is the console.
+- OKPKG 1 limits names and exports to 24 bytes, versions to 23, path
+  components and archive filenames to 31 and paths to 200. Packages allow
+  up to 256 entries, a 64 KiB manifest and a 16 MiB payload. The only
+  group/world-writable mode is the sticky 1777 directory.
+- oksh looks for bare commands in `/bin` and then `/usr/pkg/bin`.
 - Store packages cannot place files outside their tree (no `/etc` drop-ins);
   configuration ownership and package dependencies are later work.
-- Keys are per build (`tools/build_packages.py` generates one unless given
-  `--key`); release key custody and key rotation are not decided here.
-- Formatting a disk stays on the host (`rootfs-blank`) until the guest
-  e2fsprogs port exists (WT2.4 open item); the installer lays a root down on
-  an empty journalled volume.
+- Product images take public keys and signed snapshots for a compatible
+  release track. Disposable keys are confined to qualification fixtures.
+- The installer needs an empty journalled volume. Use `rootfs-blank` on
+  the host or `pkg format` on the recovery image with guest e2fsprogs.

@@ -44,8 +44,8 @@ task("desktop-fonts")
 task_end()
 
 task("desktop-build")
-    set_menu {usage = "xmake desktop-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --scanner=DIR --archives=DIR --fonts=DIR --fonts-manifest-sha256=HEX --out=DIR",
-        description = "Build FreeType, HarfBuzz, okgui, wlterm and wledit as static musl programs for one profile without executing them",
+    set_menu {usage = "xmake desktop-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR [--backend=wayland --scanner=DIR | --backend=native --kernel-sdk=DIR] --archives=DIR --fonts=DIR --fonts-manifest-sha256=HEX --out=DIR",
+        description = "Build the Wayland or native desktop for one musl profile without executing them",
         options = {
             {nil, "arch", "kv", nil, "Architecture profile"},
             {nil, "mode", "kv", nil, "debug or release"},
@@ -54,6 +54,8 @@ task("desktop-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "backend", "kv", "wayland", "Window backend (wayland or native)"},
+            {nil, "kernel-sdk", "kv", nil, "Kernel SDK for the native backend"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
             {nil, "archives", "kv", nil, "Directory with the pinned archives"},
             {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
@@ -62,37 +64,101 @@ task("desktop-build")
         }}
     on_run(function ()
         import("core.base.option")
-        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "scanner", "archives", "fonts",
+        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "archives", "fonts",
                                "fonts-manifest-sha256", "out"}) do
             assert(option.get(name), "desktop-build requires --%s", name)
         end
         local absolute = {["musl-build"] = true, toolchain = true, ["ppc-clang"] = true, ["softfp-build"] = true,
-                          scanner = true, archives = true, fonts = true, out = true}
+                          ["kernel-sdk"] = true, scanner = true, archives = true, fonts = true, out = true}
         os.execv("python3", desktop_tool_arguments(option, "tools/build_desktop.py", "build",
             {"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build", "softfp-manifest-sha256",
-             "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
+             "backend", "kernel-sdk", "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
 
 task("desktop-host-test")
-    set_menu {usage = "xmake desktop-host-test --archives=DIR --fonts=DIR --scanner=DIR --output=DIR [--sanitize]",
-        description = "Hosted model test: the toolkit and application unit tests, and wlterm and wledit sessions on the host compositor",
+    set_menu {usage = "xmake desktop-host-test --archives=DIR --fonts=DIR [--backend=wayland --scanner=DIR | --backend=native --kernel-sdk=DIR] --output=DIR [--sanitize]",
+        description = "Run the Wayland desktop tests or the native window service model on the host",
         options = {
             {nil, "archives", "kv", nil, "Directory with the pinned archives"},
             {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
+            {nil, "backend", "kv", "wayland", "Window backend (wayland or native)"},
+            {nil, "kernel-sdk", "kv", nil, "Kernel SDK for the native backend"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build"},
             {nil, "output", "kv", nil, "New evidence directory"},
             {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
         }}
     on_run(function ()
         import("core.base.option")
-        for _, name in ipairs({"archives", "fonts", "scanner", "output"}) do
+        for _, name in ipairs({"archives", "fonts", "output"}) do
             assert(option.get(name), "desktop-host-test requires --%s", name)
         end
         os.execv("python3", desktop_tool_arguments(option, "tests/desktop/run_host_tests.py", nil,
-            {"archives", "fonts", "scanner", "output", "sanitize"},
-            {archives = true, fonts = true, scanner = true, output = true}),
+            {"archives", "fonts", "backend", "kernel-sdk", "scanner", "output", "sanitize"},
+            {archives = true, fonts = true, ["kernel-sdk"] = true, scanner = true, output = true}),
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    end)
+task_end()
+
+task("native-ime-host-test")
+    set_menu {usage = "xmake native-ime-host-test --kernel-sdk=DIR [--sanitize] [--model-sockets]",
+        description = "Hosted native text input tests with a debug x86_64 Kernel SDK",
+        options = {
+            {nil, "kernel-sdk", "kv", nil, "Exported debug x86_64 Kernel SDK"},
+            {nil, "model-sockets", "k", nil, "Model restricted socket calls in a sandbox"},
+            {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        assert(option.get("kernel-sdk"), "native-ime-host-test requires --kernel-sdk")
+        os.execv("python3", desktop_tool_arguments(option, "tests/desktop/native_ime.py", nil,
+            {"kernel-sdk", "sanitize", "model-sockets"}, {["kernel-sdk"] = true}))
+    end)
+task_end()
+
+task("native-ime-build")
+    set_menu {usage = "xmake native-ime-build --arch=ARCH --mode=MODE --kernel-sdk=DIR --musl-build=DIR --toolchain=DIR --out=DIR",
+        description = "Build the native text input archive and pinyin engine for one musl profile",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "kernel-sdk", "kv", nil, "Exported Kernel SDK for this profile"},
+            {nil, "musl-build", "kv", nil, "Admitted static musl build"},
+            {nil, "toolchain", "kv", nil, "Toolchain that built musl"},
+            {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
+            {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build"},
+            {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "out", "kv", nil, "New output directory"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        for _, name in ipairs({"arch", "mode", "kernel-sdk", "musl-build", "toolchain", "out"}) do
+            assert(option.get(name), "native-ime-build requires --%s", name)
+        end
+        local absolute = {["kernel-sdk"] = true, ["musl-build"] = true, toolchain = true, out = true,
+                          ["ppc-clang"] = true, ["softfp-build"] = true}
+        os.execv("python3", desktop_tool_arguments(option, "tools/build_native_ime.py", nil,
+            {"arch", "mode", "kernel-sdk", "musl-build", "toolchain", "ppc-clang", "softfp-build",
+             "softfp-manifest-sha256", "out"}, absolute))
+    end)
+task_end()
+
+task("native-session-host-test")
+    set_menu {usage = "xmake native-session-host-test --desktop=DIR --host=DIR --kernel-sdk=DIR",
+        description = "Run the native desktop programs, pinyin and a Wayland client on one modeled seat",
+        options = {
+            {nil, "desktop", "kv", nil, "Native desktop host build"},
+            {nil, "host", "kv", nil, "Compositor host build with wlgrow"},
+            {nil, "kernel-sdk", "kv", nil, "Same Kernel SDK as the native host build"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local names = {"desktop", "host", "kernel-sdk"}
+        for _, name in ipairs(names) do
+            assert(option.get(name), "native-session-host-test requires --%s", name)
+        end
+        os.execv("python3", desktop_tool_arguments(option, "tests/desktop/native_session.py", nil,
+            names, {desktop = true, host = true, ["kernel-sdk"] = true}))
     end)
 task_end()

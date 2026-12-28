@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include "../../apps/lib/pipe_probe.h"
+
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -138,7 +140,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -222,6 +224,8 @@ static int heap_tests(void)
     return 0;
 }
 
+#include "heap_pressure.h"
+
 #include <sys/syscall.h>
 
 static int musl_heap_tests(void)
@@ -252,42 +256,19 @@ static int musl_heap_tests(void)
     {
         return result;
     }
-    void* allocations[64];
-    unsigned count = 0;
-    for (; count < 64; ++count)
+    result = heap_pressure();
+    if (result)
     {
-        errno = 0;
-        allocations[count] = malloc(8192);
-        if (!allocations[count])
-        {
-            break;
-        }
-        memset(allocations[count], (unsigned char)count, 8192);
+        return result;
     }
-    if (!(count > 0 && count < 64 && errno == ENOMEM))
-    {
-        return failure(82, (int)count);
-    }
-    for (unsigned i = 0; i < count; ++i)
-    {
-        unsigned char* ptr = allocations[i];
-        for (unsigned j = 0; j < 8192; ++j)
-        {
-            REQUIRE(ptr[j] == (unsigned char)i, 83);
-        }
-        free(ptr);
-    }
-    void* again = malloc(8192);
-    REQUIRE(again != 0, 84);
-    free(again);
-    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n";
+    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 85);
     return 0;
 }
 
+#include <signal.h>
 #include <sys/wait.h>
 #if defined(__riscv) && __riscv_xlen == 32
-#include <signal.h>
 
 #include <stddef.h>
 _Static_assert(sizeof(siginfo_t) == 128, "RV32 siginfo size");
@@ -360,9 +341,9 @@ static int process_probe_main(int argc, char** argv, char** envp)
     REQUIRE(waitpid(child, &status, 0) == -1 && errno == ECHILD, 102);
     /* Reap every child before retrying; a full native page/table pool may
        report ENOMEM before the common child/process limit reports EAGAIN. */
-    pid_t children[64];
+    pid_t children[OK_SDK_MAX_PROCESSES];
     unsigned child_count = 0;
-    for (; child_count < 64; ++child_count)
+    for (; child_count < OK_SDK_MAX_PROCESSES; ++child_count)
     {
         errno = 0;
         pid_t next = fork();
@@ -376,7 +357,10 @@ static int process_probe_main(int argc, char** argv, char** envp)
         }
         children[child_count] = next;
     }
-    if (!(child_count > 0 && child_count < 64 && (errno == EAGAIN || errno == ENOMEM)))
+    int limit_error = errno;
+    REQUIRE(!pressure_reap(children, child_count, 19), 105);
+    errno = limit_error;
+    if (!(child_count > 0 && child_count < OK_SDK_MAX_PROCESSES && (errno == EAGAIN || errno == ENOMEM)))
     {
         return failure(104, (int)child_count);
     }
@@ -403,17 +387,13 @@ static int process_probe_main(int argc, char** argv, char** envp)
         line[length++] = '\n';
         REQUIRE(write(1, line, length) == (ssize_t)length, 109);
     }
-    for (unsigned i = 0; i < child_count; ++i)
-    {
-        REQUIRE(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) && WEXITSTATUS(status) == 19, 105);
-    }
     child = fork();
     REQUIRE(child >= 0, 106);
     if (!child)
     {
         _exit(23);
     }
-    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 23, 107);
+    REQUIRE(!pressure_reap(&child, 1, 23), 107);
     static const char capacity_marker[] = "OK_MUSL_PROCESS_CAPACITY bounded=pass reap=pass retry=pass\n";
     REQUIRE(write(1, capacity_marker, sizeof capacity_marker - 1) == sizeof capacity_marker - 1, 108);
     static const char marker[] =
@@ -536,7 +516,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
     errno = 0;
     REQUIRE(dup2(-1, copied) == -1 && errno == EBADF && fcntl(copied, F_GETFD) == 0, 164);
     errno = 0;
-    REQUIRE(fcntl(fd, F_DUPFD, 32) == -1 && errno == EINVAL, 165);
+    REQUIRE(fcntl(fd, F_DUPFD, OK_SDK_MAX_PROCESS_FDS) == -1 && errno == EINVAL, 165);
 #if __SIZEOF_LONG__ == 8
     REQUIRE(syscall(DESCRIPTOR_SYSCALL, (1UL << 32) | fd, (1UL << 32) | F_GETFD, 0) == FD_CLOEXEC, 186);
     REQUIRE(syscall(DESCRIPTOR_SYSCALL, fd, F_DUPFD_CLOEXEC, (1UL << 32) | 27) == 27 && close(27) == 0, 187);
@@ -552,7 +532,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
     int status = -1;
     REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 37, 167);
     REQUIRE(fcntl(25, F_GETFD) == FD_CLOEXEC && fcntl(26, F_GETFD) == FD_CLOEXEC, 168);
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -562,7 +542,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
             break;
         }
     }
-    REQUIRE(count > 0 && count < 64 && errno == EMFILE, 169);
+    REQUIRE(count > 0 && count < OK_SDK_MAX_PROCESS_FDS && errno == EMFILE, 169);
     errno = 0;
     REQUIRE(fcntl(fd, F_DUPFD_CLOEXEC, 0) == -1 && errno == EMFILE, 170);
     REQUIRE(dup2(fd, copied) == copied, 171);
@@ -584,6 +564,168 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
         "OK_MUSL_FDS dup=pass fcntl=pass shared_offset=pass flags=pass exec=pass pressure=pass\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 177);
     return 0;
+}
+
+static int broken_pipe_errno(int fd)
+{
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, previous;
+    REQUIRE(sigemptyset(&ignore.sa_mask) == 0 && sigaction(SIGPIPE, &ignore, &previous) == 0, 204);
+    errno = 0;
+    int broken = write(fd, "x", 1) == -1 && errno == EPIPE;
+    int empty = write(fd, "", 0) == 0;
+    REQUIRE(sigaction(SIGPIPE, &previous, 0) == 0, 206);
+    REQUIRE(broken, 205);
+    REQUIRE(empty, 206);
+    return 0;
+}
+
+static int local_pipe_pressure(void)
+{
+    /* Leave one descriptor free without holding any pipes. */
+    int next = 3, result = 0, pair[2];
+    while (next < OK_SDK_MAX_PROCESS_FDS - 1)
+    {
+        int fd = dup(1);
+        if (fd != next)
+        {
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+            result = 224;
+            break;
+        }
+        ++next;
+    }
+    if (!result)
+    {
+        if (!pipe(pair))
+        {
+            close(pair[0]);
+            close(pair[1]);
+            result = 225;
+        }
+        else if (errno != EMFILE)
+        {
+            result = 225;
+        }
+        else if (syscall(SYS_pipe2, (void*)-1, 0) != -1 || errno != EMFILE)
+        {
+            result = 241;
+        }
+    }
+    while (next > 3)
+    {
+        if (close(--next))
+        {
+            result = 226;
+        }
+    }
+    return result;
+}
+
+/* Each holder keeps one end per pipe until the parent releases them all. */
+static void hold_pipes(int gate, int report)
+{
+    int pair[2];
+    for (unsigned i = 0; i < OK_SDK_MAX_PROCESS_FDS; ++i)
+    {
+        if (pipe(pair) < 0)
+        {
+            int error = errno;
+            char byte;
+            if (write(report, &error, sizeof(error)) != sizeof(error))
+            {
+                _exit(243);
+            }
+            ssize_t n;
+            do
+            {
+                n = read(gate, &byte, 1);
+            } while (n < 0 && errno == EINTR);
+            _exit(n == 0 ? 53 : 245);
+        }
+        if (close(pair[1]))
+        {
+            _exit(244);
+        }
+    }
+    _exit(244);
+}
+
+static int global_pipe_pressure(void)
+{
+    int gate[2], pair[2];
+    pid_t holders[OK_SDK_MAX_PROCESSES];
+    unsigned count = 0;
+    int error = EMFILE, result = 0;
+    REQUIRE(pipe(gate) == 0, 242);
+    while (error == EMFILE && count < OK_SDK_MAX_PROCESSES)
+    {
+        /* Private reply pipe so a failed holder also wakes the parent. */
+        int report[2];
+        if (pipe(report) < 0)
+        {
+            error = errno;
+            break;
+        }
+        pid_t pid = fork();
+        if (!pid)
+        {
+            if (close(gate[1]) || close(report[0]))
+            {
+                _exit(243);
+            }
+            hold_pipes(gate[0], report[1]);
+        }
+        close(report[1]);
+        if (pid < 0)
+        {
+            close(report[0]);
+            result = 242;
+            break;
+        }
+        holders[count++] = pid;
+        ssize_t n;
+        do
+        {
+            n = read(report[0], &error, sizeof(error));
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n != sizeof(error))
+        {
+            result = 246;
+            break;
+        }
+    }
+    if (!result)
+    {
+        if (!count || error != ENFILE)
+        {
+            result = 246;
+        }
+        else if (pipe(pair) == 0)
+        {
+            close(pair[0]);
+            close(pair[1]);
+            result = 247;
+        }
+        else if (errno != ENFILE)
+        {
+            result = 247;
+        }
+        else if (syscall(SYS_pipe2, (void*)-1, 0) != -1 || errno != ENFILE)
+        {
+            result = 248;
+        }
+    }
+    close(gate[1]);
+    close(gate[0]);
+    if (pressure_reap(holders, count, 53))
+    {
+        return 249;
+    }
+    return result;
 }
 
 static int pipes_probe_main(int argc, char** argv, char** envp)
@@ -630,27 +772,26 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     );
     errno = 0;
     REQUIRE(read(fd[0], &byte, 1) == -1 && errno == EAGAIN, 196);
-    static char capacity[4096];
-    memset(capacity, 'p', sizeof capacity);
-    REQUIRE(write(fd[1], capacity, sizeof capacity) == sizeof capacity, 197);
+    static char block[4096];
+    memset(block, 'p', sizeof block);
+    size_t capacity = probe_fill_pipe(fd[1], block);
+    REQUIRE(capacity >= sizeof block, 197);
     errno = 0;
     REQUIRE(write(fd[1], "x", 1) == -1 && errno == EAGAIN, 198);
-    REQUIRE(
-        read(fd[0], capacity, sizeof capacity) == sizeof capacity && capacity[0] == 'p' && capacity[4095] == 'p',
-        199
-    );
+    REQUIRE(probe_drain_pipe(fd[0], block, capacity) == 0, 199);
     int writer = dup(fd[1]);
     REQUIRE(writer == 5 && fcntl(writer, F_GETFD) == 0 && close(fd[1]) == 0, 200);
     errno = 0;
     REQUIRE(read(fd[0], &byte, 1) == -1 && errno == EAGAIN, 201);
     REQUIRE(write(writer, "d", 1) == 1 && read(fd[0], &byte, 1) == 1 && byte == 'd', 202);
     REQUIRE(close(writer) == 0 && read(fd[0], &byte, 1) == 0 && close(fd[0]) == 0, 203);
-    // Only the current errno behavior is tested. The admitted runtime has no
-    // signal delivery and this probe does not claim POSIX SIGPIPE semantics.
     REQUIRE(pipe2(fd, O_NONBLOCK) == 0 && close(fd[0]) == 0, 204);
-    errno = 0;
-    REQUIRE(write(fd[1], "x", 1) == -1 && errno == EPIPE, 205);
-    REQUIRE(write(fd[1], "", 0) == 0 && close(fd[1]) == 0, 206);
+    result = broken_pipe_errno(fd[1]);
+    REQUIRE(close(fd[1]) == 0, 206);
+    if (result)
+    {
+        return result;
+    }
     errno = 0;
     REQUIRE(syscall(SYS_pipe2, fd, O_APPEND) == -1 && errno == EINVAL, 207);
     char* edge = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -704,57 +845,11 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     REQUIRE(read(fd[0], &byte, 1) == 1 && byte == 'e', 221);
     REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 52, 222);
     REQUIRE(read(fd[0], &byte, 1) == 0 && close(fd[0]) == 0, 223);
-    int held[14][2];
-    for (unsigned i = 0; i < 14; ++i)
-    {
-        REQUIRE(pipe(held[i]) == 0, 224);
-    }
-    errno = 0;
-    REQUIRE(pipe(fd) == -1 && errno == EMFILE, 225);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == EMFILE, 241);
-    child = fork();
-    REQUIRE(child >= 0, 242);
-    if (!child)
-    {
-        for (unsigned i = 0; i < 14; ++i)
-        {
-            if (i != 1 && close(held[i][0]))
-            {
-                _exit(243);
-            }
-            if (i != 0 && close(held[i][1]))
-            {
-                _exit(243);
-            }
-        }
-        int extra[2][2];
-        if (pipe(extra[0]) || pipe(extra[1]))
-        {
-            _exit(244);
-        }
-        if (write(held[0][1], "g", 1) != 1 || read(held[1][0], &byte, 1) != 1 || byte != 'a')
-        {
-            _exit(245);
-        }
-        _exit(53); // Teardown releases the two globally retained pipes.
-    }
-    REQUIRE(read(held[0][0], &byte, 1) == 1 && byte == 'g', 246);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, fd, 0) == -1 && errno == ENFILE, 247);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == ENFILE, 248);
-    REQUIRE(
-        write(held[1][1], "a", 1) == 1 && waitpid(child, &status, 0) == child && WIFEXITED(status)
-            && WEXITSTATUS(status) == 53,
-        249
-    );
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == EMFILE, 250);
-    for (unsigned i = 0; i < 14; ++i)
-    {
-        REQUIRE(close(held[i][0]) == 0 && close(held[i][1]) == 0, 226);
-    }
+
+    result = local_pipe_pressure();
+    REQUIRE(!result, result);
+    result = global_pipe_pressure();
+    REQUIRE(!result, result);
     REQUIRE(pipe(fd) == 0 && fd[0] == 3 && fd[1] == 4 && close(fd[0]) == 0 && close(fd[1]) == 0, 227);
     static const char marker[] = "OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass "
                                  "exec=pass rollback=pass pressure=pass epipe=errno-only\n";
@@ -1027,21 +1122,21 @@ static int raw_poll_checks(long number, int wide)
         legacy[1] = 0;
     }
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, time, 0, 0) == -1 && errno == EINVAL, 501);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, time, 0, 0) == -1 && errno == EINVAL, 501);
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, (void*)-1, (void*)-1, 0) == -1 && errno == EFAULT, 502);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, (void*)-1, (void*)-1, 0) == -1 && errno == EFAULT, 502);
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, (void*)-1, 1) == -1 && errno == EINVAL, 503);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, (void*)-1, 1) == -1 && errno == EINVAL, 503);
 #if defined(__mips__)
     const long mask_size = 16;
 #else
     const long mask_size = 8;
 #endif
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, (void*)-1, mask_size) == -1 && errno == EFAULT, 504);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, (void*)-1, mask_size) == -1 && errno == EFAULT, 504);
     unsigned char mask[16] = {0};
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, mask, mask_size) == -1 && errno == ENOSYS, 505);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, mask, mask_size) == -1 && errno == EINVAL, 505);
     if (wide)
     {
         wide_time[0] = 0;
@@ -1052,6 +1147,7 @@ static int raw_poll_checks(long number, int wide)
         legacy[0] = 0;
         legacy[1] = 0;
     }
+    REQUIRE(syscall(number, 0, 0, time, mask, mask_size) == 0, 506);
     REQUIRE(syscall(number, 0, 0, time, 0, 123) == 0, 506);
     if (wide)
     {
@@ -1135,7 +1231,7 @@ int poll_probe_main(int argc, char** argv, char** envp)
     sigset_t mask = {0};
     timeout = (struct timespec){0, 0};
     errno = 0;
-    REQUIRE(ppoll(0, 0, &timeout, &mask) == -1 && errno == ENOSYS, 525);
+    REQUIRE(ppoll(0, 0, &timeout, &mask) == 0, 525);
     result = raw_poll_checks(
         RAW_PPOLL,
         sizeof(long) == 8
@@ -1206,7 +1302,7 @@ int poll_probe_main(int argc, char** argv, char** envp)
     entries[0] = (struct pollfd){fd, POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM, 99};
     REQUIRE(poll(entries, 1, 0) == 1 && entries[0].revents == entries[0].events && close(fd) == 0, 540);
     static const char marker[] =
-        "OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=unsupported\n";
+        "OK_MUSL_POLL poll=pass ppoll=pass layouts=pass timeout=pass wake=pass eof=pass errors=pass mask=pass\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 541);
     return 0;
 }
@@ -1254,9 +1350,9 @@ int open_probe_main(int argc, char** argv, char** envp)
 #endif
     errno = 0;
     REQUIRE(open("musl-open", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST, 573);
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
-    for (; count < 64; ++count)
+    for (; count < OK_SDK_MAX_PROCESS_FDS; ++count)
     {
         opened[count] = open("musl-open", O_RDONLY);
         if (opened[count] < 0)
@@ -1264,7 +1360,7 @@ int open_probe_main(int argc, char** argv, char** envp)
             break;
         }
     }
-    REQUIRE(count > 0 && count < 64 && errno == EMFILE, 574);
+    REQUIRE(count > 0 && count < OK_SDK_MAX_PROCESS_FDS && errno == EMFILE, 574);
     errno = 0;
     REQUIRE(creat("musl-open", 0600) == -1 && errno == EMFILE, 575);
     errno = 0;
@@ -1425,7 +1521,7 @@ static int raw_pselect_checks(long number, int wide, int fd)
     REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == -1 && errno == EFAULT, 716);
     pack[0] = (unsigned long)mask;
     errno = 0;
-    REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == -1 && errno == ENOSYS, 717);
+    REQUIRE(syscall(number, 0, 0, 0, 0, time, pack) == 0, 717);
     r = w = e = bit;
     REQUIRE(syscall(number, fd + 1, &r, &r, &r, time, 0) == 2 && r == 0, 718);
     char* page = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1531,7 +1627,7 @@ int select_probe_main(int argc, char** argv, char** envp)
     REQUIRE(pselect(fd + 1, &r, &w, &e, &precise, 0) == 2 && !FD_ISSET(fd, &e), 703);
     sigset_t mask = {0};
     errno = 0;
-    REQUIRE(pselect(0, 0, 0, 0, &precise, &mask) == -1 && errno == ENOSYS, 704);
+    REQUIRE(pselect(0, 0, 0, 0, &precise, &mask) == 0, 704);
     result = raw_pselect_checks(
         RAW_PSELECT,
         sizeof(long) == 8
@@ -1649,7 +1745,7 @@ int select_probe_main(int argc, char** argv, char** envp)
         754
     );
     static const char marker[] = "OK_MUSL_SELECT select=pass pselect=pass layouts=pass timeout=pass wake=pass "
-                                 "sets=pass errors=pass mask=unsupported\n";
+                                 "sets=pass errors=pass mask=pass\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 755);
     return 0;
 }

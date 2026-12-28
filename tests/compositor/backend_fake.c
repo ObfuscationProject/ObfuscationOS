@@ -16,6 +16,7 @@
  *                              retire (refuse the next two presents) |
  *                              lose (the next present's vblank never comes) |
  *                              unplug (the tablet is lost: marker, SYN)
+ *   COMPOSITOR_FAKE_RECLAIM=PATH   activation stays busy while this file exists
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's;
@@ -40,8 +41,8 @@ static struct
     int input;
     uint64_t sequence;
     struct wl_event_source* sources[2];
-    int leased, hold, held, revoked;
-} fake = {{-1, -1}, -1, 0, {NULL, NULL}, 0, 0, 0, 0};
+    int leased, hold, held, revoked, lit;
+} fake = {{-1, -1}, -1, 0, {NULL, NULL}, 0, 0, 0, 0, 0};
 
 static char line[256];
 static size_t line_used;
@@ -155,12 +156,16 @@ static void command(struct comp_server* server, const char* text)
     }
     else if (!strcmp(text, "unplug"))
     {
-        comp_seat_input_lost(server, 1);
+        comp_seat_input_lost(server, 1, 1, 0);
         emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
     }
     else if (!strcmp(text, "block-present"))
     {
         block_present = 1;
+    }
+    else if (sscanf(text, "blank %d", &a) == 1) /* 0: blanking fails from now on */
+    {
+        fake.lit = !a;
     }
     else if (!strcmp(text, "retire"))
     {
@@ -219,6 +224,12 @@ int backend_open(struct comp_server* server)
         return -1;
     }
     server->width = width;
+    server->modes.count = 2;
+    server->modes.sizes[0].width = width;
+    server->modes.sizes[0].height = height;
+    server->modes.sizes[1].width = 1280;
+    server->modes.sizes[1].height = 800;
+    server->modes.path = getenv("COMPOSITOR_FAKE_PREFERENCE");
     server->height = height;
     server->pitch = width * 4;
     server->refresh_mhz = 60000;
@@ -281,20 +292,24 @@ int backend_acquire(struct comp_server* server)
     return 0;
 }
 
-void backend_release(struct comp_server* server)
+int backend_release(struct comp_server* server)
 {
     if (!fake.leased)
     {
-        return;
+        return 0;
     }
     fake.leased = 0;
     fake.held = 0;
-    comp_log(
-        "OK_COMPOSITOR release=%s presents=%u\n",
-        server->revoked || fake.revoked ? "revoked" : "pass",
-        server->presents
-    );
+    int revoked = server->revoked || fake.revoked;
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     fake.revoked = 0;
+    return revoked;
+}
+
+int backend_dark(struct comp_server* server)
+{
+    (void)server;
+    return !fake.leased && !fake.lit;
 }
 
 static void dump(const struct comp_server* server)
@@ -349,6 +364,13 @@ int backend_present(struct comp_server* server)
             return -1;
         }
     }
+    const char* reclaim = getenv("COMPOSITOR_FAKE_RECLAIM");
+    if (reclaim && access(reclaim, F_OK) == 0)
+    {
+        comp_log("OK_FAKE activation=busy\n");
+        errno = EBUSY;
+        return -1;
+    }
     ++fake.sequence;
     dump(server);
     if (fake.hold)
@@ -378,4 +400,33 @@ void backend_close(struct comp_server* server)
     backend_release(server);
     free(server->frame_pixels);
     server->frame_pixels = NULL;
+}
+
+int backend_suggestion(struct comp_server* server)
+{
+    (void)server;
+    return -1;
+}
+
+int backend_mode(struct comp_server* server, unsigned index)
+{
+    if (index >= server->modes.count)
+    {
+        return -1;
+    }
+    if (index == server->modes.active)
+    {
+        return 0;
+    }
+    unsigned w = server->modes.sizes[index].width, h = server->modes.sizes[index].height;
+    uint32_t* old = server->frame_pixels;
+    uint32_t* pixels = calloc((size_t)w * h, 4);
+    if (!pixels || comp_output_resize(server, w, h, w * 4, 60000, pixels))
+    {
+        free(pixels);
+        return -1;
+    }
+    free(old);
+    server->modes.active = index;
+    return 0;
 }

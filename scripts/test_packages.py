@@ -214,8 +214,8 @@ def main() -> int:
             boot("3-rollback", rollback, ("1.0", "2.0"))
             # The fault exits after a sync with the transaction pending; the
             # links show the state at the cut.
-            boot("4-interrupt-before-commit", interrupt_before_commit, ("1.0", "1.0"))
-            boot("5-recover-back", recover_back, ("2.0", "1.0"))
+            boot("4-interrupt-before-commit", interrupt_before_commit, ("1.0", "2.0"))
+            boot("5-recover-back", recover_back, ("2.0", "2.0"))
             boot("6-recover-forward", recover_forward, ("2.0", "1.0"))
             summary["result"] = "pass"
         except (RuntimeError, subprocess.CalledProcessError) as error:

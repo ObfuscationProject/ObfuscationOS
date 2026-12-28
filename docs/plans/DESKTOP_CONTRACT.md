@@ -47,12 +47,13 @@ line of at most 160 bytes, canonical decimals, answered in order.
 | `OKCOMP1 LOCK id=N` | `OKCOMP1 OK` | reply only after a frame without session content was presented |
 | `OKCOMP1 UNLOCK id=N` | `OKCOMP1 OK` | show the session again |
 | `OKCOMP1 END id=N` | `OKCOMP1 OK` | close toplevels, 5 s grace, then destroy the clients and the socket |
-| `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N` | state after a reconnect |
+| `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N ready=0\|1` | active session and its first surface |
 
 Errors: `OKCOMP1 ERROR code=NAME` with `invalid` (not a request), `unknown`
-(no such session, or it is ending), `exists` (a session id in use, a greeter
+(no such session, or a lock or unlock while it is ending), `exists` (a session id in use, a greeter
 of another uid), `busy` (eight sessions) or `failed` (a system call; the
 compositor logs its errno). A line over 160 bytes also ends the connection.
+A repeated `END` waits for destruction without restarting the grace period.
 Unsolicited: `OKCOMP1 EVENT ready id=N` (the session mapped its first surface)
 and `OKCOMP1 EVENT idle seconds=N`, at every whole minute without input while
 a session is shown: the compositor only reports, `sessiond` decides when to
@@ -84,14 +85,25 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | Request | Peer | Reply |
 | --- | --- | --- |
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
-| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
+| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
 | `ENROLL user=NAME secret=HEX` | greeter, only while unconfigured | `OK` |
+| `ENROLL_LOGIN user=NAME secret=HEX` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
-| `LOGOUT id=N` | the session's uid or root | `OK` |
-| `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
+| `LOGOUT id=N` | the graphical session leader or root | `OK` |
+| `SHUTDOWN`, `REBOOT` | root, the greeter without a graphical session, or the graphical session leader | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
+
+For graphical login, `CREATED` requires an acknowledgment from the new
+desktop executable. Only the leader inherits `OK_DESKTOP_START_FD`. It
+writes `R`, removes the variable and waits for `G`, which sessiond sends after
+the complete `CREATED` line. EOF alone or a late reply fails the launch, and a
+desktop that reads EOF instead of `G` exits. Setup or exec failure
+returns `ERROR code=failed`. The first surface is a separate compositor event.
+The server must send the complete `CREATED` line before publishing the session.
+When the requester is gone, no session starts. For `ENROLL_LOGIN` the account
+stays in place.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error
@@ -103,8 +115,12 @@ granted nothing.
 
 One graphical session exists at a time. `sessiond` runs one greeter: in login
 mode while there is no session, in lock mode while one is locked. It ends the
-greeter with SIGTERM once the session's first surface is shown (or 30 s after
-it started) or the session is unlocked, so the greeter need not exit itself.
+greeter with SIGTERM once the first surface is shown or the session is
+unlocked. After 30 s without a first surface, sessiond checks `STATUS`.
+A desktop still unmapped, or unconfirmed after the control deadline, is
+ended and the login greeter returns. If the compositor fails to confirm
+removal within 30 s, sessiond kills it and PID1 restarts it. Reconnecting
+does not extend the launch, confirmation or removal deadlines.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
@@ -123,6 +139,12 @@ advertised on the greeter's socket and on session sockets. One uid is one trust
 domain: any client of a session may bind it, so it is not a boundary between a
 user's own programs. The lock layer is the greeter's alone, and the greeter
 gets neither another layer nor the task list (error `permission`).
+
+The same XML defines `ok_display_v1`, a separate global. Mode changes
+require the visible unlocked user session. A trial belongs to its requesting
+object and expires in 15 seconds. The compositor saves confirmed dimensions
+for the machine in `/var/display/size`. Sessiond prepares the directory for
+the display user (0700), when writable.
 
 What the XML leaves open, as the compositor does it: a layer surface's state
 applies with `wl_surface.commit`; a zone counts only for a surface anchored to
@@ -146,6 +168,9 @@ an error.
 - Pointers: absolute devices reach clients as ordinary `wl_pointer` motion.
 
 ## Input method
+
+This section describes the default Wayland desktop. The native backend
+uses [the field and socket protocol](../NATIVE_IME.md).
 
 Applications use `zwp_text_input_manager_v3` version 1 (wayland-protocols).
 The engine uses `zwp_input_method_manager_v2` and

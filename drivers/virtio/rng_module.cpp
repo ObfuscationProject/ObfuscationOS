@@ -5,6 +5,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "../module_lifecycle.hpp"
 #include "rng.hpp"
 
 namespace
@@ -19,6 +20,11 @@ public:
         return *source_;
     }
 
+    Status shutdown_capability() const override
+    {
+        return os::drivers::capability_virtio_rng_shutdown(source_);
+    }
+
     Status preflight_shutdown() const override
     {
         return os::drivers::preflight_virtio_rng_shutdown(source_);
@@ -26,28 +32,57 @@ public:
 
     Status stop_shutdown() override
     {
-        return os::drivers::stop_virtio_rng_shutdown(source_);
+        const auto status = os::drivers::stop_virtio_rng_shutdown(source_);
+        stopped_ = status.ok();
+        return status;
     }
 
     driver::EntropySource* source_{};
+    bool stopped_{};
 };
 
 Entropy entropy;
 
+driver::EntropySource* published_rng_owner{};
+
+Status shutdown(ModuleShutdownPhase phase)
+{
+    if (!entropy.source_ || entropy.source_ != published_rng_owner)
+    {
+        return Status::unsupported("missing virtio-rng owner");
+    }
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            return {};
+        case ModuleShutdownPhase::stop:
+            return entropy.stopped_ ? Status{} : Status::busy("virtio-rng reset was not acknowledged");
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
-    auto source = os::drivers::probe_virtio_rng();
-    if (!source)
-    {
-        return source.status();
-    }
-    entropy.source_ = source.value();
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
         context,
-        ModuleDeviceClass::entropy,
-        os::drivers::entropy_device,
-        os::drivers::entropy_interface,
-        static_cast<os::drivers::EntropyDriver*>(&entropy)
+        [&]() -> Status
+        {
+            auto source = os::drivers::probe_virtio_rng();
+            if (!source)
+            {
+                return source.status();
+            }
+            published_rng_owner = entropy.source_ = source.value();
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::entropy,
+                os::drivers::entropy_device,
+                os::drivers::entropy_interface,
+                static_cast<os::drivers::EntropyDriver*>(&entropy)
+            );
+        },
+        os::drivers::abort_virtio_rng_probe
     );
 }
 

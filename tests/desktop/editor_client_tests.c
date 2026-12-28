@@ -1,14 +1,52 @@
 /* The compositor need not deliver Enter's release after a focus change. */
 #define main editor_main
+#define gui_window_watch watch_completion
+#define gui_window_set_timer set_timer
+#define gui_window_unwatch unwatch_completion
 #define gui_window_damage queue_damage
 #define gui_window_redraw queue_redraw
 #define gui_window_copy refuse_copy
 #define gui_window_quit quit_window
+#define gui_window_open test_open
+#define gui_window_run test_run
+#define gui_window_close test_close
 #include "../../apps/gui/editor/main.c"
 #undef main
+#include <signal.h>
+#include <sys/wait.h>
+
 #include <assert.h>
 
-static int exits, draws;
+static int exits, draws, no_snapshot, deny_handler, interval;
+
+void set_timer(gui_window* window, int ms)
+{
+    interval = ms;
+}
+
+int __real_sigaction(int sig, const struct sigaction* action, struct sigaction* old);
+
+int __wrap_sigaction(int sig, const struct sigaction* action, struct sigaction* old)
+{
+    if (deny_handler == sig)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return __real_sigaction(sig, action, old);
+}
+
+void* __real_malloc(size_t size);
+
+void* __wrap_malloc(size_t size)
+{
+    if (no_snapshot && size == 10)
+    {
+        no_snapshot = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
 
 void queue_damage(gui_window* window, const gui_damage* damage)
 {
@@ -33,6 +71,297 @@ void quit_window(gui_window* window, int status)
     ++exits;
 }
 
+static int watched = -1, gate[2], refuse_watch, signal_fd = -1;
+
+int watch_completion(gui_window* window, int fd, short events)
+{
+    assert(events == POLLIN);
+    if (refuse_watch)
+    {
+        errno = ENOSPC;
+        return -1;
+    }
+    if (watched >= 0)
+    {
+        assert(signal_fd == -1);
+        signal_fd = watched;
+    }
+    watched = fd;
+    return 0;
+}
+
+void unwatch_completion(gui_window* window, int fd)
+{
+    if (signal_fd == fd)
+    {
+        signal_fd = -1;
+        return;
+    }
+    assert(watched == fd);
+    watched = -1;
+}
+
+static void* signal_worker(void* arg)
+{
+    raise(SIGTERM);
+    return NULL;
+}
+
+static void test_signal_fallback(void)
+{
+    refuse_watch = 1;
+    deny_handler = SIGHUP;
+    assert(gui_file_watch_exit(NULL) && errno == EINVAL);
+    deny_handler = 0;
+    assert(!gui_file_watch_exit(NULL) && interval == 100 && gui_exit_pipe[0] == -1);
+    assert(!gui_file_exit_requested(-1));
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, signal_worker, NULL));
+    alarm(5);
+    while (!gui_file_exit_requested(-1))
+    {
+        sched_yield();
+    }
+    alarm(0);
+    assert(!pthread_join(worker, NULL) && !gui_file_exit_requested(-1));
+    raise(SIGINT);
+    assert(gui_file_exit_requested(-1) && !gui_file_exit_requested(-1));
+    refuse_watch = 0;
+}
+
+static int slow_load(void* context, const char* path, char** data, size_t* length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    *data = strdup("original");
+    assert(*data);
+    *length = 8;
+    return 0;
+}
+
+static int slow_save(void* context, const char* path, const char* data, size_t length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    assert(length == 9 && !memcmp(data, "aoriginal", length));
+    return 0;
+}
+
+static void finish(struct app* app)
+{
+    struct pollfd p = {.fd = watched, .events = POLLIN};
+    assert(app->ed.pending && watched >= 0 && !poll(&p, 1, 0));
+    ready(app, watched, POLLIN); /* A stale wakeup must not join the worker. */
+    assert(app->ed.pending);
+    assert(write(gate[1], "x", 1) == 1 && poll(&p, 1, 3000) == 1);
+    ready(app, watched, p.revents);
+    assert(!app->ed.pending && watched == -1);
+}
+
+static void test_slow_io(gui_fontset* fonts)
+{
+    static struct app app;
+    editor_io io =
+        {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL, report_completion, &app)};
+    assert(!pipe(gate));
+    alarm(10);
+    assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
+    refuse_watch = 1;
+    assert(write(gate[1], "x", 1) == 1);
+    editor_open(&app.ed, "note");
+    assert(!app.ed.pending && !strcmp(app.ed.data, "original") && !app.job.work.run && watched == -1);
+    refuse_watch = 0;
+    editor_open(&app.ed, "note");
+    finish(&app);
+    gui_key down;
+    gui_key_translate(30, 0, 1, &down);
+    key(&app, &down);
+    no_snapshot = 1;
+    assert(write(gate[1], "x", 1) == 1);
+    editor_save(&app.ed);
+    assert(!no_snapshot && !app.ed.pending && !app.ed.dirty && !strcmp(app.ed.data, "aoriginal"));
+    editor_save(&app.ed);
+    no_snapshot = 1;
+    editor_save(&app.ed);
+    assert(!no_snapshot && app.ed.pending);
+    key(&app, &down);
+    assert(!strcmp(app.ed.data, "aoriginal"));
+    assert(write(gate[1], "xx", 2) == 2);
+    struct pollfd p = {.fd = watched, .events = POLLIN};
+    assert(poll(&p, 1, 3000) == 1);
+    ready(&app, watched, p.revents);
+    assert(!app.ed.pending && app.ed.dirty && watched == -1 && !strcmp(app.ed.data, "aaoriginal"));
+    editor_undo(&app.ed);
+    assert(!app.ed.dirty);
+    editor_save(&app.ed);
+    key(&app, &down);
+    finish(&app);
+    assert(app.ed.dirty && !strcmp(app.ed.data, "aaoriginal"));
+    editor_undo(&app.ed);
+    assert(!app.ed.dirty && !strcmp(app.ed.data, "aoriginal"));
+    editor_open(&app.ed, "other");
+    key(&app, &down);
+    finish(&app);
+    assert(app.ed.dirty && !strcmp(app.ed.path, "note") && !strcmp(app.ed.data, "aaoriginal"));
+    editor_undo(&app.ed);
+    editor_save(&app.ed);
+    close_request(&app);
+    assert(!app.ed.quit);
+    finish(&app);
+    assert(app.ed.quit);
+    alarm(0);
+    close(gate[0]);
+    close(gate[1]);
+    gui_file_stop(&app.job);
+    editor_free(&app.ed);
+}
+
+enum shutdown_case
+{
+    DISCONNECT,
+    LOGOUT_OK,
+    FAILED_LAST,
+    FAILED_FIRST,
+    FAILED_FOREGROUND,
+    FAILED_DRAIN
+};
+
+static int logout;
+
+gui_window* test_open(const char* title, const char* id, int w, int h, const gui_window_handlers* handlers, void* user)
+{
+    return user;
+}
+
+void test_close(gui_window* window)
+{
+}
+
+static int gated_write(void* context, const char* path, const char* data, size_t length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    if ((length == 2 && (logout == FAILED_LAST || logout == FAILED_DRAIN))
+        || (length == 1 && (logout == FAILED_FIRST || logout == FAILED_FOREGROUND)))
+    {
+        return ENOSPC;
+    }
+    return real_save(context, path, data, length);
+}
+
+static void dispatch(struct app* app, int fd)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    assert(fd >= 0 && poll(&p, 1, 3000) == 1);
+    ready(app, fd, p.revents);
+}
+
+int test_run(gui_window* window)
+{
+    struct app* app = (void*)window;
+    dispatch(app, watched);
+    app->ed.io.save = gated_write;
+    gui_key down;
+    gui_key_translate(30, 0, 1, &down);
+    key(app, &down);
+    if (logout == FAILED_FOREGROUND)
+    {
+        refuse_watch = 1;
+        assert(write(gate[1], "x", 1) == 1);
+        editor_save(&app->ed);
+        raise(SIGINT);
+        dispatch(app, signal_fd);
+        assert(app->ed.write_error == ENOSPC && !exits && !app->ed.pending);
+        return 0;
+    }
+    editor_save(&app->ed);
+    key(app, &down);
+    editor_save(&app->ed);
+    key(app, &down);
+    if (logout != DISCONNECT && logout != FAILED_DRAIN)
+    {
+        raise(SIGTERM);
+        dispatch(app, signal_fd);
+        assert(!exits && strstr(app->ed.status->text, "Waiting"));
+    }
+    assert(write(gate[1], "xx", 2) == 2);
+    if (logout != DISCONNECT && logout != FAILED_DRAIN)
+    {
+        dispatch(app, watched);
+        assert(!exits);
+        dispatch(app, watched);
+        if (logout == FAILED_LAST)
+        {
+            assert(!exits && app->ed.dirty && app->ed.write_error == ENOSPC);
+            raise(SIGHUP);
+            dispatch(app, signal_fd);
+            assert(!exits);
+        }
+        else
+        {
+            /* The last key came after the last save: asked first, not thrown away. */
+            assert(!exits && app->ed.dirty && !app->ed.write_error);
+            raise(SIGHUP);
+            dispatch(app, signal_fd);
+            assert(!exits && app->ed.quit_armed);
+            editor_undo(&app->ed);
+            raise(SIGTERM);
+            dispatch(app, signal_fd);
+            assert(exits && !app->ed.write_error);
+        }
+        return 0;
+    }
+    errno = EPIPE;
+    return 1;
+}
+
+static void block_console(void)
+{
+    int fds[2];
+    assert(!pipe2(fds, O_NONBLOCK));
+    char block[4096] = {0};
+    while (write(fds[1], block, sizeof(block)) > 0)
+    {
+    }
+    assert(errno == EAGAIN && !fcntl(fds[1], F_SETFL, 0));
+    assert(dup2(fds[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(fds[1]);
+}
+
+static void test_shutdown(char* fonts)
+{
+    for (logout = 0; logout <= FAILED_DRAIN; ++logout)
+    {
+        char path[] = "shutdown-XXXXXX";
+        int fd = mkstemp(path);
+        assert(fd >= 0);
+        close(fd);
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            alarm(10);
+            exits = 0;
+            assert(!pipe(gate));
+            if (logout == DISCONNECT || logout == FAILED_FIRST)
+            {
+                block_console();
+            }
+            char* args[] = {"wledit", "--font-dir", fonts, path, NULL};
+            _exit(editor_main(4, args));
+        }
+        int status;
+        int failed = logout == FAILED_LAST || logout == FAILED_FOREGROUND || logout == FAILED_DRAIN;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == failed);
+        char* data;
+        size_t length;
+        assert(!gui_read_file(path, 16, &data, &length));
+        unlink(path);
+        assert(!strcmp(data, logout == FAILED_FOREGROUND ? "" : failed ? "a" : "aa"));
+        free(data);
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -41,6 +370,28 @@ int main(int argc, char** argv)
     static struct app app;
     editor_io io = {0};
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
+    char path[] = "./editor-XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0 && !ftruncate(fd, EDITOR_MAX_DOCUMENT));
+    app.ed.io.context = &app.ed;
+    app.ed.io.load = real_load;
+    editor_open(&app.ed, path);
+    assert(app.ed.length == EDITOR_MAX_DOCUMENT && !strcmp(app.ed.path, path));
+    gui_key erase;
+    gui_key_translate(111, 0, 1, &erase);
+    editor_key(&app.ed, &erase);
+    assert(app.ed.dirty && app.ed.change_count == 1);
+    assert(!ftruncate(fd, EDITOR_MAX_DOCUMENT + 1));
+    editor_open(&app.ed, path);
+    editor_open(&app.ed, "/");
+    assert(
+        app.ed.length == EDITOR_MAX_DOCUMENT - 1 && app.ed.dirty && app.ed.change_count == 1
+        && !strcmp(app.ed.path, path)
+    );
+    close(fd);
+    unlink(path);
+    editor_free(&app.ed);
+    assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     unsigned keys[] = {68, 107, 28};
     for (int i = 0; i < 3; ++i)
     {
@@ -73,8 +424,33 @@ int main(int argc, char** argv)
     close_request(&app);
     assert(app.ed.quit_armed && !app.ed.quit && exits == 1);
     close_request(&app);
+    gui_key_translate(16, GUI_MOD_CTRL, 1, &down);
+    key(&app, &down);
+    assert(!app.ed.quit && exits == 1);
+    uint32_t* pixels = calloc(560 * 432, 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 560, 432, 560);
+    draw(&app, &canvas);
+    key(&app, &down);
+    assert(!app.ed.quit);
+    gui_key edit;
+    gui_key_translate(30, 0, 1, &edit);
+    key(&app, &edit);
+    close_request(&app);
+    presented(&app, 1, 0);
+    key(&app, &down);
+    assert(!app.ed.quit);
+    draw(&app, &canvas);
+    presented(&app, 2, 0);
+    close_request(&app);
+    assert(!app.ed.quit);
+    key(&app, &down);
     assert(app.ed.quit && exits == 2);
+    free(pixels);
     editor_free(&app.ed);
+    test_slow_io(fonts);
+    test_shutdown(argv[1]);
+    test_signal_fallback();
     gui_fontset_close(fonts);
     return 0;
 }

@@ -1,3 +1,4 @@
+#include <ok/net/service_gate.hpp>
 #include "drivers/virtio/net_queue.hpp"
 #include "drivers/virtio/poll.hpp"
 
@@ -7,8 +8,131 @@
 using namespace ok;
 using namespace os::drivers::detail;
 
+namespace ok::interrupt
+{
+bool sleep_allowed{}, retired{}, started{}, deny{}, draining{};
+
+bool platform_irqs_started()
+{
+    return started;
+}
+
+usize drains{}, polled{}, driven{};
+
+Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
+{
+    if (deny)
+    {
+        return Status::denied();
+    }
+    binding.line_ = line;
+    binding.bound_ = true;
+    return {};
+}
+
+Status unbind_device_irq(DeviceBinding& binding)
+{
+    if (draining)
+    {
+        return Status::busy();
+    }
+    binding.bound_ = false;
+    return {};
+}
+
+bool wait_for_line(IrqLine line)
+{
+    assert(line == 7);
+    return sleep_allowed && !retired;
+}
+
+usize drain_platform_irqs()
+{
+    return ++drains;
+}
+
+void count_device_wait(DeviceCompletion& completion)
+{
+    assert(!completion.counted_);
+    ++(completion.interrupt_mode() && !retired ? driven : polled);
+    completion.counted_ = true;
+}
+} // namespace ok::interrupt
+
+template <interrupt::DeviceWait Kind>
+void check_binding()
+{
+    using namespace ok::interrupt;
+
+    struct Transport
+    {
+        unsigned enabled{};
+
+        Result<PlatformLine> interrupt_line()
+        {
+            assert(!polling_selected);
+            return PlatformLine{7, IrqTrigger::edge};
+        }
+
+        void enable_interrupts()
+        {
+            ++enabled;
+        }
+    } device;
+
+    DeviceIrq<Kind> irq{device, [](void*, IrqLine) {}};
+    auto& gate = [&]() -> auto&
+    {
+        if constexpr (Kind == DeviceWait::transmit)
+        {
+            return net::service_gate;
+        }
+        else
+        {
+            return irq.request_gate();
+        }
+    }();
+    assert(gate.enter());
+    started = false;
+    assert(!attach_device(irq, device));
+    started = deny = true;
+    assert(!attach_device(irq, device) && !irq.bound() && !device.enabled);
+    deny = false;
+    if constexpr (polling_selected)
+    {
+        assert(!attach_device(irq, device) && !irq.bound() && !device.enabled);
+        gate.leave();
+        return;
+    }
+    assert(attach_device(irq, device) && irq.bound() && device.enabled == 1);
+    assert(!attach_device(irq, device) && device.enabled == 1);
+    draining = true;
+    assert(!detach_device(irq) && irq.bound());
+    draining = false;
+    assert(detach_device(irq) && !irq.bound());
+    gate.leave();
+}
+
 int main()
 {
+    check_binding<interrupt::DeviceWait::block>();
+    check_binding<interrupt::DeviceWait::entropy>();
+    check_binding<interrupt::DeviceWait::transmit>();
+    {
+        interrupt::DeviceBinding::RequestGate gate;
+        const auto probe = [&]
+        {
+            assert(gate.owned_by_current_cpu());
+            return Status::fault();
+        };
+        assert(gate.enter());
+        {
+            smp::ScopedHostedCpu other(1);
+            assert(request_capability(gate, probe).code() == StatusCode::busy);
+        }
+        gate.leave();
+        assert(request_capability(gate, probe).code() == StatusCode::fault && !gate.held());
+    }
     u64 count = 0;
     auto healthy = [&]() -> Result<u64> { return ++count; };
     assert(poll_until(block_request, [] { return true; }, healthy, 0, 10));
@@ -34,8 +158,13 @@ int main()
         return count / 1000;
     };
     assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
+    auto frozen = [&]() -> Result<u64>
+    {
+        assert(++count <= PollLimit::max_stalled);
+        return 0;
+    };
     // wait_until: readiness wins before any wait; afterwards the device is
-    // checked only when its own line signalled; a waiter that cannot sleep
+    // checked on its own line or a recovery pass; a waiter that cannot sleep
     // falls back to polling the same deadline.
     count = 0;
     u64 waits = 0, checks = 0;
@@ -46,6 +175,11 @@ int main()
     };
     auto always = [] { return true; };
     auto never = [] { return false; };
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
+    count = waits = 0;
+    assert(wait_until(block_request, [&] { return waits >= 1; }, never, healthy, 0, 100, sleeper));
+    assert(waits == 16);
+    count = waits = 0;
     assert(wait_until(block_request, [] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
     assert(wait_until(block_request, [&] { return waits == 3; }, always, healthy, 0, 10, sleeper) && waits == 3);
     // The device completed after two wakes but signalled on the fourth: the
@@ -69,7 +203,7 @@ int main()
     waits = 0;
     count = 0;
     assert(!wait_until(block_request, [] { return false; }, always, healthy, 0, 10, sleeper) && waits == 9);
-    // Never signalled: the first check and the deadline's final one only.
+    // A short wait ends before the periodic check.
     waits = 0;
     count = 0;
     checks = 0;
@@ -90,9 +224,63 @@ int main()
         && waits == 9 && checks == 2
     );
     count = 0;
+    waits = 0;
+    assert(wait_until(entropy_request, [&] { return waits >= 2; }, never, healthy, 0, 100, sleeper) && waits == 16);
+    count = 0;
+    assert(poll_until(block_request, never, frozen, 0, request_deadline_ns).message() == block_request.timed_out);
+    count = 0;
+    assert(
+        wait_until(entropy_request, never, never, frozen, 0, request_deadline_ns, sleeper).message()
+        == entropy_request.timed_out
+    );
+    count = 0;
     auto awake = [] { return false; };
     assert(wait_until(block_request, [&] { return count == 6; }, always, healthy, 0, 10, awake));
     assert(wait_until(block_request, [] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
+    {
+        using namespace ok::interrupt;
+        int device{};
+        DeviceIrq<DeviceWait::block> irq{device, [](void*, IrqLine) {}};
+        const auto complete = [&](u64 at)
+        {
+            count = 0;
+            DeviceCompletion token{irq};
+            const auto ready = [&] { return count >= at; };
+            const auto result =
+                token.interrupt_mode()
+                    ? wait_until(block_request, ready, always, healthy, 0, 10, [&] { return token.wait(); })
+                    : poll_until(block_request, ready, healthy, 0, 10);
+            if (result)
+            {
+                count_device_wait(token);
+            }
+            return result.ok();
+        };
+        assert(complete(0) && polled == 1);
+        assert(bind_device_irq(irq, 7, IrqTrigger::edge));
+        assert(complete(0) && driven == 1);
+        assert(!complete(11) && count == 10);
+        assert(complete(4) && polled == 2 && drains == 0 && irq.bound());
+        sleep_allowed = true;
+        assert(complete(1) && driven == 2 && drains == 1);
+        retired = true;
+        assert(complete(0) && polled == 3 && irq.bound());
+    }
+    // A clock can regress while remaining ahead of the start.
+    count = 0;
+    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5
+                                                   : count == 2 ? 4
+                                                                : 10; };
+    assert(poll_until(block_request, never, backwards, 0, 10).message() == block_request.regressed);
+    count = 0;
+    assert(wait_until(block_request, never, never, backwards, 0, 10, awake).message() == block_request.regressed);
+    count = 0;
+    assert(!poll_until(block_request, never, frozen, 0, 10));
+    const auto limit = count;
+    count = 0;
+    assert(poll_until(block_request, [&] { return count == limit; }, frozen, 0, 10));
+    count = 0;
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
     // A host stall: QEMU waits on a host fdatasync while the guest clock
     // (host time under TCG) runs on, and the vCPU resumes before the device
     // completes. The block request deadline outlasts the stall, which the
@@ -161,6 +349,8 @@ int main()
             const auto& subject = named.subject;
             assert(subject.timed_out.starts_with(named.device) && subject.regressed.starts_with(named.device));
             assert(subject.timed_out.contains("reset") == named.reset);
+            count = 0;
+            assert(poll_until(subject, never, frozen, 0, 10).message() == subject.timed_out);
             count = 0;
             auto timed_out = poll_until(subject, never, healthy, 0, 10);
             assert(timed_out.code() == StatusCode::fault && timed_out.message() == subject.timed_out);

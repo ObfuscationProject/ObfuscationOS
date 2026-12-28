@@ -35,6 +35,8 @@
 #define OK_COMPOSITOR_H
 
 #include "../../lib/gui/theme.h"
+#include "../seat/display_size.h"
+#include "../seat/present.h"
 #include "backend.h"
 #include "frame_digest.h"
 #include "pointer_frame.h"
@@ -44,6 +46,10 @@
 #include <pixman.h>
 #include <stdint.h>
 #include <wayland-server.h>
+
+#ifdef OK_WAYLAND_BRIDGE
+#include "bridge_protocol.h"
+#endif
 
 struct comp_server;
 struct xkb_context;
@@ -87,6 +93,8 @@ struct comp_surface
     struct wl_resource* pending_buffer;
     struct wl_listener pending_buffer_destroy;
     int pending_attached;
+    pixman_region32_t input, pending_input, cached_input;
+    int input_pending, input_cached;
     pixman_region32_t pending_damage;
     struct wl_list pending_frames;
     /* A synchronized subsurface's commit is cached until its parent commits. */
@@ -110,8 +118,16 @@ struct comp_surface
     struct comp_layer* layer;     /* an ok_layer_surface_v1 */
     struct comp_subsurface* sub;  /* this surface as a subsurface */
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
-    struct wl_list stack_link;    /* session->stack or session->layers[] while mapped, bottom to top */
-    int destroying;               /* its wl_surface is being destroyed: no events may name it */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_order, parent_plane, commits;
+    struct bridge_hit* hit;
+    int hit_x, hit_y;
+    uint64_t generation, captured;
+    unsigned queued;
+    int order_pending;
+#endif
+    struct wl_list stack_link; /* session->stack or session->layers[] while mapped, bottom to top */
+    int destroying;            /* its wl_surface is being destroyed: no events may name it */
 };
 
 struct comp_subsurface
@@ -120,6 +136,10 @@ struct comp_subsurface
     struct comp_surface* parent; /* NULL once the parent is gone */
     struct wl_resource* resource;
     struct wl_list link; /* parent->children */
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list pending_link;
+    int order_pending;
+#endif
     int32_t x, y, pending_x, pending_y;
     int position_pending;
     int sync;
@@ -141,6 +161,9 @@ struct comp_xdg_surface
     struct wl_resource* toplevel;
     struct wl_resource* popup;
     struct wl_resource* decoration; /* zxdg_toplevel_decoration_v1 */
+#ifdef OK_WAYLAND_BRIDGE
+    struct bridge_role native;
+#endif
     uint32_t last_configure, last_ack;
     uint32_t first_configure; /* of the current mapping: older acks are too late to count */
     int configured_once;
@@ -202,7 +225,7 @@ struct comp_layer
         int32_t width, height;
     } sent[8];
 
-    int sent_count;
+    int sent_count, resize_deferred;
     int32_t sent_width, sent_height; /* the last configure's size */
 };
 
@@ -285,22 +308,40 @@ enum comp_grab
     COMP_GRAB_RESIZE
 };
 
+struct comp_input_frame
+{
+    struct comp_pointer_frame pointer;
+    unsigned keys;
+
+    struct
+    {
+        uint32_t code;
+        int32_t value;
+    } key[64];
+};
+
 struct comp_seat
 {
     struct wl_list keyboards; /* wl_keyboard resources */
     struct wl_list pointers;  /* wl_pointer resources */
     struct comp_surface* keyboard_focus;
     struct comp_surface* pointer_focus;
-    wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
-    struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
-    struct comp_pressed pressed;
+    wl_fixed_t pointer_x, pointer_y;                   /* output coordinates */
+    struct comp_input_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
     uint32_t buttons_down;
-    int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
+    unsigned button_grab; /* presses delivered to this focus and held */
+    uint8_t buttons_sent[0x160u - COMP_BTN_MISC];
     uint32_t last_button_serial;
+#ifdef OK_WAYLAND_BRIDGE
+    uint32_t enter_serial;
+#endif
     unsigned press_device; /* whose button that was, */
     uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
+    struct comp_pressed pressed;
+    uint8_t partial, unsynced, keyboards_seen;
+    uint64_t input_after;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
     struct xkb_context* xkb_context;
     struct xkb_keymap* xkb_keymap;
@@ -323,6 +364,20 @@ struct comp_seat
     int cursor_hidden;
 };
 
+struct comp_modes
+{
+    struct display_size sizes[8];
+    char rollback[600];
+
+    uint32_t count, active;
+    struct display_trial trial;
+    int suggested;
+    const char* path;
+    struct wl_list clients;
+    struct wl_resource* owner;
+    struct wl_event_source* timer;
+};
+
 struct comp_server
 {
     struct wl_display* display;
@@ -331,7 +386,12 @@ struct comp_server
      * into `scene` and copies to the scanout buffer (frame_pixels, pitch
      * bytes per row) behind `frame`. */
     uint32_t width, height, pitch, refresh_mhz;
+    struct comp_modes modes;
+    struct wl_list outputs;
     char output_name[32];
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list outputs;
+#endif
     const char* requested_display; /* --display NAME, or NULL: the first display */
     uint64_t lease_generation;
     uint32_t* frame_pixels;
@@ -362,14 +422,16 @@ struct comp_server
     int32_t cursor_rect[4];
     int cursor_changed;
     int repaint_needed;
-    int present_pending;
+    int present_pending, present_failed;
     int retry_waiting, retry_ms;
-    uint32_t frame_serial;
+    struct activation activation;
+    uint32_t frame_serial, picture_frame;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
     struct wl_event_source* present_watchdog;
     /* The seat: composing and input need the lease (seat_client.c). */
-    int lease_held;
+    int ready_fd;
+    int lease_held, lease_presented;
     /* The graphical session's options (main.c). */
     const char* session_dir; /* the sockets' directory */
     const char* seatd_path;  /* NULL: take the lease without seatd */
@@ -442,7 +504,8 @@ void comp_control_fini(struct comp_server* server);
 void comp_control_ready(struct comp_session* session);                /* EVENT ready */
 void comp_control_idle(struct comp_server* server, uint32_t seconds); /* EVENT idle */
 void comp_control_ended(struct comp_server* server, uint32_t id);     /* END's reply */
-/* Frame `serial` was presented, or (suspended) nothing of ours is on screen: LOCK's reply. */
+/* Frame `serial` was presented, or (suspended) the lease has ended: LOCK's reply
+ * when the picture before it is off the screen. */
 void comp_control_presented(struct comp_server* server, uint32_t serial);
 void comp_control_suspended(struct comp_server* server);
 
@@ -453,10 +516,33 @@ void comp_seat_resume(struct comp_server* server);
 void comp_seat_suspend(struct comp_server* server);
 int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
-/* The kernel revoked the lease (the rescue chord). */
+/* Report the first vblank, activation timeout or revocation to seatd. */
+void comp_seat_client_presented(struct comp_server* server);
 void comp_seat_client_revoked(struct comp_server* server);
+void comp_seat_client_failed(struct comp_server* server, int error);
+
+/* modes.c */
+int comp_modes_init(struct comp_server* server);
+void comp_modes_resume(struct comp_server* server);
+void comp_modes_cancel(struct comp_server* server);
+void comp_modes_tick(struct comp_server* server, uint32_t now);
+void comp_modes_changed(struct comp_server* server);
 
 /* output.c */
+#ifdef OK_WAYLAND_BRIDGE
+void comp_output_resize(struct comp_server* server, unsigned width, unsigned height);
+#else
+int comp_output_resize(
+    struct comp_server* server,
+    uint32_t width,
+    uint32_t height,
+    uint32_t pitch,
+    uint32_t refresh,
+    uint32_t* pixels
+);
+#endif
+void comp_layer_resize(struct comp_layer* layer);
+void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t old_height);
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
 
 /* launch.c: the `-- CLIENT` mode */
@@ -478,12 +564,14 @@ int comp_surface_set_role(
 );
 /* The toplevel or popup a surface belongs to (itself, or a subsurface's root). */
 struct comp_surface* comp_surface_root(struct comp_surface* surface);
+struct comp_surface* comp_tree_at(struct comp_surface* surface, int x, int y);
 /* Subsurface positions from their parents', after the parent moved. */
 void comp_surface_reposition(struct comp_surface* surface);
 /* Maps or unmaps the subsurfaces after `surface` was mapped or unmapped. */
 void comp_surface_map_children(struct comp_surface* surface);
 /* Damage helpers, in output coordinates: a rectangle; the whole output; a
  * surface and its subsurfaces (nothing while it is not visible). */
+void comp_new_picture(struct comp_server* server);
 void comp_damage_all(struct comp_server* server);
 void comp_damage_rect(struct comp_server* server, int x, int y, int width, int height);
 void comp_surface_damage_tree(struct comp_surface* surface);
@@ -600,7 +688,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
-void comp_seat_input_lost(struct comp_server* server, unsigned device);
+void comp_seat_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,
@@ -612,9 +700,18 @@ void comp_seat_input(
 void comp_seat_focus_keyboard(struct comp_server* server, struct comp_surface* surface);
 void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* surface);
 void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms);
+void comp_seat_send_button(
+    struct comp_server* server,
+    uint32_t serial,
+    uint32_t time_ms,
+    uint32_t code,
+    uint32_t state
+);
+void comp_seat_send_axis(struct comp_server* server, uint32_t time_ms, uint32_t axis, wl_fixed_t value);
 /* Takes the pointer focus away from its client (a grab, a hidden session). */
 void comp_seat_release_pointer(struct comp_server* server);
 /* Forgets held keys and buttons: their releases go to nobody (a lost lease). */
+void comp_seat_discard_reports(struct comp_server* server);
 void comp_seat_reset_input(struct comp_server* server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server* server);
@@ -622,7 +719,7 @@ void comp_seat_keymap_fini(struct comp_server* server);
 /* A new memfd with the keymap's text, for a client; -1 when it cannot be made. */
 int comp_seat_keymap_fd(struct comp_server* server);
 /* An evdev key event of the seat (value 0, 1 or 2). */
-void comp_seat_key(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value);
+void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value);
 /* The input method's virtual keyboard: a key and the masks for the focused client. */
 void comp_seat_virtual_key(struct comp_server* server, uint32_t time_ms, uint32_t code, uint32_t state);
 void comp_seat_virtual_modifiers(
