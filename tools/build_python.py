@@ -41,6 +41,7 @@ import okpkg  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
+POPCOUNT = ROOT / "ports/python/popcount.c"
 # Written into every ZIP member: the package must not depend on the build time.
 ZIP_TIME = (2024, 2, 17, 0, 0, 0)
 # Extension modules whose libraries the system does not have. Their Python
@@ -67,7 +68,7 @@ def digest(path: Path) -> str:
 
 
 def build_inputs() -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/okpkg.py", ROOT / "tools/static_elf.py"]
+    files = [Path(__file__).resolve(), ROOT / "tools/okpkg.py", ROOT / "tools/static_elf.py", POPCOUNT]
     return ports.target_inputs(ports.source_hashes(files, ["python", "zlib"]))
 
 
@@ -242,10 +243,14 @@ def build_package(args) -> dict:
         source = unpack("python", args.archives, out / "source")
         build = out / "build"
         build.mkdir()
+        runtime_objects = []
+        if args.arch == "mips64":
+            runtime_objects = [out / "popcount.o"]
+            log.run([shim, "-O2", "-c", POPCOUNT, "-o", runtime_objects[0]], out)
         variables = {"CC": shim, "AR": f"{prefix}ar", "RANLIB": f"{prefix}ranlib", "READELF": f"{prefix}readelf",
                      "STRIP": f"{prefix}strip", "CFLAGS": flags, "LDFLAGS": "-static", "LINKFORSHARED": " ",
                      "MODULE_BUILDTYPE": "static", "ZLIB_CFLAGS": f"-I{zlib}", "ZLIB_LIBS": f"-L{zlib} -lz",
-                     **CONFIGURE_CACHE}
+                     "LIBS": " ".join(map(str, runtime_objects)), **CONFIGURE_CACHE}
         log.run(["env", *(f"{key}={value}" for key, value in variables.items()), source / "configure",
                  f"--host={toolchain['linux_target']}", "--build=x86_64-pc-linux-gnu", f"--with-build-python={host}",
                  *CONFIGURE], build)
