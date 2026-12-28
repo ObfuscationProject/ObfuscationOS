@@ -159,7 +159,7 @@ class AdmissionTests(unittest.TestCase):
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
                          "kernel_sdk_abi": 103, "window_version": 3,
-                         "mode": "debug", "status": "built-not-executed", "files": files, **build.build_inputs()}
+                         "mode": "debug", "status": "built-not-executed", "musl_build": "/musl", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
@@ -184,7 +184,7 @@ class AdmissionTests(unittest.TestCase):
             self.admit(mode="release")
         with self.assertRaises(ValueError):
             self.admit(pin="0" * 64)
-        for field, value in (("status", "build-failed"), ("name", "compositor"), ("schema_version", 0)):
+        for field, value in (("status", "build-failed"), ("name", "compositor"), ("schema_version", 0), ("musl_build", None)):
             with self.subTest(field=field):
                 kept = self.manifest[field]
                 self.manifest[field] = value

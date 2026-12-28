@@ -94,7 +94,7 @@ def build(args) -> int:
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     prefix = str(Path(toolchain["bindir"]) / toolchain["triple"])
     manifest = {"schema_version": SCHEMA, "name": "window-compositor", "architecture": args.arch, "mode": args.mode,
-                "programs": list(PROGRAMS), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
+                "programs": list(PROGRAMS), "musl_build": str(musl), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
                 "toolchain": toolchain, "frontend": frontend, "supplements": [wl.digest(Path(p)) for p in supplements],
                 "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
                 "kernel_sdk_abi": sdk_manifest["abi_version"], "window_version": kernel_sdk.WINDOW_VERSION,
@@ -158,6 +158,8 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("window compositor build profile differs from the image profile")
     if manifest.get("status") != "built-not-executed":
         raise ValueError("window compositor build is not complete")
+    if not manifest.get("musl_build"):
+        raise ValueError("window compositor build does not name its musl build")  # tools/release_records.py looks for its path
     kernel_sdk.validate_window_build(manifest)
     wanted = {*(f"stage/bin/{name}" for name in PROGRAMS), *(f"stage/share/fonts/okgui/{name}" for name in FONTS)}
     if set(manifest.get("files", {})) != wanted:
