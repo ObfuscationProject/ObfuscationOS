@@ -195,7 +195,7 @@ int main(int argc, char** argv)
     end_drag(&t);
     assert(!t.select.dragging && redraws == 2);
     t.child = 17;
-    gui_key quit = {.sym = GUI_KEY_CHAR, .mods = GUI_MOD_CTRL, .utf8 = "q", .pressed = 1};
+    gui_key quit = {.sym = GUI_KEY_CHAR, .mods = GUI_MOD_SHIFT | GUI_MOD_CTRL, .utf8 = "Q", .pressed = 1};
     close_request(&t);
     close_request(&t);
     assert(!hangups && confirm_close(&t, &quit) && !hangups);
