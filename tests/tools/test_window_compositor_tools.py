@@ -78,8 +78,12 @@ class TraceTests(unittest.TestCase):
 
     def test_ci_uploads_guest_receipts(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        upload = workflow.split("- name: Upload build manifests and guest receipts")[1].split("\n      - ")[0]
-        self.assertIn("build/desktop/gate-window-compositor", upload.split())
+        for job, gates in (("desktop-native", ["workflow"]),
+                           ("desktop-guest", ["window-compositor", "desktop", "workflow"])):
+            steps = workflow.split(f"\n  {job}:\n")[1]
+            upload = steps.split("- name: Upload build manifests and guest receipts")[1].split("\n      - ")[0]
+            for name in gates:
+                self.assertIn(f"build/desktop/gate-{name}", upload.split("\n  desktop-guest:")[0].split())
 
     def test_frame_line(self):
         frame = gate.parse_frame(gate.FRAME.search(LINE))
