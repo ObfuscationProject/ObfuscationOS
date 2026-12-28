@@ -105,17 +105,22 @@ static int fail(const char* step)
     return 1;
 }
 
-static const char* title_of(const struct terminal* terminal)
-{
-    return terminal->term.title[0] ? terminal->term.title : terminal->default_title;
-}
-
 /* The title bar's document part: the program's own title, if it set one. */
 static const char* document_of(const struct terminal* terminal)
 {
     return terminal->private_input   ? gui_text("Private input", "私密输入")
            : terminal->term.title[0] ? terminal->term.title
                                      : NULL;
+}
+
+/* The native frame outside the canvas, or the name in the task list. */
+static void name_window(struct terminal* terminal)
+{
+#ifdef OK_GUI_SERVER_FRAME
+    gui_window_set_document(terminal->window, terminal->chrome.name, document_of(terminal));
+#else
+    gui_window_set_title(terminal->window, terminal->term.title[0] ? terminal->term.title : terminal->default_title);
+#endif
 }
 
 static void append_report(struct terminal* terminal, const char* line)
@@ -146,7 +151,7 @@ static void draw(void* user, gui_canvas* canvas)
     terminal->drawn_language = 0;
     if (terminal->asking)
     {
-        const char* message = gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃");
+        const char* message = gui_text(TERM_CLOSE_WARNING_EN, TERM_CLOSE_WARNING_ZH);
         gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, message);
         terminal->drawn_language = 1 + gui_names_locale();
         /* A clipped instruction cannot authorize hanging up the program. */
@@ -549,7 +554,15 @@ static int plain_text(const char* text, size_t length)
 static int reserve_commit(void* user, const gui_text_edit* edit)
 {
     struct terminal* t = user;
-    if (!t->bound || t->pending_length || t->reserved || edit->commit_length > sizeof(t->pending_commit)
+    if (!t->bound || t->reserved)
+    {
+        return 0;
+    }
+    if (!edit->commit_length)
+    {
+        return 1; /* its key, if the program gets it, waits behind a conversion */
+    }
+    if (t->pending_length || edit->commit_length > sizeof(t->pending_commit)
         || !plain_text(edit->commit, edit->commit_length))
     {
         return 0;
@@ -609,6 +622,7 @@ static int private_key(struct terminal* terminal, const gui_key* key)
     {
         terminal->private_input = !terminal->private_input;
         reset_field(terminal);
+        name_window(terminal);
         gui_window_redraw(terminal->window);
         gui_report("OK_TERM private=%d\n", terminal->private_input);
     }
@@ -657,7 +671,9 @@ static void close_request(void* user)
 
 static int confirm_close(struct terminal* terminal, const gui_key* key)
 {
-    int quit = key->sym == GUI_KEY_CHAR && (key->mods & GUI_MOD_CTRL) && (key->utf8[0] == 'q' || key->utf8[0] == 'Q');
+    const unsigned mods = key->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL | GUI_MOD_ALT);
+    const int quit = key->sym == GUI_KEY_CHAR && mods == (GUI_MOD_SHIFT | GUI_MOD_CTRL)
+                     && (key->utf8[0] == 'q' || key->utf8[0] == 'Q');
     if (!terminal->asking)
     {
         if (quit && key->pressed == 1)
@@ -817,7 +833,7 @@ static void ready(void* user, int fd, short revents)
             }
             if (strcmp(title, terminal->term.title))
             {
-                gui_window_set_title(terminal->window, title_of(terminal));
+                name_window(terminal);
             }
             if (terminal->hidden)
             {
@@ -1129,6 +1145,8 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    terminal.chrome.window = terminal.window;
+    name_window(&terminal);
     terminal.child = spawn(&terminal, program);
     if (terminal.child < 0)
     {

@@ -290,8 +290,8 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         const char* warning = strstr(script->lines[index], " warning=");
         if (warning && atoi(warning + 9))
         {
-            const char* message = atoi(warning + 9) == 1 + GUI_LOCALE_ZH ? "有未保存的修改：再按 Ctrl+Q 放弃"
-                                                                         : "Unsaved changes: Ctrl+Q again to discard";
+            const char* message =
+                atoi(warning + 9) == 1 + GUI_LOCALE_ZH ? TERM_CLOSE_WARNING_ZH : TERM_CLOSE_WARNING_EN;
             gui_chrome_status(&chrome, &canvas, canvas.width, canvas.height, message);
         }
         uint32_t digest = gui_canvas_digest(&canvas);

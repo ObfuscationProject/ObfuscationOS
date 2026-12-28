@@ -15,6 +15,11 @@
 #define TERM_HEADER GUI_CONTENT_Y
 #define TERM_PAD 6
 
+/* Before a running program is hung up. Ctrl+Q alone is the program's: it lets
+ * a terminal go on that Ctrl+S stopped. */
+#define TERM_CLOSE_WARNING_EN "A program is running: Ctrl+Shift+Q again to close"
+#define TERM_CLOSE_WARNING_ZH "有程序正在运行：再按 Ctrl+Shift+Q 关闭"
+
 typedef struct term_view
 {
     gui_chrome* chrome; /* NULL: no title bar text (hosted unit tests) */
