@@ -292,6 +292,7 @@ int main(int argc, char** argv)
     if (gui_read_file(dictionary, 4u << 20, &data, &size) || ime_dict_open(&dict, data, size) || ime_learn_init(&learn)
         || ime_engine_init(&service.engine, &dict, &learn))
     {
+        fprintf(stderr, "input method dictionary %s unusable (errno %d)\n", dictionary, errno);
         return 1;
     }
     char path[512] = "";
@@ -303,8 +304,19 @@ int main(int argc, char** argv)
     struct sigaction action = {.sa_handler = stop};
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
-    int listener = ti_socket(1);
-    int result = listener < 0 || !ti_engine_ready() ? 1 : serve(&service, listener, path);
+    int listener = ti_socket(1), result = 1;
+    if (listener < 0)
+    {
+        fprintf(stderr, "input method socket unavailable (errno %d)\n", errno);
+    }
+    else if (!ti_engine_ready())
+    {
+        fprintf(stderr, "input method start refused (errno %d)\n", errno);
+    }
+    else
+    {
+        result = serve(&service, listener, path);
+    }
     if (listener >= 0)
     {
         close(listener);

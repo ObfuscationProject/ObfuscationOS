@@ -119,7 +119,7 @@ static int designate(struct session* s, int engine, pid_t pid)
     return request(s->manager, engine ? OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD : OK_WINDOW_IOC_DESIGNATE_SHELL, &r);
 }
 
-static int reap(pid_t* pid, int flags)
+static int reap_status(pid_t* pid, int flags, int* status)
 {
     if (!*pid)
     {
@@ -128,13 +128,18 @@ static int reap(pid_t* pid, int flags)
     pid_t result;
     do
     {
-        result = waitpid(*pid, NULL, flags);
+        result = waitpid(*pid, status, flags);
     } while (result < 0 && errno == EINTR);
     if (result == *pid || (result < 0 && errno == ECHILD))
     {
         *pid = 0;
     }
     return !*pid;
+}
+
+static int reap(pid_t* pid, int flags)
+{
+    return reap_status(pid, flags, NULL);
 }
 
 static void terminate(pid_t* pid)
@@ -156,6 +161,12 @@ static void terminate(pid_t* pid)
     reap(pid, 0);
 }
 
+/* A kernel without the call has no supplementary groups to give up. */
+static int drop_groups(void)
+{
+    return setgroups(0, NULL) && errno != ENOSYS ? -1 : 0;
+}
+
 static int enter(struct session* s)
 {
     signal(SIGPIPE, SIG_DFL);
@@ -163,8 +174,14 @@ static int enter(struct session* s)
     signal(SIGINT, SIG_DFL);
     signal(SIGHUP, SIG_DFL);
     umask(077);
-    if (setsid() < 0 || setgroups(0, NULL) || setgid(s->gid) || setuid(s->uid) || chdir(s->home))
+    if (setsid() < 0 || drop_groups() || setgid(s->gid) || setuid(s->uid))
     {
+        perror("native-session: taking the account's identity");
+        return -1;
+    }
+    if (chdir(s->home))
+    {
+        perror("native-session: the account's home directory");
         return -1;
     }
     char number[16];
@@ -179,6 +196,7 @@ static int enter(struct session* s)
     int input = open("/dev/null", O_RDONLY);
     if (input < 0 || dup2(input, STDIN_FILENO) < 0)
     {
+        perror("native-session: /dev/null");
         return -1;
     }
     if (input != STDIN_FILENO)
@@ -229,16 +247,58 @@ static int start_service(struct session* s, const char* path, int engine)
     pid_t pid = launch(s, path, pair[1], engine);
     close(pair[1]);
     struct ok_window_desktop_info info;
-    int ready =
-        pid > 0 && ti_start_byte(pair[0], 0, 'R', deadline) && !stopping && !designate(s, engine, pid)
-        && ti_start_byte(pair[0], 1, 'G', deadline) && ti_start_byte(pair[0], 0, 'S', deadline) && !observe(s, &info)
-        && (engine ? (info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) : (info.shell && info.shell_pid == (uint32_t)pid));
+    /* The step that failed is in the message: the program itself may have
+     * died before it could say anything. */
+    const char* step = NULL;
+    errno = 0;
+    if (pid <= 0)
+    {
+        step = "fork";
+    }
+    else if (!ti_start_byte(pair[0], 0, 'R', deadline) || stopping)
+    {
+        step = "first answer";
+    }
+    else if (designate(s, engine, pid))
+    {
+        step = "designation";
+    }
+    else if (!ti_start_byte(pair[0], 1, 'G', deadline))
+    {
+        step = "permission to start";
+    }
+    else if (!ti_start_byte(pair[0], 0, 'S', deadline))
+    {
+        step = "start";
+    }
+    else if (
+        observe(s, &info)
+        || (engine ? !(info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) : !info.shell || info.shell_pid != (uint32_t)pid)
+    )
+    {
+        step = "registration";
+    }
+    int error = errno;
     if (pid > 0)
     {
         *child = pid;
     }
-    if (!ready || reap(child, WNOHANG))
+    int status = 0;
+    if (step || reap_status(child, WNOHANG, &status))
     {
+        if (step && *child)
+        {
+            reap_status(child, WNOHANG, &status);
+        }
+        fprintf(
+            stderr,
+            "native-session: desktop %u: %s: no %s (errno %d, status 0x%x)\n",
+            s->desktop,
+            path,
+            step ? step : "lasting process",
+            error,
+            (unsigned)status
+        );
         close(pair[0]);
         designate(s, engine, 0);
         terminate(child);
@@ -296,10 +356,7 @@ static int supervise_shell(struct session* s, const struct ok_window_desktop_inf
     }
     if (!s->shell && now >= s->next_shell)
     {
-        if (start_service(s, path, 0))
-        {
-            fprintf(stderr, "shell startup failed on desktop %u\n", s->desktop);
-        }
+        start_service(s, path, 0);
         s->next_shell = ti_start_time() + 1000;
     }
     return 0;
@@ -469,7 +526,6 @@ static int supervise(struct session* s)
             {
                 if (start_service(s, "/bin/pinyin", 1))
                 {
-                    fprintf(stderr, "pinyin startup failed on desktop %u\n", s->desktop);
                     s->next_engine = ti_start_time() + 1000;
                 }
             }
