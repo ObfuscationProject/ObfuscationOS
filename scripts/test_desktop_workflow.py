@@ -569,6 +569,9 @@ def recovery(g: Guest) -> None:
     g.use_tablet()
     output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
     output(g, "sessionctl list", r"^SESSION id=\d+ .* seat=1 *$", "the session is listed as the seat's owner")
+    # The shell took its terminal back from sessionctl. That ended the window's
+    # text field, and it is asked for again within a second.
+    g.quiet()
     g.tap("spc", "ctrl")
     g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")
     g.tap("spc", "ctrl")
