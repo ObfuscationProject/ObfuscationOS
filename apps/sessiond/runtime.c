@@ -1,5 +1,6 @@
 #include <ok/dirent.h>
 #include "../login/system_users.h"
+#include "../seat/seat_protocol.h"
 #include "../seat/seat_text.h"
 #include "../session/compositor_protocol.h"
 #include "launch.h"
@@ -20,6 +21,7 @@
  * directory: one that lies deeper is moved up here before its parent goes, so
  * no tree is too deep and one step stays small. */
 #define RETIRED "/run/sessiond-old"
+#define KEPT "/run/sessiond"
 
 enum
 {
@@ -248,4 +250,157 @@ void pr_runtime_resume(void)
 uint64_t pr_runtime_due(void)
 {
     return retired.pending ? retired.due : UINT64_MAX;
+}
+
+/* Records for a successor: one short line each, named by the session. */
+
+static int kept = -1;
+
+static int open_kept(void)
+{
+    if (kept < 0 && (mkdir(KEPT, 0700) == 0 || errno == EEXIST))
+    {
+        kept = open(KEPT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    return kept < 0 ? -1 : 0;
+}
+
+static int keep(const char* name, const struct text_line* line)
+{
+    int fd = open_kept() < 0 ? -1 : openat(kept, "new", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    int whole = write(fd, line->bytes, line->size) == (ssize_t)line->size;
+    close(fd);
+    return whole ? renameat(kept, "new", kept, name) : -1;
+}
+
+static const char* session_name(struct text_line* name, uint32_t id)
+{
+    text_reset(name);
+    text_u64(name, id);
+    name->bytes[name->size] = 0;
+    return name->bytes;
+}
+
+int pr_keep_session(uint32_t id, uint32_t uid, uint32_t gid, int32_t leader, const char* tty)
+{
+    struct text_line name, t;
+    text_reset(&t);
+    text_u64(&t, uid);
+    text_add(&t, " ");
+    text_u64(&t, gid);
+    text_add(&t, " ");
+    text_u64(&t, (uint64_t)leader);
+    text_add(&t, " ");
+    text_add(&t, tty);
+    return keep(session_name(&name, id), &t);
+}
+
+void pr_forget_session(uint32_t id)
+{
+    struct text_line name;
+    if (open_kept() == 0)
+    {
+        unlinkat(kept, session_name(&name, id), 0);
+    }
+}
+
+int pr_keep_power(uint32_t operation)
+{
+    struct text_line t;
+    text_reset(&t);
+    text_u64(&t, operation);
+    if (operation)
+    {
+        return keep("power", &t);
+    }
+    return open_kept() < 0 || (unlinkat(kept, "power", 0) < 0 && errno != ENOENT) ? -1 : 0;
+}
+
+static ssize_t load(const char* name, char* out, size_t capacity)
+{
+    int fd = openat(kept, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    ssize_t count = read(fd, out, capacity - 1);
+    close(fd);
+    out[count < 0 ? 0 : count] = 0;
+    return count;
+}
+
+/* The next field of a line, ended by a space. */
+static int take(const char** at, uint64_t* value)
+{
+    size_t size = 0;
+    while ((*at)[size] && (*at)[size] != ' ')
+    {
+        ++size;
+    }
+    if (!(*at)[size] || sp_unsigned(*at, size, UINT32_MAX, value) < 0)
+    {
+        return -1;
+    }
+    *at += size + 1;
+    return 0;
+}
+
+uint32_t pr_restore(struct ss_table* table)
+{
+    char buffer[2048], line[64];
+    ssize_t count, at = 0;
+    uint64_t operation = 0;
+    uint32_t last = table->next_id, owners[4 * SS_SESSIONS];
+    unsigned gone = 0;
+    const char* name;
+    if (open_kept() < 0 || list(kept, buffer, sizeof(buffer), &count) < 0)
+    {
+        return 0;
+    }
+    while (gone < sizeof(owners) / sizeof(owners[0]) && (name = next_name(buffer, count, &at)))
+    {
+        uint64_t id, uid, gid, leader;
+        const char* field = line;
+        ssize_t size = load(name, line, sizeof(line));
+        if (!strcmp(name, "power"))
+        {
+            if (size <= 0 || sp_unsigned(line, (size_t)size, 16, &operation) < 0)
+            {
+                operation = 0;
+            }
+            continue;
+        }
+        if (sp_unsigned(name, strlen(name), UINT32_MAX, &id) < 0 || !id || size <= 0 || take(&field, &uid) < 0
+            || take(&field, &gid) < 0 || take(&field, &leader) < 0)
+        {
+            unlinkat(kept, name, 0); /* not a whole record */
+            continue;
+        }
+        last = id > last ? (uint32_t)id : last;
+        table->next_id = (uint32_t)id - 1;
+        if (!leader || getsid((pid_t)leader) != (pid_t)leader || pr_exited((pid_t)leader)
+            || !ss_create(table, (uint32_t)uid, (uint32_t)gid, (int32_t)leader, (int32_t)leader, field))
+        {
+            unlinkat(kept, name, 0);
+            owners[gone++] = (uint32_t)uid;
+        }
+    }
+    table->next_id = last;
+    while (gone--)
+    {
+        unsigned i = 0;
+        while (i < SS_SESSIONS && !(table->sessions[i].id && table->sessions[i].uid == owners[gone]))
+        {
+            ++i;
+        }
+        if (i == SS_SESSIONS)
+        {
+            pr_runtime_remove(owners[gone]);
+        }
+    }
+    return (uint32_t)operation;
 }

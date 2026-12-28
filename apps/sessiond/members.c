@@ -53,14 +53,6 @@ pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exe
     return pid;
 }
 
-void pr_cancel_start(enum pr_session session)
-{
-    if (sessions[session].job >= 0)
-    {
-        job_signal(sessions[session].job, SIGKILL);
-    }
-}
-
 /* A repeated KILL is harmless. TERM waits for the last one's dispatch. */
 static void ask(enum pr_session session, uint64_t now)
 {
@@ -81,6 +73,16 @@ void pr_signal_all(enum pr_session session, uint64_t now)
     {
         sessions[session].ending = 1;
         sessions[session].started = now;
+        ask(session, now);
+    }
+}
+
+void pr_cancel_start(enum pr_session session, uint64_t now)
+{
+    if (sessions[session].job >= 0 && !sessions[session].ending)
+    {
+        sessions[session].ending = 1;
+        sessions[session].started = now - TERM_MS; /* it showed nothing yet: no TERM */
         ask(session, now);
     }
 }

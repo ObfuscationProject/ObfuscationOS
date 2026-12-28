@@ -145,7 +145,8 @@ A successful send cannot prove that the greeter read the reply.
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong
 password says so, empties the field and keeps the focus there. Caps Lock is
-shown at the field. Restart and Shut down ask first. The button at the
+shown at the field. Restart and Shut down ask first; the lock screen does not
+offer them, a session is ended by its own user. The button at the
 bottom left switches between Chinese and English for this greeter only.
 Resizing or switching languages restores the active form field, including
 either password field during enrollment. A held key cannot repeat into
@@ -202,12 +203,9 @@ in the service's session across replacement of the shell.
   and a clean descriptor table and signal state. The leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
   two seconds, sends SIGKILL, reaps without waiting and exits with 0.
-  Sessiond still needs a bounded recovery path for an unkillable child.
-  Stop repeating kill cycles at the deadline, report the failure to the
-  greeter and power controller and keep tracking survivors asynchronously.
-  Keep session resources and filesystem ownership isolated until the last
-  holder exits or an administrator recovers the system. Block conflicting
-  logins and unsafe unmounts during recovery. After a granted log out,
+  Sessiond reports processes that outlive the KILL once and keeps the
+  session's resources until the last one is gone. The greeter does not show
+  that yet. After a granted log out,
   restart or shut down the compositor closes the session before that signal
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.

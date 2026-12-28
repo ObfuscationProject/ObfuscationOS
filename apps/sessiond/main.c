@@ -440,6 +440,20 @@ static int control_open(pid_t* pid)
 
 static void end_session(struct ss_session* s, const char* reason);
 
+/* Once per session: its KILL did not end `left` processes in time. */
+static void survivors(const char* kind, uint32_t id, unsigned left)
+{
+    if (left)
+    {
+        struct text_line t;
+        event_begin(&t, "unkillable");
+        text_ks(&t, "session", kind);
+        text_kv(&t, "id", id);
+        text_kv(&t, "processes", left);
+        emit(&t);
+    }
+}
+
 static void end_display(uint32_t id)
 {
     if (control.pid)
@@ -453,6 +467,7 @@ static void end_display(uint32_t id)
 static void release_launch(void)
 {
     uint32_t uid = login.uid;
+    pr_forget_session(login.id);
     clear_launch();
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
@@ -476,7 +491,7 @@ static void cancel_launch(void)
         if (login.pid)
         {
             close(login.exec_fd);
-            pr_cancel_start(PR_DESKTOP);
+            pr_cancel_start(PR_DESKTOP, now);
         }
         else
         {
@@ -609,6 +624,7 @@ static void ended(struct ss_session* s)
     int last = ss_remove(&table, s);
     int launching = (starting() || login.phase == LAUNCH_FAILED) && login.uid == gone.uid;
     int removed = last && !launching && pr_runtime_remove(gone.uid) == 0;
+    pr_forget_session(gone.id);
     struct text_line t;
     event_begin(&t, "ended");
     text_kv(&t, "id", gone.id);
@@ -616,6 +632,15 @@ static void ended(struct ss_session* s)
     text_add(&t, removed ? " runtime=removed" : " runtime=kept");
     emit(&t);
     announce("ended", &gone);
+}
+
+/* For a successor of this process. Without it the session still works. */
+static void record_session(uint32_t id, uint32_t uid, uint32_t gid, int32_t leader, const char* tty)
+{
+    if (pr_keep_session(id, uid, gid, leader, tty) < 0)
+    {
+        event_id("not-recorded", id);
+    }
 }
 
 static void created(const struct ss_session* s)
@@ -724,13 +749,14 @@ static void launch_step(void)
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
         return;
     }
-    if (login.phase == LAUNCH_FAILED && !login.pid)
+    if (login.phase == LAUNCH_FAILED)
     {
         unsigned left;
-        if (pr_wait_empty(PR_DESKTOP, now, 0, &left))
+        if (pr_wait_empty(PR_DESKTOP, now, login.pid != 0, &left))
         {
             release_launch();
         }
+        survivors("launch", login.id, left);
         return;
     }
     if (!starting())
@@ -812,6 +838,7 @@ static void start_session(const char* display)
             .gid = login.gid,
             .session = login.id
         };
+        record_session(login.id, login.uid, login.gid, 0, "graphical");
         login.phase = LAUNCH_STARTING;
         login.pid = pr_start(PR_DESKTOP, &launch, &login.exec_fd);
         if (login.pid > 0)
@@ -880,6 +907,7 @@ static void greeter_step(void)
         unsigned left;
         if (!pr_wait_empty(PR_GREETER, now, greeter.pid != 0, &left))
         {
+            survivors("greeter", greeter.id, left);
             return;
         }
     }
@@ -1765,6 +1793,7 @@ static void request_create(struct client* c, const struct ok_ucred* peer, const 
     }
     else
     {
+        record_session(s->id, s->uid, s->gid, s->leader, s->tty);
         created(s);
         answer(c, SS_CREATED, s->id, 0);
     }
@@ -1874,6 +1903,11 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.tries = 0;
         power.next = now;
         power.drain_by = now + POWER_DRAIN_MS;
+        /* The answer is a promise that a successor of this process keeps. */
+        if (pr_keep_power(operation) < 0)
+        {
+            event_id("power-not-recorded", 0);
+        }
         cancel_worker(&worker, "shutdown");
         cancel_worker(&query, "shutdown");
         announce("shutdown", 0);
@@ -2280,14 +2314,18 @@ static void graphical_step(void)
     pr_signal_all(PR_DESKTOP, now);
     if (!pr_wait_empty(PR_DESKTOP, now, graphical.leader_alive, &left))
     {
-        if (left)
-        {
-            event_id("unkillable", s->id);
-        }
+        survivors("graphical", s->id, left);
         return; /* keeps the session, and so the screen, closed */
     }
     ended(s);
     clear_launch();
+}
+
+/* The machine stays up after all. */
+static void power_dropped(void)
+{
+    power.operation = NC_INVALID;
+    pr_keep_power(NC_INVALID);
 }
 
 /* PID1 can finish quiescing stragglers. Keep owning them until then. */
@@ -2327,13 +2365,13 @@ static void power_step(void)
     /* PID1 could kill a writer between creating and syncing the stage. */
     if (worker.fd >= 0 && worker.committing && now >= power.drain_by)
     {
-        power.operation = NC_INVALID;
+        power_dropped();
         event_id("power-commit-pending", 0);
         return;
     }
     if (now >= power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS)
     {
-        power.operation = NC_INVALID;
+        power_dropped();
         event_id("power-timeout", 0);
         return;
     }
@@ -2372,7 +2410,7 @@ static void power_step(void)
     }
     else if (result && ++power.tries == POWER_TRIES)
     {
-        power.operation = NC_INVALID;
+        power_dropped();
     }
     else if (!result)
     {
@@ -2460,6 +2498,28 @@ static int wait_timeout(void)
     return timeout;
 }
 
+/* PID1 started this process after another one died. Its graphical session
+ * died with it, the sessions on consoles did not, and neither did its word
+ * that the machine goes down. */
+static void restore(void)
+{
+    const uint32_t operation = pr_restore(&table);
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        if (table.sessions[i].id)
+        {
+            event_id("restored", table.sessions[i].id);
+        }
+    }
+    if (operation == NC_REBOOT || operation == NC_POWEROFF || operation == NC_HALT)
+    {
+        power.operation = power.requested = (enum nc_operation)operation;
+        power.next = now;
+        power.drain_by = now + POWER_DRAIN_MS;
+        event_id("power-resumed", 0);
+    }
+}
+
 static int ready_descriptor(char** environment)
 {
     const char* value = 0;
@@ -2517,6 +2577,7 @@ int main(int argc, char** argv, char** environment)
         perror("sessiond: listen");
         return 1;
     }
+    restore(); /* only one process has the socket */
     int children = child_events_open();
     if (children < 0)
     {
