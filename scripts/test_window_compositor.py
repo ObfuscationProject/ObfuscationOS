@@ -19,7 +19,7 @@ pixels; a lock shows the greeter before LOCKED is told; with the compositor
 stopped the kernel blanks the screen after a second and says so.
 
 Then `window-probe limits` (tests/window_compositor/limits.h) runs under a new
-compositor: 300 windows one after the other, one descriptor per window up to the
+compositor: 300 windows one after the other, one connection per window up to the
 process's last, and programs that take all the windows and picture memory a
 process may have. A refusal is ENOSPC and takes nothing, a second program is
 still shown with 247 program windows on the desktop, and a program that ends or is

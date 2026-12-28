@@ -361,11 +361,15 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
             observed.add("fork-copy")
         if line.startswith("OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass"):
             observed.add("file-private-vm")
+        if line.startswith("OK_VM_FILE_PRIVATE scope=hardware ram=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass"):
+            observed.add("file-private-ram")
         required = {"gui", "userland", "preemption", "paths", "vm", "paged-vm", "shared-vm", "vm-quota", "fork-copy", "time", "sole-sleeper", "poll"} if require_native else {"gui"}
         if require_native:
             required.add("driver-modules")
             if debug_kernel and driver_states.get("virtio-rng") == "loaded":
                 required.add("driver-cycle")
+            if not require_storage:
+                required.add("file-private-ram")
         if require_storage:
             # The release image omits posix-check, which proves file mappings.
             required.update(("storage",) if release else ("storage", "file-private-vm"))

@@ -154,8 +154,8 @@ int main(int argc, char** argv)
     CHECK(contents("/tmp/oksh-err", "err\n"));
     CHECK(launch("oksh-acceptance both >/tmp/oksh-out 2>>/tmp/oksh-err") == 0);
     CHECK(contents("/tmp/oksh-err", "err\nerr\n"));
-    /* The RAM VFS file limit is 4096 bytes. Verify a larger-than-pipe stream
-     * in the final process, then redirect its small result record. */
+    /* Verify a larger-than-pipe stream in the final process, then redirect its
+     * small result record. */
     CHECK(launch("oksh-acceptance emit | cat | cat | oksh-acceptance verify >/tmp/oksh-large") == 0);
     CHECK(contents("/tmp/oksh-large", "OKSH_STREAM bytes=12289\n"));
     CHECK(launch("oksh-acceptance fail | cat") == 0);

@@ -434,6 +434,101 @@ def limits():
 
 
 @check
+def descriptor_kinds():
+    import select
+    import stat
+    left, right = socket.socketpair()
+    with left, right, socket.socket() as stream, socket.socket(type=socket.SOCK_DGRAM) as datagram:
+        sockets = [os.fstat(one.fileno()) for one in (left, right, stream, datagram)]
+        assert all(stat.S_ISSOCK(one.st_mode) for one in sockets)
+        assert len({one.st_ino for one in sockets}) == 4
+        copy = os.dup(left.fileno())
+        assert os.path.sameopenfile(copy, left.fileno())
+        os.close(copy)
+    with select.epoll() as poll:
+        assert stat.S_IFMT(os.fstat(poll.fileno()).st_mode) == 0
+    for made in (os.eventfd(0), os.timerfd_create(time.CLOCK_MONOTONIC)):
+        assert stat.S_IFMT(os.fstat(made).st_mode) == 0
+        os.close(made)
+
+
+@check
+def many_files():
+    import select
+    reader, writer = os.pipe()
+    copies = [os.dup(reader) for _ in range(900)]
+    try:
+        poll = select.poll()
+        for copy in copies:
+            poll.register(copy, select.POLLIN)
+        os.write(writer, b"x")
+        assert len(poll.poll(0)) == 900
+    finally:
+        for one in (*copies, reader, writer):
+            os.close(one)
+
+
+@check
+def many_mappings():
+    import mmap
+    # Neighbours differ in their protection, so that they stay apart.
+    maps = [mmap.mmap(-1, mmap.PAGESIZE, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS,
+                      prot=mmap.PROT_READ | (mmap.PROT_WRITE if index % 2 else 0)) for index in range(600)]
+    for one in maps[1::2]:
+        one[0] = 7
+    assert all(one[0] == index % 2 * 7 for index, one in enumerate(maps))
+    for one in maps:
+        one.close()
+
+
+@check
+def memory_files():
+    import mmap
+    import shutil
+    # /tmp can be part of the disk, /dev/shm is always memory.
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
+        name = os.path.join(folder, "large")
+        block = bytes(range(256)) * 256
+        with open(name, "w+b") as file:
+            for _ in range(16):
+                file.write(block)
+            file.seek(3 << 20)
+            file.write(b"end")
+            file.flush()
+            assert os.fstat(file.fileno()).st_size == (3 << 20) + 3
+            with mmap.mmap(file.fileno(), 0) as view:
+                assert view[15 << 16:1 << 20] == block and view[2 << 20] == 0 and view[-3:] == b"end"
+                view[2 << 20] = 9
+            file.seek(2 << 20)
+            assert file.read(1) == b"\x09"
+        assert abs(os.stat(name).st_mtime - time.time()) < 300
+        os.unlink(name)
+        names = [f"n{index}" for index in range(700)]
+        for one in names:
+            with open(os.path.join(folder, one), "w") as file:
+                file.write(one)
+        assert sorted(os.listdir(folder)) == sorted(names)
+        for one in names[::50]:
+            with open(os.path.join(folder, one)) as file:
+                assert file.read() == one
+        for one in names:
+            os.unlink(os.path.join(folder, one))
+        # A program and its text are read from memory files as well.
+        program = shutil.copy(os.path.realpath("/bin/sh"), os.path.join(folder, "busybox"))
+        assert subprocess.run([program, "echo", "here"], stdout=subprocess.PIPE, check=True).stdout == b"here\n"
+
+
+@check
+def thread_names():
+    import _thread
+    seen = []
+    worker = threading.Thread(target=lambda: seen.append(_thread._get_name()), name="painter-of-long-names")
+    worker.start()
+    worker.join()
+    assert seen == ["painter-of-long"], seen
+
+
+@check
 def encodings():
     import locale
     assert sys.getfilesystemencoding() == "utf-8" and locale.getpreferredencoding().lower() == "utf-8"

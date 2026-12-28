@@ -38,7 +38,7 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI104, UAPI0.23.0, manifest schema1,
+The current consumer requires native module ABI105, UAPI0.23.0, manifest schema1,
 window interface version 3 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
@@ -204,7 +204,7 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro loads its drivers from an embedded archive. The ABI 104 SDK
+The distro loads its drivers from an embedded archive. The ABI 105 SDK
 requires playback UAPI v1 alongside global UAPI 0.23.0. Sound hardware
 is optional. See [Virtio playback](docs/qualification/AUDIO_PLAYBACK.md)
 for maintenance image and capture checks.

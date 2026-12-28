@@ -149,8 +149,11 @@ static void run_sequence(const struct client* self, uint32_t desktop)
     answer(self, SEQUENCE);
 }
 
-/* A descriptor for each window, as lib/gui's windows have, up to the process's last one. */
-static void run_descriptors(const struct client* self, uint32_t desktop)
+/*
+ * A connection for each window, as lib/gui's windows have, up to the process's last
+ * one. The service refuses the next; the process has descriptors left.
+ */
+static void run_connections(const struct client* self, uint32_t desktop)
 {
     uint32_t count = 0;
     int fd;
@@ -158,10 +161,12 @@ static void run_descriptors(const struct client* self, uint32_t desktop)
     {
         struct drawn drawn;
         close(fd);
-        need(try_drawn(&drawn, connect_as(OK_WINDOW_ROLE_PROGRAM, desktop)), "limits-descriptor-window");
+        need(try_drawn(&drawn, connect_as(OK_WINDOW_ROLE_PROGRAM, desktop)), "limits-connection-window");
         ++count;
     }
-    need(errno == EMFILE, "limits-descriptors");
+    need(errno == ENOSPC, "limits-connections");
+    fd = dup(self->orders);
+    need(fd >= 0 && close(fd) == 0, "limits-descriptors");
     answer(self, count);
 }
 
@@ -327,11 +332,11 @@ static int limits(void)
     need(ioctl(manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)desktop) == 0, "limits-show");
     pid_t compositor = start_compositor(NULL, desktop);
     struct client one, two, three;
-    uint32_t descriptors = 0, value = 0;
+    uint32_t connections = 0, value = 0;
     one = start_client(manager, run_sequence, desktop, &value);
     end_client(&one, 0);
-    one = start_client(manager, run_descriptors, desktop, &descriptors);
-    need(descriptors > 50, "limits-more-than-50");
+    one = start_client(manager, run_connections, desktop, &connections);
+    need(connections > 50, "limits-more-than-50");
     end_client(&one, 0);
     for (int killed = 0; killed < 2; ++killed)
     {
@@ -372,9 +377,9 @@ static int limits(void)
     need(ioctl(manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)desktop) == 0, "limits-end-desktop");
     need(kill(compositor, SIGKILL) == 0 && waitpid(compositor, NULL, 0) == compositor, "limits-compositor-exit");
     printf(
-        "OK_WINDOW_PROBE limits sequence=%u descriptors=%u connection=%u process=%u desktop=%u memory=%uKiB exit=0\n",
+        "OK_WINDOW_PROBE limits sequence=%u connections=%u connection=%u process=%u desktop=%u memory=%uKiB exit=0\n",
         SEQUENCE,
-        descriptors,
+        connections,
         OK_WINDOW_MAX_WINDOWS,
         PROCESS_WINDOWS,
         OK_WINDOW_MAX_PROGRAM_WINDOWS,
