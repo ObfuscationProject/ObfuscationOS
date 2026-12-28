@@ -18,7 +18,7 @@ from kernel_sdk import validate_sdk
 
 class NativePtyWrapperTests(unittest.TestCase):
     def test_pair_arguments_reserved_words_and_errno(self):
-        self.assertIn('OK_TEST_KERNEL_SDK', os.environ, 'Set the explicit exported Kernel SDK path')
+        self.assertTrue(os.environ.get('OK_TEST_KERNEL_SDK'), 'Set the explicit exported Kernel SDK path')
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve(strict=True)
         mode = os.environ.get('OK_TEST_KERNEL_MODE', 'debug')
         self.assertIn(mode, ('debug', 'release'))
