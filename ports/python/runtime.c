@@ -1,19 +1,19 @@
 /* Compiler support functions some profiles' toolchains do not have.
  *
  * MIPS64: the mips64-elf libgcc has no objects of the n64 ABI
- * (ports/README.md), and GCC calls __popcountsi2 for __builtin_popcount.
+ * (ports/README.md), and GCC calls __popcountdi2 for __builtin_popcount.
  *
  * mips, ppc and rv32: these processors have no 64-bit atomic operation, and
  * the bare-metal compilers bring no libatomic. The functions below do what
  * libatomic does there: one lock per process for all such objects. The two
  * without a size in their name are for objects Clang thinks may be unaligned. */
 #if defined(__mips64)
-int __popcountsi2(unsigned value)
+int __popcountdi2(unsigned long value)
 {
-    value -= (value >> 1) & 0x55555555u;
-    value = (value & 0x33333333u) + ((value >> 2) & 0x33333333u);
-    value = (value + (value >> 4)) & 0x0f0f0f0fu;
-    return (int)((value * 0x01010101u) >> 24);
+    value -= (value >> 1) & 0x5555555555555555ul;
+    value = (value & 0x3333333333333333ul) + ((value >> 2) & 0x3333333333333333ul);
+    value = (value + (value >> 4)) & 0x0f0f0f0f0f0f0f0ful;
+    return (int)((value * 0x0101010101010101ul) >> 56);
 }
 #else
 #include <sched.h>

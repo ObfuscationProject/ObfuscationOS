@@ -95,14 +95,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.program(ATOMICS), 0)
 
     def test_popcount(self):
-        source = """int __popcountsi2(unsigned);
+        source = """int __popcountdi2(unsigned long);
 int main(void)
 {
-    for (unsigned bit = 0; bit < 32; ++bit)
+    for (unsigned bit = 0; bit < 64; ++bit)
     {
-        if (__popcountsi2(1u << bit) != 1 || __popcountsi2(~(1u << bit)) != 31) return 1;
+        if (__popcountdi2(1ul << bit) != 1 || __popcountdi2(~(1ul << bit)) != 63) return 1;
     }
-    return __popcountsi2(0) != 0 || __popcountsi2(~0u) != 32;
+    return __popcountdi2(0) != 0 || __popcountdi2(~0ul) != 64;
 }
 """
         self.assertEqual(self.program(source, "-D__mips64"), 0)

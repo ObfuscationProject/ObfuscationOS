@@ -40,7 +40,7 @@ package ([PACKAGES](PACKAGES.md)). ppc also needs `--ppc-clang` and mips64 the
 soft-float runtime, as for the other ports.
 
 mips, ppc and rv32 have no 64-bit atomic operation and their bare-metal
-compilers no libatomic, and the MIPS64 one has no usable `__popcountsi2`;
+compilers no libatomic, and the MIPS64 one has no usable `__popcountdi2`;
 [ports/python/runtime.c](../ports/python/runtime.c) has these functions.
 
 ## Checks
