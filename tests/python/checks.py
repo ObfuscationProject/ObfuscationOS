@@ -482,6 +482,43 @@ def many_mappings():
 
 
 @check
+def memory_files():
+    import mmap
+    import shutil
+    # /tmp can be part of the disk, /dev/shm is always memory.
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
+        name = os.path.join(folder, "large")
+        block = bytes(range(256)) * 256
+        with open(name, "w+b") as file:
+            for _ in range(16):
+                file.write(block)
+            file.seek(3 << 20)
+            file.write(b"end")
+            file.flush()
+            assert os.fstat(file.fileno()).st_size == (3 << 20) + 3
+            with mmap.mmap(file.fileno(), 0) as view:
+                assert view[15 << 16:1 << 20] == block and view[2 << 20] == 0 and view[-3:] == b"end"
+                view[2 << 20] = 9
+            file.seek(2 << 20)
+            assert file.read(1) == b"\x09"
+        assert abs(os.stat(name).st_mtime - time.time()) < 300
+        os.unlink(name)
+        names = [f"n{index}" for index in range(700)]
+        for one in names:
+            with open(os.path.join(folder, one), "w") as file:
+                file.write(one)
+        assert sorted(os.listdir(folder)) == sorted(names)
+        for one in names[::50]:
+            with open(os.path.join(folder, one)) as file:
+                assert file.read() == one
+        for one in names:
+            os.unlink(os.path.join(folder, one))
+        # A program and its text are read from memory files as well.
+        program = shutil.copy(os.path.realpath("/bin/sh"), os.path.join(folder, "busybox"))
+        assert subprocess.run([program, "echo", "here"], stdout=subprocess.PIPE, check=True).stdout == b"here\n"
+
+
+@check
 def thread_names():
     import _thread
     seen = []
