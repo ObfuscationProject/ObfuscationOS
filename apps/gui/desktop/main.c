@@ -1594,6 +1594,11 @@ int main(int argc, char** argv)
     drop_call(&d);
 #else
     int programs = 0;
+    /* The windows can be gone before the answer that said so was read. */
+    if (d.pending && d.control >= 0)
+    {
+        session_reply(&d);
+    }
 #endif
     if (d.leaving)
     {
