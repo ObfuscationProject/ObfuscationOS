@@ -121,7 +121,9 @@ CPU_FIELDS = ('free', 'concurrent', 'witnessed', 'bkl_acquired', 'bkl_contended'
 CHECK_NAMES = ('lock_violations', 'bkl_asserts', 'wait_depth_asserts', 'held_asserts', 'class_asserts',
                'window_lock_asserts', 'translation_writer_asserts', 'top_half_asserts', 'owner_asserts',
                'queue_asserts', 'pin_asserts', 'admit_shadow_mismatch', 'quiesce_timeouts', 'audit_repairs',
-               'poll_audit_ready', 'max_lock_depth')
+               'poll_audit_ready', 'rcu_block_asserts', 'rcu_switch_asserts', 'rcu_depth_asserts',
+               'rcu_context_asserts', 'rcu_retire_asserts', 'rcu_hotplug_asserts', 'rcu_barrier_asserts',
+               'max_lock_depth')
 # What a release kernel counts as well (spec section 5); the lock order,
 # held, class, window, owner and wait-depth checks exist only in a debug
 # kernel (OK_LOCK_DEBUG) and read 0 in a release one. Every counter must be 0.
