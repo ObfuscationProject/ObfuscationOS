@@ -650,7 +650,8 @@ static void end_session(struct ss_session* s, const char* reason)
         login.deadline = 0;
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
-        /* The compositor closes the windows first, so programs can save. */
+        /* The windows go first. The Wayland compositor asks them to close and
+         * gives them time; the kernel's desktops end at once. */
         end_display(s->id);
     }
     if (!control.ending)
@@ -1674,7 +1675,13 @@ static void lookup_line(struct seat_lookup* l, const char* line, const struct ss
         return;
     }
     const struct ss_session* owner;
-    if (pid == control.pid)
+#ifdef SESSIOND_NATIVE
+    /* The window compositor is a service of its own, known by its user. */
+    const int desktop = !strncmp(line, " uid=", 5) && (line += 5, line_number(&line)) == OK_SYSTEM_DISPLAY_UID;
+#else
+    const int desktop = pid == control.pid;
+#endif
+    if (desktop)
     {
         /* The compositor holds the lease for the mapped desktop. */
         owner = ss_find_graphical(&table);

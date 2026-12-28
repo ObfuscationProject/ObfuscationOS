@@ -440,8 +440,8 @@ def lock(g: Guest) -> dict:
         # The compositor shows nothing of it; the editor's own report went to its terminal.
         g.until(lambda: b"OK_EDIT ready " in bytes.fromhex("".join(
             found.group(2) for found in ds.TERM_PTY.finditer(g.since("OK_TERM ready")))), "a window of the locked session")
-        if g.count(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=1 .* windows=.*;.*; end$"):
-            raise RuntimeError("the lock screen's desktop shows a second window")
+        if re.search(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=(?!1 )", g.since("mode=lock message=none "), re.M):
+            raise RuntimeError("a picture of the locked session's desktop")
     else:
         g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
                  editors + 1)
@@ -568,6 +568,7 @@ def recovery(g: Guest) -> None:
             raise RuntimeError(f"the windows moved when {program} was started again")
     g.use_tablet()
     output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
+    output(g, "sessionctl list", r"^SESSION id=\d+ .* seat=1 *$", "the session is listed as the seat's owner")
     g.tap("spc", "ctrl")
     g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")
     g.tap("spc", "ctrl")

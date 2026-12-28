@@ -69,6 +69,15 @@ public:
                 notify();
                 continue;
             }
+            if (message.kind == SP_DISABLE && message.grant == grant_)
+            {
+                // seatd takes back a grant whose ACQUIRE failed, and retries later.
+                if (!say(SP_DISABLED))
+                {
+                    return false;
+                }
+                continue;
+            }
             if (message.kind != SP_ENABLE)
             {
                 return false;
@@ -121,9 +130,14 @@ public:
     // reported as one. Any other end shows as the closed connection.
     void released(bool revoked)
     {
-        if (fd_ >= 0 && (disabled_ || revoked))
+        // A chord during a DISABLE counts too: it cancels the handoff.
+        if (fd_ >= 0 && revoked)
         {
-            say(disabled_ ? SP_DISABLED : SP_REVOKED);
+            say(SP_REVOKED);
+        }
+        if (fd_ >= 0 && disabled_)
+        {
+            say(SP_DISABLED);
         }
     }
 

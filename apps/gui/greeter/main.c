@@ -179,6 +179,11 @@ static void ready(void* user, int fd, short revents)
     struct sc_reply reply;
     if (fd == signal_pipe[0])
     {
+        /* The session it asked for ends it: the answer may wait beside the signal. */
+        if (g->call.fd >= 0)
+        {
+            ready(user, g->call.fd, 0);
+        }
         gui_shell_quit(g->shell, 0);
         return;
     }

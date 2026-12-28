@@ -84,7 +84,10 @@ Ctrl+Shift+Q can force Files to quit after failure.
 After shutdown drains the writes, the last requested write determines
 exit status (0 for success, 1 for failure), even on display loss. Without
 a write the display loop supplies the status. The session can still kill a program after
-its logout grace period. If the display connection breaks, the program
+its logout grace period. On native windows that holds for log out and power
+off from the panel, which ask every window first. An administrator's
+`sessionctl terminate`, `shutdown` or `reboot` ends the desktop at once:
+queued writes finish, but nothing asks about unsaved text. If the display connection breaks, the program
 tries to report the wait and its PID. In the editor, Files and the input
 method one thread writes the console messages, so a full pipe holds up
 neither files nor keys. Up to 64 KiB wait, whole messages that do not fit

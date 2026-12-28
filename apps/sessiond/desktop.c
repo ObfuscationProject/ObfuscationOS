@@ -55,6 +55,7 @@ static uint32_t greeter_desktop;
 static struct
 {
     uint32_t id, uid, desktop; /* id 0: none */
+    int ready;                 /* the shell has shown a picture */
     int shown, locked;         /* locked: the kernel confirmed that nothing of it is on a screen */
     int asked;                 /* LOCK was sent */
     uint64_t active;           /* the last input or the last time it was shown */
@@ -685,7 +686,7 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             m->active = session.id;
             m->sessions = session.id != 0;
             m->locked = session.asked;
-            m->ready = session.shown;
+            m->ready = session.ready;
             return 1;
     }
     return failed(m, "unknown");
@@ -705,7 +706,9 @@ int dt_event(uint64_t now, uint32_t idle_seconds, struct cp_message* m)
             {
                 stop(&shell, "unresponsive");
             }
-            if (!session.shown && !session.asked && shell.phase == SERVING && (info.flags & OK_WINDOW_DESKTOP_READY))
+            const int ready = shell.phase == SERVING && (info.flags & OK_WINDOW_DESKTOP_READY);
+            session.ready |= ready;
+            if (ready && !session.shown && !session.asked)
             {
                 if (by_number(OK_WINDOW_IOC_SHOW_DESKTOP, session.desktop) < 0)
                 {
@@ -835,6 +838,11 @@ unsigned dt_poll(struct pollfd out[DT_POLLS])
     if (greeter.fd >= 0)
     {
         out[used++] = (struct pollfd){.fd = greeter.fd, .events = POLLIN};
+    }
+    if (users.fd >= 0)
+    {
+        /* It closes with the window compositor. The successor has to be told. */
+        out[used++] = (struct pollfd){.fd = users.fd, .events = POLLIN};
     }
     return used;
 }

@@ -126,7 +126,10 @@ public:
                 fail("seatd");
             }
         }
-        open_display();
+        if (!open_display())
+        {
+            return false;
+        }
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ok_window_connect connect{};
         connect.version = OK_WINDOW_UAPI_VERSION;
@@ -294,7 +297,9 @@ public:
     void release_seat()
     {
         close(windows_);
-        const bool revoked = ioctl(seat_, OK_SEAT_IOC_RELEASE, 0UL) != 0;
+        // Asked once: the kernel refuses a caller that no longer has the lease.
+        const bool failed = ioctl(seat_, OK_SEAT_IOC_RELEASE, 0UL) != 0;
+        const bool revoked = failed && (errno == EACCES || errno == EAGAIN);
         close(display_);
         close(seat_);
         broker_.released(revoked);
@@ -312,7 +317,8 @@ public:
     }
 
 private:
-    void open_display()
+    // False when the rescue chord took the lease meanwhile.
+    bool open_display()
     {
         for (unsigned device = 0; device < OK_DISPLAY_MAX_DEVICES; ++device)
         {
@@ -368,6 +374,10 @@ private:
                         break;
                     }
                 }
+                if (errno == EACCES)
+                {
+                    return false;
+                }
                 if (preferred)
                 {
                     preferred = false;
@@ -386,7 +396,7 @@ private:
             {
                 check_at_ = milliseconds() + 1000;
             }
-            return;
+            return true;
         }
         errno = ENODEV;
         fail("display");
@@ -648,11 +658,9 @@ private:
         static_assert(sizeof(ok_window_scene_window) == 336);
         if (activation_.busy && activation_expired(&activation_, milliseconds()))
         {
-            // The rescue console may still be giving the display back.
-            if (ioctl(seat_, OK_SEAT_IOC_RELEASE, nullptr) != 0 && errno != EACCES)
-            {
-                fail("release");
-            }
+            // The rescue console may still be giving the display back. The
+            // successor tries again.
+            printf("OK_WINDOW_COMPOSITOR activation=expired\n");
             return false;
         }
         if (frame_.retry_restore && scanout_restore(display_, &frame_))

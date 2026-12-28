@@ -312,6 +312,7 @@ static int shell_up(uint32_t id, pid_t* pid)
         && !strcmp(child.channel, "OK_IME_START_FD")
     );
     CHECK(!dt_event(now, 600, &m)); /* no picture yet */
+    CHECK(!request(CP_STATUS, 0, 0, 1).ready);
     struct ok_window_desktop_info* d = find(dt_desktop());
     d->flags |= OK_WINDOW_DESKTOP_READY;
     d->shell_pid = (uint32_t)*pid;

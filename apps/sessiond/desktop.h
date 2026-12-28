@@ -16,7 +16,7 @@
 
 enum
 {
-    DT_POLLS = 5
+    DT_POLLS = 6
 };
 
 /* Become the manager. Desktops of an earlier sessiond are closed: its

@@ -34,6 +34,11 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
             subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / source), "-o", objects[-1]], check=True)
         subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
                         "-I", str(include), *(str(ROOT / source) for source in SOURCES), *objects, "-o", str(binary)], check=True)
+        broker = Path(directory) / "broker-tests"
+        subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
+                        "-I", str(include), str(ROOT / "tests/window_compositor/broker_tests.cpp"), objects[-1],
+                        "-o", str(broker)], check=True)
+        subprocess.run([str(broker)], check=True, timeout=30, stdout=subprocess.DEVNULL)
         output = subprocess.run([str(binary)], cwd=directory, check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
     # Only the ninth attempt was accepted. Earlier scenes have no frame record.
     if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:
