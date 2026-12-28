@@ -253,12 +253,15 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    layers, task controls and the version 3 event stream.
    [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
    a kernel field number. The kernel orders decisions, dispatch and recovery.
-5. **Switch.** sessiond, the default image, and the workflow gate (account,
-   login, network, Chinese input, task manager, lock, log out, shut down).
-   libwayland leaves the base image.
+5. **Switch.** `--desktop_backend=native` builds the whole image on this
+   interface: [sessiond](../SEAT_SESSION.md#native-windows) is the window
+   manager, and the image has no libwayland. `scripts/test_desktop_workflow.py`
+   (account, login, network, Chinese input, task manager, lock, log out, shut
+   down, second boot) reads the records of either backend. The default follows
+   once the gate passes on ten profiles.
 6. **Wayland bridge** as a package. `xmake wayland-bridge-build` selects
    the program backend for the shared Wayland protocol handlers. Hosted
-   checks include unmodified wlgrow. The native session launcher supplies
+   checks include unmodified wlgrow. sessiond has yet to supply
    the listening socket for on-demand startup. Guest qualification and
    testing an external toolkit application remain open.
 7. **X11** through XWayland.

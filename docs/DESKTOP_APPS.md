@@ -630,11 +630,10 @@ remains a separate optional package.
 
 The target stages the programs in `stage/bin` and fonts, licences, launchers,
 samples and the names registry in `stage/share`. Keep this build separate from the
-Wayland image's `--desktop_build`. For a native guest, install those trees as
-`/bin` and `/usr/share`, start the [window compositor](WINDOW_COMPOSITOR.md)
-and use the [native supervisor](NATIVE_IME.md#interface-and-session-startup)
-on a capable SDK to launch an authenticated desktop. Run each program as that
-desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
+Wayland image's `--desktop_build`. A native image takes it as `--desktop_build`
+with `--desktop_backend=native` and the [window compositor](WINDOW_COMPOSITOR.md)
+as `--compositor_build`; [sessiond](SEAT_SESSION.md#native-windows) then starts
+each program as the desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
 toplevel opens a nonblocking, close-on-exec connection to `/dev/windows`.
 Its popups use that connection and its poll loop.
 
@@ -696,7 +695,7 @@ Its popups use that connection and its poll loop.
   exchange. Passwords, the greeter desktop and PTYs stay direct.
   A rejected conversion keeps the selection and spelling. Neither a
   rejected choice nor a cancelled proposal teaches the engine a word.
-  The supervisor starts a replacement only after reaping the old engine.
+  sessiond starts a replacement only after reaping the old engine.
   An inherited file lock covers any surviving learning snapshot.
 
 The native hosted test runs the program and shell units, client tests

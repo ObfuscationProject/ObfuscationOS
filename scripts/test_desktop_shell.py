@@ -169,7 +169,7 @@ def terminal(g: Guest) -> None:
     g.move(g.mode[0] - 200, g.mode[1] - 100)
     g.screen("launcher", {"panel": (0, 0), "menu": g.popup_at("menu")}, [])
     g.tap("ret")
-    g.expect(r"^OK_DESKTOP start=terminal pid=\d+ result=0", "the terminal started")
+    g.expect(r"^OK_DESKTOP start=terminal(?: pid=\d+)? result=0", "the terminal started")
     g.until_tasks(lambda tasks: tasks == [("org.obfuscationos.terminal", 1)], "the terminal")
     g.quiet()
     g.type("echo $OK_SESSION_ID-$((6*7))$PWD", "terminal")
@@ -183,7 +183,7 @@ def terminal(g: Guest) -> None:
 
 def launch(g: Guest, name: str) -> None:
     """From the launcher, with the keyboard."""
-    menus, starts = g.count(r"^OK_DESKTOP frame=1 surface=menu "), g.count(rf"^OK_DESKTOP start={name} pid=\d+ result=0")
+    menus, starts = g.count(r"^OK_DESKTOP frame=1 surface=menu "), g.count(rf"^OK_DESKTOP start={name}(?: pid=\d+)? result=0")
     order = sorted((int(re.search(r"^ORDER=(\d+)", path.read_text(), re.M)[1]), path.stem) for path in g.entries.iterdir())
     g.press_panel("menu")
     g.expect(r"^OK_DESKTOP frame=1 surface=menu ", "the launcher again", menus + 1)
@@ -191,7 +191,7 @@ def launch(g: Guest, name: str) -> None:
     for _ in range([entry for _, entry in order].index(name)):
         g.tap("tab")
     g.tap("ret")
-    g.expect(rf"^OK_DESKTOP start={name} pid=\d+ result=0", f"{name} started", starts + 1)
+    g.expect(rf"^OK_DESKTOP start={name}(?: pid=\d+)? result=0", f"{name} started", starts + 1)
 
 
 def settings(g: Guest) -> None:

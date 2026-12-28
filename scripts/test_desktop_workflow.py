@@ -436,9 +436,15 @@ def lock(g: Guest) -> dict:
     g.tap("v", "ctrl")
     g.quiet()
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
-    g.expect(r"^OK_EDIT ready " if g.native() else
-             r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
-             editors + 1)
+    if g.native():
+        # The compositor shows nothing of it; the editor's own report went to its terminal.
+        g.until(lambda: b"OK_EDIT ready " in bytes.fromhex("".join(
+            found.group(2) for found in ds.TERM_PTY.finditer(g.since("OK_TERM ready")))), "a window of the locked session")
+        if g.count(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=1 .* windows=.*;.*; end$"):
+            raise RuntimeError("the lock screen's desktop shows a second window")
+    else:
+        g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
+                 editors + 1)
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "the wrong password refused")

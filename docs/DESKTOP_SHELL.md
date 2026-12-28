@@ -36,8 +36,9 @@ unresponsive status come from the service. Process inspection in
 
 The native build stages Pinyin. Session management owns its startup and
 authorization. The greeter suppresses password frame digests. Passwords
-stay out of [native text input](NATIVE_IME.md). The manager switch and
-default image remain step 5.
+stay out of [native text input](NATIVE_IME.md). The manager is
+[sessiond](SEAT_SESSION.md#native-windows). The default image is still the
+Wayland one ([step 5](plans/NATIVE_WINDOWS.md#steps)).
 
 ## Closing windows and leaving a session
 
