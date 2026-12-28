@@ -142,7 +142,7 @@ void pg_stop_all(pg_table* table, int grace_ms)
     {
         kill(table->children[index].pid, SIGKILL);
     }
-    while (table->count && waitpid(table->children[table->count - 1].pid, &status, 0) != -1)
+    while (table->count && waitpid(table->children[table->count - 1].pid, &status, WNOHANG) > 0)
     {
         --table->count;
     }

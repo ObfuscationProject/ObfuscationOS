@@ -3,6 +3,10 @@
 #include "reports.h"
 
 #include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <stdarg.h>
@@ -41,6 +45,123 @@ uint32_t gui_frame_digest(const gui_canvas* canvas, int secret)
     return !secret && gui_reporting() ? gui_canvas_digest(canvas) : 0;
 }
 
+/* Messages of a program that must not wait for its console: one thread writes
+ * them. Neither poll before the write nor O_NONBLOCK would do: other programs
+ * share the descriptor's description, fill it in between and would see the
+ * flag. Whole messages are written together; one that does not fit is lost. */
+static struct
+{
+    pthread_mutex_t lock;
+    pthread_cond_t more, written;
+    int enabled, started, writing;
+    size_t used;
+    char waiting[65536];
+} console = {.lock = PTHREAD_MUTEX_INITIALIZER, .more = PTHREAD_COND_INITIALIZER};
+
+static void write_whole(const char* bytes, size_t length)
+{
+    while (length)
+    {
+        ssize_t wrote = write(STDOUT_FILENO, bytes, length);
+        if (wrote > 0)
+        {
+            bytes += wrote;
+            length -= (size_t)wrote;
+        }
+        else if (wrote < 0 && errno == EAGAIN)
+        {
+            struct pollfd output = {.fd = STDOUT_FILENO, .events = POLLOUT};
+            poll(&output, 1, -1);
+        }
+        else if (!wrote || errno != EINTR)
+        {
+            return; /* nobody reads it */
+        }
+    }
+}
+
+static void* console_run(void* unused)
+{
+    static char batch[sizeof(console.waiting)];
+    (void)unused;
+    pthread_mutex_lock(&console.lock);
+    for (;;)
+    {
+        while (!console.used)
+        {
+            pthread_cond_broadcast(&console.written);
+            pthread_cond_wait(&console.more, &console.lock);
+        }
+        size_t length = console.used;
+        memcpy(batch, console.waiting, length);
+        console.used = 0;
+        console.writing = 1;
+        pthread_mutex_unlock(&console.lock);
+        write_whole(batch, length);
+        pthread_mutex_lock(&console.lock);
+        console.writing = 0;
+    }
+    return NULL;
+}
+
+/* The last messages of a program are the ones that tell how it ended. */
+static void console_flush(void)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_nsec += 200000000;
+    until.tv_sec += until.tv_nsec / 1000000000;
+    until.tv_nsec %= 1000000000;
+    pthread_mutex_lock(&console.lock);
+    while ((console.used || console.writing) && !pthread_cond_timedwait(&console.written, &console.lock, &until))
+    {
+    }
+    pthread_mutex_unlock(&console.lock);
+}
+
+static int console_start(void)
+{
+    pthread_condattr_t clock;
+    pthread_t thread;
+    sigset_t all, before;
+    pthread_condattr_init(&clock);
+    pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
+    pthread_cond_init(&console.written, &clock);
+    pthread_condattr_destroy(&clock);
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before); /* the program's handlers run in its own thread */
+    int error = pthread_create(&thread, NULL, console_run, NULL);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    if (error)
+    {
+        return error; /* the next message tries again */
+    }
+    pthread_detach(thread);
+    atexit(console_flush);
+    return 0;
+}
+
+void gui_best_effort_messages(void)
+{
+    console.enabled = 1;
+}
+
+static void try_message(const char* line, size_t length)
+{
+    pthread_mutex_lock(&console.lock);
+    if (!console.started)
+    {
+        console.started = !console_start();
+    }
+    if (console.started && length <= sizeof(console.waiting) - console.used)
+    {
+        memcpy(console.waiting + console.used, line, length);
+        console.used += length;
+        pthread_cond_signal(&console.more);
+    }
+    pthread_mutex_unlock(&console.lock);
+}
+
 void gui_message(const char* format, ...)
 {
     static char line[32769];
@@ -56,6 +177,13 @@ void gui_message(const char* format, ...)
     {
         length = (int)sizeof(line) - 1;
         line[length - 1] = '\n';
+    }
+    if (console.enabled)
+    {
+        int saved = errno;
+        try_message(line, (size_t)length);
+        errno = saved;
+        return;
     }
     size_t done = 0;
     while (done < (size_t)length)

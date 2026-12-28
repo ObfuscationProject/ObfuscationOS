@@ -1,0 +1,131 @@
+/* Check the displayed rows against the files that commands would use. */
+#define main files_main
+#define gui_window_watch watch_fd
+#define gui_window_unwatch unwatch_fd
+#define gui_window_quit quit_window
+#define gui_window_redraw redraw_window
+#define gui_window_open open_window
+#define gui_window_clipboard clipboard
+#define gui_window_close close_window
+#define gui_window_run run_window
+#include "../../apps/gui/files/main.c"
+#undef main
+#include <assert.h>
+
+static int refuse_row, exits;
+
+int watch_fd(gui_window* window, int fd, short events)
+{
+    return 0;
+}
+
+void unwatch_fd(gui_window* window, int fd)
+{
+}
+
+void quit_window(gui_window* window, int status)
+{
+    ++exits;
+}
+
+void redraw_window(gui_window* window)
+{
+}
+
+gui_window* open_window(const char* name, const char* id, int w, int h, const gui_window_handlers* handlers, void* user)
+{
+    return user;
+}
+
+void close_window(gui_window* window)
+{
+}
+
+gui_clipboard clipboard(gui_window* window)
+{
+    return (gui_clipboard){0};
+}
+
+static int full_disk(void* context, const char* from, const char* to)
+{
+    return ENOSPC;
+}
+
+static void finish(struct app* app)
+{
+    struct pollfd p = {.fd = app->job.pipe[0], .events = POLLIN};
+    assert(poll(&p, 1, 3000) == 1);
+    ready(app, p.fd, p.revents);
+}
+
+int run_window(gui_window* window)
+{
+    struct app* app = (void*)window;
+    finish(app);
+    app->files.io.copy = full_disk;
+    gui_set_text(app->files.name_entry, "copy");
+    gui_key key;
+    gui_key_translate(63, 0, 1, &key);
+    files_key(&app->files, &key);
+    assert(files_writing(&app->files));
+    raise(SIGTERM);
+    ready(app, gui_exit_pipe[0], POLLIN);
+    assert(app->files.quit_after_write && !exits);
+    finish(app);
+    assert(!app->files.pending && app->files.write_error == ENOSPC && !exits);
+    raise(SIGINT);
+    ready(app, gui_exit_pipe[0], POLLIN);
+    assert(!exits);
+    return 0;
+}
+
+int __real_gui_list_add(gui_widget* widget, const char* text);
+
+int __wrap_gui_list_add(gui_widget* widget, const char* text)
+{
+    if (refuse_row && !--refuse_row)
+    {
+        return -1;
+    }
+    return __real_gui_list_add(widget, text);
+}
+
+int main(int argc, char** argv)
+{
+    assert(argc == 2);
+    gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
+    static files_app app;
+    files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename};
+    assert(fonts && !files_init(&app, fonts, NULL, &io, 560, 432));
+    assert(!mkdir("rows", 0700));
+    assert(!gui_durable_create("rows/a", "a", 1));
+    assert(!gui_durable_create("rows/b", "b", 1));
+    assert(real_copy(NULL, "rows/a", "rows/b") == EEXIST);
+    assert(real_rename(NULL, "rows/a", "rows/b") == EEXIST);
+    for (int row = 1; row <= 2; ++row)
+    {
+        refuse_row = row;
+        files_chdir(&app, "rows");
+        assert(!app.count && !app.entries && !app.list->item_count && strstr(app.message, "errno"));
+        gui_set_text(app.name_entry, "wrong");
+        gui_key key;
+        gui_key_translate(63, 0, 1, &key);
+        files_key(&app, &key);
+        assert(access("rows/wrong", F_OK) && errno == ENOENT);
+    }
+    refuse_row = 0;
+    files_chdir(&app, "rows");
+    assert(app.count == 2 && app.list->item_count == 2);
+    refuse_row = 2;
+    gui_set_text(app.name_entry, "new");
+    gui_key key;
+    gui_key_translate(63, 0, 1, &key);
+    files_key(&app, &key);
+    assert(!app.count && strstr(app.message, "Refresh failed") && strstr(app.message, "Copied"));
+    char* args[] = {"wlfiles", "--font-dir", argv[1], "rows", NULL};
+    assert(files_main(4, args) == 1);
+    assert(!unlink("rows/new") && !unlink("rows/a") && !unlink("rows/b") && !rmdir("rows"));
+    files_free(&app);
+    gui_fontset_close(fonts);
+    return 0;
+}

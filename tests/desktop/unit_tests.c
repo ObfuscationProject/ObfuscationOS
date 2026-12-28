@@ -175,6 +175,13 @@ static void test_vt_wide(void)
 {
     vt term;
     CHECK(vt_init(&term, 6, 3) == 0);
+    /* Inserting before the first pair pushes the final pair over the edge. */
+    feed(&term, "中AB文\r\033[@");
+    CHECK(term.screen[1].width == 2 && term.screen[2].width == 0);
+    CHECK(term.screen[5].width == 1 && !strcmp(row(&term, 0), " 中AB"));
+    feed(&term, "\033[3G\033[@");
+    CHECK(term.screen[1].width == 1 && term.screen[3].width == 1 && !strcmp(row(&term, 0), "    AB"));
+    feed(&term, "\033c");
     feed(
         &term,
         "\xe4\xb8\xad\xe6\x96\x87"
@@ -576,6 +583,35 @@ FT_Error __wrap_FT_Set_Pixel_Sizes(FT_Face face, FT_UInt width, FT_UInt height)
     return __real_FT_Set_Pixel_Sizes(face, width, height);
 }
 
+static void test_long_line(const char* directory)
+{
+    gui_fontset* fonts = gui_open_ui_fonts(directory, 256);
+    const size_t count = 150000, length = 3 * count;
+    char* line = malloc(length);
+    CHECK(fonts && line);
+    if (fonts && line)
+    {
+        for (size_t i = 0; i < length; i += 3)
+        {
+            memcpy(line + i, "\xe4\xb8\xad", 3);
+        }
+        const int width = (int)count * 256;
+        gui_shaped shaped = {0};
+        CHECK(!gui_shape(fonts, line, length, &shaped) && shaped.count == count);
+        CHECK(shaped.width == (int64_t)width * 64);
+        gui_shaped_free(&shaped);
+        CHECK(gui_text_width(fonts, line, length) == width);
+        CHECK(gui_text_caret_x(fonts, line, length, length - 3) == width - 256);
+        CHECK(gui_text_offset_at(fonts, line, length, width - 255) == length - 3);
+        gui_canvas canvas;
+        uint32_t pixel;
+        gui_canvas_init(&canvas, &pixel, 1, 1, 1);
+        CHECK(gui_draw_text(&canvas, fonts, 2, 0, line, length, GUI_TEXT) == width);
+    }
+    free(line);
+    gui_fontset_close(fonts);
+}
+
 static void test_lazy_faces(gui_fontset* ui)
 {
     unsigned char truncated[28] = {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 'h', 'e', 'a', 'd'};
@@ -802,18 +838,26 @@ struct fake_fs
     char path[64];
     char data[256];
     size_t length;
-    int exists, fail_save, loads, saves;
+    int exists, fail_load, fail_save, fail_sync, loads, saves;
 };
 
 static int fake_load(void* context, const char* path, char** data, size_t* length)
 {
     struct fake_fs* fs = context;
     ++fs->loads;
+    if (fs->fail_load)
+    {
+        return fs->fail_load;
+    }
     if (!fs->exists || strcmp(path, fs->path))
     {
         return ENOENT;
     }
     *data = malloc(fs->length + 1);
+    if (!*data)
+    {
+        return ENOMEM;
+    }
     memcpy(*data, fs->data, fs->length);
     *length = fs->length;
     return 0;
@@ -831,7 +875,7 @@ static int fake_save(void* context, const char* path, const char* data, size_t l
     memcpy(fs->data, data, length);
     fs->length = length;
     fs->exists = 1;
-    return 0;
+    return fs->fail_sync;
 }
 
 static void type(editor* ed, const char* text)
@@ -967,6 +1011,7 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
         check_picture(&pair, &damage, paint_editor, &ed);
     }
     editor_open(&ed, "/root/empty");
+    editor_open(&ed, "/root/empty");
     type(&ed, "a");
     damage.count = 0;
     gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
@@ -1032,6 +1077,73 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
     gui_chrome_close(&chrome);
 }
 
+static void test_failed_open(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.fail_load = EFBIG};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y));
+    editor_open(&ed, "large");
+    editor_save(&ed);
+    CHECK(!fs.saves && !ed.path[0]);
+    fs.fail_load = 0;
+    editor_open(&ed, "note");
+    type(&ed, "abc");
+    editor_save(&ed);
+    type(&ed, "d");
+    fs.fail_load = EIO;
+    int loads = fs.loads;
+    editor_open(&ed, "other");
+    CHECK(fs.loads == loads && ed.dirty && !strcmp(ed.data, "abcd"));
+    editor_open(&ed, "third");
+    type(&ed, "e");
+    editor_open(&ed, "third");
+    CHECK(fs.loads == loads);
+    editor_open(&ed, "third");
+    CHECK(fs.loads == loads + 1 && ed.dirty && ed.caret == 5 && !strcmp(ed.data, "abcde"));
+    CHECK(!strcmp(ed.path, "note") && strstr(ed.message, "Open failed"));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "abc"));
+    editor_redo(&ed);
+    fs.fail_load = EFBIG;
+    editor_open(&ed, ed.path);
+    editor_open(&ed, ed.path);
+    CHECK(ed.dirty && !strcmp(ed.data, "abcde"));
+    editor_save(&ed);
+    CHECK(!strcmp(fs.path, "note") && fs.length == 5 && !memcmp(fs.data, "abcde", 5));
+    fs.fail_load = ENOENT;
+    editor_open(&ed, ed.path);
+    CHECK(!strcmp(ed.data, "abcde"));
+    editor_free(&ed);
+}
+
+static void test_save_status(gui_fontset* fonts)
+{
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    CHECK(!strstr(ed.status->text, "Saved"));
+    fs.fail_sync = EIO;
+    editor_save(&ed);
+    CHECK(fs.length == 2 && !memcmp(fs.data, "ab", 2) && strstr(ed.status->text, "Save failed"));
+    editor_undo(&ed);
+    CHECK(ed.dirty && strstr(ed.status->text, "[modified]") && !strcmp(ed.data, "a"));
+    editor_redo(&ed);
+    CHECK(ed.dirty);
+    fs.fail_sync = 0;
+    editor_save(&ed);
+    CHECK(!ed.dirty && strstr(ed.status->text, "Saved"));
+    fs.fail_save = ESTALE;
+    editor_save(&ed);
+    CHECK(ed.dirty && ed.write_error == ESTALE && strstr(ed.status->text, "conflict"));
+    editor_free(&ed);
+}
+
 static void test_editor(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
@@ -1086,6 +1198,8 @@ static void test_editor(gui_fontset* fonts)
     editor_key(&ed, &key);
     gui_key_translate(28, 0, 1, &key);
     editor_key(&ed, &key);
+    CHECK(ed.dirty && fs.loads == 1);
+    editor_open(&ed, ed.path);
     CHECK(
         ed.ui.menu_open < 0 && fs.loads == 2 && ed.length == 10 && !ed.dirty && !strcmp(ed.message, "Opened 10 bytes")
     );
@@ -1112,6 +1226,9 @@ static void test_editor(gui_fontset* fonts)
     editor_request_quit(&ed);
     CHECK(!ed.quit && ed.quit_armed);
     editor_request_quit(&ed);
+    CHECK(!ed.quit);
+    ed.quit_shown = ed.quit_warning;
+    ctrl(&ed, 16);
     CHECK(ed.quit);
     free(pixels);
     editor_free(&ed);
@@ -1170,6 +1287,7 @@ static void test_editor_drag(gui_fontset* fonts)
         else
         {
             editor_open(&ed, "/root/short.txt");
+            editor_open(&ed, "/root/short.txt");
         }
         CHECK(ed.length < 23);
         editor_pointer_motion(&ed, x1 + 1, y1);
@@ -1180,7 +1298,9 @@ static void test_editor_drag(gui_fontset* fonts)
         const size_t length = ed.length;
         type(&ed, "z");
         CHECK(ed.length <= length + 1);
-        editor_open(&ed, "/root/note.txt");
+        const char* fresh = way ? "/root/second.txt" : "/root/first.txt";
+        editor_open(&ed, fresh);
+        editor_open(&ed, fresh);
         type(&ed, "one two\nthree four\nlast");
     }
     editor_free(&ed);
@@ -1499,7 +1619,7 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.message, "The new name is the same"));
     gui_set_text(app.name_entry, "b.txt");
     press_mod(&app, 63, 0);
-    CHECK(!strcmp(app.message, "Copy failed (errno 17)"));
+    CHECK(!strcmp(app.message, "Destination already exists"));
     /* Rename the selection; a name the fake refuses as too long. */
     gui_set_text(app.name_entry, "renamed.txt");
     press_mod(&app, 60, 0); /* F2 */
@@ -1600,6 +1720,766 @@ static void fake_failed(void* context, const char* step, int error)
     ++logs->failures;
     logs->error = error;
     snprintf(logs->step, sizeof(logs->step), "%s", step);
+}
+
+static int hold_work(void* context, gui_io_work work)
+{
+    gui_io_work* pending = context;
+    CHECK(!pending->run);
+    *pending = work;
+    return 0;
+}
+
+static void complete_work(gui_io_work* pending)
+{
+    gui_io_work work = *pending;
+    *pending = (gui_io_work){0};
+    work.run(work.data);
+    work.done(work.data, 0);
+}
+
+static int cannot_start(void* context, gui_io_work work)
+{
+    return *(int*)context;
+}
+
+static void test_foreground(gui_fontset* fonts)
+{
+    int error = EAGAIN;
+    gui_io_queue queue = {.submit = cannot_start, .context = &error};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs, .queue = queue};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "abc");
+    editor_save(&ed);
+    CHECK(!ed.pending && !ed.dirty && fs.saves == 1 && fs.length == 3 && !memcmp(fs.data, "abc", 3));
+    error = EBUSY;
+    type(&ed, "d");
+    editor_save(&ed);
+    CHECK(ed.dirty && fs.saves == 1);
+    error = EMFILE;
+    fs.fail_save = ENOSPC;
+    editor_save(&ed);
+    CHECK(ed.dirty && fs.saves == 2 && strstr(ed.status->text, "Save failed"));
+    editor_free(&ed);
+
+    static struct fake_tree tree;
+    files_io manager = {.list = fake_list, .mkdir = fake_mkdir, .context = &tree, .queue = queue};
+    static files_app files;
+    CHECK(!files_init(&files, fonts, NULL, &manager, 560, 432));
+    files_chdir(&files, "/home");
+    gui_set_text(files.name_entry, "new");
+    press_mod(&files, 65, 0);
+    CHECK(!files.pending && files.count == 1 && fake_index(&tree, "/home/new") >= 0);
+    files_free(&files);
+}
+
+static void test_input_during_open(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    gui_io_work work = {0};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "xy");
+    editor_press(&ed, 107, 0);
+    gui_text_edit edit = {.commit = "!", .commit_length = 1, .preedit = ""};
+    editor_text_edit(&ed, &edit);
+    ctrl(&ed, 31);
+    type(&ed, "z");
+    editor_request_quit(&ed);
+    CHECK(!ed.quit);
+    complete_work(&work);
+    CHECK(ed.dirty && !strcmp(ed.data, "xyold!z") && !strcmp(ed.path_entry->text, "note"));
+    CHECK(work.run);
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!ed.quit && fs.length == 6 && !memcmp(fs.data, "xyold!", 6));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "xyold!"));
+    editor_open(&ed, "other");
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    type(&ed, "next");
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!strcmp(ed.path, "other") && !strcmp(ed.path_entry->text, "next") && gui_focused(&ed.ui) == ed.path_entry);
+    editor_free(&ed);
+
+    fs.fail_load = EIO;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "keep");
+    ctrl(&ed, 31);
+    editor_logout(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.write_error);
+    CHECK(!work.run && !ed.path[0] && !strcmp(ed.data, "keep") && ed.dirty && strstr(ed.message, "Open failed"));
+    editor_free(&ed);
+}
+
+static int full_load(void* context, const char* path, char** data, size_t* length)
+{
+    *length = EDITOR_MAX_DOCUMENT;
+    *data = calloc(1, *length + 1);
+    return *data ? 0 : ENOMEM;
+}
+
+static int full_save(void* context, const char* path, const char* data, size_t length)
+{
+    CHECK(length == EDITOR_MAX_DOCUMENT);
+    return 0;
+}
+
+static void test_operation_order(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    ctrl(&ed, 44);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!strcmp(ed.data, "aold") && !ed.quit && work.run);
+    complete_work(&work);
+    CHECK(ed.quit && fs.length == 4 && !memcmp(fs.data, "aold", 4));
+    editor_free(&ed);
+
+    struct fake_clip clip = {.text = "stale", .length = 5};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    ctrl(&ed, 30);
+    ctrl(&ed, 45);
+    ctrl(&ed, 47);
+    ctrl(&ed, 47);
+    type(&ed, "z");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    CHECK(!clip.asks && editor_saving(&ed) && !ed.quit);
+    complete_work(&work);
+    CHECK(clip.asks == 1 && clip_is(&clip, "aold") && !work.run && !ed.length && !ed.quit);
+    editor_paste(&ed, clip.text, clip.length);
+    CHECK(clip.asks == 2 && !work.run && !ed.quit && !strcmp(ed.data, "aold"));
+    editor_paste(&ed, "b", 1);
+    CHECK(!ed.quit && work.run && !strcmp(ed.data, "aoldbz"));
+    complete_work(&work);
+    CHECK(ed.quit && fs.length == 6 && !memcmp(fs.data, "aoldbz", 6));
+    editor_free(&ed);
+
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    complete_work(&work);
+    ctrl(&ed, 47);
+    type(&ed, "x");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    CHECK(!work.run && !ed.quit);
+    editor_paste_failed(&ed, ETIMEDOUT);
+    CHECK(work.run && !strcmp(ed.data, "xaoldbz"));
+    complete_work(&work);
+    CHECK(!ed.quit && !strstr(ed.message, "Saved") && strstr(ed.message, "did not answer"));
+    editor_free(&ed);
+
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    size_t held = ed.input_bytes;
+    ed.input_bytes = EDITOR_MAX_HISTORY;
+    type(&ed, "b");
+    ed.input_bytes = held;
+    complete_work(&work);
+    complete_work(&work);
+    CHECK(!ed.quit && strstr(ed.message, "Cannot buffer") && !strstr(ed.status->text, "Saved"));
+    editor_free(&ed);
+
+    fs.fail_load = EIO;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    ctrl(&ed, 47);
+    editor_save(&ed);
+    editor_logout(&ed);
+    complete_work(&work);
+    editor_paste(&ed, "keep", 4);
+    CHECK(!ed.quit && ed.write_error && !ed.text->disabled && !strcmp(ed.data, "keep"));
+    editor_free(&ed);
+
+    io.load = full_load;
+    io.save = full_save;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "x");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    complete_work(&work);
+    CHECK(!ed.quit && strstr(ed.message, "too large") && !strstr(ed.status->text, "Saved"));
+    gui_text_edit edit = {.commit = "xy", .commit_length = 2, .after = 1, .preedit = ""};
+    editor_text_edit(&ed, &edit);
+    CHECK(ed.length == EDITOR_MAX_DOCUMENT && !ed.dirty && !ed.change_at);
+    editor_free(&ed);
+}
+
+static void test_queued_save(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    ed.io.queue = (gui_io_queue){.submit = hold_work, .context = &work};
+    type(&ed, "a");
+    ctrl(&ed, 31);
+    type(&ed, "b");
+    ctrl(&ed, 31);
+    type(&ed, "c");
+    ctrl(&ed, 31);
+    type(&ed, "d");
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && work.run && fs.length == 1 && fs.data[0] == 'a');
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!work.run && !ed.quit && ed.dirty && !strcmp(ed.data, "abcd") && !strstr(ed.status->text, "Saved"));
+    CHECK(fs.length == 3 && !memcmp(fs.data, "abc", 3));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "abc"));
+    ctrl(&ed, 31);
+    editor_undo(&ed);
+    ctrl(&ed, 31);
+    editor_request_quit(&ed);
+    fs.fail_save = ENOSPC;
+    complete_work(&work);
+    CHECK(!ed.quit && work.run);
+    fs.fail_save = 0;
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(ed.quit && !ed.dirty && fs.length == 2 && !memcmp(fs.data, "ab", 2));
+    editor_free(&ed);
+}
+
+static int fail_input;
+
+void* __real_malloc(size_t size);
+
+void* __wrap_malloc(size_t size)
+{
+    if (fail_input && !--fail_input) /* the fail_input-th from here on */
+    {
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
+/* What the user did not ask for must not end in the file. */
+static void test_kept_text(gui_fontset* fonts)
+{
+    static editor ed;
+    gui_io_work work = {0};
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    struct fake_clip clip = {0};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+
+    /* A clipboard whose owner ended before it wrote anything. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    complete_work(&work);
+    ctrl(&ed, 30);
+    ctrl(&ed, 47);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    editor_paste(&ed, "", 0);
+    CHECK(!strcmp(ed.data, "old") && !ed.change_count && work.run);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.refused[0] && fs.length == 3 && !memcmp(fs.data, "old", 3));
+    gui_key escape;
+    gui_key_translate(1, 0, 1, &escape);
+    editor_key(&ed, &escape);
+
+    /* Composing over a selection and giving up; then with a result. */
+    gui_text_edit preedit = {.commit = "", .preedit = "ni", .preedit_length = 2, .begin = 2, .end = 2};
+    gui_text_edit nothing = {.commit = "", .preedit = ""},
+                  result = {.commit = ZHONG, .commit_length = 3, .preedit = ""};
+    ctrl(&ed, 30);
+    editor_text_edit(&ed, &preedit);
+    editor_text_edit(&ed, &nothing);
+    CHECK(!strcmp(ed.data, "old") && !ed.dirty && !ed.change_count && ed.marked);
+    editor_text_edit(&ed, &preedit);
+    editor_text_edit(&ed, &result);
+    CHECK(!strcmp(ed.data, ZHONG) && ed.change_count == 1);
+    editor_undo(&ed);
+    CHECK(!strcmp(ed.data, "old") && !ed.dirty);
+
+    /* A conversion that was lost on its way. */
+    gui_text_edit lost = {.commit = "", .preedit = "", .refused = 1};
+    editor_text_edit(&ed, &lost);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.refused[0]);
+    editor_free(&ed);
+
+    /* Copying from the path while the document's paste waits for the file. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    clip = (struct fake_clip){0};
+    editor_open(&ed, "note");
+    ctrl(&ed, 30);
+    ctrl(&ed, 47);
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    ctrl(&ed, 46);
+    CHECK(!clip.copies && strstr(ed.message, "in progress"));
+    complete_work(&work);
+    CHECK(clip.asks == 1);
+    editor_paste(&ed, "xyz", 3);
+    CHECK(!strcmp(ed.data, "xyz"));
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    ctrl(&ed, 46);
+    CHECK(clip.copies == 1);
+    editor_free(&ed);
+
+    /* The memory for undoing runs out somewhere in the replay. */
+    for (int count = 1; count < 16; ++count)
+    {
+        fs = (struct fake_fs){.path = "note", .data = "old", .length = 3, .exists = 1};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        editor_open(&ed, "note");
+        ctrl(&ed, 30);
+        type(&ed, "x");
+        editor_undo(&ed);
+        editor_save(&ed);
+        editor_request_quit(&ed);
+        fail_input = count;
+        while (work.run)
+        {
+            complete_work(&work);
+        }
+        fail_input = 0;
+        CHECK(fs.length == 3 && !memcmp(fs.data, "old", 3) && (!ed.path[0] || !strcmp(ed.data, "old")));
+        editor_free(&ed);
+    }
+
+    /* Neither a full queue nor a refusal takes the way out away. */
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    static char block[1u << 20];
+    memset(block, 'a', sizeof(block));
+    gui_text_edit much = {.commit = block, .commit_length = sizeof(block), .preedit = ""};
+    for (int count = 0; count < 3; ++count)
+    {
+        editor_text_edit(&ed, &much);
+    }
+    while (!ed.refused[0])
+    {
+        type(&ed, "a");
+    }
+    ctrl(&ed, 16);
+    CHECK(!ed.quit && strstr(ed.status->text, "Ctrl+Shift+Q"));
+    ctrl(&ed, 16);
+    type(&ed, "a");
+    CHECK(!ed.quit && !ed.quit_after_save);
+    gui_key force;
+    gui_key_translate(16, GUI_MOD_CTRL | GUI_MOD_SHIFT, 1, &force);
+    editor_key(&ed, &force);
+    CHECK(ed.quit && ed.force_quit);
+    editor_free(&ed);
+
+    /* Logging out asks before it discards what was typed since the last save. */
+    work = (gui_io_work){0};
+    fs = (struct fake_fs){.path = "note", .data = "old", .length = 3, .exists = 1};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    complete_work(&work);
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    editor_logout(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && ed.dirty && !strcmp(ed.data, "abold") && fs.length == 4);
+    editor_logout(&ed);
+    CHECK(!ed.quit && ed.quit_armed);
+    editor_undo(&ed);
+    editor_logout(&ed);
+    CHECK(ed.quit && !ed.dirty);
+    editor_free(&ed);
+}
+
+/* Compute the requested text without using the load, clipboard or write schedule. */
+static void test_loading_model(gui_fontset* fonts)
+{
+    static editor ed;
+    uint32_t random = 7;
+    for (int run = 0; run < 500; ++run)
+    {
+        gui_io_work work = {0};
+        struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+        struct fake_clip clip = {0};
+        editor_io io =
+            {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+        editor_open(&ed, "note");
+        editor_press(&ed, 107, GUI_MOD_CTRL);
+        char history[50][160] = {"old"};
+        int at = 0, end = 0, sealed = 1, refused = 0;
+        int answers[48], count = 0;
+        for (int step = 0; step < 48; ++step)
+        {
+            random = random * 1664525u + 1013904223u;
+            int action = (int)(random >> 28);
+            if (action < 9)
+            {
+                int paste = action >= 7;
+                if (paste)
+                {
+                    ctrl(&ed, 47);
+                    answers[count++] = (random & 15) != 0;
+                    if (!answers[count - 1])
+                    {
+                        refused = 1;
+                        continue;
+                    }
+                }
+                else if (!(random & 31))
+                {
+                    fail_input = 1;
+                    type(&ed, "x");
+                    CHECK(!fail_input);
+                    refused = 1;
+                    continue;
+                }
+                else
+                {
+                    type(&ed, "ab");
+                }
+                if (sealed || paste)
+                {
+                    memcpy(history[at + 1], history[at], sizeof(history[at]));
+                    ++at;
+                }
+                strcat(history[at], paste ? "xyz" : "ab");
+                sealed = paste;
+                end = at;
+            }
+            else if (action < 11 && at)
+            {
+                editor_undo(&ed);
+                --at;
+                sealed = 1;
+            }
+            else if (action == 11 && at < end)
+            {
+                editor_redo(&ed);
+                ++at;
+                sealed = 1;
+            }
+            else
+            {
+                editor_save(&ed);
+                sealed = 1;
+            }
+        }
+        editor_save(&ed);
+        if (run & 1)
+        {
+            editor_logout(&ed);
+        }
+        else
+        {
+            editor_request_quit(&ed);
+        }
+        CHECK(!ed.quit && !clip.asks && !fs.saves && !fs.loads);
+        complete_work(&work);
+        for (int index = 0; index < count; ++index)
+        {
+            CHECK(!ed.quit && clip.asks == index + 1);
+            random = random * 1664525u + 1013904223u;
+            if (work.run && (random & 1))
+            {
+                fs.fail_save = random & 2 ? ENOSPC : 0;
+                complete_work(&work);
+            }
+            if (answers[index])
+            {
+                editor_paste(&ed, "xyz", 3);
+            }
+            else
+            {
+                editor_paste_failed(&ed, ETIMEDOUT);
+            }
+        }
+        CHECK(!ed.quit && work.run && !strcmp(ed.data, history[at]) && ed.change_at == at);
+        fs.fail_save = run % 5 == 0 ? ENOSPC : 0;
+        fs.fail_sync = run % 7 == 0 ? EIO : 0;
+        while (work.run)
+        {
+            complete_work(&work);
+        }
+        int failed = fs.fail_save || fs.fail_sync;
+        CHECK(ed.dirty == failed && ed.write_error == (fs.fail_save ? fs.fail_save : fs.fail_sync));
+        CHECK(ed.quit == (!failed && !refused));
+        CHECK(!!strstr(ed.status->text, "Saved") == (!failed && !refused));
+        if (!fs.fail_save)
+        {
+            CHECK(fs.length == strlen(history[at]) && !memcmp(fs.data, history[at], fs.length));
+        }
+        editor_free(&ed);
+    }
+}
+
+/* Check every completion and redo branch with an already loaded document. */
+static void test_save_model(gui_fontset* fonts)
+{
+    static editor ed;
+    uint32_t random = 1;
+    for (int run = 0; run < 500; ++run)
+    {
+        struct fake_fs fs = {0};
+        editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        editor_open(&ed, "note");
+        gui_io_work work = {0};
+        ed.io.queue = (gui_io_queue){.submit = hold_work, .context = &work};
+        char version[97][97] = {0};
+        int history[97] = {0}, at = 0, end = 0;
+        int disk = 0, clean = 0, writing = -1, waiting = -1, closing = 0;
+        for (int step = 1; step <= 96 || writing >= 0; ++step)
+        {
+            random = random * 1664525u + 1013904223u;
+            int action = step <= 96 ? (int)(random >> 28) : 15;
+            if (action < 5)
+            {
+                char letter[] = {(char)('a' + action), 0};
+                memmove(version[step], version[history[at]], (size_t)at);
+                version[step][at] = letter[0];
+                history[++at] = step;
+                end = at;
+                editor_press(&ed, 107, 0);
+                type(&ed, letter);
+            }
+            else if (action == 5 && at)
+            {
+                --at;
+                editor_undo(&ed);
+            }
+            else if (action == 6 && at < end)
+            {
+                ++at;
+                editor_redo(&ed);
+            }
+            else if (action >= 7 && action <= 10)
+            {
+                if (writing < 0)
+                {
+                    writing = history[at];
+                }
+                else
+                {
+                    waiting = history[at];
+                }
+                ctrl(&ed, 31);
+            }
+            else if (action == 11 && writing >= 0)
+            {
+                closing = 1;
+                editor_request_quit(&ed);
+            }
+            else if (action == 12 && closing)
+            {
+                closing = 0;
+                editor_press(&ed, 1, 0);
+            }
+            else if (action >= 13 && writing >= 0)
+            {
+                fs.fail_save = action == 13 ? ENOSPC : 0;
+                fs.fail_sync = action == 14 ? EIO : 0;
+                if (!fs.fail_save)
+                {
+                    disk = writing;
+                }
+                clean = fs.fail_save || fs.fail_sync ? -1 : writing;
+                writing = waiting;
+                waiting = -1;
+                complete_work(&work);
+                if (writing < 0)
+                {
+                    CHECK(ed.quit == (closing && clean == history[at]));
+                    closing = 0;
+                    if (clean < 0)
+                    {
+                        CHECK(strstr(ed.status->text, "Save failed"));
+                    }
+                }
+            }
+            int current = history[at];
+            CHECK(!strcmp(ed.data, version[current]));
+            CHECK(fs.length == strlen(version[disk]) && !memcmp(fs.data, version[disk], fs.length));
+            CHECK(ed.dirty == (current != clean) && !!strstr(ed.status->text, "[modified]") == ed.dirty);
+            CHECK(!strstr(ed.status->text, "Saved") || (current == clean && current == disk));
+            CHECK(!closing || strstr(ed.status->text, "Waiting"));
+            CHECK(!!work.run == (writing >= 0) && !(ed.quit && work.run));
+            if (ed.quit || !!work.run != (writing >= 0))
+            {
+                break;
+            }
+        }
+        editor_free(&ed);
+    }
+}
+
+static void test_close_during_write(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    gui_io_queue queue = {.submit = hold_work, .context = &work};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    ed.io.queue = queue;
+    type(&ed, "a");
+    editor_save(&ed);
+    editor_undo(&ed);
+    for (int i = 0; i < 4; ++i)
+    {
+        editor_request_quit(&ed);
+    }
+    CHECK(!ed.quit && strstr(ed.status->text, "Waiting") && strstr(ed.status->text, "Esc"));
+    editor_press(&ed, 1, 0);
+    editor_redo(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && !ed.dirty && fs.length == 1);
+    type(&ed, "b");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    fs.fail_save = EIO;
+    complete_work(&work);
+    CHECK(!ed.quit && ed.dirty && strstr(ed.status->text, "Save failed"));
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    editor_press(&ed, 16, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    CHECK(ed.quit && ed.force_quit && work.run);
+    complete_work(&work);
+    editor_free(&ed);
+
+    static struct fake_tree tree;
+    fake_add(&tree, "/root/note", 0);
+    files_io manager = {.list = fake_list, .copy = fake_copy, .context = &tree, .queue = queue};
+    static files_app app;
+    CHECK(!files_init(&app, fonts, NULL, &manager, 560, 432));
+    files_chdir(&app, "/root");
+    complete_work(&work);
+    gui_set_text(app.name_entry, "new");
+    press_mod(&app, 63, 0);
+    press_mod(&app, 16, GUI_MOD_CTRL);
+    CHECK(!app.quit && strstr(app.status->text, "Waiting") && strstr(app.status->text, "Ctrl+Shift+Q"));
+    press_mod(&app, 1, 0);
+    CHECK(!app.quit && !strstr(app.status->text, "Waiting"));
+    files_pointer_button(&app, app.width - 15, 15, 0x110, 1);
+    CHECK(!app.quit && strstr(app.status->text, "Waiting"));
+    complete_work(&work);
+    CHECK(app.quit && fake_index(&tree, "/root/new") >= 0);
+    files_free(&app);
+}
+
+static void test_pending_files(gui_fontset* fonts)
+{
+    gui_io_work pending = {0};
+    gui_io_queue queue = {.submit = hold_work, .context = &pending};
+    static struct fake_tree tree;
+    fake_add(&tree, "/root/note", 0);
+    files_io io = {.list = fake_list, .copy = fake_copy, .context = &tree, .queue = queue};
+    static files_app files;
+    CHECK(!files_init(&files, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y));
+    files_chdir(&files, "/root");
+    CHECK(!files.count && pending.run);
+    complete_work(&pending);
+    gui_set_text(files.name_entry, "target");
+    press_mod(&files, 63, 0);
+    CHECK(tree.count == 1 && !tree.log[0]);
+    gui_set_text(files.name_entry, "changed");
+    press_mod(&files, 63, 0);
+    complete_work(&pending);
+    CHECK(pending.run && files.pending && !files_writing(&files) && strstr(files.message, "Copied"));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
+    CHECK(files.count == 2 && !strcmp(tree.log, "copy;") && fake_index(&tree, "/root/target") >= 0);
+    CHECK(!strcmp(files.name_entry->text, "changed"));
+    gui_set_text(files.name_entry, "a");
+    press_mod(&files, 63, 0);
+    press_mod(&files, 102, 0); /* Home: note, which will move down one row. */
+    CHECK(!strcmp(files.name_entry->text, "note"));
+    press_mod(&files, 49, GUI_MOD_CTRL);
+    press_mod(&files, 45, 0);
+    press_mod(&files, 38, GUI_MOD_CTRL);
+    press_mod(&files, 21, 0);
+    complete_work(&pending);
+    CHECK(pending.run && files.pending && !files_writing(&files) && strstr(files.message, "Copied"));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
+    CHECK(files.list->selected == 1 && !strcmp(files.entries[1].name, "note"));
+    CHECK(!strcmp(files.name_entry->text, "notex") && !strcmp(files.path_entry->text, "/rooty"));
+    CHECK(files.confirm_delete == -1 && !strcmp(files.cwd, "/root"));
+    press_mod(&files, 1, 0);
+    press_mod(&files, 108, 0);
+    CHECK(!strcmp(files.name_entry->text, "target"));
+    gui_set_text(files.name_entry, "last");
+    press_mod(&files, 63, 0);
+    complete_work(&pending);
+    files_request_quit(&files);
+    CHECK(files.quit && pending.run && !files_writing(&files));
+    if (pending.run)
+    {
+        complete_work(&pending);
+    }
+    files_free(&files);
+
+    struct fake_logs fake = {.path = "/var/log/system.log", .data = "first"};
+    logs_io log_io = {.size = fake_size, .read = fake_read, .context = &fake, .queue = queue};
+    static logs_app logs;
+    CHECK(!logs_init(&logs, fonts, NULL, &log_io, 600, 420 + GUI_CONTENT_Y));
+    logs_select(&logs, 1);
+    logs_tick(&logs);
+    logs_select(&logs, 2);
+    CHECK(!fake.sizes && !fake.reads && logs.current == 2);
+    complete_work(&pending);
+    CHECK(fake.reads == 1 && !logs.line_count && pending.run);
+    fake.path = "/var/log/system.prev";
+    strcpy(fake.data, "second");
+    complete_work(&pending);
+    CHECK(logs.line_count == 1 && !strcmp(logs.lines[0], "second") && !pending.run);
+    logs_free(&logs);
 }
 
 /* A log that is not there is said once and looked for slowly. */
@@ -1949,7 +2829,7 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     gui_ui_free(&toggles);
 }
 
-static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper;
+static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper, prefs_error;
 
 static int fake_prefs_save(void* context, const char* key, const char* value)
 {
@@ -1967,7 +2847,7 @@ static int fake_prefs_save(void* context, const char* key, const char* value)
     {
         prefs_wallpaper = gui_wallpaper_find(value);
     }
-    return 0;
+    return prefs_error;
 }
 
 static void try_size(void* data, unsigned index)
@@ -2097,6 +2977,10 @@ static void test_prefs(gui_fontset* fonts)
         prefs_saves == 4 && prefs_wallpaper == GUI_WALLPAPER_PAPER && prefs_plain == 1
         && prefs_locale == PREFS_LOCALE_ZH
     );
+    prefs_error = ESTALE;
+    prefs_key(&app, &left);
+    CHECK(strstr(app.status->text, "conflict"));
+    prefs_error = 0;
     static uint32_t pixels[440 * 420];
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 440, 420, 440);
@@ -2558,10 +3442,10 @@ static void test_text_input(gui_fontset* fonts)
     edit = committing(ZHONG, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
-    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: composing replaces the selection */
+    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: the commit replaces the selection */
     edit = composing("w");
     editor_text_edit(&ed, &edit);
-    CHECK(document_is(&ed, ""));
+    CHECK(document_is(&ed, "one" ZHONG));
     edit = committing(WEN, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, WEN));
@@ -2668,16 +3552,28 @@ int main(int argc, char** argv)
     test_widgets(ui);
     test_edit_helpers();
     test_entry_selection(ui);
+    test_long_line(argv[1]);
     test_text(ui, mono);
     test_terminal_view(ui, mono);
     test_terminal_select();
     test_damage(ui, mono, argv[1]);
+    test_failed_open(ui);
+    test_save_status(ui);
     test_editor(ui);
     test_editor_selection(ui);
     test_editor_drag(ui);
     test_text_input(ui);
     test_files(ui);
     test_logs(ui);
+    test_pending_files(ui);
+    test_close_during_write(ui);
+    test_save_model(ui);
+    test_loading_model(ui);
+    test_kept_text(ui);
+    test_queued_save(ui);
+    test_operation_order(ui);
+    test_input_during_open(ui);
+    test_foreground(ui);
     test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);

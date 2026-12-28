@@ -288,11 +288,12 @@ def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
 def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: Path, steps) -> dict:
     session = Session(work, compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]), str(path)],
                       env)
-    session.until(lambda t: "OK_EDIT ready" in t and "OK_EDIT frame=" in t, "the editor's first frame")
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t, "the editor's first load and frame")
     session.settle()
     frames = session.text().count("OK_EDIT frame=")
+    expected = ds.editor_script(session.text())[1]["events"] + 2
     session.tap("ctrl")
-    session.until(lambda t: "OK_EDIT unchanged=2 " in t, "ignored modifier and release")
+    session.until(lambda t: f"OK_EDIT unchanged={expected} " in t, "ignored modifier and release")
     session.settle()
     if frames != session.text().count("OK_EDIT frame="):
         raise AssertionError("ignored editor input redrew the window")
@@ -367,7 +368,8 @@ def two_clients(work: Path, compositor: Path, tools: dict, env: dict, document: 
     command = (f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and
                   len(ds.MAPPED.findall(t)) == 2, "both windows")
     session.settle()
     return session
@@ -559,7 +561,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     session.type("stty echo\n")
     # The document would exceed its limit: refused, unchanged.
     session.click(*where.corner(where.editor))
-    for count in range(1, 4):  # one at a time: a new request replaces one still unanswered
+    for count in range(1, 4):
         session.tap("end", "ctrl")
         session.tap("v", "ctrl")
         session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == count,
@@ -568,7 +570,9 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
     if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
         raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
+    frames = session.text().count("OK_EDIT frame=")
     session.tap("q", "ctrl")
+    session.until(lambda t: t.count("OK_EDIT frame=") > frames, "the discard warning")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
     session.type("exit\n")
@@ -584,7 +588,7 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
                                                      "--editor", str(tools["bin"] / "wledit"), str(root)], env)
-    session.until(lambda t: "OK_FILES ready" in t and "OK_FILES frame=" in t, "the file manager's first frame")
+    session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
     session.tap("n", "ctrl")
@@ -891,7 +895,8 @@ def ime_session(work: Path, compositor: Path, tools: dict, env: dict, document: 
                f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
                   len(ds.MAPPED.findall(t)) == 2, "both windows and the engine")
     session.settle()
     return session
@@ -1009,7 +1014,7 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     damaged = learned.read_bytes()[:-20]
     learned.write_bytes(damaged)
     session = ime_session(work / "third", compositor, tools, env, work / "third.txt", learned)
-    if "OK_IME learned=damaged errno=22 aside=0" not in session.text():
+    if "OK_IME learned=damaged aside=0" not in session.text():
         raise AssertionError("the damaged file was not noticed")
     third = ime_end(session, Windows(session), tools, None)
     if Path(f"{learned}.bad").read_bytes() != damaged or learned.exists():
@@ -1048,10 +1053,11 @@ def main() -> int:
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
         run([str(tools["bin"] / "layer_client_tests")], log)
-        run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
-        run([str(tools["bin"] / "ime_save_tests")], log)
+        run([str(tools["bin"] / "ime_save_tests")], log, cwd=out)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)

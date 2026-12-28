@@ -286,7 +286,28 @@ class ReadTests(unittest.TestCase):
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra",
                             "-Werror", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections",
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
-            subprocess.run([str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
+
+    def test_chrome_fonts(self):
+        self.run_model("tests/desktop/chrome_fonts.c", "lib/gui/chrome.c")
+
+    def test_greeter_memory(self):
+        self.run_model("tests/desktop/greeter_memory_tests.c", "-Iapps/gui/greeter", "-Iapps/gui/session",
+                       "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c",
+                       "lib/gui/secret.c", "lib/gui/names.c", "lib/gui/fileio.c", "lib/gui/icons.c",
+                       "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
+
+    def test_stalled_child(self):
+        self.run_model("tests/desktop/reap_tests.c", "apps/gui/desktop/programs.c",
+                       "-Wl,--wrap=kill", "-Wl,--wrap=waitpid")
+
+    def test_overlapping_writers(self):
+        self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync", "-Wl,--wrap=write",
+                       "-Wl,--wrap=fstatat", "-Wl,--wrap=fstat", "-Wl,--wrap=fchown",
+                       "-Wl,--wrap=syscall")
+
+    def test_whole_file(self):
+        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
 
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
@@ -338,6 +359,14 @@ class MarkerTests(unittest.TestCase):
                                          {"op": "save", "result": 0, "bytes": 1}])
         with self.assertRaises(RuntimeError):
             ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_file_completion(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT async\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
+                "OK_EDIT io=load path=2f61 result=2 bytes=0 fnv=0x811c9dc5 data=-\nOK_EDIT ev=1 complete\n")
+        script, counts = ds.editor_script(text)
+        self.assertEqual(script[2:], ["async", "frame 1 0 00000011 1", "load 2 -", "complete"])
+        self.assertEqual(counts["events"], 1)
 
     def test_paste_and_motion(self):
         ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \

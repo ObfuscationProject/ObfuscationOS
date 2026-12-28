@@ -1,13 +1,31 @@
 /* Feed one ready descriptor without a Wayland connection. */
+#define _GNU_SOURCE
+#include <sys/wait.h>
+
+static pid_t check_wait(pid_t child, int* status, int flags);
+#define waitpid check_wait
 #define main terminal_main
 #include "../../apps/gui/terminal/main.c"
 #undef main
+#undef waitpid
 
 #include <assert.h>
 #include <locale.h>
 #include <wchar.h>
 
-static int redraws, titles;
+static int redraws, titles, timer_ms, unwatched, exits, finished;
+
+static pid_t check_wait(pid_t child, int* status, int flags)
+{
+    assert(child == 123 && flags == WNOHANG);
+    *status = 0;
+    return finished ? child : 0;
+}
+
+void gui_window_set_timer(gui_window* window, int ms)
+{
+    timer_ms = ms;
+}
 
 void gui_window_damage(gui_window* window, const gui_damage* damage)
 {
@@ -27,6 +45,7 @@ void gui_window_set_title(gui_window* window, const char* title)
 
 void gui_window_unwatch(gui_window* window, int fd)
 {
+    ++unwatched;
 }
 
 int gui_window_watch(gui_window* window, int fd, short events)
@@ -36,7 +55,8 @@ int gui_window_watch(gui_window* window, int fd, short events)
 
 void gui_window_quit(gui_window* window, int status)
 {
-    assert(0);
+    assert(!status);
+    ++exits;
 }
 
 static void feed_bytes(vt* term, const char* input)
@@ -185,8 +205,19 @@ int main(int argc, char** argv)
     );
     assert(read(messages[0], actual, sizeof(actual)) == size && !strcmp(expected, actual));
     close(messages[0]);
-    close(fd[0]);
+    /* The slave went away while the child was still running. */
     close(fd[1]);
+    t.child = 123;
+    ready(&t, fd[0], POLLHUP);
+    assert(unwatched == 1 && timer_ms > 0 && !exits);
+    assert(send_bytes(&t, "x", 1) == -1);
+    reap_child(&t);
+    assert(!exits && timer_ms > 0);
+    finished = 1;
+    reap_child(&t);
+    assert(exits == 1 && !timer_ms && t.child < 0);
+    /* The harness must still be able to wait for real PTY children. */
+    assert(waitpid(getpid(), NULL, WNOHANG) == -1 && errno == ECHILD);
     vt_free(&t.term);
     return 0;
 }

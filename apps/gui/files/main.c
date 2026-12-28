@@ -5,7 +5,7 @@
  *
  * Lists a directory (folders first), opens folders, opens files in the editor
  * (a separate wledit process on the same compositor), copies a file to the
- * name in the name field (a durable write: temporary, fsync, rename,
+ * name in the name field (a durable write: temporary, fsync, link,
  * directory fsync), renames to that name, makes a folder of that name and
  * deletes the selection after a second Delete. Every change syncs its
  * directory. Keys: Enter open, Backspace parent, F2 rename, F5 copy, F7 new
@@ -14,6 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * the events and file results):
+ *   OK_FILES async     file results take effect at OK_FILES ev=N complete
  *   OK_FILES ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
  *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
@@ -22,6 +23,7 @@
  *   OK_FILES exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "filejob.h"
 #include "files.h"
 #include "gui.h"
 
@@ -48,6 +50,7 @@ struct app
     gui_chrome chrome;
     int drawn_focus;
     files_app files;
+    gui_file_job job;
     gui_window* window;
     const char *editor, *font_dir;
     unsigned events, drawn_events;
@@ -110,6 +113,11 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
         }
         if (used == capacity)
         {
+            if (capacity > SIZE_MAX / sizeof(*entries) / 2)
+            {
+                error = ENOMEM;
+                break;
+            }
             size_t grown = capacity ? capacity * 2 : 32;
             files_entry* next = realloc(entries, grown * sizeof(*next));
             if (!next)
@@ -135,35 +143,6 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     {
         closedir(directory);
     }
-    gui_operation_error("OK_FILES", "list", error);
-    /* The report: one line per entry, "d|f SIZE NAME". */
-    size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
-    char* text = gui_reporting() ? malloc(text_capacity) : NULL;
-    if (text)
-    {
-        for (size_t index = 0; index < used && !error; ++index)
-        {
-            text_used += (size_t)snprintf(
-                text + text_used,
-                text_capacity - text_used,
-                "%c %llu %s\n",
-                entries[index].directory ? 'd' : 'f',
-                entries[index].size,
-                entries[index].name
-            );
-        }
-        char *hex = hex_of(text, text_used), *path_hex = hex_of(path, strlen(path));
-        gui_report(
-            "OK_FILES io=list path=%s result=%d count=%lu data=%s\n",
-            path_hex ? path_hex : "",
-            error,
-            (unsigned long)(error ? 0 : used),
-            error || !hex || !*hex ? "-" : hex
-        );
-        free(hex);
-        free(path_hex);
-        free(text);
-    }
     if (error)
     {
         free(entries);
@@ -174,57 +153,36 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     return 0;
 }
 
-static int exists(const char* path)
-{
-    struct stat status;
-    return lstat(path, &status) == 0;
-}
-
 static int real_copy(void* context, const char* from, const char* to)
 {
     (void)context;
-    int error = 0;
     char* data = NULL;
     size_t length = 0;
-    if (exists(to))
-    {
-        error = EEXIST;
-    }
+    int error = gui_read_regular(from, COPY_LIMIT, &data, &length);
     if (!error)
     {
-        error = gui_read_file(from, COPY_LIMIT, &data, &length);
-    }
-    if (!error)
-    {
-        error = gui_durable_write(to, data, length);
+        error = gui_durable_create(to, data, length);
     }
     free(data);
-    report_pair("copy", from, to, error);
     return error;
 }
 
 static int real_rename(void* context, const char* from, const char* to)
 {
     (void)context;
-    int error = exists(to) ? EEXIST : rename(from, to) ? errno : gui_sync_parent(to);
-    report_pair("rename", from, to, error);
-    return error;
+    return gui_move_file(from, to);
 }
 
 static int real_remove(void* context, const char* path, int directory)
 {
     (void)context;
-    int error = (directory ? rmdir(path) : unlink(path)) ? errno : gui_sync_parent(path);
-    report_pair("remove", path, NULL, error);
-    return error;
+    return gui_remove(path, directory);
 }
 
 static int real_mkdir(void* context, const char* path)
 {
     (void)context;
-    int error = mkdir(path, 0755) ? errno : gui_sync_parent(path);
-    report_pair("mkdir", path, NULL, error);
-    return error;
+    return gui_make_directory(path);
 }
 
 static int real_open(void* context, const char* path)
@@ -252,7 +210,7 @@ static void after_event(struct app* app)
 {
     if (app->files.quit)
     {
-        gui_window_quit(app->window, 0);
+        gui_window_quit(app->window, app->files.write_error != 0);
     }
     else if (app->files.ui.dirty)
     {
@@ -262,6 +220,87 @@ static void after_event(struct app* app)
     {
         gui_report("OK_FILES unchanged=%u drawn=%u\n", app->events, app->drawn_events);
     }
+}
+
+static void report_files(const files_request* r)
+{
+    static const char* const operations[] = {"list", "copy", "rename", "mkdir", "remove"};
+    if (r->operation != FILES_LIST)
+    {
+        report_pair(
+            operations[r->operation],
+            r->operation == FILES_MKDIR ? r->to : r->from,
+            r->operation == FILES_COPY || r->operation == FILES_RENAME ? r->to : NULL,
+            r->error
+        );
+        return;
+    }
+    const char* path = r->cwd;
+    size_t used = r->count;
+    const files_entry* entries = r->entries;
+    int error = r->list_error;
+    gui_operation_error("OK_FILES", "list", error);
+    /* The report: one line per entry, "d|f SIZE NAME". */
+    if (used > (SIZE_MAX / 2 - 1) / (FILES_NAME_MAX + 32))
+    {
+        return;
+    }
+    size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
+    char* text = gui_reporting() ? malloc(text_capacity) : NULL;
+    if (text)
+    {
+        for (size_t index = 0; index < used && !error; ++index)
+        {
+            text_used += (size_t)snprintf(
+                text + text_used,
+                text_capacity - text_used,
+                "%c %llu %s\n",
+                entries[index].directory ? 'd' : 'f',
+                entries[index].size,
+                entries[index].name
+            );
+        }
+        char *hex = hex_of(text, text_used), *path_hex = hex_of(path, strlen(path));
+        gui_report(
+            "OK_FILES io=list path=%s result=%d count=%lu data=%s\n",
+            path_hex ? path_hex : "",
+            error,
+            (unsigned long)(error ? 0 : used),
+            error || !hex || !*hex ? "-" : hex
+        );
+        free(hex);
+        free(path_hex);
+        free(text);
+    }
+}
+
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_files(&app->files.request);
+    gui_report("OK_FILES ev=%u complete\n", ++app->events);
+}
+
+static void close_request(void* user);
+
+static void ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    if (gui_file_exit_requested(fd))
+    {
+        close_request(app);
+        return;
+    }
+    if (gui_file_finished(&app->job, fd, events))
+    {
+        gui_io_complete(app->files.io.queue, app->job.work);
+        after_event(app);
+    }
+}
+
+static void timer(void* user)
+{
+    ready(user, -1, 0);
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -409,12 +448,15 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 static void close_request(void* user)
 {
     struct app* app = user;
-    gui_window_quit(app->window, 0);
+    gui_report("OK_FILES ev=%u close\n", ++app->events);
+    files_request_quit(&app->files);
+    after_event(app);
 }
 
 int main(int argc, char** argv)
 {
     static struct app app;
+    gui_best_effort_messages();
     int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = "/";
     app.editor = "/bin/wledit";
@@ -461,9 +503,9 @@ int main(int argc, char** argv)
     /* Editors started from here are reaped by the kernel. */
     signal(SIGCHLD, SIG_IGN);
     app.font_dir = font_dir;
-    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
     const char* name = gui_display_name("files", "Files");
-    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
+    if (!fonts)
     {
         return fail("fonts");
     }
@@ -483,6 +525,8 @@ int main(int argc, char** argv)
     }
     gui_window_handlers handlers = {
         .draw = draw,
+        .ready = ready,
+        .timer = timer,
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
@@ -514,18 +558,37 @@ int main(int argc, char** argv)
     );
     free(path_hex);
     free(title_hex);
+    gui_report("OK_FILES async\n");
+    if (gui_file_watch_exit(app.window))
+    {
+        return fail("signals");
+    }
+    app.files.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    if (app.files.force_quit)
+    {
+        _Exit(1);
+    }
     if (status)
     {
         fail("dispatch");
     }
+    if (files_writing(&app.files))
+    {
+        app.files.quit_after_write = 1;
+        gui_file_drain(&app.job, app.files.io.queue, "OK_FILES");
+    }
+    if (app.files.write_requested)
+    {
+        status = app.files.write_error != 0;
+    }
+    gui_file_stop(&app.job);
     gui_window_close(app.window);
     files_free(&app.files);
     free(resolved);
     gui_chrome_close(&app.chrome);
-    gui_fontset_close(fonts);
     gui_report("OK_FILES exit=%d\n", status);
     return status;
 }

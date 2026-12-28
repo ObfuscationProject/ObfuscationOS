@@ -18,7 +18,11 @@ static int save(prefs_app* app, const char* key, const char* value)
 {
     int error = app->io.save(app->io.context, key, value);
     char line[160];
-    if (error)
+    if (error == ESTALE || error == EEXIST)
+    {
+        snprintf(line, sizeof(line), "%s", text(app, "Save conflict: settings changed", "保存冲突：设置已更改"));
+    }
+    else if (error)
     {
         const char* format =
             error < 0

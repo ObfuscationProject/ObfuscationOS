@@ -21,6 +21,7 @@ static int format_line(char* line, size_t size, const char* format, ...)
 #define snprintf format_line
 #define main task_main
 #define gui_window_damage queue_damage
+#define gui_window_redraw queue_redraw
 #define gui_message record_message
 #include "../../apps/gui/taskmgr/main.c"
 #undef main
@@ -54,6 +55,11 @@ void record_message(const char* format, ...)
             decoded[used++] = (char)value;
         }
     }
+}
+
+void queue_redraw(gui_window* window)
+{
+    (void)window; /* the test has none */
 }
 
 void queue_damage(gui_window* window, const gui_damage* changed)
@@ -98,6 +104,13 @@ int main(int argc, char** argv)
     reject = 1;
     sample(&app);
     assert(failed == 1 && queued == 2 && app.tasks.count == 0);
+    char input[GUI_ENTRY_LIMIT + 1];
+    memset(input, 'a', sizeof(input));
+    memcpy(input + GUI_ENTRY_LIMIT - 3, "\xf0\x9f\x98\x80", 4);
+    gui_focus(&app.tasks.ui, app.tasks.search);
+    app.tasks.ui.paste_target = (int)(app.tasks.search - app.tasks.ui.widgets);
+    paste(&app, input, sizeof(input), 0);
+    assert(app.tasks.search->length == GUI_ENTRY_LIMIT - 3 && strstr(last, " bytes=4093 "));
     tasks_free(&app.tasks);
     gui_fontset_close(fonts);
     return 0;

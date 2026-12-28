@@ -195,6 +195,8 @@ def started(g: Guest, name: str, marker: str) -> None:
     before = g.count(rf"^{marker} ready ")
     gate.launch(g, name)
     g.expect(rf"^{marker} ready ", f"{name} ready", before + 1)
+    if marker == "OK_EDIT":
+        g.expect(r"^OK_EDIT io=load ", "editor load", before + 1)
     g.until_tasks(lambda tasks: (f"org.obfuscationos.{name}", 1) in tasks, name)
     g.quiet()
 

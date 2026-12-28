@@ -22,7 +22,7 @@ toolkit.
    |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
-   +-- /bin/wledit PATH  (durable save: temporary, fsync, rename, directory fsync)
+   +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
 Every program is a static Linux-personality musl executable; the compositor
@@ -54,6 +54,40 @@ per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank. On pointer leave, windows and shell
 layers cancel presses and drags without invoking a release action.
+
+Editor, Files and Logs each allow one filesystem request at a time.
+A musl thread works on a snapshot and closes a pipe when it finishes.
+Both window backends watch the pipe with `gui_window_watch`. Only the
+window thread installs a result or changes widgets. The first frame,
+input and close can proceed during a read, directory listing, copy or
+sync. If the pipe, watch or thread cannot be created, the window
+thread does the work immediately. It may block until the disk answers.
+Both paths report the same completion. Closing can interrupt reads
+and listings. During a save or a Files change the window stays open
+and shows that it is waiting for disk. Repeating Close keeps waiting.
+Esc cancels the close and leaves the work running. Once this wait was
+announced, Ctrl+Shift+Q forces termination for as long as work is
+outstanding, even after a refused key and without any memory left. It can
+lose the pending change and leave a temporary file. A failed write keeps
+the window open.
+
+Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
+including a queued save. While the display remains available, a failed
+last write keeps the window open for retry, even after a second signal
+or foreground fallback. The editor also asks about text typed after the last
+save, as for Close, instead of discarding it on a signal.
+Ctrl+Shift+Q can force Files to quit after failure.
+After shutdown drains the writes, the last requested write determines
+exit status (0 for success, 1 for failure), even on display loss. Without
+a write the display loop supplies the status. The session can still kill a program after
+its logout grace period. If the display connection breaks, the program
+tries to report the wait and its PID. In the editor, Files and the input
+method one thread writes the console messages, so a full pipe holds up
+neither files nor keys. Up to 64 KiB wait, whole messages that do not fit
+are dropped, and exit waits at most 200 ms for the rest. Signal handlers are installed before the first file
+job. When no exit pipe can be watched, the window checks a lock-free
+flag every 100 ms. Send SIGQUIT to the waiting PID
+to force termination. There is no automatic deadline that discards work.
 
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
@@ -90,6 +124,9 @@ emoji, a flag. Ctrl+A/C/X/V, Ctrl+Insert, Shift+Insert and Shift+Delete work
 in both; in wlterm Ctrl+C is the program's, so it copies with Ctrl+Shift+C or
 Ctrl+Insert and pastes with Ctrl+Shift+V or Shift+Insert.
 
+A paste without any usable text is a failure and leaves the selection in
+place. A program that ends before writing its text looks the same.
+
 A cut removes the selection only if the clipboard accepts the copy.
 A missing clipboard or failed copy leaves the selection in place and
 reports the failure. On Wayland success means the client offered the text.
@@ -117,8 +154,10 @@ when the window has the focus and such a field, sends 256 bytes of text on
 each side of the caret or the selection (at most 1024 bytes of it), cut at
 characters, and applies each `done` as one edit: delete, commit, preedit. The
 preedit is drawn inline, underlined, at the caret; it is no part of the
-document, undo or the selection, and goes with the focus. A commit undoes as
-typing does. The terminal draws it over the cells
+document, undo or the selection, and goes with the focus. A selection is
+replaced by the commit, not while composing. If memory for a part of an edit
+is missing, none of it is applied and the editor reports refused input. A
+commit undoes as typing does. The terminal draws it over the cells
 at the cursor and sends a commit to the PTY as typed text. A password field
 (`GUI_SECRET`), an open menu and the greeter report no field, so no engine
 sees their keys.
@@ -141,7 +180,10 @@ Fonts: `/usr/share/fonts/okgui/NotoSans-Regular-subset.ttf` and
 `NotoSansMonoCJKsc-subset.otf` (names within the kernel's 31-byte path
 component limit), licences under `/usr/share/licenses`, sample text under
 `/usr/share/desktop-apps`. HarfBuzz positions glyphs in its own OpenType
-tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
+tables at a 26.6 scale. The pen, horizontal positions and rounding use
+64-bit arithmetic even on 32-bit profiles. This covers a single line of
+full-width characters at 256 px within the editor limit. FreeType
+rasterizes the glyphs. Both compute in integer or
 fixed point on these paths, which is why the guest's frames equal the host
 reference's frames bit for bit on every profile.
 
@@ -155,8 +197,10 @@ glyph draw retries without reopening the font set.
 
 The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
 character the input method can write is drawn. It is 1852052 bytes, 823928
-more than with level 1 alone (3755 hanzi); a program that draws text reads
-the file into its memory.
+more than with level 1 alone (3755 hanzi); each ordinary application reads
+the two font files once. The content, bold title and status faces share
+those bytes until the window closes. The terminal keeps its monospaced
+content face, and controls that need bold text still use the title face.
 
 ## wlterm (apps/gui/terminal)
 
@@ -168,8 +212,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
   current PTY size after a resize. The master is non-blocking and
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
-  drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
-  closed) ends the terminal after `waitpid`.
+  drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
+  stops the master watch. The window stays responsive while a 50 ms timer
+  checks for child exit with `waitpid(WNOHANG)`. Close still sends SIGHUP.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
@@ -203,22 +248,74 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field and Ctrl+Q quits. A window close request uses the same
-confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
+the path field and Ctrl+Q quits. A close request warns about
+unsaved changes. Only a fresh Ctrl+Q after presentation confirms discard. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
-erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
+erasing is one step. The editor keeps up to 512 steps or 4 MiB. An edit
+whose undo step finds no memory is refused, so undo never goes back past
+it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
-- load: the whole file (at most 1 MiB); a missing file is a new document;
-- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
-  The writer opens the destination directory once and uses `openat` to
-  create an exclusive temporary file with a short independent name. It
-  writes, syncs and closes the file, then uses `renameat` and syncs the
-  same directory. Long names need no room for an appended suffix. A
-  failure keeps the document modified and shows the errno. An interrupted
-  save may leave a temporary file. Later writers skip occupied names
-  and fail after 128 attempts.
+- load: a regular file through exactly 1 MiB. Only an extra byte exceeds
+  the limit. A missing new path starts a document. If the current file
+  disappears, Reload reports an error. Any failed open keeps the document,
+  its save path, selection and history. One 4 MiB queue orders document
+  keys, selection, input method edits, clipboard commands, Save and Close
+  during loading, writing and ordinary use. Each Save seals a typing run.
+  Paste asks only after earlier commands and blocks later operations until
+  the reply or failure. Copy and Cut in the path field are refused while
+  document input waits, so an earlier paste cannot get their text.
+  Display loss fails pending pastes. Refused input,
+  including buffer overflow, prevents automatic close and suppresses the
+  saved message. Esc acknowledges the error and cancels a waiting close.
+  One input method replacement either applies both the deletion and the
+  insertion or leaves the text intact.
+  If the open fails, typed or pasted text remains available to copy and Save stays
+  unavailable until a document opens. Edits to the path field survive
+  completion without changing the document's save path.
+  With unsaved changes, repeat Open
+  or Reload for the same path to discard them. Editing cancels confirmation
+  and prevents a pending load from replacing the changed document.
+- The shared writer in `lib/gui/fileio.c` creates a short exclusive
+  temporary in the destination directory. It writes, syncs and closes
+  the file before publication and syncs the directory afterwards.
+  New documents use 0644 subject to umask. Create-only writes and
+  replacement of a missing file use `linkat` with zero flags, then
+  remove the temporary. An occupied name always wins. The temporary is
+  published and removed only while its name still is the file made there.
+  Replacement requires a writable regular file without set-ID bits.
+  The temporary starts at 0600. The writer restores and verifies owner,
+  group and mode and fails before publication if it cannot keep them.
+  Cooperating writers lock the directory across the final device, inode,
+  owner, group and mode check and `renameat`. A mismatch means a conflict.
+  **Checking then renaming cannot guarantee protection against foreign
+  programs.** They can change the name between calls. In-place edits
+  that leave the checked fields unchanged can also go undetected.
+  The editor keeps the displayed path and resolves its target at open.
+  Relative links start in the containing directory. Traversal is bounded
+  by `realpath`. Loops, dangling links and links to unwritable or
+  non-regular targets fail to open. A save rechecks the original path,
+  the pinned parent, leaf and opened identity before publishing in the
+  target directory. It leaves the links intact and reports a conflict
+  on redirection. A file created by someone else after opening a new
+  document also causes a conflict. Reload to accept a changed destination.
+  Settings and learned words refuse final symbolic links.
+  A failure invalidates the clean undo position until a successful save
+  or open. Publication may already have succeeded.
+  Only the current, fully synced version gets a saved message.
+  A write of zero bytes with data outstanding fails with `EIO` and
+  leaves the destination intact.
+  An interrupted save may leave a temporary file. Later writers skip
+  occupied names and fail after 128 attempts. Save takes a snapshot
+  at each Ctrl+S. While a request runs, only the newest waiting snapshot
+  is kept. It runs even if the preceding request fails. Saving the
+  current document during Open cancels the switch to the other file.
+  Without memory for a snapshot, Save writes the document directly
+  in the foreground. If another operation must finish first, later edits
+  remain queued until the direct save finishes.
+  Later edits remain modified. A close during a save waits for success
+  and keeps the window open if the document has changed.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
@@ -256,7 +353,15 @@ keys it does not use go back.
   word of its own, gets cheaper with each use; at most 4096 entries, the
   least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
   0600) is text with a CRC-32, replaced durably two seconds after a change
-  and at the end. A damaged file is renamed to `pinyin-learned.bad`.
+  and at the end. Replacement resets even an older shared file to 0600.
+  One input method owns the file through `pinyin-learned.lock`; another
+  keeps its words in memory. A file that someone else replaced or changed
+  is not overwritten: this input method then stops saving and logs
+  `error=conflict`.
+  Failed writes log an error and retry after two seconds even when idle,
+  and again at exit. A retry repeats outstanding directory syncs. Only success reports `OK_IME saved`.
+  A damaged or oversized file is renamed to `pinyin-learned.bad`, or
+  `.bad1` to `.bad9` if that name is taken. None is replaced.
 - Fields for digits, numbers, telephones, addresses, dates and times get
   their keys unchanged. Traditional characters and fuzzy pinyin are not
   supported.
@@ -281,8 +386,22 @@ navigates, a file starts `wledit FILE` as another client of the same
 compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
-Ctrl+Q quits. A copy is a durable write (`gui_durable_write`); rename, delete
-and mkdir sync their directory. Copies of folders, recursive deletes,
+Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
+`gui_durable_create`. Copy and Rename refuse links and occupied destinations.
+Rename asks the kernel for a rename that refuses an occupied name
+(`renameat2` with `RENAME_NOREPLACE`). A kernel without it refuses to
+rename folders; a regular file is linked to the new name, the directory
+synced, the old name dropped if it still is the same file, and the directory
+synced again. Interruption can leave both names. Files reports errors for files on filesystems without hard links. Delete and mkdir take
+the same directory lock as the writers and sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
+The follow-up listing runs separately when staying open. A failed refresh
+reports the error alongside the operation result. Failure to build any row
+clears the entire listing so commands cannot act on the wrong file.
+Until the listing refreshes, Files ignores
+further file commands. Each operation uses the names selected when it
+started. A refresh keeps later edits to the name and path fields and
+follows a newly selected entry by name if it still exists. Delete still
+requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir and open calls.
 
@@ -290,11 +409,14 @@ progress, undo and a trash are later work. The core (`files.c`) is pure;
 
 `wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--source N] [FILE...]`,
 600x420: sources at the left (Kernel log, System log, Previous log, then the
-files named), the newest 400 lines of the source on the right (its last
+regular files named), the newest 400 lines of the source on the right (its last
 8 KiB), and the follow toggle. The kernel log is the first readable of
 `/dev/kmsg`, `/proc/kmsg` and `/tmp/kernel.log`; this kernel has none on the
 ext4 root (it writes `/tmp/kernel.log` into the RAM tree the root covers and
-offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
+offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. Reads open
+nonblocking and check the open descriptor. Only the two kernel log paths
+admit streams. An idle FIFO or terminal cannot hold up a document load,
+a copy or the log viewer. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
 decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
@@ -302,7 +424,11 @@ rereads it when it changed, keeping the newest line in view. A source without
 a readable file shows an error in the status bar and logs it once. Follow
 mode sleeps between retries for one interval, two, four and so on up to
 sixteen, even if a failed read left the file size unchanged.
-Ctrl+R or choosing the source retries immediately. Turning off Follow stops
+Ctrl+R or choosing the source requests a fresh read. If a read is in
+progress its result is discarded and the latest request runs next.
+Kernel streams return available bytes without waiting for EOF. Follow
+checks them every interval even when their reported size stays zero.
+Turning off Follow stops
 the timer until Follow is enabled again.
 
 ## wltasks (apps/gui/taskmgr)
@@ -317,7 +443,8 @@ the first shows none, and memory is the resident size (what is shared with
 another process counts in both).
 
 - Search (Ctrl+F) matches name and user in any case, and the beginning of a
-  PID. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
+  PID. A paste into Search stops at the last complete cluster within 4 KiB,
+  including in the replay report. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
   the order round. Up, Down, Page and Home/End select.
 - Ending asks first: Delete or End task, then "End task" in the question.
   The question's focus is on Cancel, so Enter alone, or a held key, ends
@@ -426,6 +553,11 @@ hosted test clients use `OKGUI_TRACE=1` for reference replay. In the guest,
 even the input method's `--trace` requires the marker. Ordinary failures can
 still log an operation and an error without paths, program IDs or payloads.
 Treat test transcripts as private user data. Hex encoding preserves the original content.
+
+Editor, Files and Logs report `async` after `ready`. A worker result
+takes effect at the numbered `complete` event following its file records.
+Replay can therefore draw a pending operation and apply intervening input
+in order. Older reports apply file results synchronously.
 
 With reports enabled the clients describe what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and

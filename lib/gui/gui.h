@@ -33,6 +33,8 @@
 
 #include "theme.h"
 
+#include <errno.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -277,8 +279,9 @@ extern "C"
     {
         uint16_t font;
         uint32_t id;
-        int32_t x, y;     /* pen position + offsets, 26.6 */
-        int32_t pen;      /* pen position before the glyph, 26.6 */
+        int64_t x;        /* pen position + horizontal offset, 26.6 */
+        int64_t pen;      /* pen position before the glyph, 26.6 */
+        int32_t y;        /* vertical offset, 26.6 */
         uint32_t cluster; /* byte offset of the cluster in the string */
     } gui_glyph;
 
@@ -286,7 +289,7 @@ extern "C"
     {
         gui_glyph* glyphs;
         size_t count, capacity;
-        int32_t width; /* total advance, 26.6 */
+        int64_t width; /* total advance, 26.6 */
     } gui_shaped;
 
     int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* out);
@@ -457,6 +460,7 @@ extern "C"
         size_t commit_length, preedit_length;
         int begin, end;
         unsigned before, after;
+        int refused; /* text was lost for want of memory: nothing else is in this edit */
     } gui_text_edit;
 
     /* What it may know of the field: the text (NULL: not told) with the caret
@@ -689,6 +693,8 @@ extern "C"
 
     typedef struct gui_chrome
     {
+        gui_font_data* data;
+        gui_fontset* content;
         gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
         gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
         char name[128];      /* the display name */
@@ -704,6 +710,14 @@ extern "C"
     };
 
     int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name);
+    /* All three sets, including the returned content fonts, belong to the chrome. */
+    gui_fontset* gui_chrome_open_app(
+        gui_chrome* chrome,
+        const char* font_dir,
+        const char* name,
+        enum gui_face face,
+        int size
+    );
     void gui_chrome_close(gui_chrome* chrome);
     /* Title bar and border, drawn last (over the content's edges). */
     void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
@@ -718,6 +732,9 @@ extern "C"
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
     void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* From now on a message never waits for the console: file clients must keep
+     * dispatching completions, and the input method keys. */
+    void gui_best_effort_messages(void);
     /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
     int gui_reporting(void);
     void gui_operation_error(const char* marker, const char* operation, int error);
@@ -733,14 +750,75 @@ extern "C"
 
     /* ---- files (fileio.c) ---------------------------------------------------- */
 
-    /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+    /* run owns the request until done, which runs on the window thread.
+     * The hosted model can run both halves immediately or replay completion. */
+    typedef struct gui_io_work
+    {
+        void (*run)(void* data);
+        void (*done)(void* data, int start_error);
+        void* data;
+    } gui_io_work;
+
+    typedef struct gui_io_queue
+    {
+        int (*submit)(void* context, gui_io_work work);
+        void* context;
+        void (*report)(void* user);
+        void* user;
+    } gui_io_queue;
+
+    static inline void gui_io_complete(gui_io_queue queue, gui_io_work work)
+    {
+        if (queue.report)
+        {
+            queue.report(queue.user);
+        }
+        work.done(work.data, 0);
+    }
+
+    static inline void gui_io_submit(gui_io_queue queue, gui_io_work work)
+    {
+        if (queue.submit)
+        {
+            int error = queue.submit(queue.context, work);
+            if (!error)
+            {
+                return;
+            }
+            if (error == EBUSY)
+            {
+                work.done(work.data, error);
+                return;
+            }
+        }
+        work.run(work.data);
+        gui_io_complete(queue, work);
+    }
+
+    /* Read a regular file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
-    /* The durable replacement of `path`: a private temporary file in the same
-     * directory, written, fsync'ed and closed, renamed over PATH, then the
-     * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+    /* The tail of a regular file, or available bytes of a kernel log stream. */
+    int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream);
+    /* A new path returns ENOENT and a target. Other errors leave *out alone. */
+    typedef struct gui_document gui_document;
+    int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    /* Refuses a link, and is saved with mode 0600 even when the old file was shared. */
+    int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
+    void gui_document_close(gui_document* doc);
+    /* Refuse a final symbolic link. */
+    int gui_read_regular(const char* path, size_t limit, char** data, size_t* length);
+    /* Publish only into a vacant name. Moves are within one directory; a folder
+     * needs a kernel that refuses an occupied name while it renames (EOPNOTSUPP). */
+    int gui_durable_create(const char* path, const void* data, size_t length);
+    int gui_move_file(const char* from, const char* to);
+    /* One name made or taken away, on the disk when they return. */
+    int gui_make_directory(const char* path);
+    int gui_remove(const char* path, int directory);
+    /* Sync the temporary, publish and sync the parent. ESTALE signals a conflict. */
     int gui_durable_write(const char* path, const void* data, size_t length);
-    /* Also reports whether rename succeeded, even on a later sync error. */
+    /* Also reports whether publication succeeded, even on a later sync error. */
     int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);

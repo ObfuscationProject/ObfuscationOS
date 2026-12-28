@@ -4,32 +4,51 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
+static int read_fd(int fd, size_t limit, char** data, size_t* length, int tail, int stream)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return errno;
-    }
     char* buffer = NULL;
     size_t used = 0, capacity = 0;
-    int error = 0;
-    for (;;)
+    struct stat status;
+    int error = fstat(fd, &status) ? errno : 0;
+    if (!error && !S_ISREG(status.st_mode) && !(stream && S_ISCHR(status.st_mode)))
+    {
+        error = EINVAL;
+    }
+    if (!error && tail && !stream && status.st_size > 0 && (uintmax_t)status.st_size > limit
+        && lseek(fd, status.st_size - (off_t)limit, SEEK_SET) < 0)
+    {
+        error = errno;
+    }
+    while (!error)
     {
         if (used == capacity)
         {
             if (capacity >= limit)
             {
-                error = EFBIG;
+                if (tail)
+                {
+                    break;
+                }
+                /* A full buffer may already be at EOF. */
+                char extra;
+                ssize_t got = read(fd, &extra, 1);
+                if (got < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                error = got < 0 ? errno : got ? EFBIG : 0;
                 break;
             }
-            size_t grown = capacity ? capacity * 2 : 4096;
+            size_t grown = capacity ? capacity * 2 : stream ? limit : 4096;
             if (grown > limit)
             {
                 grown = limit;
@@ -50,6 +69,10 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
             {
                 continue;
             }
+            if (stream && used && errno == EAGAIN)
+            {
+                break;
+            }
             error = errno;
             break;
         }
@@ -59,7 +82,6 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
         }
         used += (size_t)got;
     }
-    close(fd);
     if (error)
     {
         free(buffer);
@@ -75,6 +97,28 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
     return 0;
 }
 
+static int read_file(const char* path, size_t limit, char** data, size_t* length, int tail, int stream, int flags)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | flags);
+    if (fd < 0)
+    {
+        return errno;
+    }
+    int error = read_fd(fd, limit, data, length, tail, stream);
+    close(fd);
+    return error;
+}
+
+int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
+{
+    return read_file(path, limit, data, length, 0, 0, 0);
+}
+
+int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream)
+{
+    return read_file(path, limit, data, length, 1, stream, 0);
+}
+
 static int write_all(int fd, const char* data, size_t length)
 {
     while (length)
@@ -87,6 +131,10 @@ static int write_all(int fd, const char* data, size_t length)
                 continue;
             }
             return errno;
+        }
+        if (!wrote)
+        {
+            return EIO;
         }
         data += wrote;
         length -= (size_t)wrote;
@@ -131,24 +179,292 @@ int gui_durable_write(const char* path, const void* data, size_t length)
     return gui_durable_write_result(path, data, length, &replaced);
 }
 
-int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
+static int same_inode(const struct stat* a, const struct stat* b)
 {
-    *replaced = 0;
-    const char* slash = strrchr(path, '/');
-    const char* leaf = slash ? slash + 1 : path;
-    if (!*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino;
+}
+
+static int same_file(const struct stat* a, const struct stat* b)
+{
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_uid == b->st_uid && a->st_gid == b->st_gid
+           && a->st_mode == b->st_mode;
+}
+
+static int writable(int parent, const char* leaf, const struct stat* original, int* pin)
+{
+    if (!S_ISREG(original->st_mode))
     {
-        return EINVAL;
+        return S_ISDIR(original->st_mode) ? EISDIR : EINVAL;
     }
-    int parent = open_parent(path);
-    if (parent < 0)
+    if (original->st_mode & (S_ISUID | S_ISGID))
+    {
+        return EPERM;
+    }
+    if (!(original->st_mode & 0222))
+    {
+        return EACCES;
+    }
+    /* Directory permission alone is insufficient. */
+    int fd = openat(parent, leaf, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0)
     {
         return errno;
     }
+    struct stat actual;
+    int error = fstat(fd, &actual) ? errno : same_file(original, &actual) ? 0 : ESTALE;
+    *pin = fd;
+    return error;
+}
+
+static int keep_permissions(int fd, const struct stat* original, mode_t mode)
+{
+    struct stat current;
+    if (fstat(fd, &current))
+    {
+        return errno;
+    }
+    if ((current.st_uid != original->st_uid || current.st_gid != original->st_gid)
+        && fchown(fd, original->st_uid, original->st_gid))
+    {
+        return errno;
+    }
+    if (fchmod(fd, mode) || fstat(fd, &current))
+    {
+        return errno;
+    }
+    return current.st_uid == original->st_uid && current.st_gid == original->st_gid && (current.st_mode & 07777) == mode
+               ? 0
+               : EPERM;
+}
+
+struct gui_document
+{
+    int parent, pin, private;
+    char* leaf;
+    struct stat identity;
+};
+
+void gui_document_close(gui_document* doc)
+{
+    if (doc)
+    {
+        if (doc->pin >= 0)
+        {
+            close(doc->pin);
+        }
+        close(doc->parent);
+        free(doc->leaf);
+        free(doc);
+    }
+}
+
+static const char* basename_of(const char* path)
+{
+    const char* slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* Resolve at open. realpath bounds traversal and interprets each relative link in its own directory. */
+static int document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length, int private)
+{
+    struct stat entry;
+    int missing = lstat(path, &entry);
+    if (missing && errno != ENOENT)
+    {
+        return errno;
+    }
+    int link = !missing && S_ISLNK(entry.st_mode);
+    if (link && private)
+    {
+        return ELOOP;
+    }
+    char* resolved = missing ? strdup(path) : realpath(path, NULL);
+    if (!resolved)
+    {
+        return errno == ENOENT ? ENOLINK : errno;
+    }
+    int parent = open_parent(resolved);
+    if (parent < 0)
+    {
+        int error = errno;
+        free(resolved);
+        return error == ENOENT ? ENOTDIR : error;
+    }
+    gui_document* doc = calloc(1, sizeof(*doc));
+    if (!doc)
+    {
+        close(parent);
+        free(resolved);
+        return ENOMEM;
+    }
+    doc->parent = parent;
+    doc->pin = -1;
+    doc->private = private;
+    doc->leaf = strdup(basename_of(resolved));
+    free(resolved);
+    int error = !doc->leaf ? ENOMEM : !*doc->leaf ? EINVAL : 0;
+    if (!error && !missing)
+    {
+        doc->pin = openat(parent, doc->leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+        if (doc->pin < 0 || fstat(doc->pin, &doc->identity) || stat(path, &entry))
+        {
+            error = errno;
+        }
+        else if (!same_file(&entry, &doc->identity))
+        {
+            error = ESTALE;
+        }
+        else
+        {
+            if (link)
+            {
+                int pin = -1;
+                error = writable(parent, doc->leaf, &doc->identity, &pin);
+                if (pin >= 0)
+                {
+                    close(pin);
+                }
+            }
+            if (!error)
+            {
+                error = read_fd(doc->pin, limit, data, length, 0, 0);
+            }
+        }
+    }
+    if (error)
+    {
+        gui_document_close(doc);
+        return error == ENOENT ? ESTALE : error;
+    }
+    *out = doc;
+    return missing ? ENOENT : 0;
+}
+
+int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length)
+{
+    return document_open(out, path, limit, data, length, 0);
+}
+
+int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length)
+{
+    return document_open(out, path, limit, data, length, 1);
+}
+
+static int check_path(const gui_document* doc, const char* path)
+{
+    struct stat current, parent;
+    if (doc->pin < 0)
+    {
+        if (!lstat(path, &current) || errno != ENOENT)
+        {
+            return ESTALE;
+        }
+    }
+    else if (stat(path, &current) || !same_file(&doc->identity, &current))
+    {
+        return ESTALE;
+    }
+    /* A different name can be a hard link to the same inode. */
+    char* resolved = doc->pin < 0 ? strdup(path) : realpath(path, NULL);
+    if (!resolved)
+    {
+        return errno == ENOMEM ? ENOMEM : ESTALE;
+    }
+    int fd = open_parent(resolved);
+    int error = fd < 0 || fstat(fd, &current) || fstat(doc->parent, &parent) || current.st_dev != parent.st_dev
+                        || current.st_ino != parent.st_ino || strcmp(doc->leaf, basename_of(resolved))
+                    ? ESTALE
+                    : 0;
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    free(resolved);
+    return error;
+}
+
+static int lock_directory(int fd)
+{
+    while (flock(fd, LOCK_EX))
+    {
+        if (errno != EINTR)
+        {
+            return errno;
+        }
+    }
+    return 0;
+}
+
+/* The name belongs to the file that was made under it, not to whoever took it since. */
+static int still(int parent, const char* leaf, const struct stat* file)
+{
+    struct stat current;
+    if (fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW))
+    {
+        return errno == ENOENT ? ESTALE : errno;
+    }
+    return same_inode(file, &current) ? 0 : ESTALE;
+}
+
+static int drop(int parent, const char* leaf, const struct stat* file)
+{
+    int error = still(parent, leaf, file);
+    return error ? error : unlinkat(parent, leaf, 0) ? errno : 0;
+}
+
+static int publish(
+    int parent,
+    const char* leaf,
+    const char* temporary,
+    const struct stat* made,
+    const struct stat* original
+)
+{
+    int error = still(parent, temporary, made);
+    if (error)
+    {
+        return error;
+    }
+    if (!original)
+    {
+        return linkat(parent, temporary, parent, leaf, 0) ? errno : 0;
+    }
+    struct stat current;
+    if (fstatat(parent, leaf, &current, AT_SYMLINK_NOFOLLOW))
+    {
+        return errno == ENOENT ? ESTALE : errno;
+    }
+    if (!same_file(original, &current))
+    {
+        return ESTALE;
+    }
+    return renameat(parent, temporary, parent, leaf) ? errno : 0;
+}
+
+enum write_policy
+{
+    REPLACE,
+    CREATE_ONLY,
+    PRIVATE_REPLACE
+};
+
+static int write_at(
+    int parent,
+    const char* leaf,
+    const struct stat* original,
+    const void* data,
+    size_t length,
+    int* replaced,
+    gui_document* doc,
+    const char* path,
+    enum write_policy policy
+)
+{
     /* Keep the temporary independent of the destination's path budget. */
     char temporary[11];
     unsigned pid = (unsigned)getpid() & 0xffffff;
-    int fd = -1, error = EEXIST;
+    int fd = -1;
+    int error = EEXIST;
     for (unsigned attempt = 0; attempt < 128; ++attempt)
     {
         snprintf(temporary, sizeof(temporary), ".g%06x%02x", pid, attempt);
@@ -156,7 +472,12 @@ int gui_durable_write_result(const char* path, const void* data, size_t length, 
         {
             continue;
         }
-        fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        fd = openat(
+            parent,
+            temporary,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+            original || policy == PRIVATE_REPLACE ? 0600 : 0644
+        );
         if (fd >= 0)
         {
             break;
@@ -169,31 +490,268 @@ int gui_durable_write_result(const char* path, const void* data, size_t length, 
     }
     if (fd < 0)
     {
-        close(parent);
         return error;
     }
+    struct stat made;
+    if (fstat(fd, &made))
+    {
+        error = errno;
+        close(fd);
+        return error; /* without its identity the name cannot be given back */
+    }
     error = write_all(fd, data, length);
+    if (!error && original)
+    {
+        error = keep_permissions(fd, original, policy == PRIVATE_REPLACE ? 0600 : original->st_mode & 07777);
+    }
+    else if (!error && policy == PRIVATE_REPLACE && fchmod(fd, 0600))
+    {
+        error = errno;
+    }
     if (!error && fsync(fd))
     {
         error = errno;
+    }
+    int pin = -1;
+    struct stat next;
+    if (!error && doc)
+    {
+        /* Keep the new identity even if directory sync fails after publication. */
+        pin = openat(parent, temporary, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (pin < 0 || fstat(pin, &next))
+        {
+            error = errno;
+        }
+        else if (!same_inode(&made, &next))
+        {
+            error = ESTALE;
+        }
     }
     if (close(fd) && !error)
     {
         error = errno;
     }
-    if (!error && renameat(parent, temporary, parent, leaf))
+    /* The directory survives replacement. Only serialize the final check and publish. */
+    int locked = lock_directory(parent);
+    if (!error)
     {
-        error = errno;
+        error = locked;
+    }
+    if (!error && doc)
+    {
+        error = check_path(doc, path);
+    }
+    if (!error)
+    {
+        error = publish(parent, leaf, temporary, &made, original);
     }
     if (error)
     {
-        unlinkat(parent, temporary, 0);
+        if (pin >= 0)
+        {
+            close(pin);
+        }
+        drop(parent, temporary, &made);
+        return error;
     }
-    else
+    *replaced = 1;
+    if (doc)
     {
-        *replaced = 1;
-        error = fsync(parent) ? errno : 0;
+        if (doc->pin >= 0)
+        {
+            close(doc->pin);
+        }
+        doc->pin = pin;
+        doc->identity = next;
+    }
+    if (!original)
+    {
+        error = drop(parent, temporary, &made);
+    }
+    if (fsync(parent) && !error)
+    {
+        error = errno;
+    }
+    return error;
+}
+
+static int write_file(
+    const char* path,
+    const void* data,
+    size_t length,
+    enum write_policy policy,
+    int* replaced,
+    gui_document* doc
+)
+{
+    *replaced = 0;
+    const char* leaf = doc ? doc->leaf : basename_of(path);
+    if (!*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
+    {
+        return EINVAL;
+    }
+    int parent = doc ? openat(doc->parent, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC) : open_parent(path);
+    if (parent < 0)
+    {
+        return errno;
+    }
+    struct stat original;
+    int exists = !fstatat(parent, leaf, &original, AT_SYMLINK_NOFOLLOW);
+    int error = exists ? (policy == CREATE_ONLY ? EEXIST : 0) : errno == ENOENT ? 0 : errno;
+    if (!error && doc && (exists != (doc->pin >= 0) || (exists && !same_file(&original, &doc->identity))))
+    {
+        error = ESTALE;
+    }
+    int pin = -1;
+    if (!error && exists)
+    {
+        error = writable(parent, leaf, &original, &pin);
+    }
+    if (!error)
+    {
+        error = write_at(parent, leaf, exists ? &original : NULL, data, length, replaced, doc, path, policy);
+    }
+    if (pin >= 0)
+    {
+        close(pin);
     }
     close(parent);
     return error;
+}
+
+int gui_durable_create(const char* path, const void* data, size_t length)
+{
+    int replaced;
+    return write_file(path, data, length, CREATE_ONLY, &replaced, NULL);
+}
+
+int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
+{
+    return write_file(path, data, length, REPLACE, replaced, NULL);
+}
+
+int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length)
+{
+    int replaced;
+    return doc ? write_file(path, data, length, doc->private ? PRIVATE_REPLACE : REPLACE, &replaced, doc) : EINVAL;
+}
+
+int gui_read_regular(const char* path, size_t limit, char** data, size_t* length)
+{
+    return read_file(path, limit, data, length, 0, 0, O_NOFOLLOW);
+}
+
+/* 0 when the kernel moved the name, refusing an occupied one in the same step. ENOSYS: it cannot. */
+static int move_exclusive(int parent, const char* from, const char* to)
+{
+    if (!syscall(SYS_renameat2, parent, from, parent, to, 1 /* RENAME_NOREPLACE */))
+    {
+        return 0;
+    }
+    /* Linux answers EINVAL for a filesystem without it, older kernels of ours EOPNOTSUPP. */
+    return errno == EINVAL || errno == EOPNOTSUPP ? ENOSYS : errno;
+}
+
+/* Files moves within one directory. */
+int gui_move_file(const char* from, const char* to)
+{
+    const char *source = strrchr(from, '/'), *target = strrchr(to, '/');
+    size_t prefix = source ? (size_t)(source + 1 - from) : 0;
+    if ((target ? (size_t)(target + 1 - to) : 0) != prefix || strncmp(from, to, prefix))
+    {
+        return EXDEV;
+    }
+    from += prefix;
+    to += prefix;
+    int parent = open_parent(from - prefix);
+    if (parent < 0)
+    {
+        return errno;
+    }
+    int error = lock_directory(parent);
+    struct stat status;
+    if (!error)
+    {
+        error = fstatat(parent, from, &status, AT_SYMLINK_NOFOLLOW) ? errno : 0;
+    }
+    if (!error && !S_ISREG(status.st_mode) && !S_ISDIR(status.st_mode))
+    {
+        error = EOPNOTSUPP;
+    }
+    if (!error)
+    {
+        error = move_exclusive(parent, from, to);
+        if (!error)
+        {
+            error = fsync(parent) ? errno : 0;
+        }
+        else if (error == ENOSYS)
+        {
+            /* A link refuses an occupied name too, but a directory cannot have
+             * a second one, and rename would replace what appears meanwhile. */
+            error = S_ISDIR(status.st_mode) ? EOPNOTSUPP : linkat(parent, from, parent, to, 0) ? errno : 0;
+            /* Persist the second name before dropping the first, and drop it
+             * only while both name one file: a new version saved under the old
+             * name in between stays. */
+            if (!error)
+            {
+                error = fstatat(parent, to, &status, AT_SYMLINK_NOFOLLOW) ? errno : still(parent, from, &status);
+            }
+            if (!error && fsync(parent))
+            {
+                error = errno;
+            }
+            if (!error)
+            {
+                error = still(parent, to, &status);
+            }
+            if (!error)
+            {
+                error = drop(parent, from, &status);
+            }
+            if (!error && fsync(parent))
+            {
+                error = errno;
+            }
+        }
+    }
+    close(parent);
+    return error;
+}
+
+enum change
+{
+    MAKE_DIRECTORY,
+    REMOVE_DIRECTORY,
+    REMOVE_FILE
+};
+
+/* Under the directory's lock: not between the check and the publication of a writer or a move. */
+static int change_name(const char* path, enum change change)
+{
+    int parent = open_parent(path);
+    if (parent < 0)
+    {
+        return errno;
+    }
+    const char* leaf = basename_of(path);
+    int error = lock_directory(parent);
+    if (!error)
+    {
+        int failed = change == MAKE_DIRECTORY ? mkdirat(parent, leaf, 0755)
+                                              : unlinkat(parent, leaf, change == REMOVE_DIRECTORY ? AT_REMOVEDIR : 0);
+        error = failed || fsync(parent) ? errno : 0;
+    }
+    close(parent);
+    return error;
+}
+
+int gui_make_directory(const char* path)
+{
+    return change_name(path, MAKE_DIRECTORY);
+}
+
+int gui_remove(const char* path, int directory)
+{
+    return change_name(path, directory ? REMOVE_DIRECTORY : REMOVE_FILE);
 }

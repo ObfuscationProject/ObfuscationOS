@@ -383,7 +383,7 @@ def files_session(guest: Guest, reference: dict) -> dict:
     rename the copy to a 57-byte name, make and delete a folder, open
     notes.txt in wledit (a second client) and come back."""
     guest.shell(f"{COMPOSITOR_EXT4} /bin/wlfiles /root")
-    guest.until(lambda: "OK_FILES ready" in guest.view() and "OK_FILES frame=" in guest.view(), "wlfiles' first frame")
+    guest.until(lambda: "OK_FILES io=list" in guest.view() and "OK_FILES frame=" in guest.view(), "wlfiles' first frame")
     guest.settle(marker="OK_FILES frame=")
 
     def name_field(old: str, new: str):
@@ -556,7 +556,7 @@ def strip(record: dict) -> dict:
 
 def editor_session(guest: Guest, reference: dict, steps) -> dict:
     guest.shell(f"{COMPOSITOR} /bin/wledit {DOCUMENT}")
-    guest.until(lambda: "OK_EDIT ready" in guest.view() and "OK_EDIT frame=" in guest.view(), "wledit's first frame")
+    guest.until(lambda: "OK_EDIT io=load" in guest.view() and "OK_EDIT frame=" in guest.view(), "wledit's first frame")
     result = steps()
     guest.tap("q", "ctrl")  # the editor exits on this event: no report to wait for
     end = end_session(guest, "OK_EDIT exit=0")

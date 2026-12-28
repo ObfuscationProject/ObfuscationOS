@@ -406,7 +406,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     }
     if (length > GUI_ENTRY_LIMIT)
     {
-        length = GUI_ENTRY_LIMIT;
+        length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
     }
     if (gui_reporting())
     {
@@ -514,9 +514,9 @@ int main(int argc, char** argv)
     {
         interval = 100;
     }
-    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
     const char* name = gui_display_name("tasks", "Task Manager");
-    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
+    if (!fonts)
     {
         return fail("fonts");
     }
@@ -568,7 +568,6 @@ int main(int argc, char** argv)
     gui_window_close(app.window);
     tasks_free(&app.tasks);
     gui_chrome_close(&app.chrome);
-    gui_fontset_close(fonts);
     gui_report("OK_TASKS exit=%d\n", status);
     return status;
 }

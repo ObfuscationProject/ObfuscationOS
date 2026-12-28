@@ -116,7 +116,8 @@ int __wrap_open(const char* path, int flags, ...)
     va_start(arguments, flags);
     const mode_t mode = flags & O_CREAT ? (mode_t)va_arg(arguments, int) : 0;
     va_end(arguments);
-    const int reads = (flags & (O_ACCMODE | O_CREAT | O_TRUNC)) == O_RDONLY;
+    /* A directory descriptor can now be used to replace a file. */
+    const int reads = (flags & (O_ACCMODE | O_CREAT | O_TRUNC | O_DIRECTORY)) == O_RDONLY;
     if (!(reads ? may_read(path) : inside(path)) && strcmp(path, "/dev/null") && !below_directory(path, "/dev/pts"))
     {
         errno = EACCES;
