@@ -1220,7 +1220,8 @@ void inventory()
     assert(model.shutdown(Phase::capability) && model.shutdown(Phase::preflight));
     assert(model.resets == 1 && model.charged && model.published);
     model.stuck = true;
-    assert(!model.shutdown(Phase::stop) && model.charged);
+    // A stuck output must not prevent the storage seal. Its memory stays.
+    assert(model.shutdown(Phase::stop) && model.charged);
     assert(!unattached.load({}) && model.resets == 2);
     model.stuck = false;
     assert(model.shutdown(Phase::stop) && !model.charged);
@@ -1231,7 +1232,7 @@ void inventory()
     model.fault = Fault::timeout;
     assert(!load_module<failed_probe>({}) && model.shutdown && !model.published && model.charged);
     assert(!failed_probe.load({}) && model.resets == 2);
-    assert(!model.shutdown(Phase::stop) && model.charged);
+    assert(model.shutdown(Phase::stop) && model.charged);
     model.stuck = false;
     assert(model.shutdown(Phase::stop) && !model.charged);
 }

@@ -721,7 +721,10 @@ Status load_module(const ok::NativeModuleContext& context)
             case ok::ModuleShutdownPhase::preflight:
                 return {};
             case ok::ModuleShutdownPhase::stop:
-                return Device.reset();
+                // The playback service stopped it before and reports a failure
+                // after the storage seal. Another try must not prevent the seal.
+                static_cast<void>(Device.reset());
+                return {};
         }
         return Status::unsupported();
     };
