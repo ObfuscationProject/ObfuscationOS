@@ -84,12 +84,24 @@ class EventTests(unittest.TestCase):
         self.assertEqual(harness.still_down(loss + "OK_EDIT ev=2 cancel\n" + press),
                          ["client:272", "seat:272"])
 
+    def test_a_lost_keyboard_holds_no_key(self):
+        loss = "OK_COMPOSITOR input=loss device=usb-keyboard0 driver_dropped=1 seat_dropped=0\n"
+        button = "OK_COMPOSITOR input=button code=272 state=1 focus=1 x=3 y=4\n"
+        self.assertEqual(harness.still_down(key(1, 17, 1) + button + loss), ["seat:272"])
+        self.assertEqual(harness.still_down(loss + key(1, 17, 1)), ["client:17", "seat:17"])
+        self.assertNotRegex(loss, harness.KEY_LOSS)
+        self.assertRegex(loss + "OK_COMPOSITOR text_input=leave surface=1\nOK_COMPOSITOR focus=keyboard surface=1\n",
+                         harness.KEY_LOSS)
+
     def test_memory_that_does_not_come_back_is_a_leak(self):
         for before, after, error in (
-                ((3000, 5000), (4990,), None), ((3000, 5000), (2990, 3000, 4990), None),
-                ((3000,) * 6, (3000,), None), ((3000, 5000), (3000, 4000, 3000, 4000, 3000, 4000), "before 20 rounds"),
+                ((3000, 5000, 5000), (4990,), None), ((5000, 3000, 4990), (2990, 3000, 4990), None),
+                # The high level still rises.
+                ((3000, 5000, 3500, 5500, 3500, 5500), (5500,), None),
+                ((3000,) * harness.MEMORY_SESSIONS, (3000,), None),
+                ((3000, 5000, 5000), (3000, 4000) * (harness.MEMORY_SESSIONS // 2), "before 20 rounds"),
                 # Both readings low and a leak of 1 MiB: the high level shows it is not comparable.
-                ((3000,) * 6, (4000,), "inconclusive")):
+                ((3000,) * harness.MEMORY_SESSIONS, (4000,), "inconclusive")):
             readings = iter((*before, *after))
             guest = mock.Mock(free_kib=lambda: next(readings), close=dict)
             with self.subTest(before=before, after=after):
