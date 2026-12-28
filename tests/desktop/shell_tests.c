@@ -712,7 +712,22 @@ static void test_greeter(const gui_font_data* fonts)
     gr_reply(&app, &closed);
     CHECK(app.mode == GR_LOCK && app.message == GR_NO_SERVICE && wiped(&app));
 
+    /* A lock screen cannot end the session behind it, so it offers no power. */
+    for (int index = 0; index < app.ui.count; ++index)
+    {
+        CHECK(
+            app.ui.widgets[index].icon != gui_icon_find("shutdown") + 1
+            && app.ui.widgets[index].icon != gui_icon_find("restart") + 1
+        );
+    }
+
     /* Shutdown asks first; Enter alone cancels, and typed passwords go. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_sent(&app, 0);
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN);
     type(&app, "pw");
     int count = app.ui.count;
     gui_widget* off = NULL;
