@@ -58,6 +58,12 @@ int backend_present(struct comp_server* unused)
     return 0;
 }
 
+int backend_dark(struct comp_server* unused)
+{
+    (void)unused;
+    return 1;
+}
+
 void backend_close(struct comp_server* unused)
 {
 }
