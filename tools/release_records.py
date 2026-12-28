@@ -15,25 +15,29 @@ import build_compositor
 import build_desktop
 import build_net_services
 import build_packages
+import build_window_compositor
 import ports
 import package_seed
 from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
 from release_paths import check_paths
-from stage_rootfs import ACCEPTANCE_APPS, VERSION
+from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "arm", "rv64": "riscv64", "rv32": "riscv32",
           "loongarch64": "loongarch64", "mips": "mips", "mips64": "mips64", "ppc": "ppc"}
-PORTS = ("musl", "busybox", "wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype",
-         "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
+PORTS = ("musl", "busybox", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
+WAYLAND_PORTS = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config")
 SOFTFP = "gcc-mips64-softfp"
 GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
 BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
-            "compositor": build_compositor.build_inputs, "net-services": build_net_services.build_inputs,
-            "packages": build_packages.build_inputs}
-INPUTS = set(BUILDERS)
+            "native-desktop-apps": lambda: build_desktop.build_inputs(True),
+            "compositor": build_compositor.build_inputs, "window-compositor": build_window_compositor.build_inputs,
+            "net-services": build_net_services.build_inputs, "packages": build_packages.build_inputs}
+SHARED_INPUTS = {"busybox", "desktop-apps", "net-services", "packages"}
+# An image has one desktop backend, and its compositor names it.
+COMPOSITORS = {"compositor": "wayland", "window-compositor": "native"}
 EPOCH = 1767225600
 PREFIX = f"ObfuscationOS-{VERSION}"
 
@@ -71,8 +75,15 @@ def port(name: str) -> dict:
     return json.loads((ROOT / "ports" / name / "port.json").read_text())
 
 
-def pins(extra=()) -> dict:
-    return {name: port(name) for name in (*PORTS, SOFTFP, *extra)}
+def backend(inputs) -> str:
+    names = set(inputs) - SHARED_INPUTS
+    if len(names) != 1 or not names <= set(COMPOSITORS) or not SHARED_INPUTS <= set(inputs):
+        raise SystemExit("incomplete product inputs")
+    return COMPOSITORS[names.pop()]
+
+
+def pins(extra=(), backend="wayland") -> dict:
+    return {name: port(name) for name in (*PORTS, *(WAYLAND_PORTS if backend == "wayland" else ()), SOFTFP, *extra)}
 
 
 def product_seed(root: Path, manifest: dict) -> dict:
@@ -94,7 +105,10 @@ def product_seed(root: Path, manifest: dict) -> dict:
     return {**seed, "catalogue_sha256": sha(encoded(seed["sources"]["catalogue"]))}
 
 
-def protocols() -> dict:
+def protocols(pins: dict) -> dict:
+    """The wlroots protocol files, which only programs with Wayland's library use."""
+    if "wayland" not in pins:
+        return {}
     records = json.loads((ROOT / "protocols/pins.json").read_text())
     for name, pin in records.items():
         if digest(ROOT / "protocols" / name) != pin["sha256"]:
@@ -179,7 +193,7 @@ def product(args) -> Path:
     identity = sdk_identity(sdk, args.arch)
     commits = {"os": revision(ROOT), "kernel": identity["kernel"]}
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", EPOCH))
-    inputs = {}
+    inputs, applications = {}, set()
     root = build / "rootfs-product"
     runtime = None
     paths = {ROOT, build, sdk}
@@ -192,9 +206,13 @@ def product(args) -> Path:
         data = json.loads(payload)
         if data["mode"] != "release" or data["architecture"] != args.arch:
             raise SystemExit(f"wrong product input profile: {directory}")
-        if data["name"] == "compositor" and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
+        if data["name"] in COMPOSITORS and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
             raise SystemExit("compositor built against another SDK")
-        ports.check_inputs(data, BUILDERS[data["name"]]())
+        native = data["name"] == "desktop-apps" and data.get("backend") == "native"
+        if native and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
+            raise SystemExit("desktop built against another SDK")
+        applications |= {"native" if native else "wayland"} if data["name"] == "desktop-apps" else set()
+        ports.check_inputs(data, BUILDERS["native-desktop-apps" if native else data["name"]]())
         if data["name"] == "packages":
             seed = product_seed(root, build_packages.admit(directory, expected_hash, args.arch, args.mode))
         current = compiler_runtime(data["toolchain"]["version"])
@@ -210,11 +228,15 @@ def product(args) -> Path:
         for flag in json.loads(profile.read_bytes())["prefix_maps"]:
             paths.add(Path(flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0]))
     disk, kernel = build / "rootfs.product.img", build / "distro/kernel.bin"
-    if set(inputs) != INPUTS or len(args.input) != len(INPUTS):
+    window_system = backend(inputs)
+    if len(args.input) != len(inputs):
         raise SystemExit("incomplete product inputs")
+    if applications != {window_system}:
+        raise SystemExit("the desktop and the compositor are of different backends")
+    services = desktop_service_config((ROOT / "config/services-desktop.conf").read_bytes(), True, window_system)
     if (any((root / "bin" / name).exists() for name in ACCEPTANCE_APPS) or
             not (root / "bin/wldesktop").is_file() or os.path.lexists(root / "etc/gui-reports") or
-            (root / "etc/services.conf").read_bytes() != (ROOT / "config/services-desktop.conf").read_bytes() or
+            (root / "etc/services.conf").read_bytes() != services or
             (root / "etc/netd.conf").read_bytes() != (ROOT / "config/netd-product.conf").read_bytes()):
         raise SystemExit("not a product desktop root")
     archive = (build / "boot.product.okar").read_bytes()
@@ -230,10 +252,11 @@ def product(args) -> Path:
     if args.e2fsprogs:
         command += ["--e2fsprogs", str(args.e2fsprogs), "--e2fsprogs-manifest-sha256", args.e2fsprogs_manifest_sha256]
     make_disk(command)
+    source_pins = pins(seed["sources"]["ports"], window_system)
     record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
               "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
               "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "seed": seed,
-              "pins": pins(seed["sources"]["ports"]), "protocols": protocols(),
+              "pins": source_pins, "protocols": protocols(source_pins),
               "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
               "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
     out = build / "product.json"
@@ -250,7 +273,6 @@ def check_record(record: dict, expected: str | None) -> None:
     sdk = record["sdk"]
     if (sdk["arch"] != arch or sdk["mode"] != "release" or sdk["kernel"] != record["commits"]["kernel"] or
             not 0 < record["source_date_epoch"] <= 0x7fffffff or
-            set(record["inputs"]) != INPUTS or
             set(record["images"]) != {"kernel.bin", "disk.img"} or
             any(not re.fullmatch("[a-f0-9]{64}", value) for value in
                 [*record["inputs"].values(), *record["images"].values(), sdk["manifest_sha256"]])):
@@ -262,7 +284,8 @@ def check_record(record: dict, expected: str | None) -> None:
             or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):
         raise SystemExit("inconsistent package source inventory")
-    if record["pins"] != pins(sources["ports"]) or record["protocols"] != protocols():
+    expected_pins = pins(sources["ports"], backend(record["inputs"]))
+    if record["pins"] != expected_pins or record["protocols"] != protocols(expected_pins):
         raise SystemExit("product source pins changed")
     runtime = record.get("compiler_runtime", {})
     if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):

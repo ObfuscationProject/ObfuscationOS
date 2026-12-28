@@ -59,7 +59,7 @@ def copyright_text(xml: bytes, name: str) -> bytes:
 
 def licences(archives: Path, records: dict) -> dict[str, bytes]:
     found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
-    for name in protocols():
+    for name in protocols(records):
         found[f"wlroots/{name}.txt"] = copyright_text((ROOT / "protocols" / name).read_bytes(), name)
     for name, pin in records.items():
         data = pinned(archives, pin)
@@ -114,15 +114,16 @@ def sources_list(records: dict, runtime: dict) -> str:
             "LGPL-2.1-or-later with additional permission to link and distribute the combined executable.",
             "libgcc/config/mips/sfp-machine.h uses GPL-3.0-or-later WITH GCC-exception-3.1.",
             f"See LICENSES/{SOFTFP}/NOTICES, COPYING.LIB, COPYING3 and COPYING.RUNTIME.",
-            "The keyboard subset omits the BSD-labelled Programmer Dvorak and hexadecimal/ATM keypad",
-            "layouts. See the full upstream source and LICENSES/xkeyboard-config/NOTICES for their notices.",
+            *(["The keyboard subset omits the BSD-labelled Programmer Dvorak and hexadecimal/ATM keypad",
+               "layouts. See the full upstream source and LICENSES/xkeyboard-config/NOTICES for their notices."]
+              if "xkeyboard-config" in records else []),
             "Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.", ""]
     for record in records.values():
         rows += [f"{record['name']} {record['version']} ({record['license']})", f"  {record['url']}",
                  f"  sha256 {record['sha256']}"]
-    for name, record in protocols().items():
+    for name, record in protocols(records).items():
         rows += [f"wlroots 0.18.2 {name} ({record['license']})", f"  {record['url']}", f"  sha256 {record['sha256']}"]
-    for name, files in PROTOCOLS.items():
+    for name, files in PROTOCOLS.items() if "wayland" in records else ():
         rows.extend(f"{name} {file} (see LICENSES/{name}/{Path(file).name}.txt)" for file in files)
     return "\n".join(rows) + "\n"
 
