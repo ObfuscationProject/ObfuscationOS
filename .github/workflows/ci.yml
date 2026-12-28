@@ -237,8 +237,9 @@ jobs:
           python3 -B scripts/test_installer.py --arch x86_64 --qemu $qemu --recovery-kernel $out/recovery/kernel.bin \
             --kernel $out/distro/kernel.bin --format-size 32 --out $out/installer-gate
       - name: Python package in QEMU
-        # Installs CPython from a signed repository and runs programs with it, on
-        # the kernel and the root image of the step before.
+        # Installs CPython from a signed repository and runs programs with it.
+        # The checks start BusyBox's programs, which the image of the step
+        # before does not have.
         if: matrix.arch == 'x86_64'
         run: |
           TOOLCHAIN=$(xmake toolchain-dir | tail -1)
@@ -250,6 +251,14 @@ jobs:
           python3 -B tools/build_python.py package --arch x86_64 --mode debug --archives "$HOME/port-archives" \
             --host-python $ports/python-host --musl-build $ports/musl-x86_64-debug --toolchain "$TOOLCHAIN" \
             --out $ports/python-x86_64-debug --jobs $(nproc)
+          pin() { sha256sum "$1/manifest.json" | cut -d' ' -f1; }
+          xmake f -y -m debug -a x86_64 --kernel_sdk=kernel-sdk \
+            --packages_build=$ports/packages-x86_64-debug \
+            --packages_manifest_sha256=$(pin $ports/packages-x86_64-debug) \
+            --userland_build=$ports/busybox-x86_64-debug \
+            --userland_manifest_sha256=$(pin $ports/busybox-x86_64-debug)
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
           python3 -B scripts/test_python_package.py --arch x86_64 --qemu $TOOLCHAIN/bin/qemu-system-x86_64 \
             --kernel $out/distro/kernel.bin --rootfs $out/rootfs.ext4.img --packages-build $ports/packages-x86_64-debug \
             --package $ports/python-x86_64-debug/packages/python-*.okpkg --timeout 900 --out $out/python-gate
