@@ -9,8 +9,19 @@
     "musl",
     "zlib"
   ],
-  "profiles": [],
-  "state": "builds",
+  "profiles": [
+    "i386",
+    "x86_64",
+    "aarch64",
+    "arm32",
+    "rv64",
+    "rv32",
+    "loongarch64",
+    "mips",
+    "mips64",
+    "ppc"
+  ],
+  "state": "executes",
   "build": {
     "system": "sources",
     "builder": "tools/build_python.py"
