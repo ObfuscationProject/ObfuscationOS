@@ -58,7 +58,8 @@ CONFIGURE_CACHE = {
     "ac_cv_unreliable_pthread_getattr_np": "yes",
 }
 LIBRARY_LEFT_OUT = ("test", "idlelib", "tkinter", "turtledemo", "turtle.py", "ensurepip", "venv", "lib-dynload",
-                    "pydoc_data", "__phello__", "__hello__.py", "ctypes", "curses", "sqlite3", "dbm", "site-packages")
+                    "pydoc_data", "__phello__", "__hello__.py", "ctypes", "curses", "sqlite3", "dbm", "site-packages",
+                    "profiling/sampling")
 
 
 def digest(path: Path) -> str:
@@ -149,7 +150,8 @@ def write_library(source: Path, build: Path, compiled: Path, target: Path, host:
     and `inspect`, and as byte code, which zipimport takes first; the code is
     marked unchecked, so no time stamp of the archive matters."""
     shutil.copytree(source / "Lib", compiled, ignore=lambda directory, names: [
-        name for name in names if name == "__pycache__" or (Path(directory) == source / "Lib" and name in LIBRARY_LEFT_OUT)])
+        name for name in names
+        if name == "__pycache__" or (Path(directory) / name).relative_to(source / "Lib").as_posix() in LIBRARY_LEFT_OUT])
     for data in sorted((build / (build / "pybuilddir.txt").read_text()).glob("_sysconfig*")):
         text = data.read_text()
         for path, name in hidden.items():

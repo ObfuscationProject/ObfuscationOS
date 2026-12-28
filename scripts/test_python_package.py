@@ -28,6 +28,7 @@ import okpkg  # noqa: E402
 from test_durable_ext4 import fsck  # noqa: E402
 from test_packages import Guest  # noqa: E402
 
+DISK_BYTES = 128 * 1024 * 1024
 CHECKS = ROOT / "tests/python/checks.py"
 RESULT = re.compile(r"^CHECK (\w+) ([\d.]+) (ok|FAIL)(?: (.*?))?\r?$", re.M)
 
@@ -45,7 +46,7 @@ def add_files(disk: Path, files: dict[str, Path]) -> None:
     for target, source in files.items():
         listed = subprocess.run(["debugfs", "-R", f"stat {target}", str(disk)], text=True, capture_output=True).stdout
         if f"Size: {source.stat().st_size}" not in listed:
-            raise RuntimeError(f"{target} was not written into the image; is it large enough?")
+            raise RuntimeError(f"{target} was not written into the image")
 
 
 def main() -> int:
@@ -61,6 +62,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-python-") as directory:
         disk, repo = Path(directory) / "disk.img", Path(directory) / "repo"
         shutil.copy2(args.rootfs, disk)
+        # The image is as small as its files; the package needs room twice.
+        with disk.open("r+b") as image:
+            image.truncate(max(args.rootfs.stat().st_size, DISK_BYTES))
+        subprocess.run(["resize2fs", str(disk)], check=True, capture_output=True)
         repo.mkdir()
         shutil.copyfile(args.package, repo / args.package.name)
         okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
