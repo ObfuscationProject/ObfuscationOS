@@ -393,8 +393,8 @@ def copies():
     from pathlib import Path
     data = bytes(range(256)) * 600
     Path(path("whole")).write_bytes(data)
-    Path(path("whole")).copy(path("copy"))
-    assert Path(path("copy")).read_bytes() == data
+    Path(path("whole")).copy(path("copied"))
+    assert Path(path("copied")).read_bytes() == data
     with open(path("whole"), "rb") as source, open(path("part"), "wb") as target:
         assert os.sendfile(target.fileno(), source.fileno(), 256, 1000) == 1000
         assert os.copy_file_range(source.fileno(), target.fileno(), 24) == 24
