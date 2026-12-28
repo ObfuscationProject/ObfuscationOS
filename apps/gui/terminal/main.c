@@ -1157,7 +1157,8 @@ int main(int argc, char** argv)
         return fail("watch");
     }
     int status = gui_window_run(terminal.window);
-    if (status)
+    const int ended = status && errno == ENXIO; /* the desktop, not this program */
+    if (status && !ended)
     {
         fail("dispatch");
     }

@@ -221,34 +221,6 @@ before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
 package and replaces it only after the archive and manifest are complete.
 
-### First native desktop picture
-
-For a small interactive fixture, build the [native desktop](DESKTOP_APPS.md#native-programs)
-and this compositor with the same SDK, musl, architecture, mode and fonts.
-Along with the usual `--window_compositor_build` and
-`--window_compositor_manifest_sha256` options, give `xmake f`
-`--window_desktop_build=DIR` and `--window_desktop_manifest_sha256=HEX`
-for the native desktop and the SHA-256 of its manifest. Build
-`xmake build -j1 window-compositor-fixture-image rootfs-simplefs`. The archive adds the session
-service, Desktop, Editor, graphical pinyin, one launcher, names, dictionary
-and licences. The programs share the compositor's fonts. Without those
-two optional inputs the fixture stays probe-only.
-
-Boot with the GPU, keyboard and mouse from
-`scripts/test_window_compositor.py`'s `guest_command`. Leave the probe
-stopped so the manager role and seat are free. At the root rescue prompt run
-
-```sh
-/bin/window-compositor --trace &
-/bin/native-session 1000 1000 demo /home
-```
-
-Wait for the panel. Open Editor, focus the document, press Ctrl+Space,
-type `nihao` and select 你好. Check the candidate picture and the committed
-text with QMP `screendump` on `gpu0`. The fixture uses a test identity and
-a root-owned home for this display check. Saving and learning need a
-writable user home on the full guest.
-
 ### Checks
 
 - `scripts/test_window_compositor_model.py` runs 25 random sequences of 400

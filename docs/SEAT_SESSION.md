@@ -292,17 +292,34 @@ the account exists, it clears the form and returns to the login prompt
 without waiting for Enter or deriving another password. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
-### Native window service
+### Native windows
 
-The optional musl [native session service](NATIVE_IME.md#interface-and-session-startup)
-is a separate entry point in `apps/sessiond`. It discovers existing desktops
-before creating one, preserves locked and pending states and replaces shells
-by generation. It has no Wayland guard. Losing a manager, shell, compositor
-or lock request cannot authorize logout. The root parent keeps its application
-children across manager replacement. Only a completed explicit logout
-starts termination of those children. An interrupted owner cannot recover
-parentage from a desktop list. Descendants and complete membership await
-the process job interface.
+An image has one desktop backend, `--desktop_backend=native` (the default) or
+`wayland`. For the first, sessiond is built with `SESSIOND_NATIVE` and is
+itself the one window manager the kernel admits (`apps/sessiond/desktop.c`).
+It takes the Wayland compositor's place behind the messages of
+`apps/session/compositor_protocol.h`, so sessions, locks, deadlines and power
+follow the same state machine for both.
+
+- **Start.** sessiond takes the manager's role and ends the desktops an earlier
+  one left: their programs died with it. The greeter's desktop is kept.
+  `/bin/window-compositor` is a service of its own and a client of seatd; it
+  draws what the kernel's scene names and has no say in sessions. When it dies
+  the sessions go on and the next one draws them again.
+- **Session.** `START` creates the user's desktop. The shell is the first
+  program of the session's job: it says `R`, sessiond designates it, publishes
+  the session and says `G`. The user's programs are started by sessiond at the
+  shell's request, in the same job. A shell or an input method that ends is
+  started again with a growing delay; the windows of the programs stay. The
+  session ends when its user logs out or root ends it, not with its shell.
+- **Lock.** The kernel shows the greeter's desktop and refuses to show a locked
+  one. `LOCK` is answered after the kernel reported the lock, `UNLOCK` shows
+  the session again. The idle lock counts from the kernel's `activity_ns`.
+- **End.** The desktop goes first and with it every window, then the job gets
+  its TERM and KILL like any session's.
+
+The shell asks for lock, log out and power over its start channel, and only
+the shell sessiond started has one.
 
 ### Wayland lifecycle
 

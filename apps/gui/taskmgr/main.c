@@ -562,7 +562,8 @@ int main(int argc, char** argv)
     sample(&app);
     gui_window_set_timer(app.window, interval);
     int status = gui_window_run(app.window);
-    if (status)
+    const int ended = status && errno == ENXIO; /* the desktop, not this program */
+    if (status && !ended)
     {
         fail("dispatch");
     }

@@ -24,6 +24,9 @@
  * (`bootstrap`, the installer) are laid down at their own paths on a fresh
  * root and recorded in ROOT/var/pkg/system.
  *
+ * Results are sentences; with `--records` each is one `OK_PKG...` line of
+ * KEY=VALUE, whose form other programs may rely on.
+ *
  * `--fault STEP` stops the process at a transaction step after syncing, to
  * test recovery (steps: journal staging extracted exports prev serial flip cleanup snapshot). */
 #ifndef _GNU_SOURCE
@@ -62,6 +65,7 @@ static const char* root = "";
 static const char* repository;
 static const char* key_directory = "/etc/pkg/keys";
 static const char* fault_step;
+static int records; /* --records: one line of KEY=VALUE for each result, for programs */
 
 static struct okpkg_manifest manifest_new;
 static struct okpkg_manifest manifest_old;
@@ -1105,7 +1109,14 @@ static int search(const char* query)
         const struct okpkg_index_row* row = &index_loaded.rows[i];
         if (row->layout == OKPKG_LAYOUT_STORE && strstr(row->name, query))
         {
-            out("OK_PKG_SEARCH name=%s version=%s serial=%u\n", row->name, row->version, index_loaded.serial);
+            if (records)
+            {
+                out("OK_PKG_SEARCH name=%s version=%s serial=%u\n", row->name, row->version, index_loaded.serial);
+            }
+            else
+            {
+                out("%s %s\n", row->name, row->version);
+            }
         }
     }
     return 0;
@@ -1893,7 +1904,14 @@ static int recover(int verbose)
             {
                 return error("stat %s: %s", path, strerror(errno));
             }
-            out("OK_PKG op=recover state=clean\n");
+            if (records)
+            {
+                out("OK_PKG op=recover state=clean\n");
+            }
+            else
+            {
+                out("Nothing to recover.\n");
+            }
         }
         return 0;
     }
@@ -1917,7 +1935,14 @@ static int recover(int verbose)
         {
             return -1;
         }
-        out("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
+        if (records)
+        {
+            out("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
+        }
+        else
+        {
+            out("Finished removing %s.\n", t.name);
+        }
         return 0;
     }
     if (!strcmp(cur, t.to))
@@ -1926,7 +1951,14 @@ static int recover(int verbose)
         {
             return -1;
         }
-        out("OK_PKG op=recover action=forward txn=switch name=%s version=%s\n", t.name, t.to);
+        if (records)
+        {
+            out("OK_PKG op=recover action=forward txn=switch name=%s version=%s\n", t.name, t.to);
+        }
+        else
+        {
+            out("Finished the interrupted change: %s is now %s.\n", t.name, t.to);
+        }
     }
     else
     {
@@ -1934,7 +1966,21 @@ static int recover(int verbose)
         {
             return -1;
         }
-        out("OK_PKG op=recover action=back txn=switch name=%s version=%s\n", t.name, t.from);
+        if (records)
+        {
+            out("OK_PKG op=recover action=back txn=switch name=%s version=%s\n", t.name, t.from);
+        }
+        else
+        {
+            if (strcmp(t.from, "-"))
+            {
+                out("Undid the interrupted change: %s stays at %s.\n", t.name, t.from);
+            }
+            else
+            {
+                out("Undid the interrupted installation of %s.\n", t.name);
+            }
+        }
     }
     return 0;
 }
@@ -2191,7 +2237,14 @@ static int install(const char* name, const char* version, int upgrade_only)
         {
             return -1;
         }
-        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        if (records)
+        {
+            out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        }
+        else if (!upgrade_only) /* an upgrade sums up */
+        {
+            out("%s %s is already installed.\n", name, cur);
+        }
         return 0;
     }
     if (check_export_conflicts(&manifest_new) || publish_cache())
@@ -2236,12 +2289,26 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    out("OK_PKG op=%s name=%s version=%s from=%s serial=%u\n",
-        upgrade_only ? "upgrade" : "install",
-        name,
-        row->version,
-        cur,
-        index_loaded.serial);
+    if (records)
+    {
+        out("OK_PKG op=%s name=%s version=%s from=%s serial=%u\n",
+            upgrade_only ? "upgrade" : "install",
+            name,
+            row->version,
+            cur,
+            index_loaded.serial);
+    }
+    else
+    {
+        if (strcmp(cur, "-"))
+        {
+            out("Changed %s from %s to %s.\n", name, cur, row->version);
+        }
+        else
+        {
+            out("Installed %s %s.\n", name, row->version);
+        }
+    }
     return 0;
 }
 
@@ -2327,7 +2394,14 @@ static int command_upgrade(const char* name)
     }
     if (!changed)
     {
-        out("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
+        if (records)
+        {
+            out("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
+        }
+        else
+        {
+            out("Everything is up to date.\n");
+        }
     }
     return 0;
 }
@@ -2367,7 +2441,14 @@ static int command_rollback(const char* name)
     {
         return -1;
     }
-    out("OK_PKG op=rollback name=%s version=%s from=%s\n", name, prev, cur);
+    if (records)
+    {
+        out("OK_PKG op=rollback name=%s version=%s from=%s\n", name, prev, cur);
+    }
+    else
+    {
+        out("Changed %s from %s back to %s.\n", name, cur, prev);
+    }
     return 0;
 }
 
@@ -2397,7 +2478,14 @@ static int command_remove(const char* name)
     {
         return -1;
     }
-    out("OK_PKG op=remove name=%s version=%s\n", name, cur);
+    if (records)
+    {
+        out("OK_PKG op=remove name=%s version=%s\n", name, cur);
+    }
+    else
+    {
+        out("Removed %s %s.\n", name, cur);
+    }
     return 0;
 }
 
@@ -2411,7 +2499,21 @@ static int list_one(const char* name, void* context)
     }
     if (strcmp(cur, "-"))
     {
-        out("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
+        if (records)
+        {
+            out("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
+        }
+        else
+        {
+            if (strcmp(prev, "-"))
+            {
+                out("%s %s (previous version %s)\n", name, cur, prev);
+            }
+            else
+            {
+                out("%s %s\n", name, cur);
+            }
+        }
     }
     return 0;
 }
@@ -2444,7 +2546,16 @@ static int list_system(void)
         }
         else
         {
-            out("OK_PKG_LIST name=%s version=%s previous=- layout=system\n", manifest_old.name, manifest_old.version);
+            if (records)
+            {
+                out("OK_PKG_LIST name=%s version=%s previous=- layout=system\n",
+                    manifest_old.name,
+                    manifest_old.version);
+            }
+            else
+            {
+                out("%s %s (system)\n", manifest_old.name, manifest_old.version);
+            }
         }
         free(text);
     }
@@ -2615,7 +2726,14 @@ static int verify_one(const char* name, void* context)
         }
         ++checked;
     }
-    out("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
+    if (records)
+    {
+        out("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
+    }
+    else
+    {
+        out("%s %s: %s\n", name, cur, problems ? "damaged" : "ok");
+    }
     *bad += problems;
     return 0;
 }
@@ -2750,10 +2868,17 @@ static int command_bootstrap(char** names, int count)
         {
             return -1;
         }
-        out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n",
-            manifest_new.name,
-            manifest_new.version,
-            manifest_new.count);
+        if (records)
+        {
+            out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n",
+                manifest_new.name,
+                manifest_new.version,
+                manifest_new.count);
+        }
+        else
+        {
+            out("Installed %s %s.\n", manifest_new.name, manifest_new.version);
+        }
     }
     if (make_directories("/var/pkg/store") || store_serial(index_loaded.serial))
     {
@@ -2898,14 +3023,21 @@ static int command_format(const char* device)
     }
     /* No package state on a raw disk. The recovery halt flushes it. */
     sync();
-    out("OK_PKG op=format device=%s fsck=clean clock=%s\n", device, clock_ok ? "realtime" : "provisional");
+    if (records)
+    {
+        out("OK_PKG op=format device=%s fsck=clean clock=%s\n", device, clock_ok ? "realtime" : "provisional");
+    }
+    else
+    {
+        out("Formatted %s.\n", device);
+    }
     return 0;
 }
 
 static int usage(void)
 {
     static const char text[] =
-        "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
+        "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--records] [--fault STEP] COMMAND\n"
         "  update | search [TEXT] | install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
         "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
     (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
@@ -2939,6 +3071,11 @@ int main(int argc, char** argv)
     int i = 1;
     for (; i < argc && argv[i][0] == '-'; ++i)
     {
+        if (!strcmp(argv[i], "--records"))
+        {
+            records = 1;
+            continue;
+        }
         if (i + 1 >= argc)
         {
             return usage();
@@ -3038,7 +3175,14 @@ int main(int argc, char** argv)
         status = load_index(1) || publish_cache() || store_serial(index_loaded.serial);
         if (!status)
         {
-            out("OK_PKG op=update serial=%u\n", index_loaded.serial);
+            if (records)
+            {
+                out("OK_PKG op=update serial=%u\n", index_loaded.serial);
+            }
+            else
+            {
+                out("The package list is up to date.\n");
+            }
         }
     }
     else if (!strcmp(command, "install") && rest == 1)

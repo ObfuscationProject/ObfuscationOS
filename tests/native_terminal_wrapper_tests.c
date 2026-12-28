@@ -1,6 +1,7 @@
 /* Hosted native terminal marshalling; no host terminal or process is changed. */
 #include <ok/syscall.h>
 #include <ok/uapi/termios.h>
+#include <ok/uapi/window.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -123,6 +124,8 @@ static const uint32_t pointer_requests[] = {
     OK_TIOCGSID,
     OK_TIOCGPTN,
     OK_TIOCSPTLCK,
+    OK_WINDOW_IOC_CONNECT,
+    OK_WINDOW_IOC_DESIGNATE_SHELL,
 };
 static const uint32_t scalar_requests[] = {OK_TIOCSCTTY, OK_TCSBRK, OK_TCFLSH};
 static const uint32_t argumentless_requests[] = {OK_TIOCNOTTY, 0x1234U, OK_TIOCGPTN + 1U};
@@ -162,6 +165,9 @@ static int requests(unsigned* cases)
             ++*cases;
         }
     }
+    /* The window service takes a desktop's number where others take a record. */
+    CHECK(!ioctl(3, OK_WINDOW_IOC_SHOW_DESKTOP, 0x89abcdefUL) && words[2] == (long)0x89abcdefUL);
+    ++*cases;
     /* TIOCNOTTY and unknown requests never read an optional argument. */
     for (unsigned index = 0; index < sizeof(argumentless_requests) / sizeof(argumentless_requests[0]); ++index)
     {

@@ -132,6 +132,16 @@ option("desktop_session")
     end)
 option_end()
 
+-- Whose windows the desktop image uses. native: the kernel's window service
+-- with the window compositor and the native desktop build. wayland:
+-- apps/compositor and the Wayland desktop build. An image has one of them.
+option("desktop_backend")
+    set_default("native")
+    set_showmenu(true)
+    set_values("native", "wayland")
+    set_description("Window system of the desktop image: native or wayland")
+option_end()
+
 -- Unset (xmake shows it as auto) selects getty and login for the journalled
 -- product image only, and only when nothing runs before authentication; every
 -- other tree keeps the maintenance console. y selects them for every tree and

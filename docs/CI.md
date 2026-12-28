@@ -1,10 +1,11 @@
 # CI
 
-The workflow has five jobs. `kernel-sdk` checks out the independent
+The workflow has seven jobs. `kernel-sdk` checks out the independent
 ObfuscationKernel repository, builds `kernel-sdk` (debug) for each fast-lane
 profile, and uploads the export. `distro` checks out only ObfuscationOS and downloads that artifact;
 it has no kernel source checkout, gitlink, or recursive-submodule requirement.
-`musl-userland`, `desktop-host` and `desktop-guest` are described below.
+`musl-userland`, `desktop-host`, `desktop-native` and `desktop-guest` are described below;
+`source-format` checks the C and C++ files.
 
 The distro job validates manifest architecture/mode, compiler ABI, artifact
 hashes, UAPI and libc, host compatibility models, rootfs formats, and links the
@@ -55,7 +56,7 @@ The `musl-userland` job (x86_64 and arm32) covers the static musl userland
 ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)). `tools/ports.py fetch`
 downloads the musl 1.2.5 and BusyBox 1.37.0 archives from their descriptor URLs
 and keeps them only when their SHA-256 equals the descriptor pin; the archives
-are cached under a key derived from the two descriptors and re-verified on every
+are cached under a key derived from their descriptors and re-verified on every
 use. `xmake port-build` builds musl and BusyBox with the profile's SysToolchain
 package, `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
 build manifest's exact hash), `qemu-distro --fs=ext4 --require-native` boots the
@@ -63,7 +64,10 @@ image with native acceptance, and `xmake musl-shell-test` runs
 `sh-acceptance.sh` and BusyBox `testsuite/runtest` against
 `ports/busybox/testsuite-gate.txt`: a failure the plan does not list, or a listed
 failure that passes, fails the job. The port build manifests and the guest
-receipt are uploaded as `musl-userland-<arch>-debug`. ppc is not in this job:
+receipt are uploaded as `musl-userland-<arch>-debug`. On x86_64 the job then runs
+`scripts/test_packages.py` (install, upgrade and rollback across power cuts) and
+`scripts/test_installer.py` (the recovery image formats a zeroed disk and installs
+the base system on it, which then boots; [PACKAGES](PACKAGES.md)). ppc is not in this job:
 the SysToolchain 0.1.1 `powerpc-eabi` archive is `--disable-multilib`, has no
 soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
@@ -83,6 +87,10 @@ the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_compositor.py`, `scripts/test_desktop_apps.py` and
 `scripts/test_desktop_workflow.py` in QEMU. It also runs the sanitized
 [window compositor model and the guest gate](WINDOW_COMPOSITOR.md).
+`desktop-native` (the same two profiles) builds the window compositor and the
+desktop for the kernel's windows, runs the native programs' model tests under
+ASan and UBSan, and works through the image that ships with
+`scripts/test_desktop_workflow.py`; `desktop-guest` does that for the Wayland image.
 The workflow gate enables reports on a private copy of the debug desktop disk
 and works through the first session. [Release qualification](RELEASES.md)
 repeats it on the packaged images. On x86_64 the `distro` job also boots

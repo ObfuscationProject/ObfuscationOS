@@ -71,6 +71,8 @@ GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
 # The graphical session's programs, and the gate's stand-in for them.
 SESSION_PROGRAMS = ("compositor", "wlgreeter", "wldesktop")
 SESSION_STAND_IN = "session-stand-in"
+# The native desktop is composed by another program under the same service.
+COMPOSITORS = {"wayland": "compositor", "native": "window-compositor"}
 USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 
@@ -147,7 +149,7 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
             if not manifest:
                 continue
             build = getattr(args, component + "_build").resolve()
-            for name in (["compositor"] if component == "compositor" else manifest["programs"]):
+            for name in ([COMPOSITORS[args.desktop_backend]] if component == "compositor" else manifest["programs"]):
                 source, target = Path(directory) / name, out / "bin" / name
                 copy_admitted(build, manifest, f"stage/bin/{name}", source, 0o600)
                 with source.open("rb") as program:
@@ -172,6 +174,10 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
                     (out / directory).mkdir(exist_ok=True)
                     (out / directory).chmod(0o755)
             source = build / relative
+            # The window compositor brings the title fonts, which are the desktop's too.
+            if name == "desktop" and args.desktop_backend == "native" and \
+                    builds["compositor"]["files"].get(relative) == builds[name]["files"][relative]:
+                continue
             if source.is_symlink() or target.exists():
                 raise SystemExit(f"invalid or duplicate desktop file: {relative}")
             copy_admitted(build, builds[name], relative, target, 0o644)
@@ -203,8 +209,12 @@ def console_service_config(config: bytes, network: bool) -> bytes:
     return config + (b"# netd is present because the network programs are.\nservice netd simple /bin/netd - 0 0\n" if network else b"")
 
 
-def desktop_service_config(config: bytes, network: bool) -> bytes:
-    """services-desktop.conf, without netd in an image that has no netd."""
+def desktop_service_config(config: bytes, network: bool, backend: str = "wayland") -> bytes:
+    """services-desktop.conf, without netd in an image that has no netd, with the backend's compositor."""
+    line = b"\nservice compositor notify /bin/compositor sessiond 71 71\n"
+    if config.count(line) != 1:
+        raise SystemExit("the desktop service configuration names no compositor")
+    config = config.replace(line, line.replace(b"/bin/compositor", b"/bin/" + COMPOSITORS[backend].encode()))
     lines = config.split(b"\n")
     kept = [line for line in lines if network or not line.startswith(b"service netd ")]
     if len(lines) - len(kept) != (0 if network else 1):
@@ -265,6 +275,8 @@ def main() -> int:
     parser.add_argument("--desktop-build", type=Path,
                         help="full, release: explicit desktop applications build (tools/build_desktop.py), with the compositor")
     parser.add_argument("--desktop-manifest-sha256")
+    parser.add_argument("--desktop-backend", choices=("wayland", "native"), default="wayland",
+                        help="which window system the compositor and desktop builds are for")
     parser.add_argument("--desktop-session", action="store_true",
                         help="full, release: boot the graphical service graph (config/services-desktop.conf) with the console login")
     parser.add_argument("--no-desktop", action="store_true",
@@ -361,7 +373,7 @@ def main() -> int:
         ("services-login.conf" if args.console_login or args.no_desktop else "services-desktop.conf" if args.desktop_session
          else "services.conf"))
     if args.desktop_session:
-        service_config = desktop_service_config(service_config, bool(args.net_services_build))
+        service_config = desktop_service_config(service_config, bool(args.net_services_build), args.desktop_backend)
     if args.no_desktop:
         service_config = console_service_config(service_config, bool(args.net_services_build))
     if args.console_login and service_config != CONSOLE_SERVICES:
@@ -401,22 +413,26 @@ def main() -> int:
             raise SystemExit("network programs would replace existing programs: " + ", ".join(taken))
     desktop = None
     if args.compositor_build:
-        from build_compositor import admit as admit_compositor
+        if args.desktop_backend == "native":
+            from build_window_compositor import admit as admit_compositor
+        else:
+            from build_compositor import admit as admit_compositor
         from build_desktop import admit as admit_desktop
         try:
             compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch, mode)
-            desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch, mode) \
+            desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch, mode,
+                                    args.desktop_backend) \
                 if args.desktop_build else None
         except ValueError as error:
             raise SystemExit(str(error)) from error
-        programs = ["compositor"] + (desktop["programs"] if desktop else [])
+        programs = [COMPOSITORS[args.desktop_backend]] + (desktop["programs"] if desktop else [])
         taken = sorted(set(programs) & (set(userland["applets"] if userland else ()) | set(APPS) |
                                         set(net_services["programs"] if net_services else ())))
         if taken:
             raise SystemExit("desktop programs would replace existing programs: " + ", ".join(taken))
-        if args.desktop_session and set(SESSION_PROGRAMS) - set(programs):
-            raise SystemExit("the desktop build lacks a program of the session: " +
-                             ", ".join(sorted(set(SESSION_PROGRAMS) - set(programs))))
+        lacking = {COMPOSITORS[args.desktop_backend], *SESSION_PROGRAMS[1:]} - set(programs)
+        if args.desktop_session and lacking:
+            raise SystemExit("the desktop build lacks a program of the session: " + ", ".join(sorted(lacking)))
         desktop = {"compositor": compositor, "desktop": desktop}
     shared_musl = None
     if args.shared_musl_build:
@@ -502,9 +518,11 @@ def main() -> int:
             raise SystemExit(f"missing app: {src}")
     if args.desktop_session and not args.session_stand_ins:
         # The native daemons identify their protocols in the readiness record.
-        if (desktop["compositor"].get("session_protocols") != ["OKCOMP1-ready", "OKSEAT1-revoked"] or
+        display = {"wayland": "OKCOMP1-ready", "native": "windows-3"}[args.desktop_backend]
+        if (desktop["compositor"].get("session_protocols") != [display, "OKSEAT1-revoked"] or
                 desktop["desktop"].get("session_protocols") != ["OKSESS1-enroll-login", "desktop-start-fd"] or
-                b" protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd\0" not in source("sessiond").read_bytes() or
+                f" protocols={display},OKSESS1-enroll-login,desktop-start-fd\0".encode()
+                not in source("sessiond").read_bytes() or
                 b" protocols=OKSEAT1-revoked\0" not in source("seatd").read_bytes()):
             raise SystemExit("incompatible graphical session protocols: rebuild the native and graphical programs")
         mode = userland.get("mode")

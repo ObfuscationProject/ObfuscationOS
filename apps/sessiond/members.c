@@ -53,6 +53,16 @@ pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exe
     return pid;
 }
 
+pid_t pr_add(enum pr_session session, const struct pr_launch* launch, int* exec_fd)
+{
+    if (sessions[session].job < 0 || sessions[session].ending)
+    {
+        errno = EBUSY;
+        return -1;
+    }
+    return pr_spawn(launch, sessions[session].job, exec_fd);
+}
+
 /* A repeated KILL is harmless. TERM waits for the last one's dispatch. */
 static void ask(enum pr_session session, uint64_t now)
 {

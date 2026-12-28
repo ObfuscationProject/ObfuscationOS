@@ -166,6 +166,47 @@ static void actions(struct ime_service* s)
 }
 #endif
 
+/* Letters being composed go to the field as they were typed, so the client has
+ * to agree. A decision on its way comes first. */
+static void switches(struct ime_service* s)
+{
+    if (!s->switching || s->waiting || s->tentative)
+    {
+        return;
+    }
+    if (!s->owner || !ime_engine_composing(&s->engine))
+    {
+        char unused[IME_COMMIT] = "";
+        ime_engine_reset(&s->engine);
+        ime_engine_toggle(&s->engine, unused);
+        s->switching = 0;
+        return;
+    }
+    if (!s->ready)
+    {
+        return;
+    }
+    struct ti_reply* r = &s->proposal;
+    *r = (struct ti_reply){.tag = s->context.tag, .taken = 1};
+    r->tag.kind = TI_POINTER;
+    r->tag.serial = 0;
+    r->tag.size = sizeof(*r);
+    ime_engine* trial = prepare(s);
+    ime_engine_toggle(trial, r->commit);
+    fill_page(trial, r);
+    s->ready = s->switching = 0;
+    if (!authorized(s, s->owner) || !ti_send(s->owner->fd, r, sizeof(*r)))
+    {
+        ime_drop(s, s->owner);
+    }
+}
+
+void ime_switch(struct ime_service* s, int count)
+{
+    s->switching = (s->switching + count) & 1;
+    switches(s);
+}
+
 int ime_event(struct ime_service* s, const ti_event* e)
 {
     if (e->size != sizeof(*e) || e->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
@@ -346,5 +387,6 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
 #ifndef OK_IME_HEADLESS
     actions(s);
 #endif
+    switches(s);
     return 1;
 }

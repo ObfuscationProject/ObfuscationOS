@@ -126,9 +126,12 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(sys, "argv", ["build_release", *map(str, arguments)]):
             return release.main()
 
-    def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None):
+    def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None, compositor="compositor",
+                     desktop="wayland", services=None):
         inputs = []
-        programs = ["busybox", "desktop-apps", "compositor", "net-services"]
+        programs = ["busybox", "desktop-apps", compositor, "net-services"]
+        (self.base / "rootfs-product/etc/services.conf").write_bytes(stage_rootfs.desktop_service_config(
+            (ROOT / "config/services-desktop.conf").read_bytes(), True, services or desktop))
         if packages:
             programs.append("packages")
             base = self.base / ("seed-" + arch)
@@ -147,7 +150,9 @@ class ReleaseTests(unittest.TestCase):
         for name in programs:
             folder = (base if name == "packages" else self.base) / name
             folder.mkdir(exist_ok=True)
-            data = {**self.inputs[name], "name": name, "architecture": arch, "mode": "release", "musl_build": str(self.base / "musl"),
+            native = name == "desktop-apps" and desktop == "native"
+            data = {**self.inputs["native-desktop-apps" if native else name], **({"backend": "native"} if native else {}),
+                    "name": name, "architecture": arch, "mode": "release", "musl_build": str(self.base / "musl"),
                     "toolchain": {"version": (versions or {}).get(name, "15.1.2")},
                     "kernel_sdk_manifest_sha256": release.digest(self.sdk / "manifest.json"),
                     "driver_sha256": release.digest(ROOT / "tools/musl_cc.py")}
@@ -208,7 +213,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(files["LICENSES/xkeyboard-config/NOTICES"].count(b"Roland Kaufmann"), 2)
         self.assertEqual(files["LICENSES/freetype/FTL.TXT"], b"FTL")
         self.assertIn(b"Purism", files["LICENSES/wlroots/input-method-unstable-v2.xml.txt"])
-        for name in release.protocols():
+        for name in release.protocols(self.records):
             self.assertIn(name.encode(), files["SOURCES.txt"])
             self.assertIn(b"Permission", files[f"LICENSES/wlroots/{name}.txt"])
         for name, paths in release.PROTOCOLS.items():
@@ -228,6 +233,36 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(files[f"LICENSES/{name}/NOTICES"], (ROOT / "ports" / name / "NOTICES").read_bytes())
         for pin in self.records.values():
             self.assertIn(pin["sha256"].encode(), files["SOURCES.txt"])
+
+    def test_a_native_image_names_no_wayland_source(self):
+        self.build_record(compositor="window-compositor", desktop="native")
+        with zipfile.ZipFile(self.package()) as archive:
+            top = f"{release.PREFIX}-x86_64/"
+            files = {name.removeprefix(top): archive.read(name) for name in archive.namelist()}
+        record = json.loads(files["BUILD.json"])
+        self.assertEqual((record["protocols"], set(record["inputs"]) - records.SHARED_INPUTS), ({}, {"window-compositor"}))
+        unused = {name for name in records.WAYLAND_PORTS if name not in record["seed"]["sources"]["ports"]}
+        self.assertTrue(unused)
+        self.assertFalse(unused & set(record["pins"]))
+        self.assertFalse(unused & {name.split("/")[1] for name in files if "/" in name})
+        if "xkeyboard-config" in unused:
+            self.assertNotIn(b"BSD-labelled", files["SOURCES.txt"])
+        self.assertIn(b"harfbuzz", files["SOURCES.txt"])
+        with patch.object(release, "git_archive", return_value=b"export"):
+            self.sources()
+        with tarfile.open(self.base / f"out/{release.PREFIX}-sources.tar") as archive:
+            members = {name.split("/")[-1] for name in archive.getnames()}
+        self.assertFalse({self.records[name]["archive"] for name in unused} & members)
+
+    def test_one_backend_in_an_image(self):
+        for change, message in (
+                ({"compositor": "window-compositor"}, "different backends"),
+                ({"desktop": "native"}, "different backends"),
+                ({"compositor": "window-compositor", "desktop": "native", "services": "wayland"}, "product desktop root")):
+            with self.subTest(change=change), self.assertRaisesRegex(SystemExit, message):
+                self.build_record(**change)
+        with self.assertRaisesRegex(SystemExit, "incomplete"):
+            records.backend([*records.SHARED_INPUTS, "compositor", "window-compositor"])
 
     def test_runtime_must_match_across_inputs_and_have_a_valid_source(self):
         for version in ("14.2.0", "", "14.2.0/local"):
@@ -656,10 +691,11 @@ exit 37
         self.assertFalse((made.parent / "SHA256SUMS").exists())
 
     def test_product_rechecks_builder_inputs(self):
+        native = {"compositor": "window-compositor", "desktop": "native"}
         for name, original in self.inputs.items():
             with self.subTest(name=name), patch.dict(records.BUILDERS, {name: lambda: original | {"sources": {}}}), \
                     self.assertRaisesRegex(SystemExit, "stale"):
-                self.build_record()
+                self.build_record(**(native if name in ("native-desktop-apps", "window-compositor") else {}))
 
     def test_wayland_patches_are_build_inputs(self):
         for name in ("desktop-apps", "compositor"):

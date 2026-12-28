@@ -459,6 +459,7 @@ int main(int argc, char** argv)
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    const int ended = status && errno == ENXIO; /* the desktop, not this program */
     if (app.ed.force_quit)
     {
         _Exit(1);
@@ -468,7 +469,7 @@ int main(int argc, char** argv)
     {
         editor_paste_failed(&app.ed, EPIPE);
     }
-    if (status)
+    if (status && !ended)
     {
         fail("dispatch");
     }

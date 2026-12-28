@@ -191,7 +191,8 @@ real native mappings with fixed resource limits; shared/file mappings, `brk`,
 signals, threads and sockets remain unavailable. The common UAPI
 does not provide platform-specific Linux binary compatibility.
 
-The desktop is user-space programs over Wayland: the compositor, the login
+The desktop is user-space programs on the kernel's window service (or, in an
+image built with `--desktop_backend=wayland`, over Wayland): the compositor, the login
 screen, the panel and the applications, each in a process of its own
 ([DESKTOP_SESSION](docs/plans/DESKTOP_SESSION.md),
 [DESKTOP_SHELL](docs/DESKTOP_SHELL.md), [DESKTOP_APPS](docs/DESKTOP_APPS.md)).

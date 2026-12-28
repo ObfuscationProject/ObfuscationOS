@@ -446,7 +446,7 @@ class AdmissionTests(unittest.TestCase):
         objcopy = out / "objcopy"
         objcopy.write_text(f'#!/bin/sh\necho replacement >"{original}"\ncp "$2" "$3"\n')
         objcopy.chmod(0o755)
-        args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
+        args = argparse.Namespace(compositor_build=build, desktop_build=None, desktop_backend="wayland", objcopy=objcopy)
         builds = {"compositor": manifest, "desktop": None}
         stage_rootfs.stage_desktop(out, args, builds)
         self.assertEqual(build_compositor.digest(out / "bin/compositor"), manifest["files"]["stage/bin/compositor"])
@@ -458,7 +458,7 @@ class AdmissionTests(unittest.TestCase):
         manifest = build_compositor.admit(build, None, "x86_64")
         out = build / "out"
         (out / "bin").mkdir(parents=True)
-        args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy="objcopy")
+        args = argparse.Namespace(compositor_build=build, desktop_build=None, desktop_backend="wayland", objcopy="objcopy")
         for offset in (7, 8):
             def corrupt(command, check):
                 data = bytearray(Path(command[-2]).read_bytes())
@@ -488,7 +488,7 @@ class AdmissionTests(unittest.TestCase):
             objcopy = out / "objcopy"
             objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
             objcopy.chmod(0o755)
-            args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
+            args = argparse.Namespace(compositor_build=build, desktop_build=None, desktop_backend="wayland", objcopy=objcopy)
             stage_rootfs.stage_desktop(out, args, {"compositor": build_compositor.admit(build, None, "x86_64"), "desktop": None})
             for relative in build_compositor.STAGED_XKB:
                 staged = out / "usr/share/X11/xkb" / relative

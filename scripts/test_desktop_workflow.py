@@ -428,30 +428,40 @@ def lock(g: Guest) -> dict:
     g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu", menus + 1)
     g.quiet()
     g.tap("ret")
-    g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
+    if not g.native():
+        g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
     g.expect(r"mode=lock message=none ", "the lock screen")
     if g.count(r"^OK_EDIT ready ") != editors:
         raise RuntimeError("the later editor started before the lock; this host is too slow for its delay")
     g.tap("v", "ctrl")
     g.quiet()
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
-    g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
-             editors + 1)
+    if g.native():
+        # The compositor shows nothing of it; the editor's own report went to its terminal.
+        g.until(lambda: b"OK_EDIT ready " in bytes.fromhex("".join(
+            found.group(2) for found in ds.TERM_PTY.finditer(g.since("OK_TERM ready")))), "a window of the locked session")
+        if re.search(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=(?!1 )", g.since("mode=lock message=none "), re.M):
+            raise RuntimeError("a picture of the locked session's desktop")
+    else:
+        g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
+                 editors + 1)
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "the wrong password refused")
-    if g.count(r"^OK_COMPOSITOR .*unlocked id="):
+    if g.count(g.unlocked()):
         raise RuntimeError("a wrong password unlocked the session")
     g.quiet()
-    locked = g.since("OK_COMPOSITOR selection=withheld")
-    spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
-    if spoken:
-        raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
+    if not g.native():
+        locked = g.since("OK_COMPOSITOR selection=withheld")
+        spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
+        if spoken:
+            raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
     g.secret(PASSWORD)
     g.tap("ret")
-    g.expect(r"^OK_COMPOSITOR .*unlocked id=", "the unlock")
-    g.expect_since("OK_COMPOSITOR selection=available", r"^OK_COMPOSITOR selection=offered pid=\d+ ",
-                   "the clipboard offered again")
+    g.expect(g.unlocked(), "the unlock")
+    if not g.native():
+        g.expect_since("OK_COMPOSITOR selection=available", r"^OK_COMPOSITOR selection=offered pid=\d+ ",
+                       "the clipboard offered again")
     g.quiet()
     show(g, "terminal")
     return {"late_window": True}
@@ -541,6 +551,34 @@ def again(g: Guest) -> None:
     g.powered_off()
 
 
+def recovery(g: Guest) -> None:
+    """The windows are the kernel's: they outlive the compositor, the shell and
+    the input method, and each of the three is started again."""
+    started(g, "terminal", "OK_TERM")
+    before = ds.native_window(g.text(), "editor"), ds.native_window(g.text(), "terminal")
+    for program, marker in (("window-compositor", "OK_WINDOW_COMPOSITOR ready "), ("pinyin", "OK_IME ready "),
+                            ("wldesktop", "OK_DESKTOP ready ")):
+        count = g.count("^" + marker)
+        g.type(f"kill -9 $(pidof {program})\n", "terminal")
+        g.expect("^" + marker, f"{program} killed and started again", count + 1)
+        g.quiet()
+        if program == "wldesktop":
+            g.expect_since(marker, r"^OK_DESKTOP frame=\d+ surface=panel .* tasks=2 .*", "both windows in the new panel")
+        if (ds.native_window(g.text(), "editor"), ds.native_window(g.text(), "terminal")) != before:
+            raise RuntimeError(f"the windows moved when {program} was started again")
+    g.use_tablet()
+    output(g, "echo still-$((6*7))", r"^still-42$", "the terminal still works")
+    output(g, "sessionctl list", r"^SESSION id=\d+ .* seat=1 *$", "the session is listed as the seat's owner")
+    # The shell took its terminal back from sessionctl. That ended the window's
+    # text field, and it is asked for again within a second.
+    g.quiet()
+    g.tap("spc", "ctrl")
+    g.expect_since("OK_IME ready ", r"^OK_IME mode=chinese$", "the new input method answers")
+    g.tap("spc", "ctrl")
+    g.expect_since("OK_IME mode=chinese", r"^OK_IME mode=english$", "and again")
+    g.picture("recovered")
+
+
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
@@ -549,6 +587,8 @@ def second_boot(g: Guest) -> dict:
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
+    if g.native():
+        recovery(g)
     g.powered_off()
     return result
 
@@ -592,7 +632,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
+    apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),
                     "kernel_sha256": ds.sha256_file(args.kernel), "steps": {}}

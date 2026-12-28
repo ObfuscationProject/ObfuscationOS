@@ -208,22 +208,26 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "PATH", "/bin:/usr/pkg/bin");
     set(&e, "SHELL", "/bin/sh");
     set(&e, "LANG", "C.UTF-8");
-    set(&e, "WAYLAND_DISPLAY", l->display);
     set(&e, "XDG_RUNTIME_DIR", runtime);
+#ifdef SESSIOND_NATIVE
+    set(&e, "OK_DESKTOP", l->display);
+#else
+    set(&e, "WAYLAND_DISPLAY", l->display);
     set(&e, "XDG_SESSION_TYPE", "wayland");
+#endif
     if (l->session)
     {
         number(digits, l->session);
         set(&e, "OK_SESSION_ID", digits);
     }
-    if (launch_pipe >= 0)
+    if (launch_pipe >= 0 && l->channel)
     {
         if (fcntl(launch_pipe, F_SETFD, 0) < 0)
         {
             child_failed(l->program, "startup-pipe");
         }
         number(digits, (uint32_t)launch_pipe);
-        set(&e, "OK_DESKTOP_START_FD", digits);
+        set(&e, l->channel, digits);
     }
     if (l->mode)
     {
@@ -233,8 +237,8 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     {
         set(&e, "OK_GREETER_USER", l->user);
     }
-    char* arguments[] = {(char*)l->program, 0};
-    execve(l->program, arguments, e.list);
+    char* alone[] = {(char*)l->program, 0};
+    execve(l->program, l->arguments ? l->arguments : alone, e.list);
     child_failed(l->program, "exec");
     return -1;
 }

@@ -69,8 +69,33 @@ MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_
                     r"width=(\d+) height=(\d+)(?: decoration=\w+)?\n")
 
 
+# The native window compositor's picture, ID:X,Y,WxH and flags, and the panel's
+# windows, ID:STATE:APP:TITLE with the same numbers, the newest last.
+NATIVE_FRAME = re.compile(r"^OK_WINDOW_COMPOSITOR frame=\d+ desktop=\d+ .* windows=(.*) end$", re.M)
+NATIVE_TASKS = re.compile(r"^OK_DESKTOP frame=\d+ surface=panel .* tasks=\d+(.*)$", re.M)
+
+
+def native(text: str) -> bool:
+    """Whether the image's desktop runs on the kernel's own windows."""
+    return "OK_WINDOW_COMPOSITOR ready " in text
+
+
+def native_window(text: str, app: str) -> tuple[int, int, int, int]:
+    """Where the content of an application's newest window is on the native desktop."""
+    frames, tasks = NATIVE_FRAME.findall(text), NATIVE_TASKS.findall(text)
+    name = f"org.obfuscationos.{app}".encode().hex()
+    numbers = re.findall(rf" (\d+):\d+:{name}:", tasks[-1] if tasks else "")
+    if numbers and frames:
+        found = re.search(rf"(?:^|;){numbers[-1]}:(-?\d+),(-?\d+),(\d+)x(\d+)", frames[-1])
+        if found:
+            return tuple(map(int, found.groups()))
+    raise RuntimeError(f"no window of {app}")
+
+
 def window_of(text: str, app: str) -> tuple[int, int, int, int]:
     """Where an application's newest window is (x, y, width, height), after moves."""
+    if native(text):
+        return native_window(text, app)
     found = [m for m in re.finditer(r"OK_COMPOSITOR toplevel=mapped surface=(\d+) title=.*? app_id=(\S+) x=(-?\d+) "
                                     r"y=(-?\d+) width=(\d+) height=(\d+)", text)
              if m.group(2) == f"org.obfuscationos.{app}"]

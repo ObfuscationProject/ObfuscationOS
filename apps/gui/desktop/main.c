@@ -625,8 +625,11 @@ static void request_failed(struct desktop* d, enum sc_request request, const cha
 #ifdef OK_GUI_NATIVE
 static void ask_session(struct desktop* d, enum sc_request request)
 {
-    if ((request != SC_LOGOUT && request != SC_LOCK)
-        || submit(d, request == SC_LOGOUT ? NATIVE_LOGOUT : NATIVE_LOCK, -1))
+    unsigned action = request == SC_LOCK     ? NATIVE_LOCK
+                      : request == SC_LOGOUT ? NATIVE_LOGOUT
+                      : request == SC_REBOOT ? NATIVE_REBOOT
+                                             : NATIVE_SHUTDOWN;
+    if (submit(d, action, -1))
     {
         request_failed(d, request, "unavailable");
     }
@@ -656,14 +659,17 @@ static void session_reply(struct desktop* d)
         gui_report("OK_DESKTOP start=%s result=%d\n", program_id(d, d->entry), reply == '+' ? 0 : EIO);
         return;
     }
-    enum sc_request request = action == NATIVE_LOGOUT ? SC_LOGOUT : SC_LOCK;
+    enum sc_request request = action == NATIVE_LOCK     ? SC_LOCK
+                              : action == NATIVE_LOGOUT ? SC_LOGOUT
+                              : action == NATIVE_REBOOT ? SC_REBOOT
+                                                        : SC_SHUTDOWN;
     if (reply != '+')
     {
         request_failed(d, request, "refused");
         return;
     }
     gui_report("OK_DESKTOP request=%s result=ok\n", request_name(request));
-    d->leaving = request == SC_LOGOUT;
+    d->leaving = request != SC_LOCK;
 }
 #else
 static void drop_call(struct desktop* d)
@@ -743,14 +749,6 @@ static void choose_power(struct desktop* d, int what)
     {
         return;
     }
-#ifdef OK_GUI_NATIVE
-    if (what == DK_RESTART || what == DK_SHUTDOWN)
-    {
-        close_popups(d);
-        request_failed(d, what == DK_RESTART ? SC_REBOOT : SC_SHUTDOWN, "unavailable");
-        return;
-    }
-#endif
     if (what == DK_LOCK)
     {
         close_popups(d);
@@ -1547,12 +1545,14 @@ int main(int argc, char** argv)
     d.panel.width = width;
     d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
 #ifdef OK_GUI_SERVER_FRAME
-    d.input_method = NULL;
-#endif
+    d.input_method = NULL; /* sessiond starts it */
+    im_listen(&d);
+#else
     if (d.input_method)
     {
         im_listen(&d);
     }
+#endif
     tick(&d); /* the clock, the settings and the network before the first frame */
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
     const gui_layer_options panel = {
@@ -1594,6 +1594,11 @@ int main(int argc, char** argv)
     drop_call(&d);
 #else
     int programs = 0;
+    /* The windows can be gone before the answer that said so was read. */
+    if (d.pending && d.control >= 0)
+    {
+        session_reply(&d);
+    }
 #endif
     if (d.leaving)
     {

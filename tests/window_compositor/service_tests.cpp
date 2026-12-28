@@ -48,6 +48,13 @@ unsigned switches, screens, drops, frames, mode, rollbacks;
 
 int device_request(int, unsigned long number, unsigned long arg)
 {
+    if (number == OK_SEAT_IOC_RELEASE)
+    {
+        // On the way out, and only once: a second one would look like the rescue chord.
+        assert(!released);
+        released = true;
+        return 0;
+    }
     if ((startup || trials) && number == OK_DISPLAY_IOC_SET_MODE)
     {
         if (trials && phase == 3 && arg == 0)
@@ -140,10 +147,10 @@ int device_request(int, unsigned long number, void* record)
     switch (number)
     {
         case OK_SEAT_IOC_RELEASE:
-            assert(!pending && !revoke_busy && elapsed == 1000 && !released);
-            released = true;
-            return 0;
+            assert(false); // device_request() has it
+            break;
         case OK_SEAT_IOC_ACQUIRE:
+            released = false;
             break;
         case OK_WINDOW_IOC_CONNECT:
             assert(static_cast<ok_window_connect*>(record)->version == 3);
@@ -830,9 +837,9 @@ void service_tests()
         busy = attempt ? 8 : 2;
         revoke_busy = attempt == 2;
         assert(compositor_main(1, args) == 0 && !pending);
-        assert(ended == (attempt == 0) && released == (attempt == 1));
+        assert(ended == (attempt == 0) && released && (attempt != 1 || elapsed == 1000));
         assert(offered == (attempt == 0 ? 3u : revoke_busy ? 1u : 6u));
-        ended = released = false;
+        ended = false;
     }
     retiring = revoke_busy = false;
     busy = 0;

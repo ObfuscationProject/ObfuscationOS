@@ -60,6 +60,17 @@
 #define SIGPIPE 13
 #endif
 
+#ifdef SESSIOND_NATIVE
+/* The kernel's window service in the compositor's place (desktop.c). */
+#include "../gui/session/native.h"
+#include "desktop.h"
+#define START_CHANNEL "OK_SHELL_START_FD"
+#define DISPLAY_PROTOCOL "windows-3,"
+#else
+#define START_CHANNEL "OK_DESKTOP_START_FD"
+#define DISPLAY_PROTOCOL "OKCOMP1-ready,"
+#endif
+
 #define GREETER_PROGRAM "/bin/wlgreeter"
 #define SESSION_PROGRAM "/bin/wldesktop"
 
@@ -154,11 +165,12 @@ static struct
     struct
     {
         enum cp_request request;
-        uint32_t id;
+        uint32_t id, uid;
         uint64_t deadline;
     } queue[QUEUE];
 
     unsigned count;
+    int fresh; /* native: a request that was not tried yet */
 } control = {.fd = -1};
 
 enum launch_phase
@@ -343,6 +355,9 @@ static const char* request_name(enum cp_request request)
 static void expect_control(enum cp_request request)
 {
     control.pending = request;
+#ifdef SESSIOND_NATIVE
+    return; /* the kernel blanks a screen that shows no frame after a lock */
+#endif
     if (!control.deadline || request == CP_END)
     {
         control.deadline = now + COMPOSITOR_MS;
@@ -366,6 +381,12 @@ static void clear_launch(void)
 
 static void control_close(void)
 {
+#ifdef SESSIOND_NATIVE
+    /* The kernel refused to hide or close a desktop. Going away ends the
+     * session's job, and the next sessiond closes the desktop. */
+    fputs("sessiond: the window service refused\n", stderr);
+    _Exit(1);
+#endif
     if (control.fd >= 0)
     {
         close(control.fd);
@@ -378,6 +399,24 @@ static void control_close(void)
     greeter.asked = 0;
 }
 
+#ifdef SESSIOND_NATIVE
+/* desktop_requests() carries it out in this pass or the next. The kernel's
+ * answers cannot get lost, so nothing here has a deadline. */
+static int control_send(enum cp_request request, uint32_t id, uint32_t uid)
+{
+    if (control.count == QUEUE)
+    {
+        fputs("sessiond: too many display requests\n", stderr);
+        _Exit(1);
+    }
+    control.queue[control.count].request = request;
+    control.queue[control.count].id = id;
+    control.queue[control.count].uid = uid;
+    control.queue[control.count++].deadline = UINT64_MAX;
+    control.fresh = 1;
+    return 0;
+}
+#else
 static int control_send(enum cp_request request, uint32_t id, uint32_t uid)
 {
     char line[CP_LINE + 1];
@@ -437,6 +476,7 @@ static int control_open(pid_t* pid)
     *pid = (pid_t)peer.pid;
     return fd;
 }
+#endif
 
 static void end_session(struct ss_session* s, const char* reason);
 
@@ -500,6 +540,7 @@ static void cancel_launch(void)
     }
 }
 
+#ifndef SESSIOND_NATIVE
 /* Nothing it showed or guarded exists any more. */
 static void compositor_dead(void)
 {
@@ -591,6 +632,7 @@ static void connect_compositor(void)
     uint32_t check = s && login.phase == LAUNCH_CHECKING ? s->id : 0;
     control_send(CP_STATUS, starting() ? login.id : check, 0);
 }
+#endif
 
 /* The graphical session */
 
@@ -608,7 +650,8 @@ static void end_session(struct ss_session* s, const char* reason)
         login.deadline = 0;
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
-        /* The compositor closes the windows first, so programs can save. */
+        /* The windows go first. The Wayland compositor asks them to close and
+         * gives them time; the kernel's desktops end at once. */
         end_display(s->id);
     }
     if (!control.ending)
@@ -720,8 +763,12 @@ static void finish_start(const char* code)
     else
     {
         /* Without the permission it reads EOF and ends, and the session with it. */
+#ifdef SESSIOND_NATIVE
+        dt_shell_started(login.pid, login.exec_fd, now);
+#else
         (void)pr_permit(login.exec_fd);
         close(login.exec_fd);
+#endif
         memset(&graphical, 0, sizeof(graphical));
         graphical.leader_alive = 1;
         /* The published session now owns the runtime directory. */
@@ -836,7 +883,8 @@ static void start_session(const char* display)
             .display = display,
             .uid = login.uid,
             .gid = login.gid,
-            .session = login.id
+            .session = login.id,
+            .channel = START_CHANNEL
         };
         record_session(login.id, login.uid, login.gid, 0, "graphical");
         login.phase = LAUNCH_STARTING;
@@ -951,15 +999,25 @@ static void start_greeter(const char* display)
         .gid = OK_SYSTEM_GREETER_UID,
         .session = id,
         .mode = s ? "lock" : "login",
-        .user = s ? s->name : 0
+        .user = s ? s->name : 0,
+        .channel = START_CHANNEL
     };
-    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_start(PR_GREETER, &launch, 0);
+#ifdef SESSIOND_NATIVE
+    int channel;
+    int* exec_fd = &channel;
+#else
+    int* exec_fd = 0;
+#endif
+    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_start(PR_GREETER, &launch, exec_fd);
     if (pid < 0)
     {
         refused(0, "greeter", step ? step : "fork", errno);
         greeter.next = now + BACKOFF_CAP_MS;
         return;
     }
+#ifdef SESSIOND_NATIVE
+    dt_greeter_started(pid, channel, now);
+#endif
     greeter.pid = pid;
     greeter.lock = s != 0;
     greeter.id = id;
@@ -1168,6 +1226,7 @@ static void compositor_line(const struct cp_message* m)
     }
 }
 
+#ifndef SESSIOND_NATIVE
 static int compositor_expired(void)
 {
     return (control.deadline && now >= control.deadline)
@@ -1227,9 +1286,12 @@ static void compositor_readable(void)
     }
 }
 
+#endif
+
 static void expire_control(void)
 {
     refresh_time();
+#ifndef SESSIOND_NATIVE
     if (compositor_expired())
     {
         /* It holds the screen and answers nothing: PID1 starts another. */
@@ -1248,6 +1310,7 @@ static void expire_control(void)
         }
         compositor_dead();
     }
+#endif
 }
 
 /* Account workers */
@@ -1612,7 +1675,13 @@ static void lookup_line(struct seat_lookup* l, const char* line, const struct ss
         return;
     }
     const struct ss_session* owner;
-    if (pid == control.pid)
+#ifdef SESSIOND_NATIVE
+    /* The window compositor is a service of its own, known by its user. */
+    const int desktop = !strncmp(line, " uid=", 5) && (line += 5, line_number(&line)) == OK_SYSTEM_DISPLAY_UID;
+#else
+    const int desktop = pid == control.pid;
+#endif
+    if (desktop)
     {
         /* The compositor holds the lease for the mapped desktop. */
         owner = ss_find_graphical(&table);
@@ -1889,13 +1958,12 @@ static int watchers_full(uint32_t uid)
     return uid != OK_SYSTEM_GREETER_UID && count >= WATCHERS;
 }
 
-static void request_power(struct client* c, enum nc_operation operation)
+static int begin_power(enum nc_operation operation)
 {
     struct ss_session* s = ss_find_graphical(&table);
     if (power.operation && power.requested != operation)
     {
-        refuse(c, "busy");
-        return;
+        return -1;
     }
     if (!power.operation)
     {
@@ -1922,8 +1990,114 @@ static void request_power(struct client* c, enum nc_operation operation)
             end_session(s, "shutdown");
         }
     }
-    answer(c, SS_OK, 0, 0);
+    return 0;
 }
+
+static void request_power(struct client* c, enum nc_operation operation)
+{
+    if (begin_power(operation) < 0)
+    {
+        refuse(c, "busy");
+    }
+    else
+    {
+        answer(c, SS_OK, 0, 0);
+    }
+}
+
+#ifdef SESSIOND_NATIVE
+/* The shell's own requests come over its start channel. */
+static void shell_command(void)
+{
+    struct ss_session* s = ss_find_graphical(&table);
+    const unsigned action = dt_command();
+    if (!action)
+    {
+        return;
+    }
+    if (!s || s->phase == SS_ENDING || power.operation)
+    {
+        dt_reply(0);
+    }
+    else if (action == NATIVE_LOCK)
+    {
+        const int running = s->phase == SS_RUNNING;
+        lock_session(s);
+        dt_reply(running);
+    }
+    else
+    {
+        /* The answer goes first: the session ends with what follows. */
+        dt_reply(1);
+        if (action == NATIVE_LOGOUT)
+        {
+            end_session(s, "logout");
+        }
+        else
+        {
+            begin_power(action == NATIVE_REBOOT ? NC_REBOOT : NC_POWEROFF);
+        }
+    }
+}
+
+static void desktop_requests(void)
+{
+    struct cp_message m;
+    while (dt_event(now, IDLE_LOCK_S, &m))
+    {
+        compositor_line(&m);
+    }
+    control.fresh = 0;
+    while (control.count && dt_request(control.queue[0].request, control.queue[0].id, control.queue[0].uid, now, &m))
+    {
+        compositor_line(&m);
+    }
+}
+
+static void desktop_step(void)
+{
+    static char home[sizeof("/home/") + SS_NAME];
+    static char display[11];
+    static struct pr_launch launch;
+    struct ss_session* s = ss_find_graphical(&table);
+    const int running = s && s->phase == SS_RUNNING && !power.operation;
+    if (running)
+    {
+        struct text_line t;
+        text_reset(&t);
+        text_add(&t, s->uid ? "/home/" : "/root");
+        text_add(&t, s->uid ? s->name : "");
+        memcpy(home, t.bytes, t.size);
+        home[t.size] = 0;
+        text_reset(&t);
+        text_u64(&t, dt_desktop());
+        memcpy(display, t.bytes, t.size);
+        display[t.size] = 0;
+        launch = (struct pr_launch){
+            .program = SESSION_PROGRAM,
+            .name = s->name,
+            .home = home,
+            .display = display,
+            .uid = s->uid,
+            .gid = s->gid,
+            .session = s->id
+        };
+    }
+    if (dt_step(now, running ? &launch : 0) < 0)
+    {
+        /* Without the role nobody could lock the session. PID1 starts anew. */
+        perror("sessiond: windows");
+        _Exit(1);
+    }
+    if (s && s->phase != SS_ENDING && dt_shell() != s->leader)
+    {
+        s->leader = s->sid = dt_shell();
+        graphical.leader_alive = s->leader != 0;
+    }
+    shell_command();
+    desktop_requests();
+}
+#endif
 
 static void request(struct client* c, struct ss_message* m, const struct ok_ucred* peer)
 {
@@ -2239,6 +2413,9 @@ static void reap_children(void)
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         refresh_time();
+#ifdef SESSIOND_NATIVE
+        const int desktop_program = dt_exited(pid, now);
+#endif
         if (pid == worker.pid)
         {
             worker.pid = 0; /* The verdict may still be in the pipe. */
@@ -2271,6 +2448,14 @@ static void reap_children(void)
                 continue; /* an account worker: its pipe told the result */
             }
             graphical.leader_alive = 0;
+#ifdef SESSIOND_NATIVE
+            if (desktop_program && s->phase != SS_ENDING)
+            {
+                /* The windows of the other programs stay for its successor. */
+                s->leader = s->sid = 0;
+                continue;
+            }
+#endif
             end_session(s, "leader-exit");
         }
     }
@@ -2442,6 +2627,13 @@ static int wait_timeout(void)
     {
         timeout = poll_until(timeout, now, control.deadline);
     }
+#ifdef SESSIOND_NATIVE
+    timeout = dt_timeout(timeout, now);
+    if (control.count)
+    {
+        timeout = poll_until(timeout, now, control.fresh ? now : now + PROBE_MS);
+    }
+#endif
     if (control.fd < 0)
     {
         timeout = poll_until(timeout, now, control.retry);
@@ -2578,6 +2770,15 @@ int main(int argc, char** argv, char** environment)
         return 1;
     }
     restore(); /* only one process has the socket */
+#ifdef SESSIOND_NATIVE
+    if (dt_open() < 0)
+    {
+        return 1;
+    }
+    /* The kernel never goes away: 'connected' for good. */
+    control.fd = 0;
+    control.pid = getpid();
+#endif
     int children = child_events_open();
     if (children < 0)
     {
@@ -2603,23 +2804,32 @@ int main(int argc, char** argv, char** environment)
     text_reset(&t);
     text_add(&t, "OK_SESSIOND ready");
     text_kv(&t, "pid", (uint64_t)getpid());
-    text_add(&t, " protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd");
+    text_add(&t, " protocols=" DISPLAY_PROTOCOL "OKSESS1-enroll-login,desktop-start-fd");
     emit(&t);
     for (;;)
     {
+#ifdef SESSIOND_NATIVE
+        struct pollfd wait[8 + PR_SESSIONS + CLIENTS + DT_POLLS];
+#else
         struct pollfd wait[8 + PR_SESSIONS + CLIENTS];
+#endif
         struct client* owner[CLIENTS];
         unsigned count = 0;
         refresh_time();
         wait[0] = (struct pollfd){.fd = listener, .events = now >= accept_after ? POLLIN : 0};
         wait[1] = (struct pollfd){.fd = children, .events = POLLIN};
         /* Negative descriptors are left out: not every poll ignores them. */
-        unsigned used = 2, control_at = 0, worker_at = 0, query_at = 0;
+        unsigned used = 2, worker_at = 0, query_at = 0;
+#ifdef SESSIOND_NATIVE
+        used += dt_poll(wait + used);
+#else
+        unsigned control_at = 0;
         if (control.fd >= 0)
         {
             control_at = used;
             wait[used++] = (struct pollfd){.fd = control.fd, .events = POLLIN};
         }
+#endif
         if (worker.fd >= 0)
         {
             worker_at = used;
@@ -2723,6 +2933,7 @@ int main(int argc, char** argv, char** environment)
             {
                 worker_readable(&query);
             }
+#ifndef SESSIOND_NATIVE
             if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
             {
                 short flags = wait[control_at].revents;
@@ -2735,6 +2946,7 @@ int main(int argc, char** argv, char** environment)
                     control_close();
                 }
             }
+#endif
             if (wait[0].revents & POLLIN)
             {
                 accept_client(listener);
@@ -2747,10 +2959,14 @@ int main(int argc, char** argv, char** environment)
         console_sessions();
         activation_step();
         list_step();
+#ifdef SESSIOND_NATIVE
+        desktop_step();
+#else
         if (control.fd < 0)
         {
             connect_compositor();
         }
+#endif
         graphical_step();
         greeter_step();
         power_step();

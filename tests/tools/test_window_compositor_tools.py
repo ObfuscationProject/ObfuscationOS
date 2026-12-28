@@ -78,8 +78,12 @@ class TraceTests(unittest.TestCase):
 
     def test_ci_uploads_guest_receipts(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        upload = workflow.split("- name: Upload build manifests and guest receipts")[1].split("\n      - ")[0]
-        self.assertIn("build/desktop/gate-window-compositor", upload.split())
+        for job, gates in (("desktop-native", ["workflow"]),
+                           ("desktop-guest", ["window-compositor", "desktop", "workflow"])):
+            steps = workflow.split(f"\n  {job}:\n")[1]
+            upload = steps.split("- name: Upload build manifests and guest receipts")[1].split("\n      - ")[0]
+            for name in gates:
+                self.assertIn(f"build/desktop/gate-{name}", upload.split("\n  desktop-guest:")[0].split())
 
     def test_frame_line(self):
         frame = gate.parse_frame(gate.FRAME.search(LINE))
@@ -155,7 +159,7 @@ class AdmissionTests(unittest.TestCase):
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
                          "kernel_sdk_abi": 103, "window_version": 3,
-                         "mode": "debug", "status": "built-not-executed", "files": files, **build.build_inputs()}
+                         "mode": "debug", "status": "built-not-executed", "musl_build": "/musl", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
@@ -180,7 +184,7 @@ class AdmissionTests(unittest.TestCase):
             self.admit(mode="release")
         with self.assertRaises(ValueError):
             self.admit(pin="0" * 64)
-        for field, value in (("status", "build-failed"), ("name", "compositor"), ("schema_version", 0)):
+        for field, value in (("status", "build-failed"), ("name", "compositor"), ("schema_version", 0), ("musl_build", None)):
             with self.subTest(field=field):
                 kept = self.manifest[field]
                 self.manifest[field] = value
@@ -285,70 +289,6 @@ class AdmissionTests(unittest.TestCase):
         del fixture.manifest["files"][header]
         fixture.save()
         check("window.h")
-
-    def test_first_picture_fixture(self):
-        from test_desktop_tools import AdmissionTests as Desktop
-        fixture = self.sdk_fixture()
-        sdk = wl.digest(fixture.sdk / "manifest.json")
-        self.manifest.update(kernel_sdk_manifest_sha256=sdk, musl_manifest_sha256="a" * 64)
-        self.admit()
-        root = self.root.parent
-        native, _ = Desktop().build(root / "native", backend="native", programs=list(build.build_desktop.NATIVE_PROGRAMS),
-                                    kernel_sdk_manifest_sha256=sdk, musl_manifest_sha256="a" * 64,
-                                    window_header_sha256=fixture.manifest["files"]["include/ok/uapi/window.h"])
-        path = native / "manifest.json"
-        manifest = json.loads(path.read_text())
-        names = ["stage/share/okgui/names.tsv", "stage/share/applications/editor.desktop",
-                 "stage/share/licenses/harfbuzz/COPYING"]
-        for name in names + [name for name in self.manifest["files"] if name.startswith("stage/share/fonts/")]:
-            target = native / name
-            target.parent.mkdir(exist_ok=True, parents=True)
-            target.write_bytes((self.root / name).read_bytes() if name not in names else b"fixture")
-            manifest["files"][name] = wl.digest(target)
-        rescue = root / "rescue"
-        rescue.mkdir()
-        (rescue / "init").write_bytes(b"init")
-        objcopy = root / "objcopy"
-        objcopy.write_text('#!/bin/sh\ncat "$2" > "$3"\n')
-        objcopy.chmod(0o755)
-        out = root / "first"
-
-        def package_native():
-            path.write_text(json.dumps(manifest))
-            args = ["package", "--arch", "x86_64", "--mode", "debug", "--kernel-sdk", str(fixture.sdk),
-                    "--window-compositor-build", str(self.root), "--window-compositor-manifest-sha256",
-                    wl.digest(self.root / "manifest.json"), "--native-desktop-build", str(native),
-                    "--native-desktop-manifest-sha256", wl.digest(path), "--objcopy", str(objcopy),
-                    "--rescue-root", str(rescue), "--out", str(out)]
-            with patch.object(sys, "argv", args):
-                return package.main()
-
-        mask = os.umask(0o077)
-        try:
-            self.assertEqual(package_native(), 0)
-        finally:
-            os.umask(mask)
-        for directory in ("bin", "usr", "usr/share", "usr/share/okgui", "usr/share/fonts/okgui"):
-            self.assertEqual((out / "root" / directory).stat().st_mode & 0o777, 0o755)
-        record = json.loads((out / "manifest.json").read_text())
-        self.assertEqual(record["native_desktop_manifest_sha256"], wl.digest(path))
-        for name in ("bin/native-session", "bin/pinyin", "bin/wledit", "bin/wldesktop",
-                     "usr/share/okgui/names.tsv", "usr/share/okgui/pinyin.dat",
-                     "usr/share/applications/editor.desktop", "usr/share/licenses/harfbuzz/COPYING"):
-            self.assertEqual(record["staged"]["/" + name], wl.digest(out / "root" / name))
-        self.assertFalse((out / "root/bin/wlterm").exists())
-        for key in ("kernel_sdk_manifest_sha256", "window_header_sha256", "musl_manifest_sha256"):
-            saved = manifest[key]
-            manifest[key] = "b" * 64
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "native desktop"):
-                package_native()
-            manifest[key] = saved
-        font = native / "stage/share/fonts/okgui" / build.FONTS[0]
-        font.write_bytes(b"different")
-        manifest["files"][str(font.relative_to(native))] = wl.digest(font)
-        with self.assertRaisesRegex(ValueError, "font"):
-            package_native()
-        self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
 
     def test_fixture_requires_same_validated_sdk(self):
         fixture = self.sdk_fixture()

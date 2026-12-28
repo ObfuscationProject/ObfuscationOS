@@ -14,40 +14,10 @@ mismatch fails startup. Native desktop and window compositor build manifests
 record `kernel_sdk_abi` and `window_version`. Admission requires the two
 integer values 103 and 3. Direct input remains available without a running engine.
 
-The native desktop build stages the musl session service from
-`apps/sessiond/native.c` as `/bin/native-session`. After authentication
-a root launcher runs `native-session UID GID USER HOME [DESKTOP]`.
-The manager looks up the desktop by role and user with GET_DESKTOPS.
-Specify a number when there are multiple matches. An explicit number
-must match. Only an unambiguous absence without a number permits creation.
-The manager shows a new desktop after observing its designated shell
-and READY. Adoption preserves visibility, lock, pending cover and the
-connected engine. It never unlocks. A successor replaces an inherited
-shell using its generation. A manager exit leaves the desktop intact.
-
-The optional `--greeter` prefix selects the isolated greeter role with
-its own non-root account and no engine. This launcher supervises one
-selected desktop. It does not implement authentication, switch the
-default Wayland image or provide concurrent login sessions.
-
-The root parent owns applications and forks a separate manager. That
-worker opens the manager connection itself. On worker loss the parent
-keeps its application children and restarts the manager with the bound
-desktop number. Until the first SHOW_DESKTOP succeeds the parent
-remembers the startup request. An observed show, lock, pending lock or
-blank cancels that request. A newly started owner never shows a hidden
-desktop it discovers. A new service after parent loss can recover windows
-but cannot adopt unrelated PIDs as children. The process job check
-remains unavailable.
-
-The manager reads whole v3 records, drains through EAGAIN and refreshes
-GET_DESKTOPS after changes and on a supervision timer. It uses the observed
-64-bit generation for RETIRE_SHELL when a shell is unresponsive. A stale
-retirement triggers a fresh query. It reaps exited children before replacement
-and revokes failed grants. A child that ignores SIGTERM receives SIGKILL
-after a two-second grace period. Both children drop supplementary groups,
-GID and UID before exec. Shell programs inherit the desktop number and
-`/run/ok-desktop-UID-DESKTOP` as their private runtime directory.
+`sessiond` starts the engine as a member of the session it belongs to, with
+the shell and the user's programs ([Native windows](SEAT_SESSION.md#native-windows)).
+An engine that ends is started again after a delay while the windows stay.
+The steps between the two are these:
 
 1. Make a private nonblocking close-on-exec Unix stream socket pair.
    Fork a child, close the unused ends and keep just the child's end

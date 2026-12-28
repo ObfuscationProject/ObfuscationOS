@@ -2,7 +2,8 @@
 
 `wlgreeter`, the login and lock screen, and `wldesktop`, the desktop: the
 wallpaper, the panel with the launcher and the task list, the power menu and
-notices. The default builds are static musl Wayland clients on okgui (docs/DESKTOP_APPS.md)
+notices. They are static musl programs on okgui (docs/DESKTOP_APPS.md), built for native
+windows by default or as Wayland clients,
 in the look of docs/design/ART_DIRECTION.md. How they meet the compositor and
 `sessiond` is fixed in docs/plans/DESKTOP_CONTRACT.md. In a fresh install the
 names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
@@ -36,8 +37,8 @@ unresponsive status come from the service. Process inspection in
 
 The native build stages Pinyin. Session management owns its startup and
 authorization. The greeter suppresses password frame digests. Passwords
-stay out of [native text input](NATIVE_IME.md). The manager switch and
-default image remain step 5.
+stay out of [native text input](NATIVE_IME.md). The manager is
+[sessiond](SEAT_SESSION.md#native-windows).
 
 ## Closing windows and leaving a session
 

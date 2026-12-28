@@ -58,6 +58,9 @@ struct pr_launch
     uint32_t session; /* the session's id: a session's own, or the locked one */
     const char* mode; /* the greeter's: "login" or "lock"; 0 for a session */
     const char* user; /* the greeter's: whose session is locked, or 0 */
+    /* Native windows: `display` is the number of a desktop. */
+    char* const* arguments; /* 0: the program alone */
+    const char* channel;    /* the variable that names the inherited channel; 0: it closes at exec */
 };
 
 /* Sessiond owns these independently of the program it starts in each. */
@@ -71,6 +74,8 @@ enum pr_session
 /* On the optional nonblocking channel only 'R' confirms the new image. It then
  * waits there for pr_permit() and shows nothing before; EOF ends it. */
 pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
+/* One more program in a running session. EBUSY once the session ends. */
+pid_t pr_add(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
 int pr_permit(int exec_fd);
 /* KILL, and the session is ending. */
 void pr_cancel_start(enum pr_session session, uint64_t now);

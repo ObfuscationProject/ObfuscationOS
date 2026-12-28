@@ -17,11 +17,12 @@ GUI = ROOT / "lib/gui"
 IME = ROOT / "apps/gui/ime"
 COMMON = [GUI / name for name in ("textinput_protocol.c", "textinput_field.c")]
 CLIENT = [GUI / name for name in ("textinput_native.c",)]
-ENGINE = [IME / name for name in ("native_main.c", "native.c", "engine.c", "dict.c", "learn.c")]
+ENGINE = [IME / name for name in ("native_main.c", "native.c", "engine.c", "dict.c", "learn.c", "store.c", "indicator.c")]
 ENGINE.append(GUI / "textinput_popup.c")
-SUPPORT = [GUI / name for name in ("keymap.c", "edit.c", "utf8.c", "fileio.c")]
+SUPPORT = [GUI / name for name in ("keymap.c", "edit.c", "utf8.c", "fileio.c", "report.c", "canvas.c")]
 HEADERS = [GUI / name for name in ("gui.h", "native.h", "theme.h", "textinput.h", "textinput_popup.h", "textinput_protocol.h", "textinput_start.h")]
-HEADERS += [IME / name for name in ("ime_native.h", "engine.h", "dict.h", "learn.h")]
+HEADERS += [IME / name for name in ("ime_native.h", "engine.h", "dict.h", "learn.h", "store.h", "indicator.h")]
+HEADERS.append(GUI / "reports.h")
 
 
 def validate(sdk, arch, mode, compiler=None):

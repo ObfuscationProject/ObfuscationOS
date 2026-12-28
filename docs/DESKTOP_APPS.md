@@ -15,8 +15,9 @@ workflow: login, network, copy, save, reopen, lock, shut down) needs the
 WT3.5 session services and is not this increment; Tasks follows on the same
 toolkit.
 
-The Wayland desktop remains the default. The [native build](#native-programs)
-uses the same application sources and a different window backend.
+The image uses [native windows](#native-programs) by default. The Wayland
+build described next has the same application sources and another window
+backend; select it with `--desktop_backend=wayland`.
 
 ## Processes
 
@@ -84,7 +85,10 @@ Ctrl+Shift+Q can force Files to quit after failure.
 After shutdown drains the writes, the last requested write determines
 exit status (0 for success, 1 for failure), even on display loss. Without
 a write the display loop supplies the status. The session can still kill a program after
-its logout grace period. If the display connection breaks, the program
+its logout grace period. On native windows that holds for log out and power
+off from the panel, which ask every window first. An administrator's
+`sessionctl terminate`, `shutdown` or `reboot` ends the desktop at once:
+queued writes finish, but nothing asks about unsaved text. If the display connection breaks, the program
 tries to report the wait and its PID. In the editor, Files and the input
 method one thread writes the console messages, so a full pipe holds up
 neither files nor keys. Up to 64 KiB wait, whole messages that do not fit
@@ -606,8 +610,9 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wldesktop`, `wlgreeter`, the `pinyin` engine, `native-session` and the `desktop-settings` helper. They use the Linux personality
-and musl on the same ten profiles. The default build and image use Wayland.
+`wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
+and musl on the same ten profiles. The image uses this build by default;
+`desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 
 ```sh
 xmake desktop-build --backend=native --kernel-sdk=SDK --arch=A --mode=debug \
@@ -630,11 +635,10 @@ remains a separate optional package.
 
 The target stages the programs in `stage/bin` and fonts, licences, launchers,
 samples and the names registry in `stage/share`. Keep this build separate from the
-Wayland image's `--desktop_build`. For a native guest, install those trees as
-`/bin` and `/usr/share`, start the [window compositor](WINDOW_COMPOSITOR.md)
-and use the [native supervisor](NATIVE_IME.md#interface-and-session-startup)
-on a capable SDK to launch an authenticated desktop. Run each program as that
-desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
+Wayland image's `--desktop_build`. A native image takes it as `--desktop_build`
+with `--desktop_backend=native` and the [window compositor](WINDOW_COMPOSITOR.md)
+as `--compositor_build`; [sessiond](SEAT_SESSION.md#native-windows) then starts
+each program as the desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
 toplevel opens a nonblocking, close-on-exec connection to `/dev/windows`.
 Its popups use that connection and its poll loop.
 
@@ -696,7 +700,7 @@ Its popups use that connection and its poll loop.
   exchange. Passwords, the greeter desktop and PTYs stay direct.
   A rejected conversion keeps the selection and spelling. Neither a
   rejected choice nor a cancelled proposal teaches the engine a word.
-  The supervisor starts a replacement only after reaping the old engine.
+  sessiond starts a replacement only after reaping the old engine.
   An inherited file lock covers any surviving learning snapshot.
 
 The native hosted test runs the program and shell units, client tests

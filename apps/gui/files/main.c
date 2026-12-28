@@ -569,11 +569,12 @@ int main(int argc, char** argv)
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    const int ended = status && errno == ENXIO; /* the desktop, not this program */
     if (app.files.force_quit)
     {
         _Exit(1);
     }
-    if (status)
+    if (status && !ended)
     {
         fail("dispatch");
     }
