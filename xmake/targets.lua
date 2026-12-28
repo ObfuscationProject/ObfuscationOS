@@ -816,10 +816,10 @@ if product then
             assert(not get_config("net_probe"), "rootfs-product requires --net_probe=n")
             assert(not get_config("virtio_polling"), "rootfs-product requires interrupt-driven virtio")
             assert(get_config("net_services_build"), "rootfs-product requires the network programs")
+            assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "compositor", "desktop", "net_services"}
-            if get_config("packages_build") then table.insert(inputs, "packages") end
+            local inputs = {"userland", "compositor", "desktop", "net_services", "packages"}
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))
@@ -1051,10 +1051,7 @@ local function distribution_image(name, directory, prelinked_desktop)
     -- Drivers are native modules in the boot archive, not linked here.
     add_ok_distribution_sources(project, prelinked_desktop)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. archive .. ".inc" .. '"')
-    -- musl programs need Linux stat, which the kernel answers only for a root
-    -- with maintained timestamps (modules/boot/storage.cpp); the console login
-    -- needs it for the chmod of /home when it creates an ordinary account.
-    if get_config("userland_build") or get_config("shared_musl_build") or desktop_session then add_defines("OK_MAINTAINED_ROOT=1") end
+    add_ok_root_timestamps(desktop_session)
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end

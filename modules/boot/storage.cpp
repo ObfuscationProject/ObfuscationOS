@@ -29,15 +29,15 @@ void report(const char* text)
     }
 }
 
-void report_unsigned(ok::u32 value)
+void report_unsigned(ok::usize value)
 {
-    char digits[11]{};
+    char digits[20]{};
     ok::usize length = 0;
     do
     {
         digits[length++] = static_cast<char>('0' + value % 10);
         value /= 10;
-    } while (value && length < 10);
+    } while (value && length < sizeof(digits));
     while (length)
     {
         ok_platform_console_write_char(digits[--length]);
@@ -212,10 +212,11 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
         {
             return ok::Status::unsupported("raw recovery disk geometry changed");
         }
-        // Only the drained preflight may flush. Seal must detect later writes.
-        if (storage_shutdown_phase == StorageShutdownPhase::idle && raw_disk.dirty())
+        // Only the drained preflight may flush: the seal runs where a flush
+        // cannot wait for its completion, and must detect later writes.
+        if (storage_shutdown_phase == StorageShutdownPhase::idle)
         {
-            if (auto status = raw_disk.flush(); !status)
+            if (auto status = raw_disk.flush(true); !status)
             {
                 return status;
             }
@@ -530,7 +531,7 @@ static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::B
     raw_disk_vfs = &vfs;
     raw_disk_published = true;
     report("OK_RECOVERY target=raw device=/disk/vda sectors=");
-    report_unsigned(static_cast<ok::u32>(raw_disk.sectors()));
+    report_unsigned(static_cast<ok::usize>(raw_disk.sectors()));
     report("\n");
     return {};
 }
@@ -663,6 +664,12 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
     const bool maintained = realtime_for_root(last_write_seconds);
 #else
     constexpr bool maintained = false;
+#endif
+#ifdef OS_RECOVERY_TARGET
+    if (!maintained)
+    {
+        return ok::Status::unsupported("the recovery target needs a metadata clock");
+    }
 #endif
     ok::fs::Ext4MountOptions options{
         true,

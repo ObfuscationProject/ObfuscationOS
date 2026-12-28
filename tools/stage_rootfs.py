@@ -4,10 +4,10 @@ import hashlib
 import json
 import re
 import shutil
-import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from static_elf import ELF_PROFILES, inspect_static_elf as inspect_managed_init_elf
 from service_manifest_config import snapshot as service_config_snapshot
 from console_login_disk import CHECKPOINT0, SERVICES as CONSOLE_SERVICES, hosts_snapshot
 
@@ -85,66 +85,6 @@ PRETTY_NAME="ObfuscationOS {VERSION}"
 # Enrollment is explicit. Images never contain an imported account or password.
 ACCOUNT_DATABASE_SEED = b"OKACCOUNTS 1\nstate unconfigured\n"
 
-ELF_PROFILES = {
-    "i386": (1, 1, 3), "x86_64": (2, 1, 62),
-    "aarch64": (2, 1, 183), "arm32": (1, 1, 40),
-    "rv64": (2, 1, 243), "rv32": (1, 1, 243),
-    "loongarch64": (2, 1, 258), "mips": (1, 2, 8),
-    "mips64": (2, 2, 8), "ppc": (1, 2, 20),
-}
-
-
-def inspect_managed_init_elf(payload: bytes, arch: str) -> dict:
-    """Verify a static Linux executable independently of its build manifest."""
-    if arch not in ELF_PROFILES:
-        raise ValueError("unsupported managed init architecture")
-    elf_class, byte_order, machine = ELF_PROFILES[arch]
-    header_size = 52 if elf_class == 1 else 64
-    ph_size = 32 if elf_class == 1 else 56
-    abi_version = 1 if arch in ("mips", "mips64") else 0
-    if (len(payload) < header_size or payload[:7] != b"\x7fELF" +
-            bytes((elf_class, byte_order, 1)) or payload[7:9] != bytes((3, abi_version))):
-        raise ValueError("managed init ELF class, endian, version or Linux personality mismatch")
-    endian = "<" if byte_order == 1 else ">"
-    elf_type, actual_machine, version = struct.unpack_from(endian + "HHI", payload, 16)
-    if elf_type != 2 or actual_machine != machine or version != 1:
-        raise ValueError("managed init ELF type or machine mismatch")
-    if elf_class == 1:
-        entry, phoff = struct.unpack_from(endian + "II", payload, 24)
-        ehsize, phentsize, phnum = struct.unpack_from(endian + "HHH", payload, 40)
-    else:
-        entry, phoff = struct.unpack_from(endian + "QQ", payload, 24)
-        ehsize, phentsize, phnum = struct.unpack_from(endian + "HHH", payload, 52)
-    if (ehsize != header_size or phentsize != ph_size or phnum == 0 or phnum > 128 or
-            phoff < header_size or phoff + phentsize * phnum > len(payload)):
-        raise ValueError("managed init ELF program header table is invalid")
-    load_count = 0
-    executable_entry = False
-    for index in range(phnum):
-        offset = phoff + index * phentsize
-        if elf_class == 1:
-            kind, file_offset, vaddr, _, file_size, mem_size, flags, alignment = struct.unpack_from(
-                endian + "IIIIIIII", payload, offset)
-        else:
-            kind, flags, file_offset, vaddr, _, file_size, mem_size, alignment = struct.unpack_from(
-                endian + "IIQQQQQQ", payload, offset)
-        if kind in (2, 3):
-            raise ValueError("managed init ELF must be static and have no interpreter")
-        if kind != 1:
-            continue
-        load_count += 1
-        if (file_size > mem_size or file_offset + file_size > len(payload) or
-                mem_size > ((1 << (32 if elf_class == 1 else 64)) - 1) - vaddr or
-                (alignment not in (0, 1) and
-                 (alignment & (alignment - 1) or vaddr % alignment != file_offset % alignment))):
-            raise ValueError("managed init ELF load segment is invalid")
-        if flags & 1 and vaddr <= entry < vaddr + file_size:
-            executable_entry = True
-    if not load_count or not executable_entry:
-        raise ValueError("managed init ELF lacks an executable entry in PT_LOAD")
-    return {"class": 32 if elf_class == 1 else 64,
-            "byte_order": "little" if byte_order == 1 else "big",
-            "machine": machine, "type": "ET_EXEC", "interpreter": None, "executed": False}
 
 def copy_tree(source: Path, destination: Path) -> None:
     """Copy a retained build tree with guest modes derived from executable bits."""
@@ -273,13 +213,21 @@ def desktop_service_config(config: bytes, network: bool) -> bytes:
 
 
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
-    """The package manager and its trusted key; the full profile also gets
-    the gate repositories under /srv (docs/PACKAGES.md). Package state
-    (/var/pkg, /usr/pkg) is created by pkg itself."""
+    """Stage public keys and the signed seed, or full-profile gate fixtures."""
     copy_admitted(build, manifest, "stage/bin/pkg", out / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
+    if manifest["key"]["source"] == "public":
+        for relative in ("var", "var/pkg", "var/pkg/repo"):
+            (out / relative).mkdir(exist_ok=True)
+            (out / relative).chmod(0o755)
+        for name in manifest["files"]:
+            if name != "stage/bin/pkg":
+                copy_admitted(build, manifest, name, out / name.removeprefix("stage/"), 0o644)
+        (out / "var/pkg/serial").write_text(f"{manifest['seed']['serial']}\n")
+        (out / "var/pkg/serial").chmod(0o644)
+        return
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
     copy_admitted(build, manifest, f"stage/{key}", out / key, 0o644)
     if not fixtures:
@@ -290,8 +238,8 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
         (out / "srv" / repository).mkdir()
         (out / "srv" / repository).chmod(0o755)
         for item in sorted((build / "stage/srv" / repository).iterdir()):
-            shutil.copyfile(item, out / "srv" / repository / item.name)
-            (out / "srv" / repository / item.name).chmod(0o644)
+            copy_admitted(build, manifest, item.relative_to(build).as_posix(),
+                          out / "srv" / repository / item.name, 0o644)
 
 
 def main() -> int:
@@ -474,6 +422,8 @@ def main() -> int:
             shared_musl = admit_shared_musl(args.shared_musl_build, args.shared_musl_manifest_sha256, args.arch)
         except ValueError as error:
             raise SystemExit(str(error)) from error
+    if args.profile == "release" and args.desktop_session and not args.packages_build:
+        raise SystemExit("product desktop requires pkg and a signed seed")
     packages = None
     if args.packages_build:
         from build_packages import admit as admit_packages
@@ -481,6 +431,8 @@ def main() -> int:
             raise SystemExit("packages require an explicit architecture")
         try:
             packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch, mode)
+            if args.profile == "release" and packages["key"]["source"] != "public":
+                raise SystemExit("release images require public-only package inputs")
         except ValueError as error:
             raise SystemExit(str(error)) from error
         taken = sorted({"pkg"} & (set(userland["applets"] if userland else ()) | set(APPS) |

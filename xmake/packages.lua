@@ -21,7 +21,10 @@ task("packages-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "Optional MIPS64 binary128 runtime build"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
-            {nil, "key", "kv", nil, "Existing okpkg.py keygen directory (default: a new key)"},
+            {nil, "seed", "kv", nil, "Signed store repository directory"},
+            {nil, "catalogue", "kv", nil, "Package source inventory JSON"},
+            {nil, "public-key", "kv", nil, "Public trust anchor for this release track"},
+            {nil, "next-public-key", "kv", nil, "Second public key during rotation"},
             {nil, "out", "kv", nil, "New output directory"}
         }}
     on_run(function ()
@@ -31,7 +34,7 @@ task("packages-build")
             assert(option.get(name), "packages-build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "softfp-manifest-sha256", "key", "out"}) do
+                               "softfp-manifest-sha256", "seed", "catalogue", "public-key", "next-public-key", "out"}) do
             local value = option.get(name)
             if value then
                 if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" then
@@ -73,7 +76,7 @@ target("recovery-archive")
         local build = get_config("packages_build")
         local pin = get_config("packages_manifest_sha256")
         assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
-        local args = {"--arch", recovery_arch, "--packages-build", path.absolute(build),
+        local args = {"--arch", recovery_arch, "--mode", recovery_mode, "--packages-build", path.absolute(build),
             "--packages-manifest-sha256", pin,
             "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree}
         -- The guest e2fsprogs port lets the installer format a blank disk.
@@ -102,6 +105,7 @@ target("recovery_image")
     add_deps("recovery-archive", {inherit = false})
     add_ok_user_toolchain()
     add_ok_distribution_sources(recovery_project)
+    add_ok_root_timestamps(true)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. recovery_archive .. '.inc"', "OS_RECOVERY_TARGET=1")
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     add_includedirs(recovery_project)

@@ -48,6 +48,16 @@ Use
 - The button at the right of the panel locks, logs out, restarts and shuts down.
   Shut down there: closing the window is like pulling the plug.
 
+Installing programs
+-------------------
+
+Run `pkg search` to see the signed offline catalogue. As administrator use
+`pkg install NAME`, `pkg verify NAME`, `pkg upgrade`, `pkg rollback NAME` or
+`pkg remove NAME`. For a compatible signed repository use `pkg -r URL update`
+with its HTTP directory URL. Subsequent `pkg update` refreshes that index.
+If recovery fails at boot, log in on the console and run `pkg recover`
+before using installed programs.
+
 Known limits
 ------------
 

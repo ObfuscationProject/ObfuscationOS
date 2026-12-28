@@ -16,6 +16,7 @@ import build_desktop
 import build_net_services
 import build_packages
 import ports
+import package_seed
 from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
@@ -32,7 +33,7 @@ GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
 BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
             "compositor": build_compositor.build_inputs, "net-services": build_net_services.build_inputs,
             "packages": build_packages.build_inputs}
-INPUTS = set(BUILDERS) - {"packages"}
+INPUTS = set(BUILDERS)
 EPOCH = 1767225600
 PREFIX = f"ObfuscationOS-{VERSION}"
 
@@ -70,8 +71,27 @@ def port(name: str) -> dict:
     return json.loads((ROOT / "ports" / name / "port.json").read_text())
 
 
-def pins() -> dict:
-    return {name: port(name) for name in (*PORTS, SOFTFP)}
+def pins(extra=()) -> dict:
+    return {name: port(name) for name in (*PORTS, SOFTFP, *extra)}
+
+
+def product_seed(root: Path, manifest: dict) -> dict:
+    if manifest["key"]["source"] != "public":
+        raise SystemExit("product requires public-only package inputs")
+    seed = manifest["seed"]
+    files = {name.removeprefix("stage/"): value for name, value in manifest["files"].items()}
+    files["var/pkg/serial"] = sha(f"{seed['serial']}\n".encode())
+    actual = {"bin/pkg"}
+    for directory in ("etc/pkg", "var/pkg"):
+        for path in (root / directory).rglob("*"):
+            if path.is_symlink() or not path.is_dir():
+                actual.add(path.relative_to(root).as_posix())
+    if (set(files) != actual or any((root / name).is_symlink() or not (root / name).is_file() or
+                                     digest(root / name) != expected for name, expected in files.items())
+            or not (root / "bin/pkg").stat().st_mode & 0o111
+            or any((root / "srv" / name).exists() for name in build_packages.REPOSITORIES)):
+        raise SystemExit("product package inventory mismatch")
+    return {**seed, "catalogue_sha256": sha(encoded(seed["sources"]["catalogue"]))}
 
 
 def protocols() -> dict:
@@ -160,6 +180,7 @@ def product(args) -> Path:
     commits = {"os": revision(ROOT), "kernel": identity["kernel"]}
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", EPOCH))
     inputs = {}
+    root = build / "rootfs-product"
     runtime = None
     paths = {ROOT, build, sdk}
     for name, expected_hash in args.input:
@@ -174,6 +195,8 @@ def product(args) -> Path:
         if data["name"] == "compositor" and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
             raise SystemExit("compositor built against another SDK")
         ports.check_inputs(data, BUILDERS[data["name"]]())
+        if data["name"] == "packages":
+            seed = product_seed(root, build_packages.admit(directory, expected_hash, args.arch, args.mode))
         current = compiler_runtime(data["toolchain"]["version"])
         if runtime and runtime != current:
             raise SystemExit("product inputs disagree on the GCC toolchain version")
@@ -186,9 +209,8 @@ def product(args) -> Path:
         profile = directory / ("driver/profile.json" if data["name"] == "busybox" else "driver.json")
         for flag in json.loads(profile.read_bytes())["prefix_maps"]:
             paths.add(Path(flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0]))
-    root, disk, kernel = build / "rootfs-product", build / "rootfs.product.img", build / "distro/kernel.bin"
-    required = INPUTS | ({"packages"} if (root / "bin/pkg").is_file() else set())
-    if set(inputs) != required or len(args.input) != len(required):
+    disk, kernel = build / "rootfs.product.img", build / "distro/kernel.bin"
+    if set(inputs) != INPUTS or len(args.input) != len(INPUTS):
         raise SystemExit("incomplete product inputs")
     if (any((root / "bin" / name).exists() for name in ACCEPTANCE_APPS) or
             not (root / "bin/wldesktop").is_file() or os.path.lexists(root / "etc/gui-reports") or
@@ -210,7 +232,8 @@ def product(args) -> Path:
     make_disk(command)
     record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
               "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
-              "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "pins": pins(), "protocols": protocols(),
+              "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "seed": seed,
+              "pins": pins(seed["sources"]["ports"]), "protocols": protocols(),
               "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
               "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
     out = build / "product.json"
@@ -227,12 +250,19 @@ def check_record(record: dict, expected: str | None) -> None:
     sdk = record["sdk"]
     if (sdk["arch"] != arch or sdk["mode"] != "release" or sdk["kernel"] != record["commits"]["kernel"] or
             not 0 < record["source_date_epoch"] <= 0x7fffffff or
-            set(record["inputs"]) not in (INPUTS, INPUTS | {"packages"}) or
+            set(record["inputs"]) != INPUTS or
             set(record["images"]) != {"kernel.bin", "disk.img"} or
             any(not re.fullmatch("[a-f0-9]{64}", value) for value in
                 [*record["inputs"].values(), *record["images"].values(), sdk["manifest_sha256"]])):
         raise SystemExit("inconsistent product record or SDK")
-    if record["pins"] != pins() or record["protocols"] != protocols():
+    seed = record["seed"]
+    sources = seed["sources"]
+    if (not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
+            or not re.fullmatch("[a-f0-9]{64}", seed["index_sha256"])
+            or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
+            or sources != package_seed.source_inventory(sources["catalogue"])):
+        raise SystemExit("inconsistent package source inventory")
+    if record["pins"] != pins(sources["ports"]) or record["protocols"] != protocols():
         raise SystemExit("product source pins changed")
     runtime = record.get("compiler_runtime", {})
     if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):

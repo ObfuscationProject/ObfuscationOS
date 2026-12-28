@@ -1,6 +1,6 @@
 /* pkg: the ObfuscationOS package manager (decision 0005, docs/PACKAGES.md).
  *
- *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION]
+ *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION] | update | search [TEXT]
  *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] upgrade [NAME]
  *   pkg [-R ROOT] rollback NAME
  *   pkg [-R ROOT] remove NAME
@@ -8,7 +8,7 @@
  *   pkg  -R ROOT  -r REPO [-K KEYDIR] bootstrap [NAME...]
  *   pkg format DEVICE        mke2fs (product features) and e2fsck -fn
  *
- * A repository is a directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
+ * A repository is a local or HTTP directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
  * files. The index must carry an Ed25519 signature by a key in KEYDIR
  * (default /etc/pkg/keys, never relative to ROOT), name this build's
  * architecture and a serial no older than the newest one this root accepted;
@@ -25,14 +25,18 @@
  * root and recorded in ROOT/var/pkg/system.
  *
  * `--fault STEP` stops the process at a transaction step after syncing, to
- * test recovery (steps: extracted journal exports prev flip cleanup). */
+ * test recovery (steps: journal staging extracted exports prev serial flip cleanup snapshot). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "../net/net.h"
+
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -55,12 +59,13 @@
 #define PROVISIONAL_EPOCH 1735689600u
 
 static const char* root = "";
-static const char* repository = "/var/pkg/repo";
+static const char* repository;
 static const char* key_directory = "/etc/pkg/keys";
 static const char* fault_step;
 
 static struct okpkg_manifest manifest_new;
 static struct okpkg_manifest manifest_old;
+static uint8_t index_hash[32];
 static struct okpkg_index index_loaded;
 
 /* ---- utilities ------------------------------------------------------------- */
@@ -109,39 +114,60 @@ static int error(const char* format, ...)
 
 static int rpath(char* result, const char* format, ...);
 
-/* Make every completed operation durable. sync(2) commits the durable
- * root, but a volume mounted elsewhere (the recovery image's /target) is
- * committed only by an fsync on one of its own files; fsync of the state
- * directory covers both. */
-static void commit(void)
+/* fsync on the target volume commits the durable writer, including /target. */
+static int sync_volume(void)
 {
-    sync();
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg"))
     {
-        return;
+        return -1;
     }
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
     {
-        return;
+        return error("open %s for sync: %s", path, strerror(errno));
     }
-    if (fsync(fd))
+    int status = fsync(fd);
+    int saved = errno;
+    if (close(fd))
     {
-        close(fd);
-        /* No directory fsync: a marker file in the same volume. */
+        return error("close %s after sync: %s", path, strerror(errno));
+    }
+    if (status && (saved == EINVAL || saved == EOPNOTSUPP || saved == ENOSYS))
+    {
         if (rpath(path, "/var/pkg/.commit"))
         {
-            return;
+            return -1;
         }
-        fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0 && errno == ENOENT && !rpath(path, "/var/pkg/serial"))
+        {
+            fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        }
         if (fd < 0)
         {
-            return;
+            return error("open sync marker: %s", strerror(errno));
         }
-        (void)!fsync(fd);
+        status = fsync(fd);
+        saved = errno;
+        if (close(fd))
+        {
+            return error("close sync marker: %s", strerror(errno));
+        }
     }
-    close(fd);
+    return status ? error("durability uncertain: sync %s: %s", path, strerror(saved)) : 0;
+}
+
+static int uncertain;
+
+static int commit(void)
+{
+    if (sync_volume())
+    {
+        uncertain = 1;
+        return -1;
+    }
+    return 0;
 }
 
 static int fault(const char* step)
@@ -150,7 +176,10 @@ static int fault(const char* step)
     {
         return 0;
     }
-    commit();
+    if (commit())
+    {
+        _exit(1);
+    }
     out("OK_PKG_FAULT step=%s\n", step);
     _exit(99);
 }
@@ -202,6 +231,11 @@ static int write_all(int fd, const void* data, size_t size)
             }
             return -1;
         }
+        if (!n)
+        {
+            errno = EIO;
+            return -1;
+        }
         p += n;
         size -= (size_t)n;
     }
@@ -215,7 +249,7 @@ static uint8_t* read_file(const char* path, size_t limit, size_t* size)
     {
         return NULL;
     }
-    size_t capacity = 4096, used = 0;
+    size_t capacity = limit < 4096 ? limit + 1 : 4096, used = 0;
     uint8_t* data = malloc(capacity + 1);
     while (data)
     {
@@ -228,7 +262,7 @@ static uint8_t* read_file(const char* path, size_t limit, size_t* size)
                 errno = EFBIG;
                 break;
             }
-            capacity *= 2;
+            capacity = capacity > limit / 2 ? limit + 1 : capacity * 2;
             uint8_t* grown = realloc(data, capacity + 1);
             if (!grown)
             {
@@ -287,7 +321,13 @@ static int write_atomic(const char* path, const void* data, size_t size, unsigne
     {
         return error("create %s: %s", temporary, strerror(errno));
     }
-    if (write_all(fd, data, size) || fsync(fd))
+    int status = write_all(fd, data, size);
+    if (!status && fsync(fd))
+    {
+        uncertain = 1;
+        status = -1;
+    }
+    if (status)
     {
         int saved = errno;
         close(fd);
@@ -349,17 +389,6 @@ static int clear_link(const char* path)
     return 0;
 }
 
-static int is_directory(const char* path)
-{
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return 0;
-    }
-    close(fd);
-    return 1;
-}
-
 static int exists(const char* path)
 {
     char target[PATH_CAPACITY];
@@ -376,74 +405,185 @@ static int exists(const char* path)
     return 1;
 }
 
-static int make_directory(const char* path, unsigned mode)
+enum directory_action
 {
-    /* The full mode, sticky bit included, goes to mkdir: the kernel's
-     * Linux personality has no chmod on this path (EOPNOTSUPP). */
-    if (!mkdir(path, mode & 07777))
-    {
-        return 0;
-    }
-    if (errno == EEXIST && is_directory(path))
-    {
-        return 0;
-    }
-    return error("mkdir %s: %s", path, strerror(errno));
-}
+    REQUIRE,
+    ALLOW_MISSING,
+    CLEANUP,
+    CREATE
+};
 
-/* mkdir -p of ROOT + `relative` (absolute, no trailing slash). */
-static int make_directories(const char* relative)
+/* Check each parent before using it to resolve the next component. */
+static int directories(char* path, enum directory_action action)
 {
-    char path[PATH_CAPACITY];
-    if (rpath(path, "%s", relative))
+    for (size_t i = strlen(root);; ++i)
     {
-        return -1;
-    }
-    size_t start = strlen(root) + 1;
-    for (size_t i = start; path[i]; ++i)
-    {
-        if (path[i] != '/')
+        if (path[i] && path[i] != '/')
         {
             continue;
         }
-        path[i] = '\0';
-        int status = make_directory(path, 0755);
-        path[i] = '/';
-        if (status)
+        char end = path[i];
+        path[i] = 0;
+        const char* part = *path ? path : "/";
+        struct stat st;
+        int found;
+        if (action == CLEANUP)
         {
-            return -1;
+            /* Any real directory will do. Stat fails on some layouts of older kernels. */
+            int fd = open(part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            found = fd >= 0 && !close(fd);
+        }
+        else
+        {
+            found = !lstat(part, &st);
+        }
+        if (!found)
+        {
+            if (errno == ENOENT && (action == ALLOW_MISSING || action == CLEANUP))
+            {
+                path[i] = end;
+                return 0;
+            }
+            if (errno != ENOENT || action != CREATE || mkdir(part, 0755))
+            {
+                return error("directory %s: %s", part, strerror(errno));
+            }
+        }
+        else if (action != CLEANUP && (!S_ISDIR(st.st_mode) || (st.st_mode & 0133) != 0111))
+        {
+            return error("invalid package directory %s", part);
+        }
+        path[i] = end;
+        if (!end)
+        {
+            return 0;
         }
     }
-    return make_directory(path, 0755);
 }
 
-static int remove_tree(const char* path)
+static int make_directories(const char* relative)
 {
-    if (!unlink(path) || errno == ENOENT)
+    char path[PATH_CAPACITY];
+    return rpath(path, "%s", relative) || directories(path, CREATE);
+}
+
+/* Reserve the fallback flush inode before leaving any work for recovery. */
+static int prepare_state(void)
+{
+    char path[PATH_CAPACITY];
+    if (make_directories("/var/pkg") || rpath(path, "/var/pkg/.commit"))
     {
-        return 0;
+        return -1;
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    return fd < 0 || close(fd) ? error("prepare sync marker: %s", strerror(errno)) : 0;
+}
+
+struct names
+{
+    char** items;
+    size_t count;
+};
+
+static void free_names(struct names* names)
+{
+    for (size_t i = 0; i < names->count; ++i)
     {
-        return error("remove %s: %s", path, strerror(errno));
+        free(names->items[i]);
     }
-    struct dirent* entry;
-    int status = 0;
-    while (!status && (entry = readdir(directory)))
+    free(names->items);
+}
+
+static int compare_names(const void* left, const void* right)
+{
+    return strcmp(*(char* const*)left, *(char* const*)right);
+}
+
+/* Durable directory cursors count live entries. Close before any mutation. */
+static int snapshot(const char* path, struct names* names)
+{
+    *names = (struct names){0};
+    DIR* dir = opendir(path);
+    if (!dir)
     {
+        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+    }
+    size_t capacity = 0;
+    for (;;)
+    {
+        errno = 0;
+        struct dirent* entry = readdir(dir);
+        if (!entry)
+        {
+            break;
+        }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
         {
             continue;
         }
-        char child[PATH_CAPACITY];
-        status = join(child, path, entry->d_name);
-        if (!status)
+        if (names->count == capacity)
         {
-            status = remove_tree(child);
+            if (capacity > SIZE_MAX / 2 / sizeof(char*))
+            {
+                errno = ENOMEM;
+                break;
+            }
+            capacity = capacity ? 2 * capacity : 16;
+            char** more = realloc(names->items, capacity * sizeof(char*));
+            if (!more)
+            {
+                break;
+            }
+            names->items = more;
+        }
+        char* name = strdup(entry->d_name);
+        if (!name)
+        {
+            break;
+        }
+        names->items[names->count++] = name;
+    }
+    int saved = errno;
+    if (closedir(dir) || saved)
+    {
+        free_names(names);
+        return error("enumerate %s: %s", path, strerror(saved ? saved : errno));
+    }
+    if (names->count > 1)
+    {
+        qsort(names->items, names->count, sizeof(char*), compare_names);
+    }
+    return 0;
+}
+
+/* A tree no link names is garbage. Callers that only want the room back ignore
+ * the result: a directory that cannot be emptied must not hold up the rest. */
+static int remove_tree(const char* path)
+{
+    /* Unlink never follows a link and needs no allocation metadata. */
+    if (!unlink(path) || errno == ENOENT)
+    {
+        return 0;
+    }
+    if (errno != EISDIR)
+    {
+        return error("unlink %s: %s", path, strerror(errno));
+    }
+    struct names names;
+    if (snapshot(path, &names))
+    {
+        return -1;
+    }
+    int status = 0;
+    for (size_t i = 0; !status && i < names.count; ++i)
+    {
+        char child[PATH_CAPACITY];
+        if (join(child, path, names.items[i]) || remove_tree(child))
+        {
+            status = -1;
         }
     }
-    closedir(directory);
+    free_names(&names);
     if (!status && rmdir(path))
     {
         status = error("rmdir %s: %s", path, strerror(errno));
@@ -461,45 +601,382 @@ static void sha256(const uint8_t* data, size_t size, uint8_t digest[32])
 
 /* ---- serial ---------------------------------------------------------------- */
 
-static uint32_t stored_serial(void)
+static int stored_serial(uint32_t* result)
 {
     char path[PATH_CAPACITY];
     size_t size;
+    *result = 0;
     if (rpath(path, "/var/pkg/serial"))
     {
-        return 0;
+        return -1;
     }
-    uint8_t* data = read_file(path, 32, &size);
+    struct stat st;
+    if (lstat(path, &st))
+    {
+        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+    }
+    uint8_t* data = S_ISREG(st.st_mode) ? read_file(path, 11, &size) : NULL;
     if (!data)
     {
-        return 0;
+        return error("cannot read serial %s", path);
     }
-    uint32_t serial = (uint32_t)strtoul((char*)data, NULL, 10);
+    int valid = size >= 2 && data[size - 1] == '\n' && data[0] != '0';
+    uint64_t value = 0;
+    for (size_t i = 0; valid && i + 1 < size; ++i)
+    {
+        valid = data[i] >= '0' && data[i] <= '9';
+        value = value * 10 + (unsigned)(data[i] - '0');
+    }
     free(data);
-    return serial;
+    if (!valid || value > UINT32_MAX)
+    {
+        return error("invalid serial %s", path);
+    }
+    *result = (uint32_t)value;
+    return 0;
 }
+
+static char location[PATH_CAPACITY], origin[PATH_CAPACITY];
+static int carry_archives(uint32_t seen, char* destination);
 
 static int store_serial(uint32_t serial)
 {
-    if (serial <= stored_serial())
+    uint32_t seen;
+    if (stored_serial(&seen) || serial < seen)
+    {
+        return error("cannot advance accepted serial");
+    }
+    if (serial == seen)
     {
         return 0;
     }
     char path[PATH_CAPACITY], text[16];
+    /* Local media have no staged HTTP snapshot to carry the payloads. */
+    if (!*origin && seen && (rpath(path, "/var/pkg/cache/%u", serial) || carry_archives(seen, path)))
+    {
+        return -1;
+    }
+    /* The old identity must survive a cut before the serial rename. */
+    if (make_directories("/var/pkg/accepted") || rpath(path, "/var/pkg/accepted/%u", serial)
+        || write_atomic(path, index_hash, sizeof(index_hash), 0644) || commit())
+    {
+        return -1;
+    }
     if (rpath(path, "/var/pkg/serial"))
     {
         return -1;
     }
     size_t n = okpkg_format(text, sizeof(text), "%u\n", serial);
-    return write_atomic(path, text, n, 0644);
+    if (write_atomic(path, text, n, 0644) || commit())
+    {
+        return -1;
+    }
+    fault("serial");
+    return 0;
 }
 
 /* ---- repository -------------------------------------------------------------- */
 
-static int load_index(void)
+static enum
 {
+    CACHE_IDLE,
+    CACHE_NEW,
+    CACHE_REFRESH
+} staged;
+
+static int check_space(uint64_t bytes, size_t nodes);
+
+/* The accepted serial selects a complete directory. Unselected trees are private. */
+static void clean_unselected(const char* directory)
+{
+    char cache[PATH_CAPACITY], keep[16];
+    struct names names;
+    uint32_t seen;
+    if (rpath(cache, "%s", directory) || snapshot(cache, &names))
+    {
+        return;
+    }
+    if (names.count && !stored_serial(&seen))
+    {
+        okpkg_format(keep, sizeof(keep), "%u", seen);
+        for (size_t i = 0; i < names.count; ++i)
+        {
+            char path[PATH_CAPACITY];
+            if (strcmp(names.items[i], keep) && !join(path, cache, names.items[i]))
+            {
+                (void)remove_tree(path);
+            }
+        }
+    }
+    free_names(&names);
+}
+
+static void clean_cache(void)
+{
+    clean_unselected("/var/pkg/accepted");
+    clean_unselected("/var/pkg/cache");
+}
+
+static int download(const char* name, char* file, uint64_t size, const uint8_t* hash)
+{
+    char url[PATH_CAPACITY];
+    if (join(url, origin, name) || rpath(file, "/var/pkg/cache/incoming/%s", name)
+        || make_directories("/var/pkg/cache/incoming") || net_download(url, 0, 60, file, hash, size, hash != NULL))
+    {
+        return error("download failed: %s", name);
+    }
+    return 0;
+}
+
+static int stage_metadata(const char* name, size_t limit)
+{
+    char path[PATH_CAPACITY], source[PATH_CAPACITY];
+    size_t size;
+    if (download(name, source, limit, NULL) || join(path, location, name))
+    {
+        return -1;
+    }
+    uint8_t* data = read_file(source, limit, &size);
+    if (!data)
+    {
+        return error("cannot read %s", source);
+    }
+    int status = write_atomic(path, data, size, 0644);
+    free(data);
+    return status;
+}
+
+static int set_origin(const char* url)
+{
+    size_t length = strlen(url);
+    if (length >= sizeof(origin) || strncmp(url, "http://", 7) || strpbrk(url, "?#\r\n"))
+    {
+        return error("expected HTTP repository directory");
+    }
+    memmove(origin, url, length + 1);
+    if (origin[length - 1] == '/')
+    {
+        origin[length - 1] = 0;
+    }
+    return 0;
+}
+
+static int cached_origin(void)
+{
+    char path[PATH_CAPACITY];
+    size_t size;
+    if (join(path, location, "origin"))
+    {
+        return -1;
+    }
+    uint8_t* url = read_file(path, sizeof(origin) - 1, &size);
+    if (!url || strlen((char*)url) != size || set_origin((char*)url))
+    {
+        free(url);
+        return error("bad cached repository origin");
+    }
+    free(url);
+    return 0;
+}
+
+static int select_repo(int refresh)
+{
+    char path[PATH_CAPACITY];
+    if (!repository)
+    {
+        uint32_t seen;
+        if (stored_serial(&seen) || rpath(location, "/var/pkg/cache/%u", seen))
+        {
+            return -1;
+        }
+        /* Without an origin the directory only holds archives, for a snapshot to come. */
+        if (join(path, location, "origin"))
+        {
+            return -1;
+        }
+        if (exists(path))
+        {
+            if (cached_origin())
+            {
+                return -1;
+            }
+            repository = refresh ? origin : location;
+        }
+        else
+        {
+            if (rpath(location, "/var/pkg/repo"))
+            {
+                return -1;
+            }
+            if (refresh)
+            {
+                return error("first update needs -r http://HOST/PATH");
+            }
+            repository = location;
+        }
+    }
+    if (strncmp(repository, "http://", 7))
+    {
+        if (refresh)
+        {
+            return error("update needs an HTTP repository");
+        }
+        return 0;
+    }
+    if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || prepare_state()
+        || make_directories("/var/pkg/cache/new") || rpath(location, "/var/pkg/cache/new")
+        || stage_metadata("INDEX", OKPKG_INDEX_MAX) || stage_metadata("INDEX.sig", 512)
+        || join(path, location, "origin") || write_atomic(path, origin, strlen(origin), 0644))
+    {
+        return -1;
+    }
+    repository = location;
+    staged = CACHE_NEW;
+    return 0;
+}
+
+static int publish_cache(void)
+{
+    if (!staged)
+    {
+        return 0;
+    }
+    if (staged == CACHE_REFRESH)
+    {
+        /* Both signatures cover identical bytes. Publish the new origin last. */
+        static const char* const files[] = {"INDEX", "INDEX.sig", "origin"};
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i)
+        {
+            char source[PATH_CAPACITY], path[PATH_CAPACITY];
+            if (rpath(source, "/var/pkg/cache/new/%s", files[i]) || join(path, location, files[i])
+                || rename(source, path))
+            {
+                return error("refresh %s: %s", files[i], strerror(errno));
+            }
+        }
+        staged = CACHE_IDLE;
+        return commit();
+    }
+    char destination[PATH_CAPACITY];
+    if (rpath(destination, "/var/pkg/cache/%u", index_loaded.serial) || commit())
+    {
+        return -1;
+    }
+    if (rename(location, destination))
+    {
+        return error("publish snapshot: %s", strerror(errno));
+    }
+    strcpy(location, destination);
+    staged = CACHE_IDLE;
+    if (commit())
+    {
+        return -1;
+    }
+    fault("snapshot");
+    if (store_serial(index_loaded.serial))
+    {
+        return -1;
+    }
+    clean_cache();
+    return 0;
+}
+
+static int compare_accepted(uint32_t serial)
+{
+    char path[PATH_CAPACITY];
+    struct stat st;
+    size_t size;
+    if (rpath(path, "/var/pkg/accepted/%u", serial))
+    {
+        return -1;
+    }
+    if (!lstat(path, &st))
+    {
+        uint8_t* saved = S_ISREG(st.st_mode) ? read_file(path, sizeof(index_hash), &size) : NULL;
+        int same = saved && size == sizeof(index_hash) && !memcmp(saved, index_hash, size);
+        free(saved);
+        return same ? 0 : error("different index at accepted serial");
+    }
+    /* Seeds and older installations predate the separate digest. */
+    if (errno != ENOENT || rpath(path, "/var/pkg/cache/%u/INDEX", serial))
+    {
+        return error("cannot check accepted index");
+    }
+    if (!exists(path) && rpath(path, "/var/pkg/repo/INDEX"))
+    {
+        return -1;
+    }
+    if (!exists(path))
+    {
+        return error("unknown index at accepted serial");
+    }
+    uint8_t* old = read_file(path, OKPKG_INDEX_MAX, &size);
+    if (!old)
+    {
+        return error("cannot compare current index");
+    }
+    char header[96];
+    size_t length = okpkg_format(header, sizeof(header), "OKPKGINDEX 1\narch %s\nserial %u\n", OKPKG_ARCH, serial);
+    if (size < length || memcmp(old, header, length))
+    {
+        free(old);
+        return error("unknown index at accepted serial");
+    }
+    uint8_t digest[32];
+    sha256(old, size, digest);
+    free(old);
+    return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
+}
+
+static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row)
+{
+    size_t size;
+    uint8_t* data = read_file(path, (size_t)row->size, &size);
+    if (data)
+    {
+        uint8_t digest[32];
+        sha256(data, size, digest);
+        if (size == row->size && !memcmp(digest, row->sha256, 32))
+        {
+            return data;
+        }
+        free(data);
+    }
+    return NULL;
+}
+
+/* Share verified archives while the old serial still selects a complete cache. */
+static int carry_archives(uint32_t seen, char* destination)
+{
+    char source[PATH_CAPACITY], target[PATH_CAPACITY];
+    for (size_t i = 0; i < index_loaded.count; ++i)
+    {
+        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        if (rpath(source, "/var/pkg/cache/%u/%s", seen, row->file) || join(target, destination, row->file))
+        {
+            return -1;
+        }
+        /* What cannot be read is downloaded again when it is needed. */
+        uint8_t* data = read_archive(source, row);
+        const int intact = data != NULL;
+        free(data);
+        /* A second name needs no room for a second copy. */
+        if (intact && (directories(destination, CREATE) || link(source, target)))
+        {
+            return error("cannot retain %s: %s", row->file, strerror(errno));
+        }
+    }
+    return 0;
+}
+
+static int load_index(int refresh)
+{
+    if (select_repo(refresh))
+    {
+        return -1;
+    }
     char path[PATH_CAPACITY], key_id[17], expected[17], err[160];
-    uint8_t signature[64], public_key[32];
+    uint8_t signature[64], public_key[32] = {0};
     size_t index_size, sig_size, key_size;
     if (join(path, repository, "INDEX"))
     {
@@ -555,6 +1032,7 @@ static int load_index(void)
         free(index);
         return error("index signature does not verify");
     }
+    sha256(index, index_size, index_hash);
     status = okpkg_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
     free(index);
     if (status)
@@ -565,7 +1043,11 @@ static int load_index(void)
     {
         return error("index is for %s, this system is %s", index_loaded.arch, OKPKG_ARCH);
     }
-    uint32_t seen = stored_serial();
+    uint32_t seen;
+    if (stored_serial(&seen))
+    {
+        return -1;
+    }
     if (index_loaded.serial < seen)
     {
         return error(
@@ -573,6 +1055,58 @@ static int load_index(void)
             index_loaded.serial,
             seen
         );
+    }
+    if (seen == index_loaded.serial && compare_accepted(seen))
+    {
+        return -1;
+    }
+    if (*origin)
+    {
+        for (size_t i = 0; i < index_loaded.count; ++i)
+        {
+            if (index_loaded.rows[i].layout != OKPKG_LAYOUT_STORE)
+            {
+                return error("remote system package");
+            }
+        }
+        if (staged && seen && seen < index_loaded.serial && carry_archives(seen, location))
+        {
+            return -1;
+        }
+        if (staged && seen == index_loaded.serial)
+        {
+            char previous[PATH_CAPACITY];
+            if (rpath(previous, "/var/pkg/cache/%u", seen))
+            {
+                return -1;
+            }
+            if (exists(previous))
+            {
+                staged = CACHE_REFRESH;
+                strcpy(location, previous);
+            }
+        }
+    }
+    return 0;
+}
+
+static int search(const char* query)
+{
+    if (repository && !strncmp(repository, "http://", 7))
+    {
+        return error("run update before search");
+    }
+    if (load_index(0))
+    {
+        return -1;
+    }
+    for (size_t i = 0; i < index_loaded.count; ++i)
+    {
+        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        if (row->layout == OKPKG_LAYOUT_STORE && strstr(row->name, query))
+        {
+            out("OK_PKG_SEARCH name=%s version=%s serial=%u\n", row->name, row->version, index_loaded.serial);
+        }
     }
     return 0;
 }
@@ -602,6 +1136,29 @@ static const struct okpkg_index_row* find_row(const char* name, const char* vers
     return best;
 }
 
+/* The single-byte staging component is no longer than any version. */
+static int check_paths(const struct okpkg_manifest* manifest)
+{
+    char base[PATH_CAPACITY];
+    size_t prefix = strlen(root);
+    if (manifest->layout == OKPKG_LAYOUT_STORE)
+    {
+        if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version))
+        {
+            return -1;
+        }
+        prefix = strlen(base);
+    }
+    for (size_t i = 0; i < manifest->count; ++i)
+    {
+        if (prefix + 1 + strlen(manifest->entries[i].path) > 255)
+        {
+            return error("package path exceeds 255 bytes under this root");
+        }
+    }
+    return 0;
+}
+
 /* Read a package named by the verified index and check it completely. The
  * caller frees *blob; the manifest text is blob + *text_offset. */
 static int fetch(
@@ -614,24 +1171,34 @@ static int fetch(
 )
 {
     char path[PATH_CAPACITY], err[160];
-    size_t size;
-    uint8_t digest[32];
     if (join(path, repository, row->file))
     {
         return -1;
     }
-    uint8_t* data = read_file(path, OKPKG_PACKAGE_MAX + OKPKG_MANIFEST_MAX + 64, &size);
+    uint8_t* data = read_archive(path, row);
+    char incoming[PATH_CAPACITY];
+    if (!data && *origin)
+    {
+        if (rpath(incoming, "/var/pkg/repo/%s", row->file))
+        {
+            return -1;
+        }
+        data = read_archive(incoming, row);
+    }
+    int remote = *origin && !data;
+    if (remote)
+    {
+        if (check_space(row->size, 2) || download(row->file, incoming, row->size, row->sha256))
+        {
+            return -1;
+        }
+        data = read_archive(incoming, row);
+    }
     if (!data)
     {
-        return error("read %s: %s", path, strerror(errno));
+        return error("%s missing or differs from the signed index (size or SHA-256)", row->file);
     }
-    sha256(data, size, digest);
-    if (size != row->size || memcmp(digest, row->sha256, 32))
-    {
-        free(data);
-        return error("%s differs from the signed index (size or SHA-256)", row->file);
-    }
-    if (okpkg_parse_package(data, size, manifest, payload, text_offset, text_size, err, sizeof(err)))
+    if (okpkg_parse_package(data, (size_t)row->size, manifest, payload, text_offset, text_size, err, sizeof(err)))
     {
         free(data);
         return error("%s: %s", row->file, err);
@@ -642,6 +1209,16 @@ static int fetch(
         free(data);
         return error("%s: manifest identity differs from the index", row->file);
     }
+    if (check_paths(manifest))
+    {
+        free(data);
+        return -1;
+    }
+    if (remote && (rename(incoming, path) || commit()))
+    {
+        free(data);
+        return error("cannot cache %s", row->file);
+    }
     *blob = data;
     return 0;
 }
@@ -651,18 +1228,25 @@ static int fetch(
 static int current_link(const char* name, const char* which, char* version, size_t capacity)
 {
     char path[PATH_CAPACITY];
-    if (rpath(path, "/var/pkg/store/%s/%s", name, which))
+    if (rpath(path, "/var/pkg/store/%s", name) || directories(path, CLEANUP)
+        || rpath(path, "/var/pkg/store/%s/%s", name, which))
     {
         return -1;
     }
     if (read_link(path, version, capacity))
     {
+        if (errno != ENOENT)
+        {
+            return error("readlink %s: %s", path, strerror(errno));
+        }
         okpkg_format(version, capacity, "-");
         return 0;
     }
-    if (okpkg_check_version(version))
+    struct stat st;
+    if (okpkg_check_version(version) || rpath(path, "/var/pkg/store/%s/%s", name, version) || lstat(path, &st)
+        || !S_ISDIR(st.st_mode))
     {
-        return error("%s/%s points at an invalid version", name, which);
+        return error("%s/%s points at an invalid generation", name, which);
     }
     return 0;
 }
@@ -675,22 +1259,34 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         return -1;
     }
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode))
+    {
+        return error("bad manifest %s", path);
+    }
     uint8_t* text = read_file(path, OKPKG_MANIFEST_MAX, &size);
     if (!text)
     {
         return error("read %s: %s", path, strerror(errno));
     }
-    int status = okpkg_parse_manifest((char*)text, size, manifest, err, sizeof(err));
+    int status = okpkg_decode_manifest((char*)text, size, manifest, err, sizeof(err));
     free(text);
     if (status)
     {
         return error("%s: %s", path, err);
     }
-    if (strcmp(manifest->name, name) || strcmp(manifest->version, version))
+    if (strcmp(manifest->name, name) || strcmp(manifest->version, version) || strcmp(manifest->arch, OKPKG_ARCH)
+        || manifest->layout != OKPKG_LAYOUT_STORE)
     {
         return error("%s: identity differs from its location", path);
     }
     return 0;
+}
+
+static int check_activation(const struct okpkg_manifest* manifest)
+{
+    char err[160];
+    return okpkg_check_activation(manifest, err, sizeof(err)) ? error("%s: %s", manifest->name, err) : 0;
 }
 
 static void export_target(char* out, size_t capacity, const char* name, const char* command)
@@ -721,8 +1317,44 @@ static void export_owner(const char* link, char* owner, size_t capacity)
     owner[length] = '\0';
 }
 
+/* Bare names in oksh resolve builtins and /bin before package commands. */
+static int check_command(const char* command)
+{
+    static const char* const builtins[] = {"cd", "exit", "echo", "help", "jobs", "fg", "bg"};
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i)
+    {
+        if (!strcmp(command, builtins[i]))
+        {
+            return error("%s is an oksh builtin", command);
+        }
+    }
+    char path[PATH_CAPACITY];
+    struct stat st;
+    if (rpath(path, "/bin/%s", command) || !lstat(path, &st) || errno != ENOENT)
+    {
+        return error("cannot export %s over a system command", command);
+    }
+    return 0;
+}
+
+static int check_export_directory(enum directory_action action)
+{
+    char path[PATH_CAPACITY];
+    struct names entries;
+    if (rpath(path, "/usr/pkg/bin") || directories(path, action) || snapshot(path, &entries))
+    {
+        return -1;
+    }
+    free_names(&entries);
+    return 0;
+}
+
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
 {
+    if (check_export_directory(ALLOW_MISSING))
+    {
+        return -1;
+    }
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -731,7 +1363,7 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
             continue;
         }
         char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1];
-        if (rpath(path, "/usr/pkg/%s", entry->path))
+        if (check_command(entry->path + 4) || rpath(path, "/usr/pkg/%s", entry->path))
         {
             return -1;
         }
@@ -744,7 +1376,9 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
             continue;
         }
         export_owner(link, owner, sizeof(owner));
-        if (strcmp(owner, manifest->name))
+        char target[PATH_CAPACITY];
+        export_target(target, sizeof(target), manifest->name, entry->path + 4);
+        if (strcmp(link, target))
         {
             return error("/usr/pkg/%s is exported by %s", entry->path, owner[0] ? owner : "a foreign link");
         }
@@ -754,10 +1388,7 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
 
 static int add_exports(const struct okpkg_manifest* manifest)
 {
-    if (manifest->exports && make_directories("/usr/pkg/bin"))
-    {
-        return -1;
-    }
+    int ready = 0;
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -775,9 +1406,15 @@ static int add_exports(const struct okpkg_manifest* manifest)
         {
             continue;
         }
-        if (set_link(path, target))
+        if (!ready && make_directories("/usr/pkg/bin"))
         {
             return -1;
+        }
+        ready = 1;
+        /* Every sibling name, including CMD.tmp, may be another export. */
+        if (symlink(target, path))
+        {
+            return error("create export %s: %s", path, strerror(errno));
         }
     }
     return 0;
@@ -787,39 +1424,47 @@ static int add_exports(const struct okpkg_manifest* manifest)
 static int prune_exports(const char* name, const struct okpkg_manifest* keep)
 {
     char directory_path[PATH_CAPACITY];
-    if (rpath(directory_path, "/usr/pkg/bin"))
+    if (rpath(directory_path, "/usr/pkg/bin") || directories(directory_path, CLEANUP))
     {
         return -1;
     }
-    DIR* directory = opendir(directory_path);
-    if (!directory)
+    struct names names;
+    if (snapshot(directory_path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+        return -1;
     }
-    struct dirent* entry;
     int status = 0;
-    while (!status && (entry = readdir(directory)))
+    for (size_t j = 0; !status && j < names.count; ++j)
     {
-        if (entry->d_name[0] == '.')
+        const char* command = names.items[j];
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
+        if (strlen(command) > OKPKG_NAME_MAX)
         {
             continue;
         }
-        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
-        if (strlen(entry->d_name) > OKPKG_NAME_MAX || join(path, directory_path, entry->d_name))
+        if (join(path, directory_path, command))
         {
-            continue;
+            status = -1;
+            break;
         }
         if (read_link(path, link, sizeof(link)))
         {
+            /* Neither a file nor an overlong link is an export. */
+            if (errno != EINVAL && errno != ENOENT && errno != ENAMETOOLONG)
+            {
+                status = error("readlink %s: %s", path, strerror(errno));
+            }
             continue;
         }
         export_owner(link, owner, sizeof(owner));
-        if (strcmp(owner, name))
+        char target[PATH_CAPACITY];
+        export_target(target, sizeof(target), name, command);
+        if (strcmp(owner, name) || strcmp(link, target))
         {
             continue;
         }
         int kept = 0;
-        okpkg_format(exported, sizeof(exported), "bin/%s", entry->d_name);
+        okpkg_format(exported, sizeof(exported), "bin/%s", command);
         for (size_t i = 0; keep && i < keep->count; ++i)
         {
             if (keep->entries[i].exported && !strcmp(keep->entries[i].path, exported))
@@ -832,11 +1477,11 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
             status = error("unlink %s: %s", path, strerror(errno));
         }
     }
-    closedir(directory);
+    free_names(&names);
     return status;
 }
 
-/* Remove unpacked versions other than cur and prev. */
+/* Remove everything but cur, prev and the versions they name. */
 static int collect_garbage(const char* name)
 {
     char directory_path[PATH_CAPACITY], cur[32], prev[32];
@@ -848,32 +1493,39 @@ static int collect_garbage(const char* name)
     {
         return -1;
     }
-    DIR* directory = opendir(directory_path);
-    if (!directory)
+    struct names names;
+    if (snapshot(directory_path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+        return -1;
     }
-    char victims[16][40];
-    size_t count = 0;
-    struct dirent* entry;
-    while ((entry = readdir(directory)) && count < 16)
+    int status = 0;
+    for (size_t i = 0; i < names.count; ++i)
     {
-        const char* d = entry->d_name;
-        if (!strcmp(d, ".") || !strcmp(d, "..") || !strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur)
-            || !strcmp(d, prev) || strlen(d) >= sizeof(victims[0]))
+        const char* d = names.items[i];
+        if (!strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur) || !strcmp(d, prev))
         {
             continue;
         }
-        strcpy(victims[count++], d);
-    }
-    closedir(directory);
-    for (size_t i = 0; i < count; ++i)
-    {
         char path[PATH_CAPACITY];
-        if (join(path, directory_path, victims[i]) || remove_tree(path))
+        if (join(path, directory_path, d) || remove_tree(path))
         {
-            return -1;
+            status = -1;
         }
+    }
+    free_names(&names);
+    return status;
+}
+
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked);
+
+static int verify_generation(const struct okpkg_manifest* manifest)
+{
+    char base[PATH_CAPACITY];
+    size_t checked = 0;
+    if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version)
+        || verify_tree(manifest, base, &checked))
+    {
+        return error("damaged generation %s %s", manifest->name, manifest->version);
     }
     return 0;
 }
@@ -886,19 +1538,77 @@ struct transaction
     char name[OKPKG_NAME_MAX + 1];
     char from[32], to[32], prev_before[32], prev_after[32];
     int fresh;
+    int legacy;
 };
+
+static int valid_transaction(const struct transaction* t)
+{
+    int removal = !strcmp(t->op, "remove");
+    if (okpkg_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
+        || (strcmp(t->from, "-") && okpkg_check_version(t->from))
+        || (removal ? strcmp(t->to, "-") : okpkg_check_version(t->to))
+        || (strcmp(t->prev_before, "-") && okpkg_check_version(t->prev_before))
+        || strcmp(t->prev_after, removal ? "-" : t->from) || (t->fresh && (removal || !strcmp(t->to, t->prev_before)))
+        || (!removal && strcmp(t->prev_before, "-") && (!strcmp(t->from, "-") || !strcmp(t->prev_before, t->from))))
+    {
+        return 0;
+    }
+    return 1;
+}
+
+enum
+{
+    SLOT_FLAG = sizeof("OKPKGTXN 2\n") - 1,
+    SLOT_BODY = SLOT_FLAG + 1,
+    SLOT_SIZE = 256
+};
+
+/* No allocation, even for the directory entry. The flag commits a flushed body. */
+static int update_slot(const char* path, const char* record)
+{
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return error("open transaction: %s", strerror(errno));
+    }
+    /* A prior process may have stopped just after clearing the flag. */
+    int failed = commit();
+    if (!failed && record)
+    {
+        failed =
+            lseek(fd, SLOT_BODY, SEEK_SET) < 0 || write_all(fd, record + SLOT_BODY, SLOT_SIZE - SLOT_BODY) || commit();
+    }
+    if (!failed)
+    {
+        failed = lseek(fd, SLOT_FLAG, SEEK_SET) < 0 || write_all(fd, record ? "+" : "-", 1);
+    }
+    if (close(fd) || failed)
+    {
+        return error("update transaction: %s", strerror(errno));
+    }
+    return commit();
+}
 
 static int write_transaction(const struct transaction* t)
 {
-    char path[PATH_CAPACITY], text[512];
-    if (make_directories("/var/pkg") || rpath(path, "/var/pkg/txn"))
+    char path[PATH_CAPACITY], text[SLOT_SIZE] = {0};
+    if (!valid_transaction(t))
+    {
+        return error("invalid transaction for %s", t->name);
+    }
+    /* Backward recovery needs the export set of the live generation. */
+    if (!strcmp(t->op, "switch") && strcmp(t->from, "-") && load_installed(t->name, t->from, &manifest_old))
+    {
+        return -1;
+    }
+    if (prepare_state() || rpath(path, "/var/pkg/txn"))
     {
         return -1;
     }
     size_t n = okpkg_format(
         text,
         sizeof(text),
-        "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+        "OKPKGTXN 2\n+op %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
         t->op,
         t->name,
         t->from,
@@ -907,27 +1617,35 @@ static int write_transaction(const struct transaction* t)
         t->prev_after,
         t->fresh
     );
-    if (write_atomic(path, text, n, 0644))
+    if (n >= sizeof(text))
+    {
+        return error("transaction exceeds slot");
+    }
+    struct stat st;
+    if (!lstat(path, &st))
+    {
+        return update_slot(path, text);
+    }
+    /* Readers check the slot, and any user may read package state. */
+    if (errno != ENOENT || write_atomic(path, text, sizeof(text), 0644))
     {
         return -1;
     }
-    commit();
-    return 0;
+    return commit();
 }
 
-static int clear_transaction(void)
+static int clear_transaction(const struct transaction* t)
 {
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg/txn"))
     {
         return -1;
     }
-    if (unlink(path) && errno != ENOENT)
+    if (t->legacy)
     {
-        return error("unlink %s: %s", path, strerror(errno));
+        return commit() || clear_link(path) || commit();
     }
-    commit();
-    return 0;
+    return update_slot(path, NULL);
 }
 
 static int read_transaction(struct transaction* t, int* present)
@@ -940,10 +1658,34 @@ static int read_transaction(struct transaction* t, int* present)
     {
         return -1;
     }
-    uint8_t* data = read_file(path, 1024, &size);
+    struct stat st;
+    if (lstat(path, &st))
+    {
+        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+    }
+    uint8_t* data = S_ISREG(st.st_mode) ? read_file(path, 1024, &size) : NULL;
     if (!data)
     {
-        return errno == ENOENT ? 0 : error("read %s: %s", path, strerror(errno));
+        return error("cannot read transaction %s", path);
+    }
+    t->legacy = size >= SLOT_FLAG && !memcmp(data, "OKPKGTXN 1\n", SLOT_FLAG);
+    if (!t->legacy)
+    {
+        if (size != SLOT_SIZE || memcmp(data, "OKPKGTXN 2\n", SLOT_FLAG) || (st.st_mode & 0022) || st.st_nlink != 1
+            || (data[SLOT_FLAG] != '+' && data[SLOT_FLAG] != '-'))
+        {
+            free(data);
+            return error("invalid transaction slot %s", path);
+        }
+        if (data[SLOT_FLAG] == '-')
+        {
+            free(data);
+            return 0;
+        }
+        while (size && !data[size - 1])
+        {
+            --size;
+        }
     }
     *present = 1;
     static const char* const keys[] = {"op", "name", "from", "to", "prev-before", "prev-after", "fresh"};
@@ -959,8 +1701,8 @@ static int read_transaction(struct transaction* t, int* present)
     };
     char fresh[2] = "";
     fields[6] = fresh;
-    int matched = !strncmp((char*)data, "OKPKGTXN 1\n", 11);
-    char* line = (char*)data + 11;
+    int matched = !memchr(data, 0, size);
+    char* line = (char*)data + (t->legacy ? SLOT_FLAG : SLOT_BODY);
     for (size_t k = 0; matched && k < 7; ++k)
     {
         size_t key = strlen(keys[k]);
@@ -979,7 +1721,7 @@ static int read_transaction(struct transaction* t, int* present)
     matched = matched && !strcmp(line, "end\n") && (fresh[0] == '0' || fresh[0] == '1');
     t->fresh = fresh[0] == '1';
     free(data);
-    if (!matched || okpkg_check_name(t->name) || (strcmp(t->op, "switch") && strcmp(t->op, "remove")))
+    if (!matched || !valid_transaction(t))
     {
         return error("transaction record is malformed; inspect %s", path);
     }
@@ -993,105 +1735,190 @@ static int point(const char* name, const char* which, const char* version)
     {
         return -1;
     }
+    char current[32], temporary[PATH_CAPACITY];
+    if (current_link(name, which, current, sizeof(current))
+        || rpath(temporary, "/var/pkg/store/%s/%s.tmp", name, which))
+    {
+        return -1;
+    }
+    (void)remove_tree(temporary);
+    if (!strcmp(current, version))
+    {
+        return 0;
+    }
     return strcmp(version, "-") ? set_link(path, version) : clear_link(path);
+}
+
+/* Reserve the replacement without losing the only link to the old prev. */
+static int prepare_previous(const struct transaction* t)
+{
+    if (!strcmp(t->prev_before, "-"))
+    {
+        return point(t->name, "prev", t->prev_after);
+    }
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/store/%s/prev.tmp", t->name) || clear_link(path))
+    {
+        return -1;
+    }
+    return symlink(t->prev_after, path) ? error("prepare prev: %s", strerror(errno)) : 0;
+}
+
+static int publish_previous(const struct transaction* t)
+{
+    char previous[32], prepared[32], path[PATH_CAPACITY], temporary[PATH_CAPACITY];
+    if (current_link(t->name, "prev", previous, sizeof(previous)))
+    {
+        return -1;
+    }
+    if (!strcmp(previous, t->prev_after))
+    {
+        return 0;
+    }
+    if (current_link(t->name, "prev.tmp", prepared, sizeof(prepared)) || strcmp(prepared, t->prev_after)
+        || rpath(path, "/var/pkg/store/%s/prev", t->name) || rpath(temporary, "/var/pkg/store/%s/prev.tmp", t->name))
+    {
+        return error("invalid prepared prev for %s", t->name);
+    }
+    return rename(temporary, path) ? error("publish prev: %s", strerror(errno)) : 0;
+}
+
+/* A damaged program is for verify to report. It cannot repair itself, so it
+ * must not hold up every other package and the boot. */
+static int settle_exports(const char* name, const char* version)
+{
+    const struct okpkg_manifest* live = NULL;
+    if (strcmp(version, "-"))
+    {
+        /* Without the manifest, stale commands wait for the next switch or removal. */
+        if (load_installed(name, version, &manifest_old))
+        {
+            return 0;
+        }
+        live = &manifest_old;
+        /* Installing the same version again restores what cannot be created now. */
+        (void)add_exports(live);
+    }
+    return prune_exports(name, live);
 }
 
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (point(t->name, "prev", t->prev_after) || load_installed(t->name, t->to, &manifest_old)
-        || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+    if (publish_previous(t) || settle_exports(t->name, t->to))
     {
         return -1;
     }
+    (void)collect_garbage(t->name);
     fault("cleanup");
-    return clear_transaction();
+    return clear_transaction(t);
 }
 
 /* Before the commit point: restore cur/prev, drop what the switch added. */
 static int undo_switch(const struct transaction* t)
 {
-    const int had_package = strcmp(t->from, "-") != 0;
-    if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before))
+    if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before) || settle_exports(t->name, t->from))
     {
         return -1;
     }
-    if (had_package)
+    if (strcmp(t->from, "-"))
     {
-        if (load_installed(t->name, t->from, &manifest_old) || prune_exports(t->name, &manifest_old))
+        (void)collect_garbage(t->name);
+    }
+    else
+    {
+        char path[PATH_CAPACITY];
+        if (rpath(path, "/var/pkg/store/%s", t->name))
         {
             return -1;
         }
+        (void)remove_tree(path);
     }
-    else if (prune_exports(t->name, NULL))
-    {
-        return -1;
-    }
-    char path[PATH_CAPACITY];
-    if (t->fresh)
-    {
-        if (rpath(path, "/var/pkg/store/%s/%s", t->name, t->to) || remove_tree(path))
-        {
-            return -1;
-        }
-    }
-    if (rpath(path, "/var/pkg/store/%s/%s.new", t->name, t->to) || remove_tree(path))
-    {
-        return -1;
-    }
-    if (!had_package && !strcmp(t->prev_before, "-"))
-    {
-        if (rpath(path, "/var/pkg/store/%s", t->name) || remove_tree(path))
-        {
-            return -1;
-        }
-    }
-    return clear_transaction();
+    return clear_transaction(t);
 }
 
-static int finish_remove(const char* name)
+static int finish_remove(const struct transaction* t)
 {
+    const char* name = t->name;
     char path[PATH_CAPACITY];
-    if (prune_exports(name, NULL) || point(name, "cur", "-") || point(name, "prev", "-"))
+    if (point(name, "cur", "-") || commit() || prune_exports(name, NULL) || point(name, "prev", "-"))
     {
         return -1;
     }
-    if (rpath(path, "/var/pkg/store/%s", name) || remove_tree(path))
+    if (rpath(path, "/var/pkg/store/%s", name))
     {
         return -1;
     }
-    return clear_transaction();
+    (void)remove_tree(path);
+    return clear_transaction(t);
 }
 
 static int recover(int verbose)
 {
     struct transaction t;
     int present;
-    if (read_transaction(&t, &present))
+    uint32_t seen;
+    if (stored_serial(&seen) || read_transaction(&t, &present))
     {
         return -1;
+    }
+    clean_cache();
+    static const char* const temporary[] = {"/var/pkg/txn.tmp", "/var/pkg/serial.tmp"};
+    char path[PATH_CAPACITY];
+    for (size_t i = 0; i < sizeof(temporary) / sizeof(temporary[0]); ++i)
+    {
+        if (rpath(path, "%s", temporary[i]))
+        {
+            return -1;
+        }
+        (void)remove_tree(path);
     }
     if (!present)
     {
         if (verbose)
         {
+            struct stat st;
+            if (rpath(path, seen ? "/var/pkg/serial" : "/var/pkg/.commit"))
+            {
+                return -1;
+            }
+            if (!lstat(path, &st))
+            {
+                if (commit())
+                {
+                    return -1;
+                }
+            }
+            else if (errno != ENOENT)
+            {
+                return error("stat %s: %s", path, strerror(errno));
+            }
             out("OK_PKG op=recover state=clean\n");
         }
         return 0;
     }
+    char cur[32], prev[32];
+    if (current_link(t.name, "cur", cur, sizeof(cur)) || current_link(t.name, "prev", prev, sizeof(prev)))
+    {
+        return -1;
+    }
+    /* Early removals omitted prev. current_link already checked its target. */
+    if (t.legacy && !strcmp(t.op, "remove") && !strcmp(t.prev_before, "-"))
+    {
+        strcpy(t.prev_before, prev);
+    }
+    if ((strcmp(cur, t.from) && strcmp(cur, t.to)) || (strcmp(prev, t.prev_before) && strcmp(prev, t.prev_after)))
+    {
+        return error("generation links disagree with transaction for %s", t.name);
+    }
     if (!strcmp(t.op, "remove"))
     {
-        if (finish_remove(t.name))
+        if (finish_remove(&t))
         {
             return -1;
         }
         out("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
         return 0;
-    }
-    char cur[32];
-    if (current_link(t.name, "cur", cur, sizeof(cur)))
-    {
-        return -1;
     }
     if (!strcmp(cur, t.to))
     {
@@ -1112,28 +1939,71 @@ static int recover(int verbose)
     return 0;
 }
 
-static int run_switch(const struct transaction* t, const struct okpkg_manifest* target)
+/* An export spans the cur rename. It may be absent on one side, never private. */
+static int check_public_paths(const struct okpkg_manifest* source, const struct okpkg_manifest* other)
 {
-    if (write_transaction(t))
+    for (size_t i = 0; i < source->count; ++i)
     {
-        return -1;
+        const struct okpkg_entry* entry = &source->entries[i];
+        if (!entry->exported)
+        {
+            continue;
+        }
+        size_t j = 0;
+        while (j < other->count && strcmp(entry->path, other->entries[j].path))
+        {
+            ++j;
+        }
+        if (j < other->count && other->entries[j].exported)
+        {
+            continue;
+        }
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/var/pkg/store/%s/%s/files/%s", other->name, other->version, entry->path) || !lstat(path, &st)
+            || errno != ENOENT)
+        {
+            return error("%s is private in %s %s", entry->path, other->name, other->version);
+        }
     }
-    fault("journal");
+    return 0;
+}
+
+/* Refused before the commit point. After a failed flush only recovery may judge the disk. */
+static int abandon_switch(const struct transaction* t)
+{
+    return uncertain || undo_switch(t) ? error("incomplete cleanup, run pkg recover") : -1;
+}
+
+static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
+{
+    if (strcmp(t->from, "-")
+        && (check_public_paths(target, &manifest_old) || check_public_paths(&manifest_old, target)))
+    {
+        return abandon_switch(t);
+    }
     if (add_exports(target))
     {
-        return -1;
+        return abandon_switch(t);
     }
     fault("exports");
-    if (point(t->name, "prev", t->prev_after))
+    if (prepare_previous(t))
+    {
+        return abandon_switch(t);
+    }
+    fault("prev");
+    if (commit() || (serial && store_serial(serial)))
+    {
+        return abandon_switch(t);
+    }
+    if (point(t->name, "cur", t->to))
+    {
+        return abandon_switch(t); /* the commit point */
+    }
+    if (commit())
     {
         return -1;
     }
-    fault("prev");
-    if (point(t->name, "cur", t->to))
-    {
-        return -1; /* the commit point */
-    }
-    commit();
     fault("flip");
     return finish_switch(t);
 }
@@ -1152,10 +2022,14 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
         }
         if (entry->kind == OKPKG_DIR)
         {
-            if (system ? make_directory(path, entry->mode)
-                       : (mkdir(path, entry->mode & 0777) ? error("mkdir %s: %s", path, strerror(errno)) : 0))
+            if (mkdir(path, entry->mode & 07777))
             {
-                return -1;
+                struct stat st;
+                if (!system || errno != EEXIST || lstat(path, &st) || !S_ISDIR(st.st_mode)
+                    || (st.st_mode & 07777) != entry->mode)
+                {
+                    return error("cannot create directory %s with its declared mode", path);
+                }
             }
         }
         else if (entry->kind == OKPKG_SYMLINK)
@@ -1187,28 +2061,34 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
     return 0;
 }
 
-/* Unpack a store package to NAME/VERSION.new, then rename it into place.
+/* Unpack a store package to NAME/_, then rename it into place.
  * An existing NAME/VERSION (the previous version) is reused when its
- * manifest is byte-identical. Returns 1 when the tree is new. */
+ * manifest is byte-identical. */
 static int unpack_store(
     const struct okpkg_manifest* manifest,
     const uint8_t* payload,
     const uint8_t* text,
-    size_t text_size
+    size_t text_size,
+    int fresh
 )
 {
     char final[PATH_CAPACITY], staging[PATH_CAPACITY], files[PATH_CAPACITY], info[PATH_CAPACITY];
     if (rpath(final, "/var/pkg/store/%s/%s", manifest->name, manifest->version)
-        || rpath(staging, "/var/pkg/store/%s/%s.new", manifest->name, manifest->version))
+        || rpath(staging, "/var/pkg/store/%s/_", manifest->name))
     {
         return -1;
     }
-    if (is_directory(final))
+    if (!fresh)
     {
         size_t size;
         if (join(info, final, "info"))
         {
             return -1;
+        }
+        struct stat st;
+        if (lstat(info, &st) || !S_ISREG(st.st_mode))
+        {
+            return error("invalid retained manifest");
         }
         uint8_t* existing = read_file(info, OKPKG_MANIFEST_MAX, &size);
         int same = existing && size == text_size && !memcmp(existing, text, size);
@@ -1221,7 +2101,7 @@ static int unpack_store(
     }
     char store[PATH_CAPACITY];
     okpkg_format(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
-    if (make_directories(store) || remove_tree(staging))
+    if (make_directories(store))
     {
         return -1;
     }
@@ -1233,6 +2113,7 @@ static int unpack_store(
     {
         return error("mkdir %s: %s", staging, strerror(errno));
     }
+    fault("staging");
     if (lay_down(manifest, payload, files, 0))
     {
         return -1;
@@ -1241,17 +2122,38 @@ static int unpack_store(
     {
         return -1;
     }
-    commit();
+    if (commit())
+    {
+        return -1;
+    }
     if (rename(staging, final))
     {
         return error("rename %s: %s", final, strerror(errno));
     }
-    commit();
+    if (commit())
+    {
+        return -1;
+    }
     fault("extracted");
-    return 1;
+    return 0;
 }
 
 /* ---- commands ---------------------------------------------------------------- */
+
+/* Include metadata, publication links and a margin for directory growth. */
+static int check_space(uint64_t bytes, size_t nodes)
+{
+    struct statvfs fs;
+    if (statvfs(*root ? root : "/", &fs) || !fs.f_frsize)
+    {
+        return error("cannot check package space");
+    }
+    if (fs.f_bavail < bytes / fs.f_frsize + nodes + 16 || fs.f_favail < nodes + 16)
+    {
+        return error("insufficient free blocks or inodes");
+    }
+    return 0;
+}
 
 static int install(const char* name, const char* version, int upgrade_only)
 {
@@ -1264,11 +2166,6 @@ static int install(const char* name, const char* version, int upgrade_only)
     if (!row)
     {
         return error("%s%s%s is not in the repository", name, version ? "=" : "", version ? version : "");
-    }
-    if (!strcmp(row->version, cur))
-    {
-        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
-        return store_serial(index_loaded.serial);
     }
     if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
     {
@@ -1285,24 +2182,57 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    if (check_export_conflicts(&manifest_new))
+    if (!strcmp(row->version, cur))
+    {
+        int mismatch = unpack_store(&manifest_new, payload, blob + text_offset, text_size, 0);
+        free(blob);
+        if (mismatch || verify_generation(&manifest_new) || check_export_conflicts(&manifest_new)
+            || add_exports(&manifest_new) || commit() || publish_cache() || store_serial(index_loaded.serial))
+        {
+            return -1;
+        }
+        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        return 0;
+    }
+    if (check_export_conflicts(&manifest_new) || publish_cache())
     {
         free(blob);
         return -1;
     }
-    int fresh = unpack_store(&manifest_new, payload, blob + text_offset, text_size);
-    free(blob);
-    if (fresh < 0)
+    /* Without cur nothing is installed. Garbage may be incomplete, so never reuse it. */
+    if ((!strcmp(cur, "-") && point(name, "prev", "-")) || collect_garbage(name))
     {
+        free(blob);
         return -1;
     }
+    if (!strcmp(cur, "-"))
+    {
+        okpkg_format(prev, sizeof(prev), "-");
+    }
+    const int fresh = strcmp(prev, row->version) != 0;
     struct transaction t = {.op = "switch", .fresh = fresh};
     okpkg_format(t.name, sizeof(t.name), "%s", name);
     okpkg_format(t.from, sizeof(t.from), "%s", cur);
     okpkg_format(t.to, sizeof(t.to), "%s", row->version);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
-    if (run_switch(&t, &manifest_new) || store_serial(index_loaded.serial))
+    if (check_space(
+            fresh ? manifest_new.payload + text_size : 0,
+            (fresh ? manifest_new.count : 0) + manifest_new.exports
+        )
+        || write_transaction(&t))
+    {
+        free(blob);
+        return -1;
+    }
+    fault("journal");
+    int status = unpack_store(&manifest_new, payload, blob + text_offset, text_size, fresh);
+    free(blob);
+    if (status || verify_generation(&manifest_new))
+    {
+        return abandon_switch(&t);
+    }
+    if (run_switch(&t, &manifest_new, index_loaded.serial))
     {
         return -1;
     }
@@ -1322,41 +2252,21 @@ static int for_each_installed(int (*visit)(const char* name, void* context), voi
     {
         return -1;
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    struct names names;
+    if (snapshot(path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+        return -1;
     }
-    char names[64][OKPKG_NAME_MAX + 1];
-    size_t count = 0;
-    struct dirent* entry;
-    while ((entry = readdir(directory)) && count < 64)
+    int status = 0;
+    for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (!okpkg_check_name(entry->d_name))
+        if (!okpkg_check_name(names.items[i]))
         {
-            memcpy(names[count++], entry->d_name, strlen(entry->d_name) + 1);
+            status = visit(names.items[i], context);
         }
     }
-    closedir(directory);
-    /* Sorted output independent of directory order. */
-    for (size_t i = 1; i < count; ++i)
-    {
-        for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; --j)
-        {
-            char swap[OKPKG_NAME_MAX + 1];
-            strcpy(swap, names[j]);
-            strcpy(names[j], names[j - 1]);
-            strcpy(names[j - 1], swap);
-        }
-    }
-    for (size_t i = 0; i < count; ++i)
-    {
-        if (visit(names[i], context))
-        {
-            return -1;
-        }
-    }
-    return 0;
+    free_names(&names);
+    return status;
 }
 
 static int upgrade_one(const char* name, void* context)
@@ -1372,6 +2282,10 @@ static int upgrade_one(const char* name, void* context)
         return 0;
     }
     const struct okpkg_index_row* row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+    if (row && !strcmp(row->version, cur))
+    {
+        return install(name, cur, 1);
+    }
     if (!row || okpkg_version_compare(row->version, cur) <= 0)
     {
         return 0;
@@ -1382,7 +2296,7 @@ static int upgrade_one(const char* name, void* context)
 
 static int command_upgrade(const char* name)
 {
-    if (load_index())
+    if (load_index(0))
     {
         return -1;
     }
@@ -1407,11 +2321,15 @@ static int command_upgrade(const char* name)
     {
         return -1;
     }
+    if (publish_cache() || store_serial(index_loaded.serial))
+    {
+        return -1;
+    }
     if (!changed)
     {
         out("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
     }
-    return store_serial(index_loaded.serial);
+    return 0;
 }
 
 static int command_rollback(const char* name)
@@ -1429,7 +2347,8 @@ static int command_rollback(const char* name)
     {
         return error("%s has no previous version to roll back to", name);
     }
-    if (load_installed(name, prev, &manifest_new) || check_export_conflicts(&manifest_new))
+    if (load_installed(name, prev, &manifest_new) || check_activation(&manifest_new) || verify_generation(&manifest_new)
+        || check_export_conflicts(&manifest_new))
     {
         return -1;
     }
@@ -1439,7 +2358,12 @@ static int command_rollback(const char* name)
     okpkg_format(t.to, sizeof(t.to), "%s", prev);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
-    if (run_switch(&t, &manifest_new))
+    if (collect_garbage(name) || write_transaction(&t))
+    {
+        return -1;
+    }
+    fault("journal");
+    if (run_switch(&t, &manifest_new, 0))
     {
         return -1;
     }
@@ -1449,8 +2373,8 @@ static int command_rollback(const char* name)
 
 static int command_remove(const char* name)
 {
-    char cur[32];
-    if (current_link(name, "cur", cur, sizeof(cur)))
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev)))
     {
         return -1;
     }
@@ -1462,14 +2386,14 @@ static int command_remove(const char* name)
     okpkg_format(t.name, sizeof(t.name), "%s", name);
     okpkg_format(t.from, sizeof(t.from), "%s", cur);
     okpkg_format(t.to, sizeof(t.to), "-");
-    okpkg_format(t.prev_before, sizeof(t.prev_before), "-");
+    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
-    if (write_transaction(&t))
+    if (check_export_directory(CLEANUP) || write_transaction(&t))
     {
         return -1;
     }
     fault("journal");
-    if (finish_remove(name))
+    if (finish_remove(&t))
     {
         return -1;
     }
@@ -1499,25 +2423,24 @@ static int list_system(void)
     {
         return -1;
     }
-    DIR* directory = opendir(path);
-    if (!directory)
+    struct names names;
+    if (snapshot(path, &names))
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+        return -1;
     }
-    struct dirent* entry;
     int status = 0;
-    while (!status && (entry = readdir(directory)))
+    for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (okpkg_check_name(entry->d_name))
+        if (okpkg_check_name(names.items[i]))
         {
             continue;
         }
         char record[PATH_CAPACITY];
         size_t size;
-        uint8_t* text = join(record, path, entry->d_name) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
+        uint8_t* text = join(record, path, names.items[i]) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
         if (!text || okpkg_parse_manifest((char*)text, size, &manifest_old, err, sizeof(err)))
         {
-            status = error("system record %s is unreadable", entry->d_name);
+            status = error("system record %s is unreadable", names.items[i]);
         }
         else
         {
@@ -1525,7 +2448,7 @@ static int list_system(void)
         }
         free(text);
     }
-    closedir(directory);
+    free_names(&names);
     return status;
 }
 
@@ -1571,10 +2494,37 @@ static int command_info(const char* name)
     return 0;
 }
 
+/* Every listed path is checked separately. Count children to catch extras. */
+static int check_children(const struct okpkg_manifest* manifest, const char* path, const char* directory)
+{
+    struct names names;
+    if (snapshot(path, &names))
+    {
+        return -1;
+    }
+    free_names(&names);
+    size_t expected = 0;
+    size_t length = strlen(directory);
+    for (size_t i = 0; i < manifest->count; ++i)
+    {
+        const char* entry = manifest->entries[i].path;
+        const char* slash = strrchr(entry, '/');
+        if (slash ? (size_t)(slash - entry) == length && !strncmp(entry, directory, length) : !length)
+        {
+            ++expected;
+        }
+    }
+    return names.count == expected ? 0 : error("unexpected entries in generation at %s", path);
+}
+
 /* Re-hash every installed entry against the stored manifest. */
-static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked)
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked)
 {
     int bad = 0;
+    if (directories(base, REQUIRE) || check_children(manifest, base, ""))
+    {
+        return 1;
+    }
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -1583,15 +2533,20 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
         {
             return ++bad;
         }
-        if (entry->kind == OKPKG_DIR)
+        struct stat st;
+        if (lstat(path, &st) || (entry->kind == OKPKG_DIR && !S_ISDIR(st.st_mode))
+            || (entry->kind == OKPKG_FILE && !S_ISREG(st.st_mode))
+            || (entry->kind == OKPKG_SYMLINK && !S_ISLNK(st.st_mode))
+            || (entry->kind != OKPKG_SYMLINK && (st.st_mode & 07777) != entry->mode))
         {
-            if (!is_directory(path))
-            {
-                error("missing directory %s", path);
-                ++bad;
-            }
+            error("changed type or mode %s", path);
+            return 1;
         }
-        else if (entry->kind == OKPKG_SYMLINK)
+        if (entry->kind == OKPKG_DIR && check_children(manifest, path, entry->path))
+        {
+            return 1;
+        }
+        if (entry->kind == OKPKG_SYMLINK)
         {
             if (read_link(path, link, sizeof(link)) || strcmp(link, entry->target))
             {
@@ -1599,7 +2554,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
                 ++bad;
             }
         }
-        else
+        else if (entry->kind == OKPKG_FILE)
         {
             size_t size;
             uint8_t digest[32];
@@ -1632,13 +2587,14 @@ static int verify_one(const char* name, void* context)
     {
         return 0;
     }
-    if (load_installed(name, cur, &manifest_old) || rpath(base, "/var/pkg/store/%s/cur/files", name))
+    if (load_installed(name, cur, &manifest_old) || rpath(base, "/var/pkg/store/%s/%s/files", name, cur))
     {
         return -1;
     }
     size_t checked = 0;
-    int problems = verify_tree(&manifest_old, base, &checked);
-    for (size_t i = 0; i < manifest_old.count; ++i)
+    int problems = check_activation(&manifest_old) || check_export_directory(ALLOW_MISSING)
+                   || verify_tree(&manifest_old, base, &checked);
+    for (size_t i = 0; !problems && i < manifest_old.count; ++i)
     {
         if (!manifest_old.entries[i].exported)
         {
@@ -1650,7 +2606,9 @@ static int verify_one(const char* name, void* context)
             return -1;
         }
         export_target(target, sizeof(target), name, manifest_old.entries[i].path + 4);
-        if (read_link(path, link, sizeof(link)) || strcmp(link, target))
+        struct stat st;
+        if (check_command(manifest_old.entries[i].path + 4) || read_link(path, link, sizeof(link))
+            || strcmp(link, target) || stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & 0001))
         {
             error("export %s is wrong", path);
             ++problems;
@@ -1692,18 +2650,43 @@ static int command_verify(const char* name)
     return bad ? error("%d entries differ from their manifests", bad) : 0;
 }
 
+static int fresh_root(void)
+{
+    struct names entries;
+    if (snapshot(root, &entries))
+    {
+        return -1;
+    }
+    int empty = !entries.count;
+    int ext4 = entries.count == 1 && !strcmp(entries.items[0], "lost+found");
+    free_names(&entries);
+    if (ext4)
+    {
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/lost+found") || lstat(path, &st) || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0700
+            || snapshot(path, &entries))
+        {
+            return error("bootstrap needs an empty 0700 lost+found");
+        }
+        empty = !entries.count;
+        free_names(&entries);
+    }
+    return empty ? 0 : error("bootstrap needs a fresh root");
+}
+
 static int command_bootstrap(char** names, int count)
 {
     char path[PATH_CAPACITY];
+    if (!repository || !strncmp(repository, "http://", 7) || count > (int)OKPKG_INDEX_ROWS_MAX)
+    {
+        return error("bootstrap needs a local repository and bounded selection");
+    }
     if (!root[0])
     {
         return error("bootstrap needs -R ROOT (a fresh target root)");
     }
-    if (rpath(path, "/var/pkg") || exists(path))
-    {
-        return error("%s exists: bootstrap needs a fresh root", path);
-    }
-    if (load_index())
+    if (fresh_root() || load_index(0))
     {
         return -1;
     }
@@ -1748,7 +2731,7 @@ static int command_bootstrap(char** names, int count)
         int status = lay_down(&manifest_new, payload, root, 1);
         if (!status)
         {
-            status = make_directories("/var/pkg/system");
+            status = prepare_state() || make_directories("/var/pkg/system");
         }
         if (!status)
         {
@@ -1763,7 +2746,10 @@ static int command_bootstrap(char** names, int count)
         {
             return -1;
         }
-        commit();
+        if (commit())
+        {
+            return -1;
+        }
         out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n",
             manifest_new.name,
             manifest_new.version,
@@ -1773,8 +2759,7 @@ static int command_bootstrap(char** names, int count)
     {
         return -1;
     }
-    commit();
-    return 0;
+    return commit();
 }
 
 /* The installer's first step on a blank disk: the guest mke2fs with the
@@ -1844,6 +2829,12 @@ static int command_format(const char* device)
     {
         return error("format needs an absolute device path");
     }
+    /* Keep the device locked across exec even if the manager dies. */
+    int lock = open(device, O_RDWR | O_NOFOLLOW);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB))
+    {
+        return error("cannot lock device %s: %s", device, strerror(errno));
+    }
     /* The volume UUID and directory hash seed come from getrandom: without
      * /dev/random libuuid would make time-based UUIDs, looking up a MAC
      * address through a UDP socket, and a used UDP socket leaves the
@@ -1905,16 +2896,18 @@ static int command_format(const char* device)
     {
         return error("e2fsck -fn %s exited with %d after formatting", device, status);
     }
-    commit();
+    /* No package state on a raw disk. The recovery halt flushes it. */
+    sync();
     out("OK_PKG op=format device=%s fsck=clean clock=%s\n", device, clock_ok ? "realtime" : "provisional");
     return 0;
 }
 
 static int usage(void)
 {
-    static const char text[] = "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
-                               "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
-                               "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
+    static const char text[] =
+        "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
+        "  update | search [TEXT] | install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
+        "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
     (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
     return 2;
 }
@@ -1942,6 +2935,7 @@ static int parse_spec(char* spec, char** name, char** version)
 
 int main(int argc, char** argv)
 {
+    int root_option = 0;
     int i = 1;
     for (; i < argc && argv[i][0] == '-'; ++i)
     {
@@ -1951,6 +2945,7 @@ int main(int argc, char** argv)
         }
         if (!strcmp(argv[i], "-R"))
         {
+            root_option = 1;
             root = argv[++i];
         }
         else if (!strcmp(argv[i], "-r"))
@@ -1986,8 +2981,31 @@ int main(int argc, char** argv)
     const char* command = argv[i++];
     int rest = argc - i;
     char** args = argv + i;
+    /* The root inode exists even before bootstrap. Keep it locked until exit. */
+    int reader = !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
+                 || !strcmp(command, "verify");
+    int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (lock < 0 || flock(lock, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB))
+    {
+        error("cannot lock root: %s", strerror(errno));
+        return 1;
+    }
+    if (reader)
+    {
+        struct transaction t;
+        int pending;
+        if (read_transaction(&t, &pending) || pending)
+        {
+            error("run pkg recover before reading package state");
+            return 1;
+        }
+    }
     int status;
-    if (!strcmp(command, "list") && !rest)
+    if (!strcmp(command, "search") && rest <= 1)
+    {
+        status = search(rest ? args[0] : "");
+    }
+    else if (!strcmp(command, "list") && !rest)
     {
         status = command_list();
     }
@@ -2009,11 +3027,19 @@ int main(int argc, char** argv)
     }
     else if (!strcmp(command, "format") && rest == 1)
     {
-        status = command_format(args[0]);
+        status = root_option ? error("format does not accept -R") : command_format(args[0]);
     }
     else if (recover(0))
     {
         status = -1;
+    }
+    else if (!strcmp(command, "update") && !rest)
+    {
+        status = load_index(1) || publish_cache() || store_serial(index_loaded.serial);
+        if (!status)
+        {
+            out("OK_PKG op=update serial=%u\n", index_loaded.serial);
+        }
     }
     else if (!strcmp(command, "install") && rest == 1)
     {
@@ -2021,7 +3047,7 @@ int main(int argc, char** argv)
         status = parse_spec(args[0], &name, &version);
         if (!status)
         {
-            status = load_index();
+            status = load_index(0);
         }
         if (!status)
         {
@@ -2043,6 +3069,10 @@ int main(int argc, char** argv)
     else
     {
         return usage();
+    }
+    if (!reader && *origin && !uncertain)
+    {
+        clean_cache();
     }
     return status ? 1 : 0;
 }

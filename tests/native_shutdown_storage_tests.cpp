@@ -728,7 +728,7 @@ void raw_size_limit()
 {
     os::boot::RawDiskFileSystem volume;
     Disk large;
-    constexpr auto sectors = ~ok::usize{0} / volume.sector;
+    constexpr auto sectors = (~ok::usize{0} >> 1) / volume.sector;
     large.geometry_value.block_count = sectors + 1;
     assert(!volume.attach(large) && !volume.device());
     large.geometry_value.block_count = sectors;

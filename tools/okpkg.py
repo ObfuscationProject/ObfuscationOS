@@ -4,8 +4,8 @@
   okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
   okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
                    [--export PATH]... [--summary TEXT] --out FILE.okpkg
-  okpkg.py index   --repo DIR --arch A --serial N --key DIR/signing.key
-                   (writes DIR/INDEX and DIR/INDEX.sig over every DIR/*.okpkg)
+  okpkg.py index   --repo DIR --arch A --serial N   write unsigned INDEX
+  okpkg.py sign    --repo DIR --key FILE            recheck and sign INDEX separately
   okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
   okpkg.py inspect FILE.okpkg                        print the manifest
 
@@ -18,27 +18,57 @@ module never executes target code.
 from __future__ import annotations
 
 import argparse
+import atexit
+import functools
 import hashlib
 import os
 import re
 import stat
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 FORMAT = 1
 MAGIC = b"OKPKG 1\n"
 INDEX_MAGIC = "OKPKGINDEX 1"
 LAYOUTS = ("store", "system")
-# The kernel VFS names are at most 31 bytes (kernel EXT4_DURABLE_WRITER.md).
+# OKPKG 1 limits mirror lib/okpkg/include/okpkg/okpkg.h.
 COMPONENT_MAX = 31
 PATH_MAX = 200
 NAME = re.compile(r"[a-z0-9][a-z0-9+_-]{0,23}")
 VERSION = re.compile(r"[0-9]{1,5}(\.[0-9]{1,5}){0,3}(-[0-9]{1,4})?")
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
 FILE_MODES = (0o755, 0o644, 0o700, 0o600, 0o555, 0o444)
-DIR_MODES = (0o755, 0o700, 0o1777)
+DIR_MODES = {"store": (0o755, 0o700), "system": (0o755, 0o700, 0o1777)}
 MANIFEST_MAX = 64 * 1024
 FILES_MAX = 256
+PAYLOAD_MAX = 16 * 1024 * 1024
+INDEX_MAX = 32768
+ROWS_MAX = 128
+
+
+@functools.cache
+def hosted_parser() -> Path:
+    root = Path(__file__).resolve().parents[1]
+    work = tempfile.TemporaryDirectory(prefix="okpkg-parser-")
+    atexit.register(work.cleanup)
+    cli = Path(work.name) / "okpkg"
+    subprocess.run(["cc", "-std=c11", "-I", root / "lib/okpkg/include", "-I", root / "lib/netproto/include",
+                    *sorted((root / "lib/okpkg/src").glob("*.c")), root / "lib/netproto/src/sha256.c",
+                    root / "tests/packages/okpkg_cli.c", "-o", cli], check=True)
+    return cli
+
+
+def admit_bytes(kind: str, data: bytes) -> None:
+    """Run the guest parser on the exact bytes about to be indexed or signed."""
+    with tempfile.NamedTemporaryFile() as file:
+        file.write(data)
+        file.flush()
+        result = subprocess.check_output([hosted_parser(), kind, file.name])
+    if not result.startswith(b"ok "):
+        raise ValueError(f"guest rejected {kind}: {result!r}")
+
 
 # --------------------------------------------------------------------------
 # Ed25519 (RFC 8032 section 5.1), pure Python so the host tools need no
@@ -165,7 +195,7 @@ def check_path(path: str) -> None:
 def check_identity(name: str, version: str, arch: str, layout: str) -> None:
     if not NAME.fullmatch(name):
         raise ValueError(f"invalid package name: {name!r}")
-    if not VERSION.fullmatch(version):
+    if len(version) > 23 or not VERSION.fullmatch(version):
         raise ValueError(f"invalid package version: {version!r}")
     if arch not in ARCHES:
         raise ValueError(f"unknown architecture: {arch!r}")
@@ -174,11 +204,45 @@ def check_identity(name: str, version: str, arch: str, layout: str) -> None:
 
 
 def version_key(version: str) -> tuple:
-    if not VERSION.fullmatch(version):
+    if len(version) > 23 or not VERSION.fullmatch(version):
         raise ValueError(f"invalid package version: {version!r}")
     base, _, release = version.partition("-")
     parts = [int(p) for p in base.split(".")]
     return tuple(parts + [0] * (4 - len(parts))) + (int(release or 0),)
+
+
+def _check_export(path: str, entries: dict) -> None:
+    if path not in entries:
+        raise ValueError(f"missing export entry: {path}")
+    pending = path.split("/")
+    resolved = []
+    links = 2  # The public link and cur.
+    while pending:
+        part = pending.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            if not resolved:
+                break
+            resolved.pop()
+            continue
+        entry = entries.get("/".join([*resolved, part]))
+        if not entry:
+            break
+        if entry["kind"] == "symlink":
+            links += 1
+            pending = entry["target"].split("/") + pending
+            if links > 40 or len("/".join(pending)) > 255:
+                break
+        elif not entry["mode"] & 0o001:
+            break
+        elif entry["kind"] == "file":
+            if not pending:
+                return
+            break
+        else:
+            resolved.append(part)
+    raise ValueError(f"export must resolve to an executable file: {path}")
 
 
 def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: list[str],
@@ -186,7 +250,8 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
     """Build a package from a staged tree. Directories, regular files and
     relative symlinks inside the tree are recorded; anything else is refused."""
     check_identity(name, version, arch, layout)
-    if "\n" in summary or len(summary) > 120:
+    package_filename(name, version)
+    if not re.fullmatch(r"[ -~]{0,120}", summary):
         raise ValueError("summary must be one line of at most 120 characters")
     root = root.resolve()
     if not root.is_dir():
@@ -198,7 +263,7 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
     entries = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix())
     if len(entries) > FILES_MAX:
         raise ValueError("package holds too many entries")
-    kinds: dict[str, str] = {}
+    nodes = {}
     for entry in entries:
         relative = entry.relative_to(root).as_posix()
         check_path(relative)
@@ -208,28 +273,35 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
             if not _contained(relative, target):
                 raise ValueError(f"package symlinks must be relative and stay inside the package: {relative}")
             lines.append(f"symlink {relative} {target}")
-            kinds[relative] = "symlink"
+            nodes[relative] = {"kind": "symlink", "target": target}
         elif stat.S_ISDIR(mode):
-            if stat.S_IMODE(mode) not in DIR_MODES:
+            if stat.S_IMODE(mode) not in DIR_MODES[layout]:
                 raise ValueError(f"unsupported directory mode {stat.S_IMODE(mode):o}: {relative}")
             lines.append(f"dir {relative} {stat.S_IMODE(mode):04o}")
-            kinds[relative] = "dir"
+            nodes[relative] = {"kind": "dir", "mode": stat.S_IMODE(mode)}
         elif stat.S_ISREG(mode):
+            if entry.stat().st_size > PAYLOAD_MAX - len(payload):
+                raise ValueError("package payload exceeds 16 MiB")
             data = entry.read_bytes()
+            if len(data) > PAYLOAD_MAX - len(payload):
+                raise ValueError("package payload exceeds 16 MiB")
             file_mode = stat.S_IMODE(mode)
             if file_mode not in FILE_MODES:
                 raise ValueError(f"unsupported file mode {file_mode:o}: {relative}")
             lines.append(f"file {relative} {file_mode:04o} {len(data)} {hashlib.sha256(data).hexdigest()}")
             payload.extend(data)
-            kinds[relative] = "file"
+            nodes[relative] = {"kind": "file", "mode": file_mode}
         else:
             raise ValueError(f"unsupported package entry: {relative}")
     if layout == "system" and exports:
         raise ValueError("system packages have no exports")
     for export in exports:
         check_path(export)
-        if not export.startswith("bin/") or export.count("/") != 1 or kinds.get(export) not in ("file", "symlink"):
+        if len(export[4:]) > 24 or exports.count(export) != 1:
+            raise ValueError(f"long or duplicate export: {export}")
+        if not export.startswith("bin/") or export.count("/") != 1:
             raise ValueError(f"exports name a bin/<command> file of the package: {export}")
+        _check_export(export, nodes)
         lines.append(f"export {export}")
     lines.append("end")
     manifest = ("\n".join(lines) + "\n").encode("ascii")
@@ -273,11 +345,13 @@ def parse(blob: bytes) -> dict:
     size = int(match[1])
     text = rest[:size].decode("ascii")
     payload = rest[size:]
+    if len(payload) > PAYLOAD_MAX or "\0" in text:
+        raise ValueError("invalid payload or manifest")
     if not text.endswith("end\n"):
         raise ValueError("package manifest is not terminated")
     info: dict = {"entries": [], "exports": [], "summary": ""}
     offset = 0
-    seen: dict[str, str] = {}
+    seen = {}
     ended = False
     for number, line in enumerate(text.splitlines()):
         if ended:
@@ -291,6 +365,8 @@ def parse(blob: bytes) -> dict:
                 check_identity(info["name"], info["version"], info["arch"], info["layout"])
             continue
         if key == "summary" and number == 4:
+            if len(value) > 120:
+                raise ValueError("summary too long")
             info["summary"] = value
             continue
         fields = value.split(" ")
@@ -300,13 +376,13 @@ def parse(blob: bytes) -> dict:
             if path in seen:
                 raise ValueError(f"duplicate package path: {path}")
             parent = path.rpartition("/")[0]
-            if parent and seen.get(parent) != "dir":
+            if parent and seen.get(parent, {}).get("kind") != "dir":
                 raise ValueError(f"package path precedes its directory: {path}")
             if info["entries"] and path <= info["entries"][-1]["path"]:
                 raise ValueError("package entries are not sorted")
         if key in ("dir", "file", "symlink") and info["exports"]:
             raise ValueError("entries follow the exports")
-        if key == "dir" and len(fields) == 2 and _mode(fields[1]) in DIR_MODES:
+        if key == "dir" and len(fields) == 2 and _mode(fields[1]) in DIR_MODES[info["layout"]]:
             info["entries"].append({"kind": "dir", "path": fields[0], "mode": int(fields[1], 8)})
         elif key == "file" and len(fields) == 4 and _mode(fields[1]) in FILE_MODES and re.fullmatch(
                 r"0|[1-9][0-9]{0,9}", fields[2]) and re.fullmatch(r"[0-9a-f]{64}", fields[3]):
@@ -320,9 +396,12 @@ def parse(blob: bytes) -> dict:
         elif key == "symlink" and len(fields) == 2 and _contained(fields[0], fields[1]):
             info["entries"].append({"kind": "symlink", "path": fields[0], "target": fields[1]})
         elif key == "export" and len(fields) == 1:
-            if info["layout"] != "store" or seen.get(fields[0]) not in ("file", "symlink") or \
+            if info["layout"] != "store" or \
                     not fields[0].startswith("bin/") or fields[0].count("/") != 1:
                 raise ValueError(f"bad export: {fields[0]}")
+            if len(fields[0][4:]) > 24 or fields[0] in info["exports"]:
+                raise ValueError("long or duplicate export")
+            _check_export(fields[0], seen)
             info["exports"].append(fields[0])
             continue
         elif key == "end" and not value:
@@ -330,7 +409,7 @@ def parse(blob: bytes) -> dict:
             continue
         else:
             raise ValueError(f"bad manifest line: {line!r}")
-        seen[fields[0]] = info["entries"][-1]["kind"]
+        seen[fields[0]] = info["entries"][-1]
     if not ended or offset != len(payload):
         raise ValueError("package payload length differs from its manifest")
     if len(info["entries"]) > FILES_MAX:
@@ -339,7 +418,10 @@ def parse(blob: bytes) -> dict:
 
 
 def package_filename(name: str, version: str) -> str:
-    return f"{name}-{version}.okpkg"
+    filename = f"{name}-{version}.okpkg"
+    if len(filename) > COMPONENT_MAX:
+        raise ValueError(f"package filename exceeds {COMPONENT_MAX} bytes")
+    return filename
 
 
 def index_text(repo: Path, arch: str, serial: int) -> str:
@@ -347,11 +429,16 @@ def index_text(repo: Path, arch: str, serial: int) -> str:
         raise ValueError("index serial must be a positive 32-bit integer")
     lines = [INDEX_MAGIC, f"arch {arch}", f"serial {serial}"]
     packages = sorted(repo.glob("*.okpkg"))
+    if len(packages) > ROWS_MAX:
+        raise ValueError("too many index rows")
     if not packages:
         raise ValueError(f"repository holds no packages: {repo}")
     seen = set()
     for path in packages:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > PAYLOAD_MAX + MANIFEST_MAX + 64:
+            raise ValueError(f"invalid package file: {path.name}")
         blob = path.read_bytes()
+        admit_bytes("package", blob)
         info = parse(blob)
         if info["arch"] != arch:
             raise ValueError(f"{path.name}: architecture {info['arch']} differs from the repository's {arch}")
@@ -363,7 +450,11 @@ def index_text(repo: Path, arch: str, serial: int) -> str:
         lines.append(f"pkg {info['name']} {info['version']} {info['layout']} {path.name} {len(blob)} "
                      f"{hashlib.sha256(blob).hexdigest()}")
     lines.append("end")
-    return "\n".join(lines) + "\n"
+    text = "\n".join(lines) + "\n"
+    if len(text) > INDEX_MAX:
+        raise ValueError("index too large")
+    admit_bytes("index", text.encode("ascii"))
+    return text
 
 
 def signature_text(secret: bytes, message: bytes) -> str:
@@ -385,6 +476,25 @@ def read_public(path: Path) -> bytes:
     return bytes.fromhex(text)
 
 
+def unsigned_index(repo: Path, arch: str, serial: int) -> None:
+    text = index_text(repo, arch, serial)
+    with (repo / "INDEX").open("x", encoding="ascii") as file:
+        file.write(text)
+
+
+def sign_index(repo: Path, key: Path) -> None:
+    if key.resolve().is_relative_to(repo.resolve()):
+        raise ValueError("keep the signing key outside the repository")
+    text = (repo / "INDEX").read_bytes()
+    admit_bytes("index", text)
+    lines = text.decode("ascii").splitlines()
+    if text != index_text(repo, lines[1][5:], int(lines[2][7:])).encode("ascii"):
+        raise ValueError("unsigned index differs from repository")
+    signature = signature_text(read_secret(key), text)
+    with (repo / "INDEX.sig").open("x", encoding="ascii") as file:
+        file.write(signature)
+
+
 def write_index(repo: Path, arch: str, serial: int, secret: bytes) -> dict:
     text = index_text(repo, arch, serial).encode("ascii")
     (repo / "INDEX").write_bytes(text)
@@ -394,13 +504,14 @@ def write_index(repo: Path, arch: str, serial: int, secret: bytes) -> dict:
 
 def verify_repo(repo: Path, public: bytes) -> list[dict]:
     text = (repo / "INDEX").read_bytes()
-    sig = (repo / "INDEX.sig").read_text().split()
-    if len(sig) != 3 or sig[0] != "ed25519" or sig[1] != key_id(public) or \
-            not verify(public, text, bytes.fromhex(sig[2])):
+    sig = re.fullmatch(rb"ed25519 ([a-f0-9]{16}) ([a-f0-9]{128})\n", (repo / "INDEX.sig").read_bytes())
+    if (not sig or sig[1].decode() != key_id(public) or len(text) > INDEX_MAX
+            or not verify(public, text, bytes.fromhex(sig[2].decode()))):
         raise ValueError("repository index signature does not verify")
+    admit_bytes("index", text)
     lines = text.decode("ascii").splitlines()
-    if lines[0] != INDEX_MAGIC or lines[-1] != "end":
-        raise ValueError("bad index framing")
+    if text != index_text(repo, lines[1][5:], int(lines[2][7:])).encode("ascii"):
+        raise ValueError("signed index differs from repository")
     rows = []
     for line in lines[3:-1]:
         _, name, version, layout, filename, size, sha = line.split(" ")
@@ -415,8 +526,8 @@ def verify_repo(repo: Path, public: bytes) -> list[dict]:
 def keygen(out: Path) -> bytes:
     out.mkdir(parents=True, exist_ok=False)
     secret = os.urandom(32)
-    (out / "signing.key").write_text(secret.hex() + "\n")
-    (out / "signing.key").chmod(0o600)
+    with os.fdopen(os.open(out / "signing.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(secret.hex() + "\n")
     public = public_key(secret)
     (out / "signing.pub").write_text(public.hex() + "\n")
     return public
@@ -440,6 +551,8 @@ def main() -> int:
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--arch", required=True, choices=ARCHES)
     p.add_argument("--serial", type=int, required=True)
+    p = sub.add_parser("sign")
+    p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--key", type=Path, required=True)
     p = sub.add_parser("verify")
     p.add_argument("--repo", type=Path, required=True)
@@ -458,8 +571,9 @@ def main() -> int:
             args.out.write_bytes(blob)
             print(f"[okpkg] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
         elif args.command == "index":
-            result = write_index(args.repo, args.arch, args.serial, read_secret(args.key))
-            print(f"[okpkg] index {result['index_sha256']} signed by {result['key_id']}")
+            unsigned_index(args.repo, args.arch, args.serial)
+        elif args.command == "sign":
+            sign_index(args.repo, args.key)
         elif args.command == "verify":
             rows = verify_repo(args.repo, read_public(args.pub))
             print(f"[okpkg] {len(rows)} packages verified")

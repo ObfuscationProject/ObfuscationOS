@@ -93,9 +93,10 @@ int gr_take(gr_app* app, gr_call* call)
     {
         app->pending_users = app->retry_users = 0;
         app->refresh_in = REFRESH_SECONDS;
-        if (app->mode == GR_STARTING)
+        if (app->mode == GR_STARTING && app->message)
         {
             app->message = GR_NOTHING;
+            app->ui.dirty = 1; /* a new minute alone redraws only the clock */
         }
     }
     if (call->request == SC_ENROLL_LOGIN)
