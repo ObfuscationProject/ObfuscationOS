@@ -78,7 +78,7 @@ USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 
 # The version of the images and of the packages tools/build_release.py makes.
-VERSION = "0.1.0-alpha.1"
+VERSION = "0.1.0-alpha.2"
 OS_RELEASE = f"""NAME=ObfuscationOS
 ID=obfuscationos
 VERSION_ID={VERSION}

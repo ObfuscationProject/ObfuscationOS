@@ -26,6 +26,8 @@ Start
    name takes 1 to 31 characters. Start with a-z or _ and continue with
    a-z, 0-9, _ or -.
    The names root, display and greeter are reserved.
+   This is your own account. The administrator, root, starts with the same
+   password; `:passwd` at the console's login changes that of either.
    The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
    characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
@@ -46,6 +48,8 @@ Use
   Editor, Settings, Task Manager and Logs.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
+- `admin COMMAND` in the terminal runs a command as the administrator, `admin`
+  alone a shell.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
   Shut down there: closing the window is like pulling the plug.
 
@@ -70,10 +74,12 @@ Known limits
   you type in a terminal, the administrator's password included.
 - There is no web browser, no sound, no printing and no graphics acceleration.
 - The screen has one size, 1024x768.
-- The network is IPv4 and IPv6 over QEMU's own network. Programs cannot reach
-  servers on the machine itself (localhost) yet. Without QEMU user
+- The network is IPv4 and IPv6 over QEMU's own network. Without QEMU user
   networking the machine starts offline.
 - Writing much data at once can stop the picture for a moment.
+- Programs with windows run as the ordinary user only, and the login screen
+  uses the system's language; `admin desktop-settings locale en` (or `zh`)
+  changes it.
 - On the ppc and loongarch64 machines the clock starts wrong. With working
   networking, run `admin sntp SERVER` in Terminal, replacing
   SERVER with a reachable NTP host name or address. Bare `sntp` uses a
