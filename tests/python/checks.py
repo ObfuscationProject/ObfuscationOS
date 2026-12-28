@@ -389,6 +389,38 @@ def links():
 
 
 @check
+def copies():
+    from pathlib import Path
+    data = bytes(range(256)) * 600
+    Path(path("whole")).write_bytes(data)
+    Path(path("whole")).copy(path("copy"))
+    assert Path(path("copy")).read_bytes() == data
+    with open(path("whole"), "rb") as source, open(path("part"), "wb") as target:
+        assert os.sendfile(target.fileno(), source.fileno(), 256, 1000) == 1000
+        assert os.copy_file_range(source.fileno(), target.fileno(), 24) == 24
+    assert Path(path("part")).read_bytes() == data[256:1256] + data[:24]
+    try:
+        open(path("missing/"), "wb")
+    except IsADirectoryError:
+        return
+    raise AssertionError("a file with a trailing slash")
+
+
+@check
+def named_socket():
+    from multiprocessing.connection import Client, Listener
+    import stat
+    with Listener(path("listener"), "AF_UNIX", authkey=b"key") as listener:
+        status = os.stat(path("listener"))
+        assert stat.S_ISSOCK(status.st_mode) and status.st_blocks == 0
+        peer = threading.Thread(target=lambda: Client(path("listener"), authkey=b"key").send([1, "two"]))
+        peer.start()
+        with listener.accept() as connection:
+            assert connection.recv() == [1, "two"]
+        peer.join()
+
+
+@check
 def accounts():
     import pwd
     assert pwd.getpwuid(0).pw_name == "root"
