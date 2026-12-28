@@ -116,7 +116,7 @@ def main() -> int:
         def format_disk(g: Guest) -> None:
             if RAW not in g.serial.decode(errors="replace"):
                 raise RuntimeError("the recovery image did not publish the blank disk as /disk/vda")
-            g.run("pkg format /disk/vda", ["OK_PKG op=format device=/disk/vda fsck=clean"])
+            g.run("pkg --records format /disk/vda", ["OK_PKG op=format device=/disk/vda fsck=clean"])
 
         def check_format() -> None:
             header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True,
@@ -133,23 +133,23 @@ def main() -> int:
             text = g.serial.decode(errors="replace")
             if RECOVERY not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text:
                 raise RuntimeError("the recovery image did not mount the target with the durable writer")
-            g.run("pkg -R /target list", refused=["OK_PKG_LIST"])
-            g.run("pkg -R /target -r /srv/recovery bootstrap", ["OK_PKG op=bootstrap name=base version=0.1.0"])
-            g.run("pkg -R /target -r /srv/recovery install greet",
+            g.run("pkg --records -R /target list", refused=["OK_PKG_LIST"])
+            g.run("pkg --records -R /target -r /srv/recovery bootstrap", ["OK_PKG op=bootstrap name=base version=0.1.0"])
+            g.run("pkg --records -R /target -r /srv/recovery install greet",
                   ["OK_PKG op=install name=greet version=2.0 from=- serial=1"])
             g.run("/target/usr/pkg/bin/greet", ["GREET_OK version=2.0 command=greet"])
-            g.run("pkg -R /target verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
-            g.run("pkg -R /target -r /srv/recovery bootstrap", ["bootstrap needs a fresh root"])
+            g.run("pkg --records -R /target verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
+            g.run("pkg --records -R /target -r /srv/recovery bootstrap", ["bootstrap needs a fresh root"])
 
         def installed(g: Guest) -> None:
             text = g.serial.decode(errors="replace")
             if "writer=durable" not in text or "OK_ROOT_TIMESTAMPS policy=maintained" not in text or RECOVERY in text:
                 raise RuntimeError("the installed disk was not mounted as the durable root")
-            g.run("pkg list", ["OK_PKG_LIST name=base version=0.1.0 previous=- layout=system",
+            g.run("pkg --records list", ["OK_PKG_LIST name=base version=0.1.0 previous=- layout=system",
                                "OK_PKG_LIST name=greet version=2.0 previous=- layout=store"])
             g.run("/usr/pkg/bin/greet", ["GREET_OK version=2.0 command=greet"])
             g.run("greet-extra", ["GREET_OK version=2.0 command=greet-extra"])
-            g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
+            g.run("pkg --records verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
             g.run("cat /etc/os-release", ["ID=obfuscationos"])
 
         try:

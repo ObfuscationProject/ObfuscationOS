@@ -157,6 +157,9 @@ pkg upgrade
 pkg update
 ```
 
+Results are sentences. With `--records` each is one `OK_PKG...` line of
+`KEY=VALUE` instead, the form for scripts and tests.
+
 Update fetches only bounded INDEX and INDEX.sig. It checks the installed
 track key, architecture, store layout and serial. Search uses local metadata.
 Install and upgrade fetch missing archives on demand from the saved origin.

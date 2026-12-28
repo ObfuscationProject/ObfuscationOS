@@ -212,8 +212,11 @@ class HostedPackages(unittest.TestCase):
         return subprocess.run([str(self.cli_path), *map(str, args)], capture_output=True, text=True,
                               check=True).stdout.strip()
 
-    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None, **env):
+    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None, records: bool = True,
+                **env):
         command = [str(self.pkg), "-R", str(self.root), "-K", str(keys or self.keys)]
+        if records:
+            command.append("--records")
         if repo:
             command += ["-r", str(repo)]
         result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True,
@@ -1243,6 +1246,21 @@ class HostedPackages(unittest.TestCase):
 
     # apps/pkg ----------------------------------------------------------------------
 
+    def test_results_are_sentences_without_records(self):
+        for args, repo, words in (
+                (("install", "greet"), self.repo1, "Installed greet 1.0."),
+                (("install", "greet"), self.repo1, "greet 1.0 is already installed."),
+                (("upgrade",), self.repo2, "Changed greet from 1.0 to 2.0."),
+                (("upgrade",), self.repo2, "Everything is up to date."),
+                (("search",), self.repo2, "greet 1.0\ngreet 2.0"),
+                (("verify",), None, "greet 2.0: ok"),
+                (("rollback", "greet"), None, "Changed greet from 2.0 back to 1.0."),
+                (("list",), None, "greet 1.0 (previous version 2.0)"),
+                (("recover",), None, "Nothing to recover."),
+                (("remove", "greet"), None, "Removed greet 1.0.")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_pkg(*args, repo=repo, records=False).stdout, words + "\n")
+
     def test_install_upgrade_rollback_remove(self):
         self.assertIn("version=1.0 from=- serial=1", self.run_pkg("install", "greet", repo=self.repo1).stdout)
         self.assertEqual(self.greet(), "1.0")
@@ -1265,6 +1283,7 @@ class HostedPackages(unittest.TestCase):
         self.assert_consistent()
         listing = self.run_pkg("list").stdout
         self.assertIn("OK_PKG_LIST name=greet version=3.0 previous=2.0 layout=store", listing)
+        self.assertEqual(self.run_pkg("list", records=False).stdout, "greet 3.0 (previous version 2.0)\n")
         self.assertIn("previous 2.0", self.run_pkg("info", "greet").stdout)
         self.assertIn("op=remove name=greet version=3.0", self.run_pkg("remove", "greet").stdout)
         self.assertEqual(self.state(), (None, None, [], []))

@@ -167,46 +167,46 @@ def main() -> int:
             summary["boots"][-1]["links"] = {"cur": cur, "prev": prev}
 
         def install(g: Guest) -> None:
-            g.run("pkg list", refused=["OK_PKG_LIST name=greet"])
-            g.run("pkg -r /srv/badsig install greet", ["pkg: error: index signature does not verify"])
-            g.run("pkg -r /srv/badhash install greet=2.0", ["differs from the signed index"])
-            g.run("pkg -r /srv/repo1 install greet", ["OK_PKG op=install name=greet version=1.0 from=- serial=1"])
+            g.run("pkg --records list", refused=["OK_PKG_LIST name=greet"])
+            g.run("pkg --records -r /srv/badsig install greet", ["pkg: error: index signature does not verify"])
+            g.run("pkg --records -r /srv/badhash install greet=2.0", ["differs from the signed index"])
+            g.run("pkg --records -r /srv/repo1 install greet", ["OK_PKG op=install name=greet version=1.0 from=- serial=1"])
             g.run(GREET, greet("1.0"))
             g.run("greet", greet("1.0"))  # oksh finds installed commands in /usr/pkg/bin
-            g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=1.0", "result=ok"])
+            g.run("pkg --records verify", ["OK_PKG_VERIFY name=greet version=1.0", "result=ok"])
 
         def update(g: Guest) -> None:
             g.run(GREET, greet("1.0"))
-            g.run("pkg list", ["OK_PKG_LIST name=greet version=1.0 previous=- layout=store"])
-            g.run("pkg -r /srv/repo2 upgrade", ["OK_PKG op=upgrade name=greet version=2.0 from=1.0 serial=2"])
+            g.run("pkg --records list", ["OK_PKG_LIST name=greet version=1.0 previous=- layout=store"])
+            g.run("pkg --records -r /srv/repo2 upgrade", ["OK_PKG op=upgrade name=greet version=2.0 from=1.0 serial=2"])
             g.run(GREET, greet("2.0"))
             g.run(EXTRA, ["GREET_OK version=2.0 command=greet-extra"])
-            g.run("pkg -r /srv/repo1 upgrade", ["older than the accepted serial 2"])
-            g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
+            g.run("pkg --records -r /srv/repo1 upgrade", ["older than the accepted serial 2"])
+            g.run("pkg --records verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
 
         def rollback(g: Guest) -> None:
             g.run(GREET, greet("2.0"))
-            g.run("pkg rollback greet", ["OK_PKG op=rollback name=greet version=1.0 from=2.0"])
+            g.run("pkg --records rollback greet", ["OK_PKG op=rollback name=greet version=1.0 from=2.0"])
             g.run(GREET, greet("1.0"))
             g.run(EXTRA, refused=["GREET_OK"])
-            g.run("pkg list", ["OK_PKG_LIST name=greet version=1.0 previous=2.0 layout=store"])
+            g.run("pkg --records list", ["OK_PKG_LIST name=greet version=1.0 previous=2.0 layout=store"])
 
         def interrupt_before_commit(g: Guest) -> None:
             g.run(GREET, greet("1.0"))
-            g.run("pkg --fault prev rollback greet", ["OK_PKG_FAULT step=prev"])
+            g.run("pkg --records --fault prev rollback greet", ["OK_PKG_FAULT step=prev"])
 
         def recover_back(g: Guest) -> None:
-            g.run("pkg recover", ["OK_PKG op=recover action=back txn=switch name=greet version=1.0"])
+            g.run("pkg --records recover", ["OK_PKG op=recover action=back txn=switch name=greet version=1.0"])
             g.run(GREET, greet("1.0"))
-            g.run("pkg list", ["OK_PKG_LIST name=greet version=1.0 previous=2.0 layout=store"])
-            g.run("pkg --fault flip rollback greet", ["OK_PKG_FAULT step=flip"])
+            g.run("pkg --records list", ["OK_PKG_LIST name=greet version=1.0 previous=2.0 layout=store"])
+            g.run("pkg --records --fault flip rollback greet", ["OK_PKG_FAULT step=flip"])
 
         def recover_forward(g: Guest) -> None:
-            g.run("pkg recover", ["OK_PKG op=recover action=forward txn=switch name=greet version=2.0"])
+            g.run("pkg --records recover", ["OK_PKG op=recover action=forward txn=switch name=greet version=2.0"])
             g.run(GREET, greet("2.0"))
             g.run(EXTRA, ["GREET_OK version=2.0 command=greet-extra"])
-            g.run("pkg list", ["OK_PKG_LIST name=greet version=2.0 previous=1.0 layout=store"])
-            g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
+            g.run("pkg --records list", ["OK_PKG_LIST name=greet version=2.0 previous=1.0 layout=store"])
+            g.run("pkg --records verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
 
         try:
             boot("1-install", install, ("1.0", None))
