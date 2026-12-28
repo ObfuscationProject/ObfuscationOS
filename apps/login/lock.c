@@ -178,6 +178,15 @@ void ok_account_unlock(struct ok_account_lock* lock)
     errno = saved;
 }
 
+void ok_account_lock_keep(struct ok_account_lock* lock)
+{
+    if (lock->directory >= 0)
+    {
+        close(lock->directory);
+        lock->directory = -1;
+    }
+}
+
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
     char name[CLAIM_NAME];

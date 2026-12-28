@@ -42,7 +42,7 @@ static int power_prepare_error, power_commit_error, power_token;
 static uint32_t power_committed_token, power_prepared_action;
 
 static int account_error;
-static unsigned account_locks, account_unlocks;
+static unsigned account_locks, account_unlocks, account_kept;
 
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
@@ -56,6 +56,12 @@ int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
     ++account_locks;
     lock->directory = 9;
     return 0;
+}
+
+void ok_account_lock_keep(struct ok_account_lock* lock)
+{
+    lock->directory = -1; /* no descriptor may outlive the admission */
+    ++account_kept;
 }
 
 void ok_account_unlock(struct ok_account_lock* lock)
@@ -85,6 +91,7 @@ int ok_power_prepare(uint32_t action)
 
 int ok_power_commit(uint32_t token)
 {
+    assert(account_error || account_kept == 1);
     ++power_commits;
     power_committed_token = token;
     if (power_commit_error)
@@ -408,7 +415,7 @@ static void reset(void)
     power_prepare_advance_ms = 0;
     power_token = 0x2abc1234;
     account_error = 0;
-    account_locks = account_unlocks = 0;
+    account_locks = account_unlocks = account_kept = 0;
     power_committed_token = power_prepared_action = 0;
     for (unsigned i = 0; i < 32; ++i)
     {

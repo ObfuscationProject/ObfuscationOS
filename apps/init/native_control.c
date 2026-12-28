@@ -118,6 +118,7 @@ int nc_begin_power(
         ok_account_unlock(&accounts);
         return -1;
     }
+    ok_account_lock_keep(&accounts);
     return 0;
 }
 
