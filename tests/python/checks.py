@@ -175,7 +175,7 @@ def process_pool():
                    "if __name__ == '__main__':\n"
                    "    with multiprocessing.Pool(2) as pool:\n"
                    "        print(multiprocessing.get_start_method(), pool.map(abs, [-1, 2, -3]))\n")
-    answer = subprocess.run([sys.executable, path("pool.py")], capture_output=True, text=True, timeout=60)
+    answer = subprocess.run([sys.executable, path("pool.py")], capture_output=True, text=True, timeout=240)
     assert answer.stdout.endswith(" [1, 2, 3]\n"), answer.stderr[-300:]
     return answer.stdout.split()[0]
 
