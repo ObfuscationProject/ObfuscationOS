@@ -78,6 +78,12 @@ static const void* target(struct gui_text_input* input)
         }
         if (!input->owner)
         {
+            /* The program changed since the last refusal. Ask again soon. */
+            int64_t now = state.field != input->local ? ti_now() : -1;
+            if (now >= 0 && input->retry > now + 50)
+            {
+                input->retry = now + 50;
+            }
             input->local = state.field;
         }
         return state.field == input->local ? input->recipient : NULL;

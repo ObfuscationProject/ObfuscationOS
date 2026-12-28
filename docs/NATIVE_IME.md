@@ -101,17 +101,28 @@ entire activation. A menu, password or change of recipient ends it.
 Reset the local text field when replacing a document. Never activate on a
 password, including during enrollment. The kernel denies greeter fields.
 
-PTYs stay direct on both backends, including when echo is on. A foreground
-program can change ECHO or process group between a master-side query and
-the next key offer without waking the terminal. Transparent composition
-requires kernel protection at interception, offer and delivery.
+The terminal has no widget. Its text belongs to the program that reads the
+PTY, and only the kernel knows when that changes. `apps/gui/terminal` binds
+a field with `BEGIN_PTY_FIELD` and sends each conversion with
+`WRITE_PTY_TEXT` and the field it was made for. The rules are in the
+kernel's `docs/modules/window-service.md`, "PTY fields".
 
-The native recipient has independent begin, reserve and cancel callbacks.
-No production binding supplies the terminal guard. A hosted guard models
-a stable generation and conditional enqueue. One preallocated conversion
-can wait at its position among direct bytes. Further proposals are rejected
-until POLLOUT drains it. A generation change or scrollback cancels it.
-Fatal writes report failure. No converted bytes enter the unguarded queue.
+- While a program reads a hidden line the kernel refuses (ENXIO) and keys
+  go to the program directly. The terminal asks again when the program
+  prints something and once a second.
+- A conversion is at most 256 bytes without control characters. One can
+  wait at its place among typed bytes until the program reads. Its room is
+  tried again after 10 ms, then at doubling intervals up to 640 ms, since
+  POLLOUT only tells of a single byte.
+- A conversion whose program is gone is dropped. It never becomes plain
+  input and never goes to the next program.
+- Scrolling back ends the field.
+- Ctrl+Shift+P switches private input on and off, shown in the title bar.
+  The kernel cannot recognize a password on a remote host or one drawn as
+  stars. `OK_TERMINAL_PRIVATE` in the environment starts in this mode.
+
+On the Wayland backend the terminal has no text field: the compositor's
+text input knows nothing of hidden lines. Keys are always the program's.
 
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
@@ -245,7 +256,7 @@ xmake native-session-host-test --desktop=NATIVE_HOST_OUTPUT/build \
 The model runs eight application entry points, a bridge with unmodified
 `wlgrow` and a separate engine. It models the seat,
 admission, credentials and delivery with real streams and mapped pictures.
-It exercises editor and Files conversion, direct terminal and password
+It exercises editor and Files conversion, terminal fields and password
 input, focus changes, suspension, recovery, engine exit and program closure.
 
 ## Build and guest gate

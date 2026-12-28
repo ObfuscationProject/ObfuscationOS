@@ -24,7 +24,8 @@
  *                                         first frame that shows it
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
  *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
- *   OK_TERM commit bytes=N                an input method's text sent to the master
+ *   OK_TERM commit bytes=N                an input method's text accepted for the program
+ *   OK_TERM private=0|1                   Ctrl+Shift+P: keys never go to an input method
  *   OK_TERM copy bytes=N fnv=0x... result=E
  *   OK_TERM paste bytes=N fnv=0x... sent=N bracketed=B | paste error=E
  *   OK_TERM child=exited status=S
@@ -35,6 +36,10 @@
 #include "select.h"
 #include "view.h"
 #include "vt.h"
+
+#ifdef OK_GUI_NATIVE
+#include <ok/uapi/window.h>
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -64,10 +69,12 @@ struct terminal
     unsigned long long requested_bytes;
     int master;
     pid_t child;
-    uint64_t recipient, pending_recipient;
-    uint64_t (*generation)(int master);
-    uint64_t (*bind_field)(int master, uint64_t generation, int windows, uint32_t window);
-    ssize_t (*enqueue)(int master, uint64_t generation, const char* text, size_t length);
+    /* The kernel ends a field when its program hides the line or gives the
+     * terminal away. Converted text goes to that field or nowhere. */
+    int windows;
+    uint64_t bound, pending_field;
+    int hidden;        /* the last request for a field was refused */
+    int private_input; /* the user keeps the input method out */
     unsigned warning, drawn_warning, shown_warning;
     int asking, drawn_language;
     int scrollback, font_size;
@@ -83,7 +90,8 @@ struct terminal
     term_select drawn_select;
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
-    char pending_commit[512];
+    char pending_commit[256]; /* what the kernel takes at once */
+    int retry_ms;
     size_t pending_length, before_commit, reserved;
     char (*drawn_rows)[VT_ROW_BYTES];
     char* row_report;
@@ -105,7 +113,9 @@ static const char* title_of(const struct terminal* terminal)
 /* The title bar's document part: the program's own title, if it set one. */
 static const char* document_of(const struct terminal* terminal)
 {
-    return terminal->term.title[0] ? terminal->term.title : NULL;
+    return terminal->private_input   ? gui_text("Private input", "私密输入")
+           : terminal->term.title[0] ? terminal->term.title
+                                     : NULL;
 }
 
 static void append_report(struct terminal* terminal, const char* line)
@@ -242,38 +252,74 @@ static void presented(void* user, unsigned frame, uint32_t digest)
     }
 }
 
-/* Writes what the PTY takes and watches it for the rest. The window never
- * waits: a program that does not read must not stop its output, the drawing
- * or the clipboard. */
-static uint64_t recipient(struct terminal* t)
+/* Only the native backend can bind text to the program that reads. */
+static int accepts_text(const struct terminal* t)
 {
-    if (t->master < 0 || !t->generation || !t->bind_field || !t->enqueue || t->scrollback
-        || getenv("OK_TERMINAL_PRIVATE"))
-    {
-        return 0;
-    }
-    return t->generation(t->master);
+#ifdef OK_GUI_NATIVE
+    return t->master >= 0 && !t->scrollback && !t->private_input;
+#else
+    (void)t;
+    return 0;
+#endif
+}
+
+/* Zero, or -1 with errno: EAGAIN when it does not fit yet, ENXIO when the
+ * program it was meant for no longer reads. */
+static int write_converted(struct terminal* t)
+{
+#ifdef OK_GUI_NATIVE
+    struct ok_window_pty_text record = {
+        .size = sizeof(record),
+        .master_fd = t->master,
+        .length = (uint32_t)t->pending_length,
+        .field = t->pending_field
+    };
+    memcpy(record.text, t->pending_commit, t->pending_length);
+    return ioctl(t->windows, OK_WINDOW_IOC_WRITE_PTY_TEXT, &record);
+#else
+    (void)t;
+    errno = ENOTTY;
+    return -1;
+#endif
 }
 
 static void reset_field(struct terminal* terminal);
 
+/* Writes what the PTY takes and watches it for the rest. The window never
+ * waits: a program that does not read must not stop its output, the drawing
+ * or the clipboard. */
 static int flush_queue(struct terminal* t)
 {
     int error = 0;
     while (t->queue_done < t->queue_length || t->pending_length)
     {
-        int converted = t->pending_length && !t->before_commit;
-        if (converted && recipient(t) != t->pending_recipient)
+        if (t->pending_length && !t->before_commit)
         {
-            reset_field(t);
-            error = EPERM;
+            if (!write_converted(t))
+            {
+                t->pending_length = 0;
+                continue;
+            }
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            if (errno == EAGAIN)
+            {
+                break;
+            }
+            /* Never as plain bytes, and never to a later field. */
+            error = errno;
+            t->pending_length = 0;
+            if (t->pending_field == t->bound)
+            {
+                reset_field(t);
+            }
+            gui_message("OK_TERM write error=%d\n", error);
             continue;
         }
-        size_t size = converted           ? t->pending_length
-                      : t->pending_length ? t->before_commit
-                                          : t->queue_length - t->queue_done;
-        ssize_t n = converted ? t->enqueue(t->master, t->pending_recipient, t->pending_commit, size)
-                              : write(t->master, t->queue + t->queue_done, size);
+        size_t size = t->pending_length ? t->before_commit : t->queue_length - t->queue_done;
+        ssize_t n = write(t->master, t->queue + t->queue_done, size);
         if (n < 0 && errno == EINTR)
         {
             continue;
@@ -289,29 +335,25 @@ static int flush_queue(struct terminal* t)
             {
                 reset_field(t);
             }
-            if (!converted)
-            {
-                t->queue_done = t->queue_length;
-            }
+            t->queue_done = t->queue_length;
             gui_message("OK_TERM write error=%d\n", error);
             continue;
         }
-        if (converted)
+        t->queue_done += n;
+        if (t->pending_length)
         {
-            t->pending_length -= n;
-            memmove(t->pending_commit, t->pending_commit + n, t->pending_length);
-        }
-        else
-        {
-            t->queue_done += n;
-            if (t->pending_length)
-            {
-                t->before_commit -= n;
-            }
+            t->before_commit -= n;
         }
     }
-    int waiting = t->pending_length || t->queue_done < t->queue_length;
-    if (!waiting)
+    /* Room for one byte wakes POLLOUT, but a conversion needs all of its own. */
+    int converted = t->pending_length && !t->before_commit;
+    if (converted || t->retry_ms)
+    {
+        t->retry_ms = !converted ? 0 : t->retry_ms ? t->retry_ms < 640 ? 2 * t->retry_ms : 640 : 10;
+        gui_window_set_timer(t->window, t->retry_ms);
+    }
+    int waiting = !converted && t->queue_done < t->queue_length;
+    if (!converted && !waiting)
     {
         t->queue_done = t->queue_length = 0;
     }
@@ -390,7 +432,6 @@ static void reset_field(struct terminal* terminal)
 {
     ++terminal->text_field;
     terminal->pending_length = terminal->reserved = 0;
-    terminal->recipient = 0;
     if (terminal->preedit.length)
     {
         terminal->preedit = (gui_preedit){0};
@@ -465,13 +506,7 @@ static int text_state(void* user, gui_text_state* out)
 {
     struct terminal* terminal = user;
     const term_view* view = &terminal->view;
-    uint64_t group = recipient(terminal);
-    if (group != terminal->recipient)
-    {
-        reset_field(terminal);
-        terminal->recipient = group;
-    }
-    if (!group)
+    if (!accepts_text(terminal))
     {
         return 0;
     }
@@ -485,17 +520,37 @@ static int text_state(void* user, gui_text_state* out)
     return 1;
 }
 
+#ifdef OK_GUI_NATIVE
+/* Refused while the program reads a hidden line: its keys stay direct. */
 static uint64_t begin_field(void* user, int windows, uint32_t window)
 {
     struct terminal* t = user;
-    return t->recipient && recipient(t) == t->recipient ? t->bind_field(t->master, t->recipient, windows, window) : 0;
+    struct ok_window_pty_field record = {.size = sizeof(record), .window = window, .master_fd = t->master};
+    int result = ioctl(windows, OK_WINDOW_IOC_BEGIN_PTY_FIELD, &record);
+    t->hidden = result && errno == ENXIO;
+    t->windows = windows;
+    t->bound = result ? 0 : record.field;
+    return t->bound;
+}
+
+/* A line end in a conversion would press Enter in the program. */
+static int plain_text(const char* text, size_t length)
+{
+    for (size_t i = 0; i < length; ++i)
+    {
+        if ((unsigned char)text[i] < 0x20 || text[i] == 0x7f)
+        {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int reserve_commit(void* user, const gui_text_edit* edit)
 {
     struct terminal* t = user;
-    if (!t->recipient || recipient(t) != t->recipient || t->pending_length || t->reserved
-        || edit->commit_length > sizeof(t->pending_commit))
+    if (!t->bound || t->pending_length || t->reserved || edit->commit_length > sizeof(t->pending_commit)
+        || !plain_text(edit->commit, edit->commit_length))
     {
         return 0;
     }
@@ -509,15 +564,11 @@ static void cancel_commit(void* user)
 }
 
 static const gui_text_recipient field = {begin_field, reserve_commit, cancel_commit};
+#endif
 
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* t = user;
-    if (!t->recipient || recipient(t) != t->recipient)
-    {
-        reset_field(t);
-        return;
-    }
     if (edit->commit_length)
     {
         if (!edit->prepared || t->reserved != edit->commit_length || t->pending_length)
@@ -528,11 +579,12 @@ static void text_edit(void* user, const gui_text_edit* edit)
         t->pending_length = t->reserved;
         t->reserved = 0;
         t->before_commit = t->queue_length - t->queue_done;
-        t->pending_recipient = t->recipient;
+        t->pending_field = t->bound;
         if (flush_queue(t))
         {
             return;
         }
+        gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)edit->commit_length);
     }
     gui_preedit_set(&t->preedit, edit);
     refresh(t);
@@ -540,6 +592,31 @@ static void text_edit(void* user, const gui_text_edit* edit)
     {
         *edit->applied = 1;
     }
+}
+
+/* Ctrl+Shift+P: a password on a remote host, or one drawn as stars, looks
+ * like any other text here. The user keeps the input method out of it. */
+static int private_key(struct terminal* terminal, const gui_key* key)
+{
+#ifdef OK_GUI_NATIVE
+    unsigned mods = key->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL | GUI_MOD_ALT);
+    if (key->sym != GUI_KEY_CHAR || mods != (GUI_MOD_SHIFT | GUI_MOD_CTRL)
+        || (key->utf8[0] != 'p' && key->utf8[0] != 'P'))
+    {
+        return 0;
+    }
+    if (key->pressed == 1)
+    {
+        terminal->private_input = !terminal->private_input;
+        reset_field(terminal);
+        gui_window_redraw(terminal->window);
+        gui_report("OK_TERM private=%d\n", terminal->private_input);
+    }
+    return 1;
+#else
+    (void)terminal, (void)key;
+    return 0;
+#endif
 }
 
 /* Ctrl+Shift+C and V (Ctrl+C belongs to the program), Ctrl+Insert, Shift+Insert. */
@@ -622,7 +699,7 @@ static void key(void* user, const gui_key* key_event)
         scroll_view(terminal, terminal->scrollback + (key_event->sym == GUI_KEY_PAGE_UP ? step : -step));
         return;
     }
-    if (clipboard_key(terminal, key_event))
+    if (clipboard_key(terminal, key_event) || private_key(terminal, key_event))
     {
         return;
     }
@@ -633,11 +710,7 @@ static void key(void* user, const gui_key* key_event)
         return;
     }
     scroll_view(terminal, 0);
-    /* Where the terminal can ask, keys for a hidden line are not named. */
-    if (!terminal->generation || recipient(terminal))
-    {
-        gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
-    }
+    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
     if (send_bytes(terminal, bytes, length))
     {
         gui_message("OK_TERM key write error=%d\n", EAGAIN);
@@ -674,9 +747,23 @@ static void hangup(struct terminal* terminal)
     close(terminal->master);
     terminal->master = -1;
     terminal->queue_length = terminal->queue_done = 0;
+    terminal->retry_ms = 0;
     reset_field(terminal);
     gui_window_set_timer(terminal->window, 50);
     reap_child(terminal);
+}
+
+static void timer(void* user)
+{
+    struct terminal* terminal = user;
+    if (terminal->retry_ms)
+    {
+        flush_queue(terminal);
+    }
+    else
+    {
+        reap_child(terminal);
+    }
 }
 
 static void ready(void* user, int fd, short revents)
@@ -731,6 +818,12 @@ static void ready(void* user, int fd, short revents)
             if (strcmp(title, terminal->term.title))
             {
                 gui_window_set_title(terminal->window, title_of(terminal));
+            }
+            if (terminal->hidden)
+            {
+                /* The program went on: its line may be a visible one now. */
+                terminal->hidden = 0;
+                ++terminal->text_field;
             }
             refresh(terminal);
             return;
@@ -1008,7 +1101,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
         .ready = ready,
-        .timer = reap_child,
+        .timer = timer,
         .presented = presented,
         .close = close_request,
         .focus = focus,
@@ -1017,10 +1110,13 @@ int main(int argc, char** argv)
         .pointer_motion = pointer_motion,
         .wheel = wheel,
         .paste = paste,
-        .recipient = &field,
         .text_state = text_state,
         .text_edit = text_edit
     };
+#ifdef OK_GUI_NATIVE
+    handlers.recipient = &field;
+    terminal.private_input = getenv("OK_TERMINAL_PRIVATE") != NULL;
+#endif
     terminal.window = gui_window_open(
         terminal.default_title,
         "org.obfuscationos.terminal",

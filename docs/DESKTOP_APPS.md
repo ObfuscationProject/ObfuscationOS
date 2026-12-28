@@ -161,9 +161,9 @@ inline, underlined, at the caret. It is no part of the document, undo or the
 selection, and goes with the focus. A selection is replaced by the commit,
 not while composing. If memory for a part of an edit is missing, none of it
 is applied and the editor reports refused input. A commit undoes as typing
-does. The terminal uses direct input on both backends: what it can ask about
-echo and the foreground program cannot protect a key that the input method
-has already seen. Passwords and open menus never supply a field.
+does. The terminal has a field on the native backend only, bound by the kernel to
+the program that reads ([native input method](NATIVE_IME.md#recipients-and-stream)).
+On Wayland nothing can protect a hidden line, so its keys stay direct. Passwords and open menus never supply a field.
 
 ## Text stack
 
