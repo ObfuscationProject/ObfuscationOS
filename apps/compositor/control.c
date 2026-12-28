@@ -19,9 +19,9 @@
  *
  * LOCK hides the session at once (no input, not composed) and answers when a
  * frame composed after that was presented, never for a frame that was already
- * on its way. Without the seat lease nothing of this process is scanned out
- * and the first frame of the next lease is composed without the session, so
- * the answer is immediate then.
+ * on its way. Without the seat lease the first frame of the next one is
+ * composed without the session; the answer waits until the kernel says that
+ * the last picture is off the screen, which is at once unless a blank failed.
  *
  * Codes: invalid (not a request), unknown (no such session), exists (another
  * uid's greeter, a used id), busy (too many sessions), failed (a system call;
@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include "../seat/seat_protocol.h"
+#include "backend.h"
 #include "compositor.h"
 
 #include <errno.h>
@@ -44,6 +45,7 @@
 
 #define CONTROL_LINE 160 /* the LF included */
 #define CONTROL_SESSIONS 8
+#define DARK_MS 50 /* between questions whether the old picture is gone */
 
 enum pending
 {
@@ -55,7 +57,7 @@ enum pending
 static struct
 {
     int listen_fd, fd;
-    struct wl_event_source *listen_source, *source;
+    struct wl_event_source *listen_source, *source, *dark;
     char path[108];
     char input[8 * CONTROL_LINE];
     size_t used;
@@ -187,17 +189,13 @@ static void request_lock(struct comp_server* server, struct comp_session* sessio
     comp_selection_withhold(&session->selection, 1);
     comp_session_update_shown(server);
     comp_log("OK_COMPOSITOR locked id=%u\n", session->id);
-    if (!server->lease_held)
-    {
-        send_line("OKCOMP1 OK\n");
-        return;
-    }
     /* The next repaint is the first without the session; a frame now in
      * flight has the previous number. */
     control.pending = PENDING_LOCK;
     control.pending_id = session->id;
     comp_new_picture(server);
     control.lock_frame = server->picture_frame;
+    comp_control_suspended(server);
 }
 
 static void request_unlock(struct comp_server* server, struct comp_session* session)
@@ -442,10 +440,24 @@ void comp_control_presented(struct comp_server* server, uint32_t serial)
 
 void comp_control_suspended(struct comp_server* server)
 {
-    if (control.pending == PENDING_LOCK)
+    if (control.pending != PENDING_LOCK || server->lease_held || server->quit)
+    {
+        return; /* a new lease answers with its first frame */
+    }
+    if (backend_dark(server))
     {
         lock_done(server, "suspend");
     }
+    else
+    {
+        wl_event_source_timer_update(control.dark, DARK_MS);
+    }
+}
+
+static int dark_tick(void* data)
+{
+    comp_control_suspended(data);
+    return 0;
 }
 
 /* The directory and the socket */
@@ -557,6 +569,12 @@ int comp_control_init(struct comp_server* server)
         return -1;
     }
     control.listen_fd = fd;
+    control.dark = wl_event_loop_add_timer(server->loop, dark_tick, server);
+    if (!control.dark)
+    {
+        comp_control_fini(server);
+        return -1;
+    }
     return 0;
 }
 
@@ -568,6 +586,11 @@ void comp_control_fini(struct comp_server* server)
         return;
     }
     disconnect("exit");
+    if (control.dark)
+    {
+        wl_event_source_remove(control.dark);
+        control.dark = NULL;
+    }
     wl_event_source_remove(control.listen_source);
     close(control.listen_fd);
     unlink(control.path);

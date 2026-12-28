@@ -41,8 +41,8 @@ static struct
     int input;
     uint64_t sequence;
     struct wl_event_source* sources[2];
-    int leased, hold, held, revoked;
-} fake = {{-1, -1}, -1, 0, {NULL, NULL}, 0, 0, 0, 0};
+    int leased, hold, held, revoked, lit;
+} fake = {{-1, -1}, -1, 0, {NULL, NULL}, 0, 0, 0, 0, 0};
 
 static char line[256];
 static size_t line_used;
@@ -162,6 +162,10 @@ static void command(struct comp_server* server, const char* text)
     else if (!strcmp(text, "block-present"))
     {
         block_present = 1;
+    }
+    else if (sscanf(text, "blank %d", &a) == 1) /* 0: blanking fails from now on */
+    {
+        fake.lit = !a;
     }
     else if (!strcmp(text, "retire"))
     {
@@ -300,6 +304,12 @@ int backend_release(struct comp_server* server)
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     fake.revoked = 0;
     return revoked;
+}
+
+int backend_dark(struct comp_server* server)
+{
+    (void)server;
+    return !fake.leased && !fake.lit;
 }
 
 static void dump(const struct comp_server* server)

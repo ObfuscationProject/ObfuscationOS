@@ -470,7 +470,7 @@ int backend_release(struct comp_server* server)
     seat0.leased = 0;
     /* Always asked: the display's event may be unread, or have made us ask. */
     int revoked = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0;
-    if (revoked && errno != EACCES)
+    if (revoked && errno != EACCES && errno != EAGAIN)
     {
         server->quit = 1;
         comp_log("OK_COMPOSITOR release=fail presents=%u\n", server->presents);
@@ -478,6 +478,12 @@ int backend_release(struct comp_server* server)
     }
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     return revoked;
+}
+
+int backend_dark(struct comp_server* server)
+{
+    (void)server;
+    return !seat0.leased && ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0 && errno == EACCES;
 }
 
 void backend_close(struct comp_server* server)

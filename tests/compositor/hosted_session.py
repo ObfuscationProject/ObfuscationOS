@@ -418,7 +418,7 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         peer.wait(r"release=pass presents=\d+\n")
         peer.wait(r"name=app unfocused key=w\n")
         frames = peer.frame()
-        # Without the seat a lock is answered at once: nothing of ours is on the screen.
+        # Without the seat a lock is answered at once: the kernel blanked the screen.
         peer.ctl("LOCK id=1")
         peer.wait(r"locked id=1\n")
         # The holder before is not gone yet: refused, then taken.
@@ -454,6 +454,22 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         expect(seatd.line(), "OKSEAT1 ACQUIRED grant=14 generation=3", "the seat after the chord")
         peer.wait(r"shown=user id=1\n")
         peer.pixels({(300, 230): 0x20a040}, "the session after the chord")
+        # A blank that failed: the kernel still shows the session, so LOCK waits.
+        peer.act()
+        peer.input("blank 0")
+        seatd.say("OKSEAT1 DISABLE grant=14")
+        expect(seatd.line(), "OKSEAT1 DISABLED grant=14", "the release without a blank")
+        peer.act()
+        peer.ctl_send("LOCK id=1")
+        peer.wait(r"locked id=1\n")
+        time.sleep(0.3)
+        peer.absent(r"reply=OKCOMP1 OK", "LOCK answered with the session's picture on the screen")
+        peer.input("blank 1")
+        peer.wait(r"lock=answered id=1 after=suspend", "the lock's record")
+        peer.wait(r"reply=OKCOMP1 OK\n", "the lock's answer")
+        peer.ctl("UNLOCK id=1")
+        seatd.say("OKSEAT1 ENABLE grant=15")
+        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=15 generation=4", "the seat after the failed blank")
         # A new seatd.
         peer.act()
         seatd.stop()
@@ -464,7 +480,7 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         expect(seatd.line(), "OKSEAT1 OPEN", "the registration at the new seatd")
         seatd.say("OKSEAT1 OPENED id=1")
         seatd.say("OKSEAT1 ENABLE grant=1")
-        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=1 generation=4", "the new seatd's grant")
+        expect(seatd.line(), "OKSEAT1 ACQUIRED grant=1 generation=5", "the new seatd's grant")
         # Refused input ends the connection and the lease with it.
         peer.act()
         seatd.say("OKSEAT1 ENABLE grant=01")

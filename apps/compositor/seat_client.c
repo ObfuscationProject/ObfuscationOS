@@ -56,7 +56,6 @@ void comp_seat_suspend(struct comp_server* server)
     server->retry_waiting = server->retry_ms = 0;
     wl_event_source_timer_update(server->present_watchdog, 0);
     comp_session_update_shown(server);
-    comp_control_suspended(server);
 }
 
 /* seatd */
@@ -103,6 +102,7 @@ static int give_back(struct comp_server* server, const char* why)
         comp_seat_suspend(server);
         int revoked = release(server);
         comp_log("OK_COMPOSITOR seat=released reason=%s\n", why);
+        comp_control_suspended(server);
         return revoked;
     }
     return 0;
