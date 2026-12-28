@@ -1,4 +1,5 @@
-/* Private stream from one shell generation to the session service. */
+/* Private stream from one shell generation to the session service. Each
+ * command is answered with one byte, '+' or '-', before the next one. */
 #ifndef OK_SESSION_NATIVE_H
 #define OK_SESSION_NATIVE_H
 
@@ -9,9 +10,8 @@ enum
     NATIVE_RUN = 1,
     NATIVE_LOCK,
     NATIVE_LOGOUT,
-    /* Manager to owner only. */
-    NATIVE_STARTING,
-    NATIVE_BOUND
+    NATIVE_REBOOT,
+    NATIVE_SHUTDOWN
 };
 
 struct native_command

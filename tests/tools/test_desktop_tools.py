@@ -170,7 +170,7 @@ class BackendTests(unittest.TestCase):
         builder.archive.side_effect = lambda name, objects: name
         trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
         result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
-        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin", "native-session"})
+        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin"})
         self.assertEqual(set(result["libraries"]),
                          {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
         objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
@@ -182,7 +182,6 @@ class BackendTests(unittest.TestCase):
         self.assertIn("-DOK_GUI_NATIVE", flags)
         native = build_desktop.native_ime
         self.assertEqual(objects["native-ime"][0], native.ENGINE)
-        self.assertEqual(objects["native-session"][0], [build_desktop.NATIVE_SESSION])
         self.assertLessEqual(set(native.CLIENT + native.COMMON), set(sources))
         self.assertFalse(set(sources).intersection(build_desktop.GUI_WAYLAND))
         hashes = build_desktop.source_hashes(True)

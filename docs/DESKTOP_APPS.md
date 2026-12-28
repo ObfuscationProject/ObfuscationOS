@@ -605,7 +605,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wldesktop`, `wlgreeter`, the `pinyin` engine, `native-session` and the `desktop-settings` helper. They use the Linux personality
+`wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The default build and image use Wayland.
 
 ```sh

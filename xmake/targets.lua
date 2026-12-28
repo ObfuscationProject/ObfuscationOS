@@ -23,6 +23,7 @@ if desktop_session == nil then
     desktop_session = get_config("compositor_build") and get_config("desktop_build") and
         get_config("userland_build") and true or false
 end
+local desktop_native = get_config("desktop_backend") == "native"
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 
@@ -145,6 +146,10 @@ local function define_app(name, login)
                       path.join(project, "apps", "sessiond", "runtime.c"),
                       path.join(project, "apps", "sessiond", "members.c"),
                       path.join(project, "apps", "init", "native_control_client.c"))
+            if desktop_native then
+                add_defines("SESSIOND_NATIVE=1")
+                add_files(path.join(project, "apps", "sessiond", "desktop.c"))
+            end
             for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))
             end
@@ -726,6 +731,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
                                 "--compositor-manifest-sha256", get_config("compositor_manifest_sha256"),
                                 "--desktop-build", path.absolute(desktop),
                                 "--desktop-manifest-sha256", get_config("desktop_manifest_sha256"),
+                                "--desktop-backend", desktop_native and "native" or "wayland",
                                 "--objcopy", path.join(toolchain, "bin", arch_spec.triple .. "-objcopy"),
                                 "--arch", arch}) do
             table.insert(args, value)
