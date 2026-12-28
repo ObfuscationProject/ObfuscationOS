@@ -55,7 +55,8 @@ Date: 2026-12-15. Status: accepted.
 
 - OKPKG 1 limits names and exports to 24 bytes, versions to 23, path
   components and archive filenames to 31 and paths to 200. Packages allow
-  up to 256 entries, a 64 KiB manifest and a 16 MiB payload. The only
+  up to 256 entries, a 64 KiB manifest and a 32 MiB payload (16 MiB before alpha 2, whose `pkg`
+  Python needs on LoongArch). The only
   group/world-writable mode is the sticky 1777 directory.
 - oksh looks for bare commands in `/bin` and then `/usr/pkg/bin`.
 - Store packages cannot place files outside their tree (no `/etc` drop-ins);

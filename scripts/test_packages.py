@@ -67,6 +67,8 @@ class Guest:
             if not chunk:
                 raise RuntimeError("guest exited")
             self.serial.extend(chunk)
+            with self.log.open("ab") as log:  # readable while the guest runs
+                log.write(chunk)
             if b"OK_TEST_FAIL " in self.serial or b"POSIX_CHECK failed:" in self.serial:
                 raise RuntimeError("guest regression failed")
 

@@ -139,7 +139,7 @@ class PythonFormat(unittest.TestCase):
                     okpkg.write_index(repo, ARCH, 1, bytes(32))
                 sign.assert_not_called()
             with (tree / cmd).open("wb") as f:
-                f.truncate(17 * 1024 * 1024)
+                f.truncate(okpkg.PAYLOAD_MAX + 1024 * 1024)
             with self.assertRaisesRegex(ValueError, "payload"):
                 okpkg.pack("a", "1", ARCH, "store", tree, [])
             for i in range(128):

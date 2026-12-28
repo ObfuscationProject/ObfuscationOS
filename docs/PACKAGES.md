@@ -74,7 +74,7 @@ transactions can finish under the old policy. Verify reports legacy exports
 such as a 0700 command. Upgrade to a compliant version or remove it. New
 archives and rollback targets must meet current activation policy.
 
-The host writer enforces the same 256 entries, 16 MiB total payload, 64 KiB
+The host writer enforces the same 256 entries, 32 MiB total payload, 64 KiB
 manifest, 23-byte version, 24-byte export and 31-byte archive filename
 limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
 require a host C compiler and run the existing C parsers on every archive

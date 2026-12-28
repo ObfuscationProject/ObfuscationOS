@@ -1,0 +1,18 @@
+{
+  "name": "zlib",
+  "version": "1.4",
+  "archive": "zlib-1.4.tar.xz",
+  "url": "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.xz",
+  "sha256": "4f11c512053d7bab8d9e9b89bde3575add3e4c50a383b42ef6cb837035fc5a7c",
+  "license": "Zlib",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_python.py"
+  },
+  "notes": "Static libz.a for the Python package, from the library's own source list. The SHA-256 is the one zlib.net publishes."
+}
