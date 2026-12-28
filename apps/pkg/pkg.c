@@ -3124,7 +3124,7 @@ int main(int argc, char** argv)
     /* `format` writes to the device it is given; that one has its own permission. */
     if (!reader && strcmp(command, "format") && !*root && geteuid())
     {
-        error("only the administrator can do that: put \"admin\" in front of the command");
+        error("this needs the administrator: put \"admin\" in front of it");
         return 1;
     }
     int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);

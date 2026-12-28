@@ -24,7 +24,7 @@ NAME, VERSION = "greet", "2.0"  # the demonstration package of tools/build_packa
 def installed(g: day.Guest) -> None:
     day.started(g, "terminal", "OK_TERM")
     day.output(g, "pkg search", rf"^{NAME} {re.escape(VERSION)} *$", "the seed listed")
-    day.output(g, f"pkg install {NAME}", r'put "admin" in front of the command$', "refused, with the way to do it")
+    day.output(g, f"pkg install {NAME}", r'put "admin" in front of it$', "refused, with the way to do it")
     g.type(f"admin pkg install {NAME}\n", "terminal")
     day.admin_password(g, 1, day.PASSWORD)
     day.output(g, None, rf"^Installed {NAME} {re.escape(VERSION)}\.", "installed")

@@ -933,6 +933,8 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
     /* One value: 1 when some file sets `key`. */
     int gui_settings_get(const char* key, char* value, size_t capacity);
+    /* 1 when the file this user writes sets `key`, not only the system's. */
+    int gui_settings_own(const char* key);
     /* Set (or with a NULL value remove) keys, under a stable file lock, keeping every other line. */
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
     /* Also reports whether rename succeeded, even on a later sync error. */

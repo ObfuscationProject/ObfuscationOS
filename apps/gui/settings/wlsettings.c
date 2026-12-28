@@ -277,7 +277,9 @@ int main(int argc, char** argv)
     gui_locale locale;
     int locale_set;
     gui_settings_read(&style, &locale, &locale_set);
-    int locale_mode = !locale_set ? PREFS_LOCALE_AUTO : locale == GUI_LOCALE_ZH ? PREFS_LOCALE_ZH : PREFS_LOCALE_EN;
+    int locale_mode = !gui_settings_own("locale") ? PREFS_LOCALE_AUTO
+                      : locale == GUI_LOCALE_ZH   ? PREFS_LOCALE_ZH
+                                                  : PREFS_LOCALE_EN;
     char wallpaper_name[32] = "";
     gui_settings_get("wallpaper", wallpaper_name, sizeof(wallpaper_name));
     prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode, gui_wallpaper_find(wallpaper_name));

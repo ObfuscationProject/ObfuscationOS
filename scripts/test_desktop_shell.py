@@ -199,6 +199,7 @@ def settings(g: Guest) -> None:
     launch(g, "settings")
     g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
     g.quiet()
+    g.expect(r"^OK_PREFS frame=1 .* locale=0 ", "no language of the user's own yet")
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
     g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 ", "the panel in Chinese")

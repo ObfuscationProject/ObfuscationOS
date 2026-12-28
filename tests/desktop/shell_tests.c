@@ -205,13 +205,14 @@ static void test_settings(const char* scratch)
     snprintf(path, sizeof(path), "%s/home/.config/okgui/settings.conf", scratch);
     unlink(path);
     setenv("OKGUI_SETTINGS", path, 1);
-    CHECK(!gui_settings_get("wallpaper", value, sizeof(value)));
+    CHECK(!gui_settings_get("wallpaper", value, sizeof(value)) && !gui_settings_own("wallpaper"));
     const char *key = "wallpaper", *paper = "paper";
     CHECK(
         gui_settings_set(&key, &paper, 1) == 0 && gui_settings_get("wallpaper", value, sizeof(value))
         && !strcmp(value, "paper")
     );
-    CHECK(gui_settings_save(GUI_NAMES_FUN, 1, GUI_LOCALE_ZH) == 0);
+    CHECK(gui_settings_own("wallpaper") && !gui_settings_own("locale"));
+    CHECK(gui_settings_save(GUI_NAMES_FUN, 1, GUI_LOCALE_ZH) == 0 && gui_settings_own("locale"));
     CHECK(
         gui_settings_read(&style, &locale, &locale_set) == 0 && style == GUI_NAMES_FUN && locale_set
         && locale == GUI_LOCALE_ZH
