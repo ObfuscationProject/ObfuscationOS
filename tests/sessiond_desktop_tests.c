@@ -1,0 +1,550 @@
+/* sessiond as the kernel's window manager (apps/sessiond/desktop.c). The
+ * kernel, the programs' starts and the clock are stand-ins; the channels to
+ * the programs are real. scope=model: no kernel, no guest. */
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int model_ioctl(int fd, unsigned long request, ...);
+static int model_open(const char* path, int flags, ...);
+static int model_kill(pid_t pid, int number);
+static int model_stat(const char* path, struct stat* info);
+#define ioctl model_ioctl
+#define open model_open
+#define kill model_kill
+#define stat(path, info) model_stat(path, info)
+#include "../apps/sessiond/desktop.c"
+#undef open
+#undef kill
+
+#define CHECK(condition)                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        ++checks;                                                                                                      \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                                       \
+            exit(1);                                                                                                   \
+        }                                                                                                              \
+    } while (0)
+
+static unsigned checks;
+static uint64_t now = 1000;
+
+/* The kernel. */
+static struct ok_window_desktops kernel;
+static uint32_t numbers = 40, shown_desktop, locked_desktop;
+static struct ok_window_designate role[2], last_role[2]; /* shell, engine */
+static int events[2], busy_ends, refuse_lock, refuse_role;
+
+static struct ok_window_desktop_info* find(uint32_t desktop)
+{
+    for (unsigned i = 0; i < kernel.count; ++i)
+    {
+        if (kernel.entries[i].desktop == desktop)
+        {
+            return &kernel.entries[i];
+        }
+    }
+    return 0;
+}
+
+static int refuse(int error)
+{
+    errno = error;
+    return -1;
+}
+
+static int model_open(const char* path, int flags, ...)
+{
+    CHECK(!strcmp(path, "/dev/windows") && (flags & O_CLOEXEC) && (flags & O_NONBLOCK));
+    return events[0];
+}
+
+static int model_ioctl(int fd, unsigned long request, ...)
+{
+    va_list list;
+    va_start(list, request);
+    void* record = va_arg(list, void*);
+    va_end(list);
+    CHECK(fd == events[0]);
+    const uint32_t desktop = (uint32_t)(uintptr_t)record;
+    switch (request)
+    {
+        case OK_WINDOW_IOC_CONNECT:
+            CHECK(((struct ok_window_connect*)record)->role == OK_WINDOW_ROLE_MANAGER);
+            return 0;
+        case OK_WINDOW_IOC_GET_DESKTOPS:
+        {
+            struct ok_window_desktops* out = record;
+            CHECK(out->size == sizeof(*out));
+            *out = kernel;
+            out->size = sizeof(*out);
+            return 0;
+        }
+        case OK_WINDOW_IOC_CREATE_DESKTOP:
+        {
+            struct ok_window_desktop* r = record;
+            struct ok_window_desktop_info* d = &kernel.entries[kernel.count++];
+            memset(d, 0, sizeof(*d));
+            d->desktop = r->desktop = ++numbers;
+            d->uid = r->uid;
+            d->flags = r->flags;
+            return 0;
+        }
+        case OK_WINDOW_IOC_SHOW_DESKTOP:
+            CHECK(find(desktop));
+            if (locked_desktop == desktop)
+            {
+                return refuse(EBUSY);
+            }
+            shown_desktop = desktop;
+            return 0;
+        case OK_WINDOW_IOC_LOCK:
+            if (refuse_lock)
+            {
+                return refuse(ENXIO);
+            }
+            locked_desktop = desktop;
+            return 0;
+        case OK_WINDOW_IOC_UNLOCK:
+            CHECK(locked_desktop == desktop);
+            locked_desktop = 0;
+            return 0;
+        case OK_WINDOW_IOC_END_DESKTOP:
+            if (busy_ends)
+            {
+                --busy_ends;
+                return refuse(EBUSY);
+            }
+            {
+                struct ok_window_desktop_info* d = find(desktop);
+                CHECK(d);
+                *d = kernel.entries[--kernel.count];
+                return 0;
+            }
+        case OK_WINDOW_IOC_DESIGNATE_SHELL:
+        case OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD:
+        {
+            const int which = request == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD;
+            const struct ok_window_designate* r = record;
+            CHECK(find(r->desktop));
+            if (refuse_role && r->pid)
+            {
+                return refuse(EBUSY);
+            }
+            role[which] = *r;
+            if (r->pid)
+            {
+                CHECK(r->flags == OK_WINDOW_DESIGNATE_NEXT_OPEN);
+                last_role[which] = *r;
+            }
+            return 0;
+        }
+    }
+    CHECK(!"an unknown request");
+    return -1;
+}
+
+static void event(uint32_t type, uint32_t desktop)
+{
+    struct ok_window_event e = {.type = type};
+    e.values[0] = (int32_t)desktop;
+    CHECK(write(events[1], &e, sizeof(e)) == sizeof(e));
+}
+
+/* The programs. */
+static struct
+{
+    pid_t pid;
+    int far; /* the program's end of its channel */
+    char program[64], channel[32], argument[64];
+    unsigned arguments;
+} child;
+
+static pid_t pids = 100;
+static unsigned starts, killed;
+static pid_t last_killed;
+static int have_engine = 1, start_error;
+
+pid_t pr_add(enum pr_session which, const struct pr_launch* launch, int* exec_fd)
+{
+    int pair[2];
+    CHECK(which == PR_DESKTOP);
+    if (start_error)
+    {
+        errno = start_error;
+        return -1;
+    }
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    memset(&child, 0, sizeof(child));
+    child.pid = ++pids;
+    child.far = pair[1];
+    snprintf(child.program, sizeof(child.program), "%s", launch->program);
+    snprintf(child.channel, sizeof(child.channel), "%s", launch->channel ? launch->channel : "-");
+    for (; launch->arguments && launch->arguments[child.arguments]; ++child.arguments)
+    {
+        snprintf(child.argument, sizeof(child.argument), "%s", launch->arguments[child.arguments]);
+    }
+    *exec_fd = pair[0];
+    ++starts;
+    return child.pid;
+}
+
+int pr_permit(int fd)
+{
+    return write(fd, "G", 1) == 1 ? 0 : -1;
+}
+
+static int model_kill(pid_t pid, int number)
+{
+    CHECK(pid > 0 && number == SIGKILL);
+    ++killed;
+    last_killed = pid;
+    return 0;
+}
+
+static int model_stat(const char* path, struct stat* info)
+{
+    (void)info;
+    CHECK(!strcmp(path, INPUT_METHOD_PROGRAM));
+    return have_engine ? 0 : refuse(ENOENT);
+}
+
+/* The compositor's list of owners. */
+static int owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
+
+int st_socket(void)
+{
+    int pair[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    if (owner_fd >= 0)
+    {
+        close(owner_fd);
+    }
+    owner_fd = pair[1];
+    return pair[0];
+}
+
+int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
+{
+    (void)fd;
+    CHECK(!strcmp(address->path, USERS_PATH) && size == 2 + sizeof(USERS_PATH));
+    return 0;
+}
+
+int st_peer(int fd, struct ok_ucred* peer)
+{
+    (void)fd;
+    memset(peer, 0, sizeof(*peer));
+    peer->uid = (uint32_t)owner_uid;
+    return 0;
+}
+
+ssize_t st_send(int fd, const void* bytes, size_t size)
+{
+    return send(fd, bytes, size, MSG_NOSIGNAL);
+}
+
+/* ---- Helpers ---- */
+
+static const struct pr_launch launch = {.program = "/bin/wldesktop", .name = "ann", .uid = 1000, .gid = 1000};
+
+static void step(const struct pr_launch* like)
+{
+    CHECK(!dt_step(now, like));
+}
+
+static char heard(int fd)
+{
+    char byte;
+    return read(fd, &byte, 1) == 1 ? byte : 0;
+}
+
+static void say(int fd, char byte)
+{
+    CHECK(write(fd, &byte, 1) == 1);
+}
+
+static struct cp_message request(enum cp_request kind, uint32_t id, uint32_t uid, int complete)
+{
+    struct cp_message m;
+    CHECK(dt_request(kind, id, uid, now, &m) == complete);
+    return m;
+}
+
+static void command(int fd, unsigned action, const char* exec)
+{
+    struct native_command c = {.action = action};
+    snprintf(c.exec, sizeof(c.exec), "%s", exec);
+    /* In two parts: a stream has no message borders. */
+    CHECK(write(fd, &c, 7) == 7);
+    step(&launch);
+    CHECK(!dt_command());
+    CHECK(write(fd, (char*)&c + 7, sizeof(c) - 7) == (ssize_t)sizeof(c) - 7);
+    step(&launch);
+}
+
+/* From sessiond's first start of the shell to the shown session. Returns the shell's channel. */
+static int shell_up(uint32_t id, pid_t* pid)
+{
+    int pair[2];
+    struct cp_message m = request(CP_START, id, 1000, 1);
+    CHECK(m.kind == CP_OK && (uint32_t)atoi(m.display) == dt_desktop());
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    *pid = ++pids;
+    dt_shell_started(*pid, pair[0], now); /* its 'R' was read by the session machine */
+    CHECK(role[0].pid == (uint32_t)*pid && role[0].desktop == dt_desktop() && heard(pair[1]) == 'G');
+    step(&launch);
+    CHECK(!starts); /* nothing else before the shell serves */
+    say(pair[1], 'S');
+    step(&launch);
+    CHECK(
+        shell.phase == SERVING && starts == 1 && !strcmp(child.program, INPUT_METHOD_PROGRAM)
+        && !strcmp(child.channel, "OK_IME_START_FD")
+    );
+    CHECK(!dt_event(now, 600, &m)); /* no picture yet */
+    struct ok_window_desktop_info* d = find(dt_desktop());
+    d->flags |= OK_WINDOW_DESKTOP_READY;
+    d->shell_pid = (uint32_t)*pid;
+    event(OK_WINDOW_EVENT_DESKTOPS_CHANGED, 0);
+    step(&launch);
+    CHECK(dt_timeout(-1, now) == 0); /* the change is not slept over */
+    CHECK(dt_event(now, 600, &m) == 1 && m.kind == CP_READY && m.id == id && shown_desktop == dt_desktop());
+    CHECK(!dt_event(now, 600, &m));
+    step(&launch);
+    return pair[1];
+}
+
+static void test_open(void)
+{
+    /* An earlier sessiond left a greeter's desktop, which is kept, and a locked session's. */
+    kernel.entries[0] = (struct ok_window_desktop_info){.desktop = 3, .uid = 1000};
+    kernel.entries[1] =
+        (struct ok_window_desktop_info){.desktop = 4, .uid = OK_SYSTEM_GREETER_UID, .flags = OK_WINDOW_DESKTOP_GREETER};
+    kernel.count = 2;
+    busy_ends = 2;
+    CHECK(!dt_open());
+    CHECK(kernel.count == 1 && kernel.entries[0].desktop == 4 && greeter_desktop == 4 && !busy_ends);
+    struct cp_message m = request(CP_GREETER, 0, OK_SYSTEM_GREETER_UID, 1);
+    CHECK(m.kind == CP_OK && !strcmp(m.display, "4") && shown_desktop == 4);
+    CHECK(request(CP_LOCK, 9, 0, 1).kind == CP_ERROR);
+}
+
+static void test_session(void)
+{
+    pid_t pid;
+    int channel = shell_up(1, &pid);
+    CHECK(request(CP_START, 2, 1000, 1).kind == CP_ERROR);
+    uint32_t update[3];
+    CHECK(read(owner_fd, update, sizeof(update)) == sizeof(update));
+    CHECK(update[0] == 1 && update[1] == dt_desktop() && update[2] == 1000);
+
+    /* The input method gets its role only once its image is there. */
+    int engine_fd = child.far;
+    pid_t engine_pid = child.pid;
+    CHECK(role[1].pid == 0 && !heard(engine_fd));
+    say(engine_fd, 'R');
+    step(&launch);
+    CHECK(role[1].pid == (uint32_t)engine_pid && heard(engine_fd) == 'G');
+    say(engine_fd, 'S');
+    step(&launch);
+    CHECK(engine.phase == SERVING && engine.fd < 0);
+    close(engine_fd);
+
+    /* It ends: the role is cleared, and it is started after a delay that grows. */
+    CHECK(dt_exited(engine_pid, now) && !role[1].pid && !dt_exited(engine_pid, now));
+    unsigned before = starts;
+    step(&launch);
+    CHECK(starts == before && dt_timeout(-1, now) == BACKOFF_MS);
+    now += BACKOFF_MS;
+    step(&launch);
+    CHECK(starts == before + 1);
+    close(child.far); /* it died before its image */
+    step(&launch);
+    CHECK(last_killed == child.pid && killed == 1);
+    CHECK(dt_exited(child.pid, now) && dt_timeout(-1, now) == 2 * BACKOFF_MS);
+    now += 2 * BACKOFF_MS;
+    step(&launch);
+    CHECK(starts == before + 2);
+    now += START_MS; /* and this one never answers */
+    step(&launch);
+    CHECK(killed == 2 && last_killed == child.pid);
+    CHECK(dt_exited(child.pid, now) && dt_timeout(-1, now) == BACKOFF_MS); /* it had run long enough */
+    close(child.far);
+    now += BACKOFF_MS;
+    refuse_role = 1;
+    step(&launch);
+    say(child.far, 'R');
+    step(&launch);
+    CHECK(killed == 3 && !heard(child.far)); /* no role, no permission */
+    refuse_role = 0;
+    CHECK(dt_exited(child.pid, now));
+    close(child.far);
+    have_engine = 0;
+    now += BACKOFF_CAP_MS;
+    before = starts;
+    step(&launch);
+    step(&launch);
+    CHECK(starts == before && no_engine);
+
+    /* Programs of the shell. */
+    command(channel, NATIVE_RUN, "/bin/wledit --new notes.txt");
+    CHECK(
+        starts == before + 1 && !strcmp(child.program, "/bin/wledit") && child.arguments == 3
+        && !strcmp(child.argument, "notes.txt") && !strcmp(child.channel, "-")
+    );
+    CHECK(!heard(channel)); /* not before the exec */
+    close(child.far);
+    step(&launch);
+    CHECK(heard(channel) == '+');
+    command(channel, NATIVE_RUN, "/bin/missing");
+    say(child.far, 'E');
+    step(&launch);
+    CHECK(heard(channel) == '-');
+    close(child.far);
+    static const char* const bad[] =
+        {"", "wledit", "/bin/a  b", "/bin/a ", "/a 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"};
+    before = starts;
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+    {
+        command(channel, NATIVE_RUN, bad[i]);
+        CHECK(heard(channel) == '-' && starts == before);
+    }
+    command(channel, 77, "");
+    CHECK(heard(channel) == '-');
+
+    /* Lock: complete only when the kernel says so; the shell keeps its question until the machine answers. */
+    command(channel, NATIVE_LOCK, "");
+    CHECK(dt_command() == NATIVE_LOCK);
+    refuse_lock = 1;
+    CHECK(request(CP_LOCK, 1, 0, 1).kind == CP_ERROR);
+    dt_reply(0);
+    CHECK(heard(channel) == '-' && !dt_command());
+    refuse_lock = 0;
+    command(channel, NATIVE_LOCK, "");
+    request(CP_LOCK, 1, 0, 0);
+    event(OK_WINDOW_EVENT_LOCKED, dt_desktop() + 1); /* another desktop's */
+    step(0);
+    request(CP_LOCK, 1, 0, 0);
+    event(OK_WINDOW_EVENT_LOCKED, dt_desktop());
+    step(0);
+    CHECK(request(CP_LOCK, 1, 0, 1).kind == CP_OK);
+    dt_reply(1);
+    CHECK(heard(channel) == '+');
+    struct cp_message m = request(CP_STATUS, 0, 0, 1);
+    CHECK(m.kind == CP_STATUS_REPLY && m.active == 1 && m.locked && m.ready && m.sessions == 1);
+
+    /* The shell dies behind the lock: started again only after the unlock, its windows stay. */
+    killed = 0;
+    close(channel);
+    step(0);
+    CHECK(shell.phase == GONE && !killed); /* TERM may be on its way */
+    CHECK(dt_exited(pid, now) && !role[0].pid && !dt_shell());
+    now += BACKOFF_CAP_MS;
+    before = starts;
+    step(0);
+    CHECK(starts == before && !dt_event(now, 1, &m)); /* no idle lock of a locked session */
+    CHECK(request(CP_UNLOCK, 1, 0, 1).kind == CP_OK && shown_desktop == dt_desktop() && !locked_desktop);
+    step(&launch);
+    CHECK(
+        starts == before + 1 && !strcmp(child.program, "/bin/wldesktop") && !strcmp(child.channel, "OK_SHELL_START_FD")
+        && kernel.count == 2
+    );
+    pid = child.pid;
+    channel = child.far;
+    say(channel, 'R');
+    step(&launch);
+    CHECK(role[0].pid == (uint32_t)pid && heard(channel) == 'G');
+    say(channel, 'S');
+    step(&launch);
+    CHECK(shell.phase == SERVING && dt_shell() == pid);
+    find(dt_desktop())->shell_pid = (uint32_t)pid;
+
+    /* Idle: from the last input. */
+    find(dt_desktop())->activity_ns = now * 1000000u;
+    CHECK(!dt_event(now, 5, &m) && dt_timeout(-1, now) == 5000);
+    now += 3000;
+    find(dt_desktop())->activity_ns = now * 1000000u;
+    now += 2000;
+    CHECK(!dt_event(now, 5, &m) && dt_timeout(-1, now) == 3000);
+    now += 3000;
+    CHECK(dt_event(now, 5, &m) == 1 && m.kind == CP_IDLE && m.seconds == 5);
+    CHECK(!dt_event(now, 5, &m)); /* not in every pass */
+
+    /* A shell that no longer answers the window service. */
+    find(dt_desktop())->flags |= OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
+    event(OK_WINDOW_EVENT_DESKTOPS_CHANGED, 0);
+    step(&launch);
+    killed = 0;
+    dt_event(now, 600, &m);
+    CHECK(killed == 1 && last_killed == pid);
+    CHECK(dt_exited(pid, now));
+    close(channel);
+    find(dt_desktop())->flags &= ~OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
+
+    /* The end waits for the kernel, and the login screen is back. */
+    busy_ends = 1;
+    request(CP_END, 1, 0, 0);
+    CHECK(request(CP_END, 1, 0, 1).kind == CP_OK && !dt_desktop() && shown_desktop == 4 && kernel.count == 1);
+    step(0);
+    CHECK(read(owner_fd, update, sizeof(update)) == 0); /* the owner's registration went with it */
+    CHECK(request(CP_END, 1, 0, 1).kind == CP_ERROR);
+}
+
+static void test_greeter(void)
+{
+    int pair[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    dt_greeter_started(++pids, pair[0], now);
+    CHECK(!heard(pair[1]));
+    say(pair[1], 'R');
+    step(0);
+    CHECK(role[0].pid == (uint32_t)pids && role[0].desktop == 4 && heard(pair[1]) == 'G');
+    struct pollfd polls[DT_POLLS];
+    CHECK(dt_poll(polls) == 2 && polls[0].fd == events[0] && polls[1].fd == pair[0]);
+    CHECK(dt_timeout(-1, now) == START_MS);
+    say(pair[1], 'X');
+    killed = 0;
+    step(0);
+    CHECK(killed == 1 && last_killed == pids);
+    CHECK(dt_exited(pids, now));
+    close(pair[1]);
+}
+
+static void test_foreign_owner_service(void)
+{
+    /* Whoever else listens there learns nothing. */
+    pid_t pid;
+    owner_uid = 1000;
+    have_engine = 1;
+    no_engine = 0;
+    starts = 0;
+    int channel = shell_up(7, &pid);
+    uint32_t update[3];
+    CHECK(read(owner_fd, update, sizeof(update)) == 0 && dt_timeout(-1, now) <= USERS_RETRY_MS);
+    close(channel);
+
+    /* The manager's role is gone: sessiond cannot go on. */
+    close(events[1]);
+    CHECK(dt_step(now, &launch) < 0);
+}
+
+int main(void)
+{
+    CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, events));
+    test_open();
+    test_session();
+    test_greeter();
+    test_foreign_owner_service();
+    printf("SESSIOND_DESKTOP_PASS checks=%u guest=0\n", checks);
+    return 0;
+}

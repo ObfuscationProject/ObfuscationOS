@@ -24,6 +24,17 @@ class SessionLoopTests(unittest.TestCase):
             subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),
                            check=True, timeout=10)
 
+    def test_window_manager(self):
+        sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'desktop'
+            subprocess.run(['cc', '-std=c11', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-DSESSIOND_NATIVE',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
+                            'tests/sessiond_desktop_tests.c', '-o', binary], cwd=ROOT, check=True)
+            output = subprocess.run([binary], check=True, timeout=30, stdout=subprocess.PIPE, text=True).stdout
+        self.assertRegex(output, r'(?m)^SESSIOND_DESKTOP_PASS checks=\d+ guest=0$')
+
     def test_seatclient(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / 'seatclient'
