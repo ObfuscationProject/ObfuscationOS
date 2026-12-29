@@ -196,6 +196,8 @@ end
 -- The distribution's kernel side, linked into every image: the boot archive,
 -- the driver-module and storage glue, and the kernel extension.
 function add_ok_distribution_sources(project, prelinked_desktop)
+    local wired = get_config("wired_nics") or "none"
+    if wired ~= "none" then add_defines('OS_WIRED_NICS="' .. wired .. '"') end
     for _, name in ipairs({"archive.cpp", "archive.S", "storage.cpp", "entropy.cpp", "driver_modules.cpp",
                            "distribution.cpp"}) do
         add_files(path.join(project, "modules/boot", name))

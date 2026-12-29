@@ -606,6 +606,14 @@ local driver_module_sources = {
     ["usb-hid"] = {"drivers/usb/usb_hid.cpp"},
     ["files-fixture"] = {"drivers/test/files_fixture.cpp"},
 }
+local wired = get_config("wired_nics")
+local wired_omit = ""
+for _, name in ipairs({"e1000", "e1000e", "igb", "rtl8168"}) do
+    if wired == "all" or wired == name then
+        driver_module_sources[name] = {"drivers/net/wired/" .. name .. ".cpp"}
+        wired_omit = wired_omit .. ",lib_modules_" .. name .. ".okmod"
+    end
+end
 -- Test fixture modules: built and checked with the driver modules on every
 -- profile, but never staged in the rescue tree (so no product image carries
 -- or preloads them). Fixture images stage them explicitly
@@ -889,7 +897,7 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl,admind," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
-    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod" .. wired_omit
 
 target("rootfs-simplefs")
     set_kind("phony")

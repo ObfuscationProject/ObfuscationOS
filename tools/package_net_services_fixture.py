@@ -31,6 +31,29 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def wired_echo(build: dict, out: Path, target: Path) -> dict:
+    """Use the pinned network build's musl sysroot and toolchain for this fixture alone."""
+    import ports
+    from build_musl_probe import admit_musl_build
+    musl = Path(build["musl_build"])
+    if digest(musl / "manifest.json") != build["musl_manifest_sha256"]:
+        raise ValueError("wired fixture musl build differs from net-services")
+    arch = build["architecture"]
+    manifest = admit_musl_build(musl, arch)
+    toolchain = ports.fallback_toolchain(Path(build["toolchain"]["bindir"]).parent, arch)
+    if toolchain["tool_sha256"] != build["toolchain"]["tool_sha256"]:
+        raise ValueError("wired fixture compiler differs from net-services")
+    profile = ports.driver_profile(arch, musl, manifest, toolchain, build["frontend"], [], out)
+    driver = out / "wired-driver.json"
+    driver.write_text(json.dumps(profile))
+    source = ROOT / "tests/net/wired_echo.c"
+    command = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(driver), "-std=c11", "-O2",
+               "-fno-stack-protector", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(target)]
+    subprocess.run(command, check=True)
+    target.chmod(0o755)
+    return {"source_sha256": digest(source), "command": command}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True)
@@ -42,6 +65,7 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--supervised", action="store_true",
                         help="install config/services-net.conf as /etc/services.conf: PID1 supervises netd")
+    parser.add_argument("--wired-echo", action="store_true", help="add the PCI NIC test listener")
     args = parser.parse_args()
     build = admit(args.net_services_build, args.net_services_manifest_sha256, args.arch, args.mode)
     if not args.objcopy.is_file():
@@ -63,6 +87,10 @@ def main() -> int:
             raise SystemExit(f"{program}: stripping lost the Linux personality mark")
         target.chmod(0o755)
         staged[f"/bin/{program}"] = digest(target)
+    if args.wired_echo:
+        listener = root / "bin/wired-echo"
+        echo = wired_echo(build, args.out, listener)
+        staged["/bin/wired-echo"] = digest(listener)
     if (root / "etc/resolv.conf").exists():
         raise SystemExit("the fixture must not carry /etc/resolv.conf")
     shutil.copyfile(CONFIG, root / "etc/netd.conf")
@@ -82,6 +110,8 @@ def main() -> int:
                 "services": "netd" if args.supervised else None,
                 "services_conf_sha256": digest(SUPERVISED) if args.supervised else None,
                 "objcopy_sha256": digest(args.objcopy), "archive_sha256": digest(archive)}
+    if args.wired_echo:
+        manifest["wired_echo"] = echo
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"[net-services] packaged {args.arch} programs into {archive}")
     return 0
