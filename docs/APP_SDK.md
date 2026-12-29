@@ -1,0 +1,264 @@
+# Build an application for ObfuscationOS
+
+ObfuscationOS runs ordinary programs as user processes. This SDK builds a
+static executable against musl, a C library, and marks it for the system's
+Linux system call interface. The desktop toolkit draws into windows managed
+through `/dev/windows`. A command-line program needs no desktop.
+
+You can build on a Linux host without checking out ObfuscationOS or
+ObfuscationKernel. You need Python 3.10 or newer, xmake, a host C11 compiler
+called `cc` for the package parser, and the matching
+[SysToolchain](../README.md#toolchain) installation. Set `OK_APP_TOOLCHAIN`
+to the directory containing `bin/<triple>-gcc` and the matching Binutils.
+The manifest gives the target triple in `toolchain.triple`.
+The SDK supplies libraries and build tools. It does not contain a compiler,
+an operating system image or any signing key.
+
+## Start with the two examples
+
+Get the SDK archive for your system's **architecture and mode** and its
+SHA-256 from a trusted source. Start in a fresh directory containing
+`app-sdk.tar`. Set `TRUSTED_ARCHIVE_SHA256` to the expected hash and
+substitute your toolchain directory below. This example uses x86_64 debug.
+
+```sh
+set -e
+printf '%s  app-sdk.tar\n' "$TRUSTED_ARCHIVE_SHA256" | sha256sum --check --strict
+tar -xf app-sdk.tar
+export OK_APP_SDK="$PWD/app-sdk"
+export OK_APP_SHA256="$(sha256sum "$OK_APP_SDK/manifest.json" | cut -d' ' -f1)"
+export OK_APP_ARCH=x86_64 OK_APP_MODE=debug
+export OK_APP_TOOLCHAIN=/path/to/systoolchain
+sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
+sdk verify
+mkdir project
+install -m 644 "$OK_APP_SDK"/examples/app-sdk/* project/
+cd project
+xmake build -P . -j2
+sdk check build/bin/sdk-hello
+sdk check build/bin/sdk-button
+sdk pkg inspect build/repo/sdk-button-1.0.okpkg
+```
+
+Verify the archive checksum **before unpacking or running any SDK code**.
+The example obtains the manifest pin from an authenticated archive.
+Keep that pin in the consuming project's build configuration. Recomputing
+it on each invocation would accept a replacement SDK. An adjacent checksum
+alone cannot authenticate a download.
+
+The [examples](../examples/app-sdk) create two commands in `build/bin`, two
+installable store packages in `build/repo` and one JSON producer record per
+package in `build/records`.
+Each package exports its command under `/usr/pkg/bin`. Keep each build
+profile in a separate output directory. The commands are target programs.
+Do not try to run them on the build host.
+
+The ten architecture names are `i386`, `x86_64`, `aarch64`, `arm32`, `rv64`,
+`rv32`, `loongarch64`, `mips`, `mips64` and `ppc`. Modes are `debug` and
+`release`. For ppc, also set `OK_APP_PPC_CLANG` to the pinned Clang 18.1.3
+executable. It compiles for Linux. The powerpc-eabi GCC links with its
+`nof` soft-float multilib. A hard-float-only toolchain will fail.
+
+## Write your own program
+
+Use a normal `main` function. The example project includes the SDK rule once.
+To add a target, put the following in the project's `xmake.lua` after the
+`includes` line and provide the corresponding sources.
+
+```lua
+target("counter")
+    set_kind("phony")
+    set_targetdir("build")
+    add_rules("ok.app", {app_interface = 1, version = "1.0", gui = true,
+                         sources = {"button.c"}})
+```
+
+The rule owns compilation, linking, stripping, inspection and packing.
+It rechecks the SDK on every build. Omit `gui` for a console application.
+The target name is also the package name and exported command. Use lowercase
+letters, digits, `+`, `-` and `_`, starting with a letter or digit. Keep the
+complete `NAME-VERSION.okpkg` filename within 31 bytes.
+
+For a project with its own build system, the same operations are available
+without xmake.
+
+```sh
+sdk build --name counter --version 1.0 --gui --out separate button.c
+sdk configure --out local
+python3 -IB "$OK_APP_SDK/tools/musl_cc.py" local/driver.json -O2 -s hello.c -o local/hello
+sdk check local/hello
+```
+
+`configure` verifies the compiler and writes a **local** driver profile.
+Regenerate it after moving the SDK, toolchain or project. Run `sdk verify`
+before using that profile directly. The C driver takes GCC-style arguments.
+For a manual GUI link put `-lokgui -lharfbuzz -lfreetype` after your objects.
+Add `-limage` for PNG encoding. Shared objects and PIE are outside this
+driver's contract. Use `sdk build` for automatic stripping and packaging.
+
+## The application interface
+
+Interface **1** covers the documented C entry point and headers, native
+window and font conventions, static Linux executable format, rule and
+package workflow. Raise it before a breaking change to those contracts,
+including a change that forces existing applications to rebuild to keep
+running. Compatible additions and fixes get a new manifest hash. Require
+an exact interface number and pin a specific SDK even within one interface.
+A newer library fix reaches an installed static executable only after a
+rebuild. See [decision 0012](decisions/0012-application-sdk.md).
+
+| Surface | What an application can use |
+| --- | --- |
+| C | The static musl headers, startup objects and archives under `sysroot/usr`. The kernel implements a subset of Linux system calls. A declaration alone does not guarantee a feature works. |
+| Desktop | `<gui/gui.h>` for windows, drawing, text and widgets, `<gui/find.h>` for searching and `<gui/theme.h>` for colours and sizes. The rule enables `OK_GUI_NATIVE` and `OK_GUI_SERVER_FRAME`. |
+| Images | `<image/png.h>` and `png_encode` in `libimage.a`. The caller frees the returned buffer. The stride counts pixels. |
+| Window protocol | `<ok/uapi/window.h>` for the program role and `<ok/uapi/input.h>` for key and button codes. Prefer the toolkit. Direct record access is provisional and bound to the recorded window version. |
+| Packages | OKPKG 1 store layout, the host `pkg` subcommands and private producer records. The guest accepts signed repository indexes using keys it already trusts. |
+
+Open UI fonts with `gui_open_ui_fonts(NULL, OK_THEME_FONT_UI)`. At runtime
+`GUI_FONT_DIR` is `/usr/share/fonts/okgui`. The UI uses
+`NotoSans-Regular-subset.ttf` then `NotoSansMonoCJKsc-subset.otf` as fallback.
+The monospaced set uses the second file alone. Both subsets ship in the SDK
+under `sysroot/usr/share/fonts/okgui` for host-side inspection and on the
+native desktop image. Use theme tokens and measure text. Glyph coverage,
+pixel metrics, theme values and public struct layouts can change across
+builds. Do not persist toolkit structs or mix headers and archives across pins.
+
+The window service gives an ordinary program access to its own desktop.
+Launch from a logged-in graphical session so the process inherits
+`OK_DESKTOP`. The session manager, shell and input method have separate
+privileges. Their protocols, seat leases, compositor scene access, the
+Wayland bridge, kernel modules, okcrt, toolkit internals, FreeType and
+HarfBuzz APIs are private. The package parser sources are host build inputs.
+They do not extend the target's public headers.
+
+Hosted C++ is optional and experimental. A non-null `cxx` record identifies
+the installed libstdc++ headers, static archives and support objects.
+`sdk build` accepts `.cc`, `.cpp` and `.cxx` files in C++20 mode on those
+SDKs. There is no stable C++ ABI promise. The existing
+[hosted C++ results](qualification/HOSTED_LIBSTDCXX.md) used dynamic musl.
+Static exceptions, constructors and threads need separate guest tests.
+The current i386 compiler's types prevent a hosted libstdc++ build. The C
+interface is available independently.
+
+## Check and sign a repository
+
+The guest verifies the signature on `INDEX`, which binds each package's name,
+size and SHA-256. There is no separate per-package signature. To try signing
+locally with a new disposable key, run the following in the example project.
+Use a new repository directory for each signed snapshot.
+
+```sh
+python3 - <<'PY'
+import json
+from pathlib import Path
+packages = {p.stem: json.loads(p.read_bytes())
+            for p in sorted(Path("build/records").glob("*.okpkg.json"))}
+Path("build/catalogue.json").write_text(json.dumps({"packages": packages}))
+PY
+sdk pkg keygen --out build/test-keys
+sdk pkg index --repo build/repo --arch "$OK_APP_ARCH" --serial 1
+sdk pkg sign --repo build/repo --key build/test-keys/signing.key --catalogue build/catalogue.json
+sdk pkg verify --repo build/repo --pub build/test-keys/signing.pub
+```
+
+The private catalogue maps each complete package filename to its producer
+record. It holds absolute build roots for the path leak check. Keep the
+catalogue, records and secret key outside the published directory. Use the
+real producer's record, even when signing on a different host. A new local
+key does not grant installation rights on a production image.
+
+To package extra data, stage your own directory with `bin/NAME` mode 0755,
+data files and applicable licence notices. Run `sdk check` on every program,
+then use `sdk pkg pack --name NAME --version 1.0 --layout store --arch
+"$OK_APP_ARCH" --root STAGE --export bin/NAME --out REPO/NAME-1.0.okpkg
+--record RECORD --build-root BUILD`. Repeat `--build-root` for all source
+and build directories. See [PACKAGES](PACKAGES.md) for size limits,
+catalogues, key admission and installation. The examples package the
+executables alone. Review the component licences and source distribution
+requirements before redistribution.
+
+## Refuse the wrong SDK
+
+For an unpacked directory with an independently supplied manifest pin, run a
+**trusted copy** of `tools/app_sdk.py` first. This file uses the Python
+standard library alone for admission. Keep it outside the directory being
+checked. After admission, keep the SDK read-only while building.
+
+```sh
+python3 -IB /trusted/app_sdk.py --sdk "$OK_APP_SDK" --sha256 "$OK_APP_SHA256" \
+    --arch "$OK_APP_ARCH" --mode "$OK_APP_MODE" --interface 1 verify
+```
+
+The same check is available as `app_sdk.admit(directory, sha256, arch, mode,
+interface, kernel_sha256=None)` with a `pathlib.Path` directory. It returns
+the manifest or raises an error. Set `OK_APP_KERNEL_SHA256` or supply
+`--kernel-sha256` to require the exact Kernel SDK used for a particular image.
+No Kernel SDK files are needed on the application build machine.
+
+- `manifest.json` uses canonical sorted JSON. Its SHA-256 is the external
+  pin. The `files` map holds the SHA-256 of every other regular file by
+  relative path. Added, missing, altered, symlinked and special entries fail
+  admission. Never put local build output or Python bytecode inside the SDK.
+- The manifest records schema, application interface, target, mode, backend,
+  package format, kernel version, module ABI, window version and Kernel SDK
+  manifest hash. Components record versions, licences and upstream source
+  pins where applicable. Licence files are under `sysroot/usr/share/licenses`.
+- The driver and toolchain records contain ABI flags, target triple, link
+  layout, compiler version and tool hashes. Building binds local executable
+  and builtin-header paths and checks the tools. Use a trusted installation
+  of the complete toolchain. The hashes cover the named tools, not every
+  compiler subprocess or builtin header.
+- `sdk check` reads the actual ELF. It checks class, byte order, machine,
+  Linux OSABI 3 and ABI version (1 on both MIPS profiles, 0 elsewhere),
+  static ET_EXEC, load bounds and permissions, executable entry and stripped
+  sections. It rejects dynamic segments, interpreters, symbol tables and
+  debug sections. It requires section names for inspection. It cannot
+  establish syscall support or prove that a process ran.
+
+## Export an SDK from the distribution
+
+Only the OS maintainer needs this step. Start from a validated
+[Kernel SDK](../README.md#independent-kernel-sdk), a matching static
+[musl build](../ports/README.md) and the output of
+`xmake desktop-build --backend=native` for the same architecture, mode and
+compiler. Retain the desktop's `lib`, `stage` and `manifest.json`. Take
+`DESKTOP_SHA256` from that build. From the OS checkout run
+
+```sh
+xmake app-sdk --arch=x86_64 --mode=debug --toolchain="$TOOLCHAIN" \
+    --kernel-sdk="$KERNEL_SDK" --musl-build="$MUSL" \
+    --desktop-build="$DESKTOP" --desktop-manifest-sha256="$DESKTOP_SHA256" \
+    --out=build/app-sdk/x86_64/debug
+```
+
+`python3 -B tools/export_app_sdk.py` accepts the same options. The output
+must be new. The producer validates the Kernel SDK against GCC, checks the
+desktop pin and its exact musl and kernel identities, rechecks source inputs,
+staged files and the selected archives, then assembles and admits the SDK
+before publishing the directory. Record the printed manifest SHA-256.
+
+- ppc requires `--ppc-clang=FILE`. mips64 requires `--softfp-build=DIR`
+  and `--softfp-manifest-sha256=HEX` for the desktop's binary128 supplement.
+  The SDK includes the selected libgcc and MIPS64 popcount helpers, plus
+  atomic helpers where needed on mips, ppc and rv32.
+- To include a completed `xmake libstdcxx-build`, pass `--libstdcxx-build`,
+  `--libstdcxx-manifest-sha256`, `--shared-build` and
+  `--shared-manifest-sha256` together. The shared build supplies checked
+  compiler runtime inputs. Its loader and shared libc stay out of the SDK.
+
+For identical input bytes and tools, repeat the export to a second directory
+and compare manifest hashes. Paths and dates from the build logs stay out of
+the manifest. The private records and configured driver contain local paths
+by design. Compare the packages themselves across builds. CI creates a
+sorted tar with fixed ownership, modes and time, unpacks it outside the OS
+checkout and builds both examples there for x86_64 and arm32 debug.
+Run `python3 -B tests/tools/test_app_sdk.py` with `OK_TEST_KERNEL_SDK` set
+to an x86_64 debug SDK for the full hosted model.
+
+For guest qualification, use a matching image and a repository signed with
+a trusted test key. Install both packages. Run `sdk-hello` and check the
+greeting and zero exit status. In a terminal on the native desktop, start
+`sdk-button`, check the text and colours, click twice, activate it with the
+keyboard, then close the window. Verify both installed packages and remove
+them. Repeat on the target matrix before claiming coverage.

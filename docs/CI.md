@@ -174,7 +174,11 @@ the full ext4 root and the distribution's desktop image, and runs
 `desktop-native` (the same two profiles) builds the window compositor and the
 desktop for the kernel's windows, runs the native programs' model tests under
 ASan and UBSan, and works through the image that ships with
-`scripts/test_desktop_workflow.py`; `desktop-guest` does that for the Wayland image.
+`scripts/test_desktop_workflow.py`. `desktop-guest` does that for the Wayland image.
+The native job also publishes the [application SDK](APP_SDK.md) as
+`app-sdk-<arch>-debug` with its archive checksum. It unpacks the archive
+outside the checkout, verifies the pinned manifest, builds both bundled
+examples and checks their executables, packages and producer record outputs.
 The workflow gate enables reports on a private copy of the debug desktop disk
 and works through the first session. [Release qualification](RELEASES.md)
 repeats it on the packaged images. On x86_64 the `distro` job also boots

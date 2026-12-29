@@ -6,6 +6,10 @@ operations are atomic, commit in order, and a rename over an existing name is
 one operation. Everything below builds on that. Results per profile are in
 [qualification/PACKAGES.md](qualification/PACKAGES.md).
 
+For a program built outside the distribution, the [application SDK](APP_SDK.md)
+exports the host tool and its parser, a program checker and an xmake rule
+that produces store packages and private producer records.
+
 ## Components
 
 | Piece | Where | Runs on |

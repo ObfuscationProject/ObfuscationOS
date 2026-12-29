@@ -581,6 +581,41 @@ jobs:
             --musl-build=build/ports/musl-$ARCH-debug --toolchain="$TOOLCHAIN" --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
+      - name: Export the application SDK
+        run: |
+          desktop=build/desktop/desktop
+          xmake app-sdk --arch="$ARCH" --mode=debug --kernel-sdk=kernel-sdk --toolchain="$TOOLCHAIN" \
+            --musl-build="build/ports/musl-$ARCH-debug" --desktop-build="$desktop" \
+            --desktop-manifest-sha256="$(sha256sum "$desktop/manifest.json" | cut -d' ' -f1)" --out=build/app-sdk
+          echo "OK_APP_SHA256=$(sha256sum build/app-sdk/manifest.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          tar --sort=name --mtime=@1708128000 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \
+            -cf "$RUNNER_TEMP/app-sdk.tar" -C build app-sdk
+          (cd "$RUNNER_TEMP" && sha256sum app-sdk.tar > app-sdk.tar.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-sdk-${{ matrix.arch }}-debug
+          path: |
+            ${{ runner.temp }}/app-sdk.tar
+            ${{ runner.temp }}/app-sdk.tar.sha256
+          if-no-files-found: error
+      - name: Build and pack both examples from the unpacked SDK outside the checkout
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/consumer.XXXXXXXX")
+          cd "$work"
+          tar -xf "$RUNNER_TEMP/app-sdk.tar"
+          export OK_APP_SDK="$work/app-sdk" OK_APP_ARCH="$ARCH" OK_APP_MODE=debug OK_APP_TOOLCHAIN="$TOOLCHAIN"
+          unset PYTHONPATH CPATH LIBRARY_PATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+          sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
+          sdk verify
+          mkdir project
+          install -m 644 app-sdk/examples/app-sdk/{xmake.lua,button.c,hello.c} project/
+          cd project
+          xmake build -P . -j2
+          for name in sdk-button sdk-hello; do
+            sdk check "build/bin/$name"
+            sdk pkg inspect "build/repo/$name-1.0.okpkg"
+            test -s "build/records/$name-1.0.okpkg.json"
+          done
       - name: Native application model tests
         if: matrix.arch == 'x86_64'
         run: |
