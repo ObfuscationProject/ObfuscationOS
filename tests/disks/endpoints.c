@@ -13,13 +13,16 @@
 
 static struct media_info info =
     {.name = "card", .model = "Reader", .logical = 512, .flags = DISK_REMOVABLE, .sectors = 16384, .generation = 7};
-static int fault, writes, untrusted, writing, syncing;
+static int fault, writes, untrusted, writing, syncing, refused, swap;
 static struct disk_row rows[4];
 static unsigned count;
 
 int __real_open(const char*, int, ...);
 int __real_fstat(int, struct stat*);
 ssize_t __real_pwrite(int, const void*, size_t, off_t);
+ssize_t __real_write(int, const void*, size_t);
+
+static void record(const char* path, const void* data, size_t length);
 
 int __wrap_open(const char* path, int flags, ...)
 {
@@ -38,6 +41,12 @@ int __wrap_open(const char* path, int flags, ...)
     }
     if (!strcmp(path, "/media/.raw01"))
     {
+        // A new card can come between the check and the open.
+        if (swap && (flags & O_ACCMODE) == O_RDWR)
+        {
+            info.generation++;
+            record("info", &info, sizeof(info));
+        }
         return __real_open("card", flags);
     }
     assert(!strncmp(path, "/run/disk-info", 14) || !strcmp(path, "/run/removable00"));
@@ -71,6 +80,16 @@ ssize_t __wrap_pwrite(int fd, const void* p, size_t n, off_t offset)
         return -1;
     }
     return __real_pwrite(fd, p, n, offset);
+}
+
+ssize_t __wrap_write(int fd, const void* p, size_t n)
+{
+    if (refused)
+    {
+        errno = refused;
+        return -1;
+    }
+    return __real_write(fd, p, n);
 }
 
 static void record(const char* path, const void* data, size_t length)
@@ -137,6 +156,13 @@ int main(void)
     int fd = __real_open("info", O_RDONLY);
     assert(fd >= 0 && read(fd, &cmd, sizeof(cmd)) == sizeof(cmd) && !close(fd));
     assert(cmd.uid == 1000 && cmd.generation == 7 && cmd.action == DISK_UNMOUNT && cmd.length == info.sectors * 512);
+    // Only the unmount of a lost disk tells of lost data.
+    record("info", &info, sizeof(info));
+    refused = ENODEV;
+    assert(disk_serve(&s, 1000, &change) == DISK_LOST);
+    refused = EIO;
+    assert(disk_serve(&s, 1000, &change) == DISK_IO);
+    refused = 0;
     info.owner = 0;
     info.flags = DISK_REMOVABLE;
     record("info", &info, sizeof(info));
@@ -154,6 +180,39 @@ int main(void)
         assert(pread(fd, first, 512, 0) == 512 && !first[510] && !first[511]);
     }
     assert(!close(fd));
+    fault = writes = writing = syncing = 0;
+    swap = 1;
+    assert(disk_serve(&s, 1000, &change) == DISK_CHANGED && !writes);
+    swap = 0;
+
+    // The reader holds a smaller card now, then none.
+    info.sectors = 8192;
+    change.review = ++info.generation;
+    record("info", &info, sizeof(info));
+    assert(!truncate("card", info.sectors * 512));
+    count = 0;
+    assert(!disk_serve(&s, 1000, &query) && count == 3);
+    assert(rows[2].bytes == info.sectors * 512 && rows[2].length == rows[2].bytes);
+    assert(!disk_serve(&s, 1000, &change) && writes);
+    info.sectors = 0;
+    record("info", &info, sizeof(info));
+    count = 0;
+    assert(!disk_serve(&s, 1000, &query) && count == 2);
+    assert(disk_serve(&s, 1000, &change) == DISK_CHANGED);
+    info.sectors = 16384;
+    info.generation = change.review = 7;
+    assert(!truncate("card", info.sectors * 512));
+
+    // A reader that was empty at boot does not spoil the inventory.
+    static const char empty[] = "vda 512 65536 1 1\ncard 512 0 0 0\n";
+    record("list", empty, sizeof(empty) - 1);
+    record("info", &info, sizeof(info));
+    count = 0;
+    assert(!disk_devices(&s) && !disk_serve(&s, 1000, &query) && count == 3 && rows[2].bytes == 16384 * 512);
+    assert(!unlink("marker"));
+    count = 0;
+    assert(!disk_serve(&s, 1000, &query) && count == 2);
+    record("marker", "", 0);
 
     // A boot USB name still needs its matching live marker and an idle device.
     static const char usb[] = "usb0 512 65536 1 1\nusb3 512 16384 0 0\n";

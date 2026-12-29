@@ -139,22 +139,20 @@ inline ok::Status publish(ok::fs::VirtualFileSystem& vfs, const ok::fs::ResolveC
     return vfs.create(context, SETUP_SESSION, ok::fs::NodeType::regular, 0644, 0, 0);
 }
 
-inline ok::Status drain(bool seal)
+// A broken target fails the shutdown's verdict, not the seal of the live root.
+inline constinit ok::Status failure{};
+
+inline void drain(bool seal)
 {
     for (ok::usize i = 0; i < published; ++i)
     {
-        if (seal && volumes[i].dirty())
+        const auto status = !seal                ? volumes[i].flush(true)
+                            : volumes[i].dirty() ? ok::Status::busy("installation write after preflight")
+                                                 : ok::Status{};
+        if (!status && failure)
         {
-            return ok::Status::busy("installation write after preflight");
-        }
-        if (!seal)
-        {
-            if (auto status = volumes[i].flush(true); !status)
-            {
-                return status;
-            }
+            failure = status;
         }
     }
-    return {};
 }
 } // namespace os::boot::setup

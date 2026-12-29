@@ -114,7 +114,13 @@ static void inventory(void)
     assert(a.count == 2 && dd_encode(&a, 8, text, sizeof(text)));
     assert(strstr(text, "disk name=nvme32n7 logical_bytes=4096 sectors512=17179869184 selected=1 partition=2\n"));
     assert(strstr(text, "disk name=sata40p2 logical_bytes=512 sectors512=9000 selected=0 partition=0\n"));
+    /* An empty card reader is a disk without sectors, never the root. */
+    const char empty[] = "vda 512 9000 1 0\nusb0 512 0 0 0\n";
+    dd_reset(&b);
+    assert(!dd_disks(&b, empty, sizeof(empty) - 1) && b.count == 2);
     const char* invalid[] = {
+        "a 512 0 1 0\n",
+        "a 512 1 1 0\nb 512 01 0 0\n",
         "a 512 1 1 0\na 512 1 0 0\n",
         "a 512 1 1 0\nb 512 1 1 0\n",
         "a 512 18446744073709551616 1 0\n",

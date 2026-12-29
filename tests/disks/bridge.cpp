@@ -2,15 +2,37 @@
 
 #include <cassert>
 #include <cstring>
+#include <string>
+
+static std::string console;
+
+extern "C" void ok_platform_console_write_char(char c)
+{
+    console += c;
+}
 
 namespace os::boot::media
 {
-struct Card final : driver::BlockDevice
+struct Card final
+    : driver::BlockDevice
+    , drivers::Medium
 {
-    bool writable = true;
-    u64 size = 32;
-    unsigned flushes{};
+    bool writable = true, pulled{}, swapped{}, broken{};
+    u64 size = 32, next = 32;
+    unsigned flushes{}, writes{};
     std::array<std::byte, 32 * 512> data{};
+
+    Status check() override
+    {
+        return pulled || swapped ? Status::no_device() : Status{};
+    }
+
+    Status reopen() override
+    {
+        size = pulled ? 0 : next;
+        swapped = pulled;
+        return check();
+    }
 
     driver::BlockGeometry geometry() const override
     {
@@ -19,6 +41,10 @@ struct Card final : driver::BlockDevice
 
     Status read_blocks(u64 first, std::span<std::byte> out) override
     {
+        if (!check())
+        {
+            return check();
+        }
         assert(first + out.size() / 512 <= size);
         std::memcpy(out.data(), data.data() + first * 512, out.size());
         return {};
@@ -26,6 +52,11 @@ struct Card final : driver::BlockDevice
 
     Status write_blocks(u64 first, std::span<const std::byte> in) override
     {
+        if (!check())
+        {
+            return check();
+        }
+        ++writes;
         assert(writable && first + in.size() / 512 <= size);
         std::memcpy(data.data() + first * 512, in.data(), in.size());
         return {};
@@ -34,16 +65,49 @@ struct Card final : driver::BlockDevice
     Status flush() override
     {
         ++flushes;
-        return {};
+        return broken ? Status::io_error() : check();
     }
 };
+
+// Only its sync reaches the disk.
+struct Volume final : Fixed
+{
+    Card* card{};
+
+    std::string_view name() const override
+    {
+        return "volume";
+    }
+
+    Metadata metadata() const override
+    {
+        return fixed(NodeType::directory, 0755, 0, 2);
+    }
+
+    Result<FileBuffer> read(usize, usize) const override
+    {
+        return Status::is_directory();
+    }
+
+    Status write(usize, std::span<const std::byte>) override
+    {
+        return Status::is_directory();
+    }
+
+    Status sync() override
+    {
+        return card->flush() ? Status{} : Status::io_error();
+    }
+};
+
+inline Volume filesystem{};
 
 // Exercise the real VFS boundary with only the filesystem provider substituted.
 inline Status open_volume(const media_command& cmd)
 {
     assert(cmd.fs == FS_EXFAT);
     owner = cmd.uid;
-    volume = &root;
+    volume = filesystem.card ? static_cast<Node*>(&filesystem) : &root;
     return {};
 }
 
@@ -75,8 +139,14 @@ void check()
     card.writable = true;
     assert(!drive.bytes.write(sizeof(card.data) - 1, boot));
     assert(drive.bytes.write(0, boot));
-    assert(!drain(true) && !card.flushes);
-    assert(drain(false) && drain(true) && card.flushes == 1);
+    drain(true);
+    assert(!failure && !card.flushes);
+    // The first failure stays for the verdict.
+    drain(false);
+    assert(failure.code() == StatusCode::busy);
+    failure = {};
+    drain(true);
+    assert(failure && card.flushes == 1);
     assert(drive.bytes.read(0, 512).value().data[3] == boot[3]);
     media_command cmd{0, 0, sizeof(card.data), DISK_MOUNT, 0, 1000, FS_EXFAT};
     auto send = [&] { return drive.status.write(0, std::as_bytes(std::span{&cmd, 1})); };
@@ -103,9 +173,141 @@ void check()
     card.size = 32;
     assert(send() && card.flushes == 2 && !drive.bytes.read(0, 1) && !send());
 }
+
+// Everything after the first test's eject starts from a fresh reader.
+struct Reader
+{
+    Card card;
+    Drive& drive{drives[0]};
+    std::array<std::byte, 512> boot{};
+
+    explicit Reader(bool empty = false)
+    {
+        disks = {};
+        assert(disks.append({&card, "usb3", "usb", 512, "Acme Stick 41", true, &card}));
+        disks.selected = 1;
+        failure = {};
+        console.clear();
+        filesystem.card = &card;
+        std::memcpy(boot.data() + 3, "EXFAT   ", 8);
+        boot[510] = std::byte{0x55};
+        boot[511] = std::byte{0xaa};
+        std::memcpy(card.data.data(), boot.data(), 512);
+        if (empty)
+        {
+            card.pulled = card.swapped = true;
+            card.size = 0;
+        }
+        drive.info = {};
+        drive.present = true;
+        drive.introduce();
+    }
+
+    // As the disk worker opens it: a retained node.
+    Node* open(const char* name)
+    {
+        auto file = root.lookup_child_retained(name);
+        assert(file);
+        return file.value();
+    }
+
+    media_info look()
+    {
+        media_info info{};
+        auto bytes = drive.status.read(0, sizeof(info));
+        assert(bytes && bytes.value().size == sizeof(info));
+        std::memcpy(&info, bytes.value().data.data(), sizeof(info));
+        return info;
+    }
+
+    Status send(unsigned action, u64 generation)
+    {
+        const media_command
+            cmd{generation, 0, action == DISK_MOUNT ? drive.info.sectors * 512 : 0, action, 0, 1000, FS_EXFAT};
+        return drive.status.write(0, std::as_bytes(std::span{&cmd, 1}));
+    }
+};
+
+void exchange()
+{
+    Reader r;
+    __builtin_memcpy(r.drive.bytes.file, ".raw00", 7);
+    __builtin_memcpy(r.drive.status.file, ".info00", 8);
+    const auto old = r.look();
+    assert(old.sectors == 32 && !std::strcmp(old.model, "Acme Stick 41"));
+    // A formatter holds the raw file while the card changes and others look.
+    auto* raw = r.open(".raw00");
+    assert(raw->write(512, r.boot) && r.card.writes == 1);
+    r.card.swapped = true;
+    r.card.next = 16;
+    assert(r.look().generation == r.drive.info.generation && r.card.swapped);
+    assert(raw->write(1024, r.boot).code() == StatusCode::no_device && !raw->sync() && r.card.writes == 1);
+    assert(raw->release());
+    // Now the new card opens as another disk under the same name.
+    const auto next = r.look();
+    assert(next.sectors == 16 && next.generation > old.generation && !r.drive.io.dirty());
+    assert(console == "OK_MEDIA_LOST disk=usb3\n");
+    assert(!r.send(DISK_MOUNT, old.generation) && r.drive.bytes.metadata().size == 16 * 512);
+    assert(r.send(DISK_MOUNT, next.generation) && mounted == 0);
+    // Under a mount nothing opens the next card, and the unmount says so.
+    r.card.swapped = true;
+    assert(r.look().mounted == 0 && r.look().owner == 1000 && r.card.swapped);
+    const auto busy = r.drive.info.generation;
+    assert(r.send(DISK_UNMOUNT, busy).code() == StatusCode::no_device && mounted < 0 && !volume);
+    assert(!r.look().owner && !r.card.swapped);
+    // A command for the last card finds the new one before anything is opened.
+    r.card.swapped = true;
+    assert(r.send(DISK_MOUNT, r.drive.info.generation).code() == StatusCode::no_device && mounted < 0);
+    assert(r.send(DISK_MOUNT, r.look().generation) && r.send(DISK_UNMOUNT, r.drive.info.generation));
+
+    Reader empty(true);
+    const auto none = empty.look();
+    assert(!none.sectors && empty.look().generation == none.generation);
+    assert(!empty.drive.bytes.read(0, 1) && !empty.send(DISK_MOUNT, none.generation));
+    empty.card.pulled = false;
+    assert(empty.look().sectors == 32 && empty.drive.bytes.read(0, 1));
+    empty.card.pulled = true;
+    assert(!empty.look().sectors && !empty.drive.bytes.read(0, 1));
+}
+
+void vanish()
+{
+    // A pulled disk cannot veto the shutdown, whether it was mounted or written raw.
+    for (bool mount : {true, false})
+    {
+        Reader r;
+        if (mount)
+        {
+            assert(r.send(DISK_MOUNT, r.drive.info.generation));
+        }
+        else
+        {
+            assert(r.drive.bytes.write(0, r.boot));
+        }
+        r.card.pulled = true;
+        drain(false);
+        drain(true);
+        assert(failure && console == "OK_MEDIA_LOST disk=usb3\n");
+        if (mount)
+        {
+            assert(r.send(DISK_UNMOUNT, r.drive.info.generation).code() == StatusCode::no_device && mounted < 0);
+        }
+    }
+    // One that is still there and refuses its flush stays an error, and mounted.
+    Reader r;
+    assert(r.send(DISK_MOUNT, r.drive.info.generation));
+    r.card.broken = true;
+    assert(r.send(DISK_UNMOUNT, r.drive.info.generation).code() == StatusCode::io_error && mounted == 0);
+    drain(false);
+    assert(failure.code() == StatusCode::io_error && console.empty());
+    r.card.broken = false;
+    assert(r.send(DISK_UNMOUNT, r.drive.info.generation) && mounted < 0);
+}
 } // namespace os::boot::media
 
 int main()
 {
     os::boot::media::check();
+    os::boot::media::exchange();
+    os::boot::media::vanish();
 }

@@ -80,7 +80,9 @@ DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
 // refuses at once. The filesystem expects a wait, so repeat such a request
 // until the gate opens or a second passes. Pulled disks keep failing: the
 // host never reuses a publication that is still referenced.
-class UsbDisk final : public ok::driver::BlockDevice
+class UsbDisk final
+    : public ok::driver::BlockDevice
+    , public drivers::Medium
 {
 public:
     drivers::BlockDriver* driver{};
@@ -103,6 +105,16 @@ public:
     ok::Status flush() override
     {
         return admitted([&] { return driver->device().flush(); });
+    }
+
+    ok::Status check() override
+    {
+        return admitted([&] { return driver->medium()->check(); });
+    }
+
+    ok::Status reopen() override
+    {
+        return admitted([&] { return driver->medium()->reopen(); });
     }
 
     template <class Request>
@@ -156,7 +168,9 @@ void append_usb_disks(DiskCatalog& catalog)
             continue;
         }
         usb_disks[i].driver = driver;
-        static_cast<void>(catalog.append({&usb_disks[i], usb_names[i], "usb", 512, {}, true}));
+        static_cast<void>(catalog.append(
+            {&usb_disks[i], usb_names[i], "usb", 512, driver->model(), true, driver->medium() ? &usb_disks[i] : nullptr}
+        ));
     }
 }
 
@@ -170,53 +184,86 @@ public:
 
     ok::Status shutdown_capability() const override
     {
-        return visit([](auto& owner) { return owner.shutdown_capability(); });
+        return visit([](auto& owner) { return owner.shutdown_capability(); }, false);
     }
 
     ok::Status preflight_shutdown() const override
     {
-        return visit([](auto& owner) { return owner.preflight_shutdown(); });
+        return visit([](auto& owner) { return owner.preflight_shutdown(); }, false);
     }
 
+    // The root is sealed before this. A failure only spoils the verdict.
     ok::Status stop_shutdown() override
     {
-        return visit([](auto& owner) { return owner.stop_shutdown(); });
+        return visit([](auto& owner) { return owner.stop_shutdown(); }, true);
     }
 
 private:
-    template <class Action>
-    static ok::Status visit(Action action)
+    static bool holds_root(const drivers::BlockDriver& driver)
     {
-        if (block_slot.driver)
+        const auto* root = disks.entries[disks.selected].device;
+#ifdef OS_SETUP_TARGET
+        if (second_virtio && second_virtio == root)
         {
-            if (auto status = action(*block_slot.driver); !status)
+            return true;
+        }
+#endif
+        return &const_cast<drivers::BlockDriver&>(driver).device() == root;
+    }
+
+    static bool holds_root(const drivers::DiskDriver& driver)
+    {
+        for (const auto& disk : driver.disks())
+        {
+            if (disk.device == disks.entries[disks.selected].device)
             {
-                return status;
+                return true;
             }
+        }
+        return false;
+    }
+
+    // Only the root's own driver can refuse a shutdown: another disk may be
+    // broken or gone, and the root still needs its seal. The stop reaches all.
+    template <class Action>
+    static ok::Status visit(Action action, bool all)
+    {
+        ok::Status result{};
+        const auto keep = [&](ok::Status status)
+        {
+            if (result)
+            {
+                result = status;
+            }
+        };
+        if (block_slot.driver && (all || holds_root(*block_slot.driver)))
+        {
+            keep(action(*block_slot.driver));
         }
         for (auto& slot : storage_slots)
         {
-            if (slot.driver)
+            if (slot.driver && (all || holds_root(*slot.driver)))
             {
-                if (auto status = action(*slot.driver); !status)
-                {
-                    return status;
-                }
+                keep(action(*slot.driver));
             }
         }
-        // The host's own stop ejects every disk. Only the root's outcome belongs
-        // to the storage seal.
         for (auto& disk : usb_disks)
         {
-            if (disk.driver && disks.entries[disks.selected].device == &disk)
+            if (!disk.driver)
             {
-                if (auto status = UsbDisk::admitted([&] { return action(*disk.driver); }); !status)
-                {
-                    return status;
-                }
+                continue;
+            }
+            if (disks.entries[disks.selected].device == &disk)
+            {
+                keep(UsbDisk::admitted([&] { return action(*disk.driver); }));
+            }
+            else if (all)
+            {
+                // The host's own stop has ejected this one. Ask how that went.
+                keep(disk.driver->shutdown_capability());
             }
         }
-        return {};
+        return result;
     }
 };
 

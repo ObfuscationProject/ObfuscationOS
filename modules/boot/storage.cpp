@@ -342,19 +342,13 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
 #ifdef OS_SETUP_TARGET
     if (final)
     {
-        if (auto status = os::boot::setup::drain(storage_shutdown_phase != StorageShutdownPhase::idle); !status)
-        {
-            return status;
-        }
+        os::boot::setup::drain(storage_shutdown_phase != StorageShutdownPhase::idle);
     }
 #endif
 #if !defined(OS_RECOVERY_TARGET) && !defined(OS_SETUP_TARGET)
     if (final)
     {
-        if (auto status = os::boot::media::drain(storage_shutdown_phase != StorageShutdownPhase::idle); !status)
-        {
-            return status;
-        }
+        os::boot::media::drain(storage_shutdown_phase != StorageShutdownPhase::idle);
     }
 #endif
     return final ? driver->preflight_shutdown() : driver->shutdown_capability();
@@ -406,6 +400,8 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
         {
             return ok::Status::unsupported("raw recovery disk is not the published module device");
         }
+        // One dead disk must not keep the others from their flush.
+        ok::Status flushed{};
         for (auto* volume = &raw_disk; volume; volume = volume->next)
         {
             const auto geometry = volume->device()->geometry();
@@ -416,13 +412,13 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
             // Only the drained preflight can wait for a flush.
             if (storage_shutdown_phase == StorageShutdownPhase::idle)
             {
-                if (auto status = volume->flush(true); !status)
+                if (auto status = volume->flush(true); !status && flushed)
                 {
-                    return status;
+                    flushed = status;
                 }
             }
         }
-        return driver->preflight_shutdown();
+        return flushed ? driver->preflight_shutdown() : flushed;
     }
 #endif
     if (auto status = journal_owner(vfs); !status)
@@ -1311,6 +1307,17 @@ ok::Status DistributionRuntime::shutdown_storage_seal(
     {
         return status;
     }
+#if defined(OS_SETUP_TARGET)
+    if (!setup::failure)
+    {
+        return setup::failure;
+    }
+#elif !defined(OS_RECOVERY_TARGET)
+    if (!media::failure)
+    {
+        return media::failure;
+    }
+#endif
     return unused_playback_status();
 }
 } // namespace os::boot

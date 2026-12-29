@@ -108,6 +108,8 @@ const char* disk_message(unsigned result, int zh)
         {"No space left", "空间不足"},
         {"Cancelled before writing", "已在写入前取消"},
         {"Service unavailable. Refresh to check the disk.", "服务不可用。请刷新并检查磁盘。"},
+        {"The disk was removed or replaced before it was unmounted. Changes not yet written are lost.",
+         "磁盘在卸载前已被移除或更换。尚未写入的更改已丢失。"},
         {"Ready", "就绪"},
         {"Reading disks…", "正在读取磁盘…"},
         {"Checking the disk…", "正在检查磁盘…"},

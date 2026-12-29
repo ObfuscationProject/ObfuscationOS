@@ -74,9 +74,32 @@ void unused_output()
 struct UsbPublication final
     : os::drivers::BlockDriver
     , ok::driver::BlockDevice
+    , os::drivers::Medium
 {
     ok::u32 sector{512};
-    unsigned busy{}, requests{}, stops{};
+    unsigned busy{}, requests{}, stops{}, opened{};
+    ok::Status verdict{};
+
+    std::string_view model() const override
+    {
+        return "Acme Stick 7 SN41";
+    }
+
+    os::drivers::Medium* medium() override
+    {
+        return this;
+    }
+
+    ok::Status check() override
+    {
+        return gate();
+    }
+
+    ok::Status reopen() override
+    {
+        ++opened;
+        return gate();
+    }
 
     ok::Status gate()
     {
@@ -116,7 +139,7 @@ struct UsbPublication final
 
     ok::Status shutdown_capability() const override
     {
-        return {};
+        return verdict;
     }
 
     ok::Status preflight_shutdown() const override
@@ -128,6 +151,39 @@ struct UsbPublication final
     {
         ++stops;
         return gate();
+    }
+};
+
+// A second controller with a broken data disk.
+struct Broken final : os::drivers::DiskDriver
+{
+    unsigned asked{}, stops{};
+
+    ok::Status activate(ok::u32) override
+    {
+        return {};
+    }
+
+    std::span<const os::drivers::Disk> disks() const override
+    {
+        return {};
+    }
+
+    ok::Status shutdown_capability() override
+    {
+        return preflight_shutdown();
+    }
+
+    ok::Status preflight_shutdown() override
+    {
+        ++asked;
+        return ok::Status::busy();
+    }
+
+    ok::Status stop_shutdown() override
+    {
+        ++stops;
+        return ok::Status::fault();
     }
 };
 
@@ -145,20 +201,36 @@ void usb_catalog()
     // The filesystems count 512-byte sectors, so the other disk is given back.
     assert(catalog.count == 1 && released == 1 && catalog.entries[0].name == "usb0");
     assert(catalog.entries[0].source == "usb" && catalog.entries[0].removable);
+    assert(catalog.entries[0].model == "Acme Stick 7 SN41");
     auto& disk = *catalog.entries[0].device;
     usb_media[0].busy = 3;
     assert(disk.flush() && usb_media[0].requests == 4);
     usb_media[0].busy = ~0U;
     assert(!disk.flush());
-    usb_media[0].busy = 0;
+    // The seat's poll can hold the gate here too.
+    usb_media[0].busy = 2;
+    assert(catalog.entries[0].medium->check() && !usb_media[0].busy);
+    usb_media[0].busy = 2;
+    assert(catalog.entries[0].medium->reopen() && usb_media[0].opened == 3);
     disks = catalog;
     disks.entries[1] = {&usb_media[1], "vda", "virtio", 512};
     disks.count = 2;
     disks.root = &disk;
     assert(block_driver() && block_driver()->stop_shutdown() && usb_media[0].stops == 1);
-    // A data disk's last flush is no part of the root's seal.
+    // A data disk's last flush cannot stop the root's seal, but the verdict
+    // after the seal has it.
     disks.selected = 1;
     assert(block_devices.stop_shutdown() && usb_media[0].stops == 1);
+    usb_media[0].verdict = ok::Status::io_error();
+    assert(block_devices.shutdown_capability() && block_devices.preflight_shutdown());
+    assert(block_devices.stop_shutdown().code() == ok::StatusCode::io_error && usb_media[0].stops == 1);
+    usb_media[0].verdict = {};
+    Broken broken;
+    storage_slots[0].driver = &broken;
+    disks.selected = 0;
+    assert(block_devices.shutdown_capability() && block_devices.preflight_shutdown() && !broken.asked);
+    assert(!block_devices.stop_shutdown() && broken.stops == 1 && usb_media[0].stops == 2);
+    storage_slots[0] = {};
     disks = {};
     usb_disks = {};
 }
