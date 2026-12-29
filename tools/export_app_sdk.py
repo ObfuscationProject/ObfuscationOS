@@ -17,6 +17,8 @@ import musl_cc
 import musl_source
 import okpkg
 import ports
+import sdk_contract
+import sdk_cross
 from build_musl_probe import admit_musl_build
 from release_paths import check_paths
 from stage_rootfs import VERSION
@@ -211,6 +213,8 @@ def produce(args, root: Path) -> dict:
         artifact(desktop, apps["files"], "stage/share/" + name, usr / "share" / name)
     for name in app_sdk.HOST_FILES:
         install(ROOT / name, root / name)
+    (root / "bin/oksdk").chmod(0o755)
+    install(ROOT / "tools/appkit/appkit.h", usr / "include/appkit/appkit.h")
     for name in app_sdk.HEADERS:
         if not name.startswith("ok/"):
             install(ROOT / "lib" / name, usr / "include" / name, apps["sources"]["lib/" + name])
@@ -252,13 +256,16 @@ def produce(args, root: Path) -> dict:
         components["gcc-soft-fp"] = {"version": pin["version"], "sha256": pin["archive_sha256"],
                                      "license": "LGPL-2.1-or-later with linked-executable permission and " +
                                                 components["libgcc"]["license"]}
-    return {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": app_sdk.INTERFACE, "arch": arch, "mode": mode,
+    record = {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": app_sdk.INTERFACE, "arch": arch, "mode": mode,
             "backend": "native", "driver": settings, "cxx": cxx, "package_format": okpkg.FORMAT,
             "components": components, "kernel_sdk": {"version": kernel["kernel_version"], "abi": kernel["abi_version"],
                 "sha256": kernel_pin, "window_version": kernel_sdk.WINDOW_VERSION},
-            "toolchain": {"triple": tools["triple"], "version": tools["version"],
-                          "sha256": {k: tools["tool_sha256"][k] for k in app_sdk.TOOLS}},
-            "files": app_sdk.inventory(root)}
+            "toolchain": {"triple": tools["triple"], "version": tools["version"], "linux_target": tools["linux_target"],
+                          "sha256": {k: tools["tool_sha256"][k] for k in app_sdk.TOOLS}}}
+    sdk_cross.generate(root, record)
+    sdk_contract.generate(root, record, str(compiler).removesuffix("gcc") + "nm")
+    record["files"] = app_sdk.inventory(root)
+    return record
 
 
 def export(args) -> str:

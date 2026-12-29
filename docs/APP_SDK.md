@@ -6,7 +6,7 @@ Linux system call interface. The desktop toolkit draws into windows managed
 through `/dev/windows`. A command-line program needs no desktop.
 
 You can build on a Linux host without checking out ObfuscationOS or
-ObfuscationKernel. You need Python 3.10 or newer, xmake, a host C11 compiler
+ObfuscationKernel. You need Python 3.10 or newer, a host C11 compiler
 called `cc` for the package parser, and the matching
 [SysToolchain](../README.md#toolchain) installation. Set `OK_APP_TOOLCHAIN`
 to the directory containing `bin/<triple>-gcc` and the matching Binutils.
@@ -14,7 +14,121 @@ The manifest gives the target triple in `toolchain.triple`.
 The SDK supplies libraries and build tools. It does not contain a compiler,
 an operating system image or any signing key.
 
-## Start with the two examples
+## Use oksdk
+
+Start with the [tested bilingual window tutorial](SDK_TUTORIAL.md) and
+[interface 1](SDK_INTERFACE.md). Both ship inside the SDK. Use only an
+authenticated export. Set the five OK_APP variables shown below and put
+`$OK_APP_SDK/bin` on PATH. The executable `oksdk` uses Python's standard
+library. It needs no checkout, kernel headers or Python packages. The
+host compiler builds the guest format and icon parsers in scratch space.
+xmake is optional for this workflow.
+
+- `oksdk doctor` checks the pin, files, ABI, compiler and tools, including
+  nm, host cc, debugfs, resize2fs and the profile's QEMU executable.
+  Use `--qemu PATH` or OK_APP_QEMU to override its name. Missing guest
+  tools don't prevent building or publishing.
+- `oksdk new demo --template console` creates a C program. Use `window`
+  for C with AppKit or `window-cpp` for C++20. Use `--dir .` in an empty
+  directory. The C++ example uses the compiler frontend without the
+  standard library, exceptions or RTTI. Remove `minimal_cxx` for an SDK
+  with hosted libstdc++. Use C++ header wrappers with that export only.
+- Run the other project commands beside `app.json`. It names the version,
+  summary, exported commands, licence identifier, sources, optional
+  launcher ID and guest tests. Put additional files below `assets/share`.
+  Replace the private placeholder LICENSE and identifier before publishing.
+  `oksdk lint` checks names, common SPDX identifiers or a LicenseRef,
+  a nonempty notice, literal includes and private imports. The guest
+  parser checks the bilingual launcher, command and icon, including PNG
+  decoding. Templates require an explicit icon. Lint cannot prove licence
+  compliance or follow arbitrary generated code or macros.
+- `oksdk build` writes a checked executable in `bin`, unstripped copies
+  in `symbols` and `compile_commands.json` under `build/ARCH/MODE`.
+  Point the editor there. Pick debug mode for source lines. `oksdk package`
+  rebuilds and writes to `repo` and `records` there. Use `--out DIR`
+  consistently for a different output. The tutorial shows indexing, signing
+  and verification. The index covers every package in that directory.
+  Combine multiple projects by packaging into a common fresh output
+  for the same profile. Publish only the signed repo. Keep its sibling
+  catalogue, records and keys private.
+- For multiple profiles, put one object per architecture in a local JSON
+  file. For example, one entry is
+  `"arm32":{"sdk":"sdk/arm32","mode":"debug","sha256":"PIN","toolchain":"tc/arm"}`.
+  Paths are relative to that file. Include `ppc_clang` on ppc.
+  `oksdk build --arch all --profiles profiles.json` requires all ten
+  entries and builds serially into separate directories. The same works
+  with doctor and package. Select one with `--arch rv64`.
+
+### Existing projects
+
+Use `oksdk new demo --template port --system cmake` and put the trusted
+existing project in `demo/upstream`. Choose `autoconf` for a release tree
+with an executable configure or `make` for a Makefile. Set `program` to the
+built executable relative to the build directory, `options` to an argument
+array for configure, CMake or make, and `cxx` to true for hosted C++
+startup. Makefiles must honour CC, CXX, AR and RANLIB. Use cross-aware
+projects that never execute target tools at build time. Each build keeps
+its generated port sources under the profile output for editors. Remove
+old port directories when finished. See the [external recipes](STORE.md)
+for independent pinned archives and dependencies.
+
+Alternatively use the export's `cross/toolchain.cmake` with
+`-DCMAKE_TOOLCHAIN_FILE=`, `cross/meson.ini` as the Meson cross file
+(with @DIRNAME@ support), or include `cross/xmake.lua` for the okgui
+package. Use bin/ok-cc, bin/ok-c++, bin/ok-ar and bin/ok-ranlib for
+target tools. Clear PKG_CONFIG_PATH and set PKG_CONFIG_LIBDIR to the
+absolute `cross/pkgconfig` directory for okgui and image. The wrappers
+select the same compiler, headers, startup files, link script, supplements
+and personality marker as oksdk. They verify the SDK on standalone use.
+For repeated invocations configure once as below and point OK_APP_DRIVER
+at the resulting private driver.json for that build. Regenerate local
+build directories, drivers and editor databases after moving the SDK.
+
+### Run, test and debug
+
+Use a matching disposable **maintenance** image with a journalled ext4
+root, /bin/pkg, /srv and a root oksh prompt on serial. A product login
+image will not work. For windows include the native window compositor
+and fonts on the disk and supply the same build's window-probe with
+`--app` support. The probe is an image fixture. Its manager interface
+stays outside the SDK. Image publishers can bundle the disk as
+`disk.img`, the loader as `kernel.bin` on x86 or `kernel.elf` elsewhere,
+and the optional `window-probe` as regular files at the root of a tar.
+For a URL require an independent SHA-256 of the tar. Use only trusted
+images and projects.
+
+```sh
+oksdk test --kernel "$KERNEL" --rootfs "$DISK"
+oksdk run --kernel "$KERNEL" --rootfs "$DISK" --probe "$PROBE"
+oksdk run --image "$IMAGE_HTTPS_URL" --image-sha256 "$IMAGE_PIN" --gdb 1234 --timeout 900
+```
+
+Both commands rebuild and boot a fresh copy. They use resize2fs and
+debugfs on that copy, create a random signing key in memory and stage
+only the public key and signed repository. The guest installs the exact
+version using pkg with a temporary key directory. The serial console
+streams to the terminal. A failed install, missing journalled root,
+nonzero exit, lost prompt or timeout fails the command. The default
+timeout is 300 seconds per step. QEMU and scratch files go away on exit.
+Choose a QEMU display with `--display` (default sdl for windows).
+Pass program arguments with repeated `--arg=VALUE`.
+
+Tests run the first exported command with each entry in `tests`, for
+example `[{"args":["--test"],"expect":"passed"}]`. Expected lines are
+optional. Use short printable ASCII arguments. The greeting tests the
+translation path without opening a window. Set `"window":true` on a
+test for a graphical session and provide the probe. The probe starts
+the compositor, creates a desktop and runs the application as uid 1000.
+The maintenance console itself runs programs as root.
+
+With `--gdb 1234`, QEMU pauses before boot and listens on loopback.
+In a target-aware GDB use `file PATH/hello.debug` from the printed symbol
+directory, `target remote 127.0.0.1:1234`, `hbreak main` and `continue`.
+Map `/usr/src/app` to the project with GDB's `set substitute-path`.
+This is a system debugger. Other processes may map the same addresses.
+Verify the instruction bytes and current process at a stop.
+
+## Start with the two xmake examples
 
 Get the SDK archive for your system's **architecture and mode** and its
 SHA-256 from a trusted source. Start in a fresh directory containing
@@ -167,7 +281,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 packages = {p.stem: json.loads(p.read_bytes())
-            for p in sorted(Path("build/records").glob("*.okpkg.json"))}
+            for p in sorted(Path("build/records").glob("*.json"))}
 Path("build/catalogue.json").write_text(json.dumps({"packages": packages}))
 PY
 sdk pkg keygen --out build/test-keys

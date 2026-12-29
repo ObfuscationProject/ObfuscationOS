@@ -5,8 +5,8 @@
 #include <stdarg.h>
 #include <string.h>
 
-static const char package_magic[] = "OKPKG 1\n";
-static const char index_magic[] = "OKPKGINDEX 1";
+static const char package_magic[] = OKPKG_FORMAT_NAME " " OKPKG_FORMAT_VERSION "\n";
+static const char index_magic[] = OKPKG_FORMAT_NAME "INDEX " OKPKG_FORMAT_VERSION;
 
 static int fail(char* error, size_t size, const char* format, ...)
 {
@@ -866,7 +866,7 @@ int okpkg_parse_package(
     size_t magic = sizeof(package_magic) - 1;
     if (size < magic || memcmp(blob, package_magic, magic))
     {
-        return fail(error, error_size, "not an OKPKG 1 package");
+        return fail(error, error_size, "invalid package magic");
     }
     if (size > OKPKG_PACKAGE_MAX + OKPKG_MANIFEST_MAX + 64)
     {
@@ -961,7 +961,7 @@ int okpkg_parse_index(const char* text, size_t size, struct okpkg_index* index, 
         {
             if (strcmp(line, index_magic))
             {
-                return fail(error, error_size, "not an OKPKGINDEX 1 index");
+                return fail(error, error_size, "invalid index magic");
             }
         }
         else if (number == 1)
@@ -1018,7 +1018,7 @@ int okpkg_parse_index(const char* text, size_t size, struct okpkg_index* index, 
             {
                 return fail(error, error_size, "bad index layout on line %u", number + 1);
             }
-            okpkg_format(expected, sizeof(expected), "%s-%s.okpkg", row->name, row->version);
+            okpkg_format(expected, sizeof(expected), "%s-%s" OKPKG_EXTENSION, row->name, row->version);
             if (strcmp(expected, row->file))
             {
                 return fail(error, error_size, "index file name differs: %s", row->file);

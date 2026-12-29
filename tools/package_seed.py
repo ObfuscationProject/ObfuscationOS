@@ -65,7 +65,7 @@ def store_name(filename: str) -> str | None:
     from build_store import RECIPES
     for name in RECIPES:
         prefix = name + "-"
-        if filename.startswith(prefix) and okpkg.VERSION.fullmatch(filename[len(prefix):].removesuffix(".okpkg")):
+        if filename.startswith(prefix) and okpkg.VERSION.fullmatch(filename[len(prefix):].removesuffix(okpkg.EXTENSION)):
             return name
     return None
 
@@ -84,10 +84,10 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
     elif "pace" in descriptors and filename == okpkg.package_filename("pace", descriptors["pace"]["version"]):
         builder, license, direct = "build_pace", descriptors["pace"]["license"], ["pace"]
         embedded = {name: name for name in PACE_NOTICES}
-    elif filename == "wayland-bridge-1.0.okpkg":
+    elif filename == okpkg.package_filename("wayland-bridge", "1.0"):
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
-    elif filename in ("greet-1.0.okpkg", "greet-2.0.okpkg"):
+    elif filename in (okpkg.package_filename("greet", "1.0"), okpkg.package_filename("greet", "2.0")):
         builder, license, direct = "build_packages", "GPL-3.0-only", []
     else:
         raise ValueError(f"no reviewed package recipe for {filename}")

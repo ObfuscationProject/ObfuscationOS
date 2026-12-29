@@ -245,6 +245,12 @@ before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
 package and replaces it only after the archive and manifest are complete.
 
+The [application SDK runner](APP_SDK.md#run-test-and-debug) can use the
+matching `stage/bin/window-probe` as part of a disposable development
+image. Its `--app COMMAND [ARGS...]` mode starts a compositor and runs
+the command on a fresh desktop as uid 1000, returning the program's exit
+status. This fixture stays out of product images and application headers.
+
 ### Checks
 
 - `scripts/test_window_compositor_model.py` runs 25 random sequences of 400

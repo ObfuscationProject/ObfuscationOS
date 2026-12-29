@@ -11,6 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Also read by the host writer. */
+#define OKPKG_FORMAT_NAME "OKPKG"
+#define OKPKG_FORMAT_VERSION "1"
+#define OKPKG_EXTENSION ".okpkg"
+
 #define OKPKG_COMPONENT_MAX 31u /* kernel VFS name limit */
 #define OKPKG_PATH_MAX 200u
 #define OKPKG_NAME_MAX 24u
