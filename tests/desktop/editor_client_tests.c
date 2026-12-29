@@ -1,5 +1,6 @@
 /* The compositor need not deliver Enter's release after a focus change. */
 #define main editor_main
+#define gui_reporting trace_on
 #define gui_window_watch watch_completion
 #define gui_window_set_timer set_timer
 #define gui_window_unwatch unwatch_completion
@@ -18,7 +19,12 @@
 
 #include <assert.h>
 
-static int exits, draws, no_snapshot, deny_handler, interval;
+static int exits, draws, no_snapshot, deny_handler, interval, tracing;
+
+int trace_on(void)
+{
+    return tracing;
+}
 
 void set_timer(gui_window* window, int ms)
 {
@@ -595,6 +601,181 @@ static void test_save_as(gui_fontset* fonts)
     assert(!rmdir("drafts"));
 }
 
+static int source_load(void* context, const char* path, char** data, size_t* length)
+{
+    *length = !strcmp(path, "large.c") ? (10u << 20) - 16 : (192u << 10);
+    *data = malloc(*length);
+    assert(*data);
+    const char line[] = "int value = 1;\n";
+    for (size_t i = 0; i < *length; i += sizeof(line) - 1)
+    {
+        memcpy(*data + i, line, *length - i < sizeof(line) - 1 ? *length - i : sizeof(line) - 1);
+    }
+    memcpy(*data + *length - 5, "\nint\n", 5);
+    return 0;
+}
+
+static int source_save(void* context, const char* path, const char* data, size_t length)
+{
+    return 0;
+}
+
+static void syntax_key(struct app* a, int code, unsigned mods)
+{
+    gui_key k;
+    gui_key_translate(code, mods, 1, &k);
+    key(a, &k);
+}
+
+static int drain_syntax(struct app* a)
+{
+    int ticks = 0;
+    while (interval > 0 && interval < 100)
+    {
+        timer(a);
+        assert(a->ed.code.scanned <= 65536 && ++ticks < 1024);
+    }
+    return ticks;
+}
+
+static void test_offscreen_tick(gui_fontset* fonts)
+{
+    static struct app a;
+    a.watch.fd = -1;
+    editor_io io = {.load = source_load};
+    assert(!editor_init(&a.ed, fonts, NULL, &io, 560, 432));
+    editor_open(&a.ed, "small.c");
+    after_event(&a);
+    timer(&a);
+    assert(a.ed.code.next > 65536 && interval == 4);
+    int fds[2], saved = dup(STDOUT_FILENO), before = draws;
+    assert(saved >= 0 && !pipe(fds) && dup2(fds[1], STDOUT_FILENO) >= 0);
+    close(fds[1]);
+    tracing = 1;
+    timer(&a);
+    tracing = 0;
+    assert(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+    char log[256] = {0};
+    assert(read(fds[0], log, sizeof(log) - 1) > 0);
+    close(fds[0]);
+    assert(draws == before && strstr(log, "OK_EDIT ev=1 tick\n") && strstr(log, "OK_EDIT unchanged=1 drawn=0\n"));
+    drain_syntax(&a);
+    editor_free(&a.ed);
+}
+
+static void test_warning(gui_fontset* fonts, int reload, int narrow)
+{
+    static struct app a;
+    editor* ed = &a.ed;
+    a.watch.fd = -1;
+    a.chrome.status = fonts;
+    int width = narrow ? 260 : 560;
+    editor_io io = {.load = source_load};
+    assert(!editor_init(ed, fonts, &a.chrome, &io, width, 432));
+    editor_open(ed, "note.txt");
+    press(ed, 30, 0);
+    assert(ed->dirty);
+    if (reload)
+    {
+        ed->menu->action(ed->menu, 1, ed);
+        ed->menu->action(ed->menu, 1, ed);
+        assert(ed->dirty && ed->open_armed[0]);
+    }
+    else
+    {
+        press(ed, 17, GUI_MOD_CTRL);
+        assert(ed->quit_armed);
+    }
+    gui_canvas canvas;
+    uint32_t* pixels = calloc((size_t)width * 432, 4);
+    assert(pixels);
+    gui_canvas_init(&canvas, pixels, width, 432, width);
+    if (!narrow)
+    {
+        canvas.bounds = (gui_rect){0, 0, 12, 12};
+        gui_canvas_unclip(&canvas);
+    }
+    draw(&a, &canvas);
+    presented(&a, 1, 0);
+    assert(ed->quit_shown != ed->quit_warning);
+    if (!narrow)
+    {
+        gui_canvas_init(&canvas, pixels, width, 432, width);
+        draw(&a, &canvas);
+        presented(&a, 2, 0);
+        assert(ed->quit_shown == ed->quit_warning);
+        if (reload)
+        {
+            ed->menu->action(ed->menu, 1, ed);
+            assert(!ed->dirty);
+        }
+        else
+        {
+            press(ed, 17, GUI_MOD_CTRL);
+            assert(ed->quit);
+        }
+    }
+    free(pixels);
+    editor_free(ed);
+}
+
+static void test_slices(gui_fontset* fonts, int mode)
+{
+    static struct app client;
+    struct app* a = &client;
+    editor* ed = &a->ed;
+    a->watch.fd = -1;
+    editor_io io = {.load = source_load, .save = source_save};
+    assert(!editor_init(ed, fonts, NULL, &io, 560, 432));
+    editor_open(ed, mode == 1 ? "note.txt" : mode == 2 ? "small.c" : "large.c");
+    after_event(a);
+    if (mode == 1)
+    {
+        syntax_key(a, 31, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+        gui_set_text(ed->path_entry, "named.c");
+        syntax_key(a, 28, 0);
+        assert(!strcmp(ed->path, "named.c"));
+    }
+    if (mode)
+    {
+        assert(ed->code.scanned <= 65536 && interval > 0 && interval < 100);
+        assert(syntax_at(&ed->code, 0) == KEYWORD);
+        assert(drain_syntax(a) > 1 && syntax_at(&ed->code, ed->length - 4) == KEYWORD);
+    }
+    else
+    {
+        drain_syntax(a);
+        assert(syntax_at(&ed->code, ed->length - 4) == KEYWORD);
+        gui_text_edit insert = {.preedit = "", .commit = "/*", .commit_length = 2};
+        text_edit(a, &insert);
+        assert(ed->length == (10u << 20) - 14);
+        assert(ed->code.scanned <= 65536 && interval > 0 && interval < 100);
+        assert(syntax_at(&ed->code, 2) == COMMENT && syntax_at(&ed->code, ed->length - 4) == NORMAL);
+        timer(a);
+        syntax_key(a, 30, 0);
+        assert(ed->data[2] == 'a');
+        syntax_key(a, 20, GUI_MOD_CTRL);
+        assert(ed->tab_count == 2 && !ed->length && interval == 100);
+        syntax_key(a, 15, GUI_MOD_CTRL);
+        assert(!ed->tab && interval < 100);
+        int ticks = drain_syntax(a);
+        assert(ticks > 1 && syntax_at(&ed->code, ed->length - 4) == COMMENT && interval == 100);
+        printf("10 MiB comment propagation finished in %d more timer slices\n", ticks);
+        syntax_key(a, 44, GUI_MOD_CTRL);
+        syntax_key(a, 44, GUI_MOD_CTRL);
+        assert(ed->code.scanned <= 65536 && !ed->dirty && syntax_at(&ed->code, 0) == KEYWORD);
+        timer(a);
+        /* An edit ahead of unfinished work must not skip the gap. */
+        syntax_key(a, 107, GUI_MOD_CTRL);
+        syntax_key(a, 48, 0);
+        assert(ed->data[ed->length - 1] == 'b');
+        assert(drain_syntax(a) > 1 && syntax_at(&ed->code, ed->length - 5) == KEYWORD);
+    }
+    assert(!ed->quit);
+    editor_free(ed);
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -648,6 +829,8 @@ int main(int argc, char** argv)
     assert(app.ed.quit && exits == 1 && draws == 2);
     editor_free(&app.ed);
     assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
+    app.chrome.status = fonts;
+    app.ed.chrome = &app.chrome;
     app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .context = &app};
     gui_key down;
     gui_key_translate(30, 0, 1, &down);
@@ -702,6 +885,14 @@ int main(int argc, char** argv)
     test_slow_io(fonts);
     test_shutdown(argv[1]);
     test_signal_fallback();
+    test_offscreen_tick(fonts);
+    test_warning(fonts, 0, 0);
+    test_warning(fonts, 0, 1);
+    test_warning(fonts, 1, 0);
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        test_slices(fonts, mode);
+    }
     if (unlink(record))
     {
         assert(errno == ENOENT);

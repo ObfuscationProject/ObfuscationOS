@@ -753,6 +753,17 @@ extern "C"
     void gui_chrome_close(gui_chrome* chrome);
     /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
     void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
+
+    /* A confirmation needs the complete instruction in the painted area. */
+    static inline int gui_status_complete(const gui_canvas* canvas, int text_width)
+    {
+        int border = OK_THEME_BORDER_WINDOW;
+        int top = canvas->height - border - OK_THEME_STATUS_HEIGHT;
+        return text_width > 0 && text_width + 2 * (border + 12) <= canvas->width && top >= GUI_CONTENT_Y
+               && canvas->bounds.x <= border && canvas->bounds.x + canvas->bounds.width >= canvas->width - border
+               && canvas->bounds.y <= top && canvas->bounds.y + canvas->bounds.height >= canvas->height - border;
+    }
+
 #ifdef OK_GUI_SERVER_FRAME
     /* The native frame and its hit targets lie outside the canvas. */
     void gui_window_set_document(gui_window* window, const char* name, const char* document);

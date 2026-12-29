@@ -19,7 +19,7 @@
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
- *   OK_EDIT ev=N cancel | blur (menu dismissed) | close
+ *   OK_EDIT ev=N cancel | blur (menu dismissed) | close | tick (syntax)
  *   OK_EDIT ev=N motion x=X y=Y (while selecting) | paste=HEX|- bytes=B fnv=0x... | paste-error=E
  *   OK_EDIT ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A (an input method)
  *   OK_EDIT copy bytes=B fnv=0x... result=E
@@ -57,7 +57,7 @@ struct app
     unsigned events, drawn_events;
     size_t drawn_length;
     uint32_t drawn_fnv;
-    int drawn_dirty;
+    int drawn_dirty, highlighting;
 };
 
 /* User paths and byte offsets only. Never store document contents. */
@@ -261,8 +261,21 @@ static void check_disk(struct app* app)
     }
 }
 
+static void schedule_syntax(struct app* app)
+{
+    const editor* ed = &app->ed;
+    int pending = ed->code.tags && ed->code.next < ed->length;
+    if (app->highlighting != pending)
+    {
+        app->highlighting = pending;
+        /* Keep the signal fallback when no wake pipe is available. */
+        gui_window_set_timer(app->window, pending ? 4 : gui_exit_pipe[0] < 0 ? 100 : 0);
+    }
+}
+
 static void after_event(struct app* app)
 {
+    schedule_syntax(app);
     check_disk(app);
     if (app->ed.quit)
     {
@@ -313,7 +326,21 @@ static void ready(void* user, int fd, short events)
 
 static void timer(void* user)
 {
+    struct app* app = user;
     ready(user, -1, 0);
+    if (app->highlighting && !app->ed.quit)
+    {
+        gui_report("OK_EDIT ev=%u tick\n", ++app->events);
+        if (editor_syntax_step(&app->ed))
+        {
+            gui_window_redraw(app->window);
+        }
+        else
+        {
+            gui_report("OK_EDIT unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+        }
+        schedule_syntax(app);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -328,6 +355,7 @@ static void key(void* user, const gui_key* key_event)
     );
     gui_damage damage = {0};
     editor_key_damage(&app->ed, key_event, &damage);
+    schedule_syntax(app);
     check_disk(app);
     if (app->ed.quit)
     {
@@ -460,7 +488,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     editor_draw(&app->ed, canvas);
-    app->drawn_warning = app->ed.quit_warning;
+    app->drawn_warning = editor_drawn_warning(&app->ed, canvas);
     if (!gui_reporting())
     {
         return;
@@ -619,6 +647,7 @@ int main(int argc, char** argv)
     app.watch.fd = -1;
     app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
+    schedule_syntax(&app);
     check_disk(&app);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);

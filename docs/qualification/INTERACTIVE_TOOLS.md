@@ -87,16 +87,29 @@ Repeat on both backends in English and Chinese.
 - In Terminal, check `TERM=wlterm-256color` and `COLORTERM=truecolor`.
   Change directory and start a tab with Ctrl+Shift+T. Verify `pwd` in
   the new tab. Close the idle shell with a middle click. Repeat during
-  a foreground job and verify the warning and Escape.
+  a foreground job and verify the warning and Escape. Remove the current
+  empty directory from another shell and open a new tab. Check for one
+  notice and verify the new shell starts in the home directory.
 - Check Vim, Neovim, tmux, htop and the full-screen editor when available.
   Verify colours, cursor shape, mouse actions, paste, focus and return to
   the shell after a resize. Zoom with Ctrl+wheel. Run continuous output
   in another tab while typing. Check both refusal and approval of a
   clipboard write and confirm that reads receive no clipboard bytes.
+  Drag out of the grid and release over a tab with Shift down. Check
+  that the program stops dragging. Repeat across a change of focus.
+  Ctrl+click a long OSC 8 link and check the end of the address. Test
+  Escape, then Ctrl+Shift+Y. A clipped question or preview must leave
+  the clipboard alone. A target containing a newline must have no link.
 - Open the 10 MiB fixture from Files and a long single-line file in a
   second editor tab. Exercise line navigation, syntax, comments, indentation,
   tab switches during pending input, undo and save. Reopen through Ctrl+E
   after exit and verify the caret, file contents and private history mode.
+  Save a 10 MiB plain file as C. Start a block comment at the top, type
+  and undo while colours update. Switch tabs and return. Check input
+  responsiveness and the final colour of the last line.
+  With an unsaved edit, try Reload twice before the warning is visible.
+  Check that the edit survives. Repeat after seeing the complete warning
+  and check that the file reloads. Check Ctrl+W on a second dirty tab.
 
 ## ash at a margin
 

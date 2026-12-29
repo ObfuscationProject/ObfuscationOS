@@ -75,7 +75,11 @@ struct terminal
 {
     struct tab_set* tabs;
     int shell, mouse_button, pending_frame, sync_ticks, retry_ticks;
+    unsigned mouse_epoch;
+    int mouse_col, mouse_row, mouse_position;
     unsigned clip_drawn, clip_shown;
+    char preview[sizeof(((vt*)0)->links[0])];
+    int link_drawn, link_shown;
     char directory[512];
     gui_window* window;
     gui_chrome chrome;
@@ -193,6 +197,60 @@ static void append_report(struct terminal* terminal, const char* line)
     terminal->row_report_length += length;
 }
 
+static int whole_status(const struct terminal* t, const gui_canvas* canvas, const char* message)
+{
+    return gui_status_complete(canvas, gui_text_width(t->chrome.status, message, strlen(message)));
+}
+
+/* The source cell and the link ring can both change while the question is up. */
+static int draw_link(struct terminal* t, gui_canvas* canvas)
+{
+    gui_fontset* font = t->chrome.status;
+    const char* question = gui_text("Copy this link? Ctrl+Shift+Y / Esc", "复制此链接？Ctrl+Shift+Y / Esc");
+    int x = OK_THEME_BORDER_WINDOW + 12, width = canvas->width - 2 * x;
+    int y = TERM_HEADER + t->view.tab_height + TERM_PAD;
+    int bottom = canvas->height - OK_THEME_BORDER_WINDOW - OK_THEME_STATUS_HEIGHT;
+    int h = gui_fontset_line_height(font);
+    gui_fill(
+        canvas,
+        GUI_CONTENT_X,
+        y - TERM_PAD,
+        canvas->width - 2 * GUI_CONTENT_X,
+        bottom - y + TERM_PAD,
+        OK_THEME_PAPER
+    );
+    const char* p = t->preview;
+    size_t left = strlen(p);
+    while (left && width > 0 && y + h <= bottom)
+    {
+        size_t n = gui_text_offset_at(font, p, left, width);
+        while (n && gui_text_width(font, p, n) > width)
+        {
+            n = gui_cluster_previous(p, left, n);
+        }
+        if (!n || gui_draw_text(canvas, font, x, y + gui_fontset_ascent(font), p, n, GUI_TEXT) <= 0)
+        {
+            break;
+        }
+        p += n;
+        left -= n;
+        y += h;
+    }
+    if (left || gui_text_width(font, question, strlen(question)) + 2 * x > canvas->width)
+    {
+        gui_chrome_status(
+            &t->chrome,
+            canvas,
+            canvas->width,
+            canvas->height,
+            gui_text("Enlarge window to see link / Esc", "放大窗口以查看链接 / Esc")
+        );
+        return 0;
+    }
+    gui_chrome_status(&t->chrome, canvas, canvas->width, canvas->height, question);
+    return t->link_shown || (canvas->bounds.y <= TERM_HEADER + t->view.tab_height && whole_status(t, canvas, question));
+}
+
 static void draw(void* user, gui_canvas* canvas)
 {
     struct terminal* terminal = current(user);
@@ -235,11 +293,16 @@ static void draw(void* user, gui_canvas* canvas)
     draw_tabs(terminal, canvas);
     term_search_draw(ui_bar(terminal), &terminal->view, canvas);
     terminal->clip_drawn = 0;
-    if (terminal->term.clipboard_pending && !terminal->asking && !terminal->term.synchronized)
+    terminal->link_drawn = 0;
+    if (terminal->preview[0] && !terminal->asking)
+    {
+        terminal->link_drawn = draw_link(terminal, canvas);
+    }
+    else if (terminal->term.clipboard_pending && !terminal->asking && !terminal->term.synchronized)
     {
         const char* prompt = gui_text("Replace clipboard? Ctrl+Shift+Y / Esc", "替换剪贴板？Ctrl+Shift+Y / Esc");
         gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, prompt);
-        if (gui_text_width(terminal->chrome.status, prompt, strlen(prompt)) + 28 <= canvas->width)
+        if (terminal->clip_shown == terminal->term.clipboard_pending || whole_status(terminal, canvas, prompt))
         {
             terminal->clip_drawn = terminal->term.clipboard_pending;
         }
@@ -252,8 +315,7 @@ static void draw(void* user, gui_canvas* canvas)
         gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, message);
         terminal->drawn_language = 1 + gui_names_locale();
         /* A clipped instruction cannot authorize hanging up the program. */
-        if (gui_text_width(terminal->chrome.status, message, strlen(message)) + 24 + 2 * OK_THEME_BORDER_WINDOW
-            <= canvas->width)
+        if (terminal->shown_warning == terminal->warning || whole_status(terminal, canvas, message))
         {
             terminal->drawn_warning = terminal->warning;
         }
@@ -339,6 +401,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         return;
     }
     terminal->clip_shown = terminal->clip_drawn;
+    terminal->link_shown = terminal->link_drawn;
     terminal->shown_warning = terminal->drawn_warning;
     if (!gui_reporting())
     {
@@ -403,7 +466,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 static int accepts_text(const struct terminal* t)
 {
 #ifdef OK_GUI_NATIVE
-    return t->master >= 0 && !t->scrollback && !t->private_input;
+    return t->master >= 0 && !t->scrollback && !t->private_input && !t->preview[0];
 #else
     (void)t;
     return 0;
@@ -534,13 +597,15 @@ static int send_bytes(struct terminal* terminal, const char* data, size_t length
         terminal->queue_length -= terminal->queue_done;
         terminal->queue_done = 0;
     }
-    if (length > QUEUE_LIMIT || terminal->queue_length + length > QUEUE_LIMIT)
+    /* A queued press must leave room for its release. */
+    size_t reserve = terminal->mouse_button ? 40 : 0;
+    if (length > QUEUE_LIMIT || terminal->queue_length + length + reserve > QUEUE_LIMIT)
     {
         return -1;
     }
-    if (terminal->queue_length + length > terminal->queue_capacity)
+    if (terminal->queue_length + length + reserve > terminal->queue_capacity)
     {
-        size_t grown = terminal->queue_length + length + 256;
+        size_t grown = terminal->queue_length + length + reserve + 256;
         char* next = realloc(terminal->queue, grown);
         if (!next)
         {
@@ -854,6 +919,7 @@ static void leave(struct terminal* terminal);
 static void close_request(void* user)
 {
     struct terminal* terminal = current(user);
+    terminal->preview[0] = 0;
     if (terminal->shell && terminal->child > 0 && tcgetpgrp(terminal->master) == terminal->child)
     {
         leave(terminal);
@@ -925,19 +991,33 @@ static void key(void* user, const gui_key* key_event)
     {
         return;
     }
-    if (terminal->term.clipboard_pending && !terminal->asking)
+    if ((terminal->preview[0] || terminal->term.clipboard_pending) && !terminal->asking)
     {
         if (key_event->pressed != 1 || key_event->sym == GUI_KEY_MODIFIER)
         {
             return;
         }
         if (key_event->sym == GUI_KEY_CHAR && (key_event->utf8[0] == 'Y' || key_event->utf8[0] == 'y')
-            && (key_event->mods & (GUI_MOD_ALT | GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT)
-            && terminal->clip_shown == terminal->term.clipboard_pending)
+            && (key_event->mods & (GUI_MOD_ALT | GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT))
         {
-            gui_window_copy(terminal->window, terminal->term.clipboard, terminal->term.clipboard_length);
+            if (terminal->preview[0])
+            {
+                if (terminal->link_shown)
+                {
+                    gui_window_copy(terminal->window, terminal->preview, strlen(terminal->preview));
+                }
+            }
+            else if (terminal->clip_shown == terminal->term.clipboard_pending)
+            {
+                gui_window_copy(terminal->window, terminal->term.clipboard, terminal->term.clipboard_length);
+            }
         }
-        terminal->term.clipboard_pending = terminal->clip_shown = terminal->clip_drawn = 0;
+        if (!terminal->preview[0])
+        {
+            terminal->term.clipboard_pending = 0;
+        }
+        terminal->preview[0] = terminal->link_drawn = terminal->link_shown = 0;
+        terminal->clip_shown = terminal->clip_drawn = 0;
         gui_window_redraw(terminal->window);
         return;
     }
@@ -1209,9 +1289,54 @@ static void ready(void* user, int fd, short revents)
     }
 }
 
+/* A drag belongs to the reporting session that received its press. */
+static void mouse_session(struct terminal* t)
+{
+    if (t->mouse_epoch != t->term.mouse_epoch)
+    {
+        t->mouse_epoch = t->term.mouse_epoch;
+        t->mouse_button = t->mouse_position = 0;
+    }
+}
+
+static void release_mouse(struct terminal* t)
+{
+    mouse_session(t);
+    int button = t->mouse_button;
+    t->mouse_button = t->mouse_position = 0;
+    if (!button)
+    {
+        return;
+    }
+    int col = t->mouse_col, row = t->mouse_row;
+    if (col >= t->term.cols)
+    {
+        col = t->term.cols - 1;
+    }
+    if (row < 0)
+    {
+        row = 0;
+    }
+    if (row >= t->term.rows)
+    {
+        row = t->term.rows - 1;
+    }
+    char bytes[40];
+    size_t n = vt_mouse(&t->term, col, row, button - 1, 0, 1, t->tabs->mods & ~GUI_MOD_SHIFT, bytes);
+    if (n)
+    {
+        send_bytes(t, bytes, n);
+    }
+}
+
 static void focus(void* user, int focused)
 {
     struct terminal* terminal = current(user);
+    if (!focused)
+    {
+        release_mouse(terminal);
+        terminal->preview[0] = 0;
+    }
     if (terminal->chrome.focused == focused)
     {
         return;
@@ -1238,6 +1363,7 @@ static void selection_changed(struct terminal* terminal, term_select before)
 static void end_drag(void* user)
 {
     struct terminal* terminal = current(user);
+    release_mouse(terminal);
     if (ui_bar(terminal)->bar.mode)
     {
         gui_ui_pointer_cancel(&ui_bar(terminal)->ui);
@@ -1249,23 +1375,51 @@ static void end_drag(void* user)
     }
 }
 
-/* The title bar's squares: close asks before hanging up, minimise asks
- * the compositor. On the text, a press starts a selection. */
-static int report_mouse(struct terminal* t, int x, int y, int button, int motion, int release)
+static int report_mouse(struct terminal* t, int x, int y, int button, int motion)
 {
-    if (t->scrollback || ui_bar(t)->bar.mode || !t->tabs)
+    mouse_session(t);
+    if (!t->tabs || t->scrollback || ui_bar(t)->bar.mode || t->preview[0])
     {
         return 0;
     }
-    int row, cell, edge;
-    term_view_cell(&t->view, x, y, &row, &cell, &edge);
+    int row, col, edge;
+    term_view_cell(&t->view, x, y, &row, &col, &edge);
     char bytes[40];
-    size_t n = vt_mouse(&t->term, cell, row, button, motion, release, t->tabs->mods, bytes);
+    size_t n = vt_mouse(&t->term, col, row, button, motion, 0, t->tabs->mods, bytes);
     if (!n)
     {
         return 0;
     }
-    send_bytes(t, bytes, n);
+    if (motion)
+    {
+        if (t->mouse_position && col == t->mouse_col && row == t->mouse_row)
+        {
+            return 1;
+        }
+        /* Leave space for releases and keys when the reader stalls. */
+        if (t->queue_length - t->queue_done >= 4096)
+        {
+            return 1;
+        }
+    }
+    int press = !motion && button < 64;
+    if (press)
+    {
+        t->mouse_button = button + 1;
+    }
+    if (send_bytes(t, bytes, n))
+    {
+        if (press)
+        {
+            t->mouse_button = 0;
+        }
+    }
+    else if (button < 64)
+    {
+        t->mouse_col = col;
+        t->mouse_row = row;
+        t->mouse_position = 1;
+    }
     return 1;
 }
 
@@ -1275,26 +1429,37 @@ static void new_tab(struct terminal* parent);
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct terminal* terminal = current(user);
+    if (!pressed && terminal->mouse_button)
+    {
+        int edge;
+        term_view_cell(&terminal->view, x, y, &terminal->mouse_row, &terminal->mouse_col, &edge);
+        release_mouse(terminal);
+        return;
+    }
+    if (terminal->preview[0])
+    {
+        if (pressed)
+        {
+            terminal->preview[0] = 0;
+            gui_window_redraw(terminal->window);
+        }
+        return;
+    }
+    if (pressed && terminal->mouse_button)
+    {
+        release_mouse(terminal);
+    }
     if (terminal->tabs && pressed && y >= TERM_HEADER && y < TERM_HEADER + terminal->view.tab_height
         && !ui_bar(terminal)->bar.mode)
     {
         tab_press(terminal, x, button == 0x112u);
         return;
     }
-    if (terminal->tabs && y >= TERM_HEADER + terminal->view.tab_height && !ui_bar(terminal)->bar.mode)
+    if (pressed && terminal->tabs && y >= TERM_HEADER + terminal->view.tab_height && !ui_bar(terminal)->bar.mode)
     {
-        int code = button == 0x110u ? 0 : button == 0x112u ? 1 : 2;
-        if (report_mouse(terminal, x, y, code, 0, !pressed))
-        {
-            terminal->mouse_button = pressed ? code + 1 : 0;
-            return;
-        }
-        if (button == 0x112u && pressed)
-        {
-            new_tab(terminal);
-            return;
-        }
-        if ((terminal->tabs->mods & GUI_MOD_CTRL) && button == 0x110u && pressed)
+        int left = GUI_CONTENT_X + TERM_PAD;
+        if ((terminal->tabs->mods & GUI_MOD_CTRL) && button == 0x110u && !terminal->asking && x >= left
+            && x < left + terminal->view.cell_width * terminal->term.cols)
         {
             int row, col, edge;
             term_view_cell(&terminal->view, x, y, &row, &col, &edge);
@@ -1304,10 +1469,24 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
                     vt_link(&terminal->term, vt_view_cell(&terminal->term, terminal->scrollback, row, col));
                 if (uri)
                 {
-                    gui_window_copy(terminal->window, uri, strlen(uri));
+                    strcpy(terminal->preview, uri);
+                    terminal->link_drawn = terminal->link_shown = 0;
+                    terminal->clip_drawn = terminal->clip_shown = 0;
+                    reset_field(terminal);
+                    gui_window_redraw(terminal->window);
                     return;
                 }
             }
+        }
+        int code = button == 0x110u ? 0 : button == 0x112u ? 1 : 2;
+        if (report_mouse(terminal, x, y, code, 0))
+        {
+            return;
+        }
+        if (button == 0x112u)
+        {
+            new_tab(terminal);
+            return;
         }
     }
     if (button == 0x111u && pressed && y >= TERM_HEADER)
@@ -1362,7 +1541,9 @@ static void pointer_motion(void* user, int x, int y)
         }
         return;
     }
-    if (report_mouse(terminal, x, y, terminal->mouse_button ? terminal->mouse_button - 1 : 3, 1, 0))
+    mouse_session(terminal);
+    if (!terminal->select.dragging
+        && report_mouse(terminal, x, y, terminal->mouse_button ? terminal->mouse_button - 1 : 3, 1))
     {
         return;
     }
@@ -1394,7 +1575,7 @@ static void wheel(void* user, int x, int y, int steps)
     {
         zoom(terminal, steps);
     }
-    else if (!report_mouse(terminal, x, y, steps < 0 ? 64 : 65, 0, 0))
+    else if (!report_mouse(terminal, x, y, steps < 0 ? 64 : 65, 0))
     {
         scroll_view(terminal, terminal->scrollback - 3 * steps);
     }
@@ -1467,13 +1648,30 @@ static pid_t spawn(struct terminal* terminal, char** program)
         {
             close(slave);
         }
-        if (terminal->directory[0] && chdir(terminal->directory))
-        {
-            _exit(126);
-        }
         if (terminal->directory[0])
         {
-            setenv("PWD", terminal->directory, 1);
+            const char* cwd = terminal->directory;
+            if (chdir(cwd))
+            {
+                cwd = getenv("HOME");
+                int home = cwd && *cwd == '/' && !chdir(cwd);
+                if (!home)
+                {
+                    cwd = "/";
+                    if (chdir(cwd))
+                    {
+                        _exit(126);
+                    }
+                }
+                const char* line =
+                    home ? gui_text("Previous folder unavailable. Using home.\n", "原目录不可用，已切换到主目录。\n")
+                         : gui_text(
+                               "Previous folder and home unavailable. Using /.\n",
+                               "原目录和主目录不可用，已切换到根目录。\n"
+                           );
+                (void)!write(STDOUT_FILENO, line, strlen(line));
+            }
+            setenv("PWD", cwd, 1);
         }
         setenv("TERM", "wlterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
@@ -1531,6 +1729,8 @@ static void layout(struct tab_set* tabs, int width, int height)
     for (int i = 0; i < tabs->count; ++i)
     {
         struct terminal* t = tabs->items[i];
+        t->clip_drawn = t->clip_shown = t->drawn_warning = t->shown_warning = 0;
+        t->link_drawn = t->link_shown = 0;
         term_view view;
         term_view_init(&view, &t->chrome, t->mono, 0, 0);
         int cols = (width - view.width) / view.cell_width;
@@ -1611,6 +1811,7 @@ static void activate(struct terminal* t)
     {
         return;
     }
+    release_mouse(old);
     term_search* s = tabs->search;
     if (s->bar.mode)
     {
@@ -1621,6 +1822,7 @@ static void activate(struct terminal* t)
     gui_ui_text_reset(&s->ui);
     ++s->ui.text_field;
     old->asking = old->clip_drawn = old->clip_shown = old->shown_warning = old->drawn_warning = 0;
+    old->preview[0] = 0;
     old->select.dragging = 0;
     if (old->term.focus_events && old->chrome.focused)
     {
@@ -1915,7 +2117,7 @@ static void tab_timer(void* user)
                     term_search_refresh(tabs->search);
                     search_changed(t);
                 }
-                if (t->term.clipboard_pending != t->clip_shown)
+                if (!t->preview[0] && t->term.clipboard_pending != t->clip_shown)
                 {
                     gui_window_redraw(t->window);
                 }

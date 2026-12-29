@@ -560,6 +560,47 @@ static size_t visible_end(const editor* ed, size_t start, size_t end)
     return end - start > 1024 ? gui_cluster_floor(ed->data, ed->length, start + 1024) : end;
 }
 
+/* A completed pass can make the unchanged suffix visible again. */
+int editor_syntax_step(editor* ed)
+{
+    size_t begin = ed->code.next;
+    syntax_step(&ed->code, ed->data, ed->length);
+    size_t end = ed->code.next;
+    if (end <= begin)
+    {
+        return 0;
+    }
+    /* Matching brackets can be offscreen. */
+    if (begin <= ed->caret + 65536 && ed->caret <= end + 65536)
+    {
+        return 1;
+    }
+    int h = line_height(ed);
+    int line = ed->text->offset / h;
+    if (line)
+    {
+        --line;
+    }
+    int count = ed->text->height / h + 4;
+    for (int i = 0; i < count; ++i)
+    {
+        size_t start = line_offset(ed, line + i);
+        if (start >= end)
+        {
+            break;
+        }
+        if (start < ed->view_start && ed->view_start <= line_end(ed, start))
+        {
+            start = ed->view_start;
+        }
+        if (start < end && start + 1024 > begin)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void keep_caret_visible(editor* ed)
 {
     gui_widget* text = ed->text;
@@ -1249,7 +1290,8 @@ static void indent(editor* ed, size_t from, size_t to)
         --last;
     }
     char c = last > start ? ed->data[last - 1] : 0;
-    int more = c && (c == '{' || c == '(' || c == '[' || (c == ':' && ed->code.language == PYTHON))
+    int more = c && (!ed->code.tags || last <= ed->code.next)
+               && (c == '{' || c == '(' || c == '[' || (c == ':' && ed->code.language == PYTHON))
                && syntax_at(&ed->code, last - 1) != COMMENT && syntax_at(&ed->code, last - 1) != STRING_LITERAL;
     size_t end = ed->crlf ? 2 : 1;
     char* bytes = malloc(end + n + 4);
@@ -2040,8 +2082,11 @@ void editor_open(editor* ed, const char* path)
     if (ed->dirty && strcmp(ed->open_armed, path))
     {
         set_message(ed, gui_text("Unsaved changes: open again to discard", "有未保存的修改：再次打开以放弃"));
-        strcpy(ed->open_armed, path);
-        update_status(ed);
+        if (!update_status(ed))
+        {
+            strcpy(ed->open_armed, path);
+            ed->quit_shown = ed->quit_warning++;
+        }
         return;
     }
 
@@ -2789,7 +2834,10 @@ static void menu_action(gui_widget* widget, int index, void* user)
     }
     else if (index == 1)
     {
-        editor_open(ed, ed->path);
+        if (!ed->open_armed[0] || ed->quit_shown == ed->quit_warning)
+        {
+            editor_open(ed, ed->path);
+        }
     }
     else if (index == 5)
     {
@@ -3252,6 +3300,17 @@ void editor_paste_failed(editor* ed, int error)
 void editor_wheel(editor* ed, int x, int y, int steps)
 {
     gui_ui_wheel(&ed->ui, x, y, steps);
+}
+
+unsigned editor_drawn_warning(const editor* ed, const gui_canvas* canvas)
+{
+    if (ed->quit_warning == ed->quit_shown || !ed->chrome || !ed->chrome->status)
+    {
+        return ed->quit_shown;
+    }
+    /* The line ending and modified flag follow the instruction. */
+    int width = gui_text_width(ed->chrome->status, ed->message, strlen(ed->message));
+    return gui_status_complete(canvas, width) ? ed->quit_warning : ed->quit_shown;
 }
 
 void editor_draw(editor* ed, gui_canvas* canvas)

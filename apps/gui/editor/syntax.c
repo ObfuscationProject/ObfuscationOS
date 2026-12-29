@@ -128,13 +128,21 @@ static int keyword(enum language lang, const char* text, size_t n)
     return strstr(words[lang], word) != NULL;
 }
 
-static void tokenize(syntax* s, const char* text, size_t length, size_t start, size_t changed)
+/* Stop at token boundaries so the next slice can use the preceding state. */
+void syntax_step(syntax* s, const char* text, size_t length)
 {
+    s->scanned = s->lines = 0;
+    if (!s->tags || s->next >= length)
+    {
+        return;
+    }
+    size_t start = s->next, changed = s->through;
     enum language lang = s->language;
     int c_family = lang == C_SOURCE || lang == CPP;
     int state = start ? s->tags[start - 1] >> 4 : START;
     s->lines = 1;
-    for (size_t i = start; i < length;)
+    size_t i = start;
+    for (; i < length;)
     {
         char c = text[i], next = i + 1 < length ? text[i + 1] : 0;
         size_t n = 1;
@@ -291,6 +299,10 @@ static void tokenize(syntax* s, const char* text, size_t length, size_t start, s
         {
             state = CODE;
         }
+        if (s->scanned + n > 65536)
+        {
+            break;
+        }
         unsigned char value = (unsigned char)((state << 4) | tag);
         int stable = i >= changed && s->tags[i + n - 1] == value;
         if (n > 1)
@@ -302,6 +314,7 @@ static void tokenize(syntax* s, const char* text, size_t length, size_t start, s
         s->scanned += n;
         if (stable && (c == '\n' || (i > changed + 256 && old == state)))
         {
+            i = length;
             break;
         }
         if (c == '\n' && i < length)
@@ -309,6 +322,7 @@ static void tokenize(syntax* s, const char* text, size_t length, size_t start, s
             ++s->lines;
         }
     }
+    s->next = i;
 }
 
 void syntax_change(syntax* s, const char* text, size_t length, size_t at, size_t removed, size_t inserted)
@@ -316,6 +330,7 @@ void syntax_change(syntax* s, const char* text, size_t length, size_t at, size_t
     s->lines = s->scanned = 0;
     if (s->language == PLAIN || !length)
     {
+        s->next = s->through = 0;
         return;
     }
     if (length > s->capacity)
@@ -335,7 +350,18 @@ void syntax_change(syntax* s, const char* text, size_t length, size_t at, size_t
     {
         memmove(s->tags + at + inserted, s->tags + at + removed, length - at - inserted);
     }
-    size_t start = at;
+    /* An edit can interrupt an earlier pass. Neither a matching newline
+     * before the old frontier nor a later edit may hide unfinished text. */
+    size_t through = at + inserted;
+    if (s->next < length - inserted + removed)
+    {
+        size_t end = s->next > s->through ? s->next : s->through;
+        if (end > at + removed)
+        {
+            through = end - removed + inserted;
+        }
+    }
+    size_t start = at < s->next ? at : s->next;
     while (start && text[start - 1] != '\n' && at - start < 1024)
     {
         --start;
@@ -344,7 +370,9 @@ void syntax_change(syntax* s, const char* text, size_t length, size_t at, size_t
     {
         --start;
     }
-    tokenize(s, text, length, start, at + inserted);
+    s->next = start;
+    s->through = through;
+    syntax_step(s, text, length);
 }
 
 void syntax_reset(syntax* s, const char* path, const char* text, size_t length)
@@ -356,7 +384,7 @@ void syntax_reset(syntax* s, const char* path, const char* text, size_t length)
 
 enum token syntax_at(const syntax* code, size_t at)
 {
-    return code->tags ? code->tags[at] & (CONTINUES - 1) : NORMAL;
+    return code->tags && at < code->next ? code->tags[at] & (CONTINUES - 1) : NORMAL;
 }
 
 size_t syntax_match(const syntax* code, const char* text, size_t length, size_t* at)
@@ -371,7 +399,8 @@ size_t syntax_match(const syntax* code, const char* text, size_t length, size_t*
             --*at;
         }
     }
-    if (!p || syntax_at(code, *at) == COMMENT || syntax_at(code, *at) == STRING_LITERAL)
+    if (!p || (code->tags && *at >= code->next) || syntax_at(code, *at) == COMMENT
+        || syntax_at(code, *at) == STRING_LITERAL)
     {
         return length;
     }
@@ -386,6 +415,10 @@ size_t syntax_match(const syntax* code, const char* text, size_t length, size_t*
             break;
         }
         i = step < 0 ? i - 1 : i + 1;
+        if (code->tags && i >= code->next)
+        {
+            break;
+        }
         if (syntax_at(code, i) == COMMENT || syntax_at(code, i) == STRING_LITERAL)
         {
             continue;

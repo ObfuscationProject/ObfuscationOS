@@ -916,7 +916,7 @@ static int replay_events(
         }
         if (target->ed)
         {
-            target->ed->quit_shown = target->ed->quit_warning;
+            target->ed->quit_shown = editor_drawn_warning(target->ed, &canvas);
         }
         uint32_t digest = gui_canvas_digest(&canvas);
         int match = digest == guest;
@@ -1151,6 +1151,11 @@ static void ed_open(void* s, const char* path)
     editor_open(s, path);
 }
 
+static void ed_tick(void* s)
+{
+    editor_syntax_step(s);
+}
+
 static void ed_draw(void* s, gui_canvas* c)
 {
     editor_draw(s, c);
@@ -1207,6 +1212,7 @@ static int run_editor(const struct line_list* script, const char* font_dir)
         .button = ed_button,
         .wheel = ed_wheel,
         .open = ed_open,
+        .tick = ed_tick,
         .draw = ed_draw,
         .describe = ed_describe,
         .chrome = &chrome,

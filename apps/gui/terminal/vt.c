@@ -71,6 +71,7 @@ static void reset_state(vt* term)
     term->saved_x = term->saved_y = 0;
     term->fg = term->bg = VT_DEFAULT;
     term->attrs = term->underline = term->saved_underline = 0;
+    ++term->mouse_epoch;
     term->cursor_shape = term->mouse = term->sgr_mouse = term->focus_events = term->synchronized = 0;
     term->graphics[0] = term->graphics[1] = term->charset = 0;
     term->link = term->clipboard_pending = 0;
@@ -773,12 +774,20 @@ static void set_mode(vt* term, int on)
                 case 1000:
                 case 1002:
                 case 1003:
+                    if (!!term->mouse != !!on)
+                    {
+                        ++term->mouse_epoch;
+                    }
                     term->mouse = on ? value : 0;
                     break;
                 case 1004:
                     term->focus_events = on;
                     break;
                 case 1006:
+                    if (term->sgr_mouse != on)
+                    {
+                        ++term->mouse_epoch;
+                    }
                     term->sgr_mouse = on;
                     break;
                 case 2026:
@@ -1111,10 +1120,35 @@ size_t vt_mouse(const vt* term, int col, int row, int button, int motion, int re
     return (size_t)snprintf(out, 40, "\033[<%d;%d;%d%c", code, col + 1, row + 1, release ? 'm' : 'M');
 }
 
+/* Check decoded characters. A continuation byte can look like a control. */
+static int printable(const char* p, size_t n, uint32_t c)
+{
+    return c >= 32 && (c < 127 || c > 159) && (c != GUI_REPLACEMENT || (n == 3 && !memcmp(p, "\357\277\275", 3)))
+           && c != 0x061c && c != 0x200e && c != 0x200f && (c < 0x2028 || c > 0x202e) && (c < 0x2066 || c > 0x2069);
+}
+
+static int safe_target(const char* text)
+{
+    size_t left = strlen(text);
+    while (left)
+    {
+        uint32_t c;
+        size_t n = gui_utf8_next(text, left, &c);
+        if (!printable(text, n, c))
+        {
+            return 0;
+        }
+        text += n;
+        left -= n;
+    }
+    return 1;
+}
+
 static void osc_dispatch(vt* term)
 {
     term->osc[term->osc_length] = 0;
-    if (!term->osc_overflow && !strncmp(term->osc, "7;file:///", 10) && strlen(term->osc + 9) < sizeof(term->directory))
+    if (!term->osc_overflow && !strncmp(term->osc, "7;file:///", 10) && strlen(term->osc + 9) < sizeof(term->directory)
+        && safe_target(term->osc + 9))
     {
         strcpy(term->directory, term->osc + 9);
     }
@@ -1122,7 +1156,7 @@ static void osc_dispatch(vt* term)
     {
         term->link = 0;
         const char* uri = strchr(term->osc + 2, ';');
-        if (!term->osc_overflow && uri && *++uri && strlen(uri) < sizeof(term->links[0]))
+        if (!term->osc_overflow && uri && *++uri && strlen(uri) < sizeof(term->links[0]) && safe_target(uri))
         {
             if (!++term->last_link)
             {
@@ -1149,12 +1183,23 @@ static void osc_dispatch(vt* term)
     if ((term->osc[0] == '0' || term->osc[0] == '2') && term->osc[1] == ';')
     {
         size_t length = 0;
-        for (const char* p = term->osc + 2; *p && length + 1 < sizeof(term->title); ++p)
+        const char* p = term->osc + 2;
+        size_t left = strlen(p);
+        while (left)
         {
-            if ((unsigned char)*p >= 0x20)
+            uint32_t c;
+            size_t n = gui_utf8_next(p, left, &c);
+            if (printable(p, n, c))
             {
-                term->title[length++] = *p;
+                if (length + n >= sizeof(term->title))
+                {
+                    break;
+                }
+                memcpy(term->title + length, p, n);
+                length += n;
             }
+            p += n;
+            left -= n;
         }
         term->title[length] = 0;
     }
@@ -1386,6 +1431,10 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                 if (byte == '\\')
                 {
                     osc_dispatch(term);
+                }
+                else if (term->osc_length >= 2 && !memcmp(term->osc, "8;", 2))
+                {
+                    term->link = 0;
                 }
                 term->state = GROUND;
                 if (byte != '\\')

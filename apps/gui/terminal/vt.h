@@ -61,6 +61,7 @@ typedef struct vt
     uint32_t primary_fg, primary_bg;
     uint8_t primary_attrs, primary_underline;
     int cursor_shape, mouse, sgr_mouse, focus_events, synchronized;
+    unsigned mouse_epoch;
     int charset, graphics[2], designate;
     uint32_t link, last_link;
     char links[VT_LINKS][512];

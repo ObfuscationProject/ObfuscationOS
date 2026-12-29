@@ -206,13 +206,13 @@ In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S t
 
 In Text Editor, Ctrl+T starts a tab. Ctrl+O opens a path and Ctrl+E lists recent files. Press a number to reopen one at its saved position. Ctrl+W closes the tab.
 
-Text Editor colours code by file extension. Enter continues indentation. Ctrl+/ adds or removes comments on the current or selected lines. Ctrl+Z undoes an edit.
+Text Editor colours code by file extension. In a large file you can keep typing while the colours update. Enter continues indentation. Ctrl+/ adds or removes comments on the current or selected lines. Ctrl+Z undoes an edit.
 
-In Terminal, Ctrl+Shift+T or a middle click in the grid opens a shell in the same folder. Ctrl+Shift+Q closes the tab. A running program asks for confirmation.
+In Terminal, Ctrl+Shift+T or a middle click in the grid opens a shell in the same folder. If the folder is gone, the new tab opens in your home folder and tells you. Ctrl+Shift+Q closes the tab. A running program asks for confirmation.
 
 In either program click a tab or press Ctrl+Tab to switch. Add Shift to go back. Middle-click a tab to close it.
 
-In Terminal use Ctrl and the wheel to zoom. Hold Shift to select text when a program uses the mouse. Ctrl+click copies a link. If a program asks to replace the clipboard, Ctrl+Shift+Y allows it and Esc refuses.
+In Terminal use Ctrl and the wheel to zoom. Hold Shift to select text when a program uses the mouse. Ctrl+click a link to see its full address. Enlarge the window if asked. Press Ctrl+Shift+Y to copy or Esc to cancel. The same keys allow or refuse a program's request to replace the clipboard.
 
 Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
 

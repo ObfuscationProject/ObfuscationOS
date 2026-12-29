@@ -62,6 +62,12 @@ class FontSetTests(unittest.TestCase):
         pages = build_desktop.guide_pages()
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        english = " ".join(pages["guide-en.txt"].split())
+        chinese = pages["guide-zh.txt"].replace("\n", "")
+        for instruction in ("full address", "home folder", "keep typing"):
+            self.assertIn(instruction, english)
+        for instruction in ("完整地址", "主目录", "继续输入"):
+            self.assertIn(instruction, chinese)
         for page in pages.values():
             for shortcut in ("Ctrl+T", "Ctrl+/", "Ctrl+E", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+Y"):
                 self.assertIn(shortcut, page.replace("\n", ""))

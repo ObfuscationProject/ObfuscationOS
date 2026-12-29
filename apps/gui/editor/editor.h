@@ -146,6 +146,8 @@ void editor_redo(editor* ed);
 /* The selected bytes (from == to: none). */
 void editor_selection(const editor* ed, size_t* from, size_t* to);
 void editor_wheel(editor* ed, int x, int y, int steps);
+int editor_syntax_step(editor* ed);
 void editor_draw(editor* ed, gui_canvas* canvas);
+unsigned editor_drawn_warning(const editor* ed, const gui_canvas* canvas);
 
 #endif

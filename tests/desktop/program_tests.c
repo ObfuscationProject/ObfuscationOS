@@ -17,7 +17,7 @@
 #include <assert.h>
 
 static int frames, copies, interval;
-static char copied[128];
+static char copied[512];
 
 int watch_fd(gui_window* window, int fd, short events)
 {
@@ -349,6 +349,11 @@ static void editing(gui_fontset* fonts)
     editor_free(&ed);
     assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
     editor_open(&ed, "huge.c");
+    assert(ed.code.tags);
+    while (ed.code.next < ed.length)
+    {
+        editor_syntax_step(&ed);
+    }
     assert(ed.length == 10u << 20);
     press(&ed, 107, 0);
     assert(ed.caret == ed.length && ed.view_start >= ed.length - 8);
@@ -487,6 +492,316 @@ static void receive(int fd, const char* text)
     assert(read(fd, buffer, n) == (ssize_t)n && !memcmp(buffer, text, n));
 }
 
+static void link_controls(void)
+{
+    static vt grid;
+    assert(!vt_init(&grid, 80, 4));
+    const char* bad[] =
+        {"line\ncommand\n", "a\rb", "a\tb", "a\177", "a\302\205b", "a\233b", "a\342\200\250b", "a\342\200\256b"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); ++i)
+    {
+        output(&grid, "\033]8;;good\007\033]8;;");
+        output(&grid, bad[i]);
+        output(&grid, "\033\\X");
+        assert(!vt_link(&grid, grid.screen + i));
+    }
+    output(&grid, "\033]8;;good\007\033]8;;bad\033X\007X");
+    assert(!vt_link(&grid, grid.screen + grid.x - 1));
+    output(&grid, "\033]2;ok\177bad\302\205你好\007");
+    assert(!strcmp(grid.title, "okbad你好"));
+    output(&grid, "\033]7;file:///folder\ncommand\007");
+    assert(!grid.directory[0]);
+    static const char zero[] = "\033]8;;x\0cmd\007Y";
+    vt_write(&grid, (const uint8_t*)zero, sizeof(zero) - 1);
+    assert(!vt_link(&grid, grid.screen + grid.x - 1));
+    output(&grid, "\033]8;;https://example.org/你好\007Z");
+    assert(!strcmp(vt_link(&grid, grid.screen + grid.x - 1), "https://example.org/你好"));
+    vt_free(&grid);
+}
+
+static void quiet(int fd)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    assert(!poll(&p, 1, 0));
+}
+
+enum drag_case
+{
+    OUTSIDE,
+    CANCEL,
+    BLUR,
+    SWITCH,
+    REPEATS,
+    LOCAL,
+    RESET,
+    TRACKING,
+    SATURATED,
+    BACKPRESSURE
+};
+
+static void mouse_reports(enum drag_case which)
+{
+    static struct terminal t, other;
+    t = (struct terminal){0};
+    struct tab_set tabs = {.active = &t, .items = {&t}, .count = 1, .search = &t.search};
+    t.tabs = &tabs;
+    t.chrome.focused = 1;
+    t.view = (term_view){.cell_width = 8, .cell_height = 16, .cols = 10, .rows = 3, .tab_height = 20};
+    assert(!vt_init(&t.term, 10, 3));
+    int fds[2];
+    assert(!pipe2(fds, O_NONBLOCK | O_CLOEXEC));
+    t.master = fds[1];
+    int x = GUI_CONTENT_X + TERM_PAD, y = TERM_HEADER + 20 + TERM_PAD;
+    output(&t.term, "\033[?1002;1006h");
+    if (which == LOCAL)
+    {
+        tabs.mods = GUI_MOD_SHIFT;
+        pointer_button(&t, x, y, 0x110, 1);
+        tabs.mods = 0;
+        pointer_button(&t, x, y, 0x110, 0);
+        assert(!t.select.dragging);
+        quiet(fds[0]);
+    }
+    else if (which == BACKPRESSURE || which == SATURATED)
+    {
+        output(&t.term, "\033[?1003h");
+        char filler[4096] = {0};
+        while (write(t.master, filler, sizeof(filler)) > 0)
+        {
+        }
+        if (which == SATURATED)
+        {
+            pointer_button(&t, x, y, 0x110, 1);
+            char* packet = calloc(QUEUE_LIMIT, 1);
+            assert(packet && t.mouse_button);
+            send_bytes(&t, packet, QUEUE_LIMIT - t.queue_length);
+            free(packet);
+            pointer_button(&t, x, y, 0x110, 0);
+            const char* release = "\033[<0;1;1m";
+            assert(
+                t.queue_length >= strlen(release)
+                && !memcmp(t.queue + t.queue_length - strlen(release), release, strlen(release))
+            );
+        }
+        else
+        {
+            for (int i = 0; i < 1500; ++i)
+            {
+                pointer_motion(&t, x + (i % 10) * 8, y);
+            }
+            terminal_press(&t, 45, 0);
+            assert(t.queue_length <= 4200 && t.queue_length && t.queue[t.queue_length - 1] == 'x');
+        }
+    }
+    else
+    {
+        pointer_button(&t, x, y, 0x110, 1);
+        receive(fds[0], "\033[<0;1;1M");
+        if (which == OUTSIDE)
+        {
+            pointer_button(&t, x + 88, TERM_HEADER + 1, 0x110, 0);
+            assert(!t.mouse_button);
+            receive(fds[0], "\033[<0;10;1m");
+            pointer_motion(&t, x + 8, y);
+            quiet(fds[0]);
+            pointer_button(&t, x, y, 0x111, 1);
+            receive(fds[0], "\033[<2;1;1M");
+            t.scrollback = 1;
+            t.search.bar.mode = GUI_FIND;
+            tabs.mods = GUI_MOD_SHIFT;
+            pointer_button(&t, -6, y + 90, 0x111, 0);
+            assert(!t.mouse_button);
+            receive(fds[0], "\033[<2;1;3m");
+        }
+        else if (which == REPEATS)
+        {
+            for (int i = 0; i < 32; ++i)
+            {
+                pointer_motion(&t, x + 8 + i % 8, y + i % 16);
+            }
+            receive(fds[0], "\033[<32;2;1M");
+            quiet(fds[0]);
+            pointer_button(&t, x + 8, y, 0x110, 0);
+            receive(fds[0], "\033[<0;2;1m");
+            output(&t.term, "\033[?1003h");
+            for (int i = 0; i < 32; ++i)
+            {
+                pointer_motion(&t, x + 8 + i % 8, y);
+            }
+            receive(fds[0], "\033[<35;2;1M");
+            quiet(fds[0]);
+            pointer_motion(&t, x + 16, y);
+            receive(fds[0], "\033[<35;3;1M");
+        }
+        else if (which == TRACKING)
+        {
+            output(&t.term, "\033[?1003h");
+            pointer_button(&t, x, y, 0x110, 0);
+            receive(fds[0], "\033[<0;1;1m");
+        }
+        else if (which == RESET)
+        {
+            output(&t.term, "\033[?1002l\033[?1002h");
+            pointer_motion(&t, x + 8, y);
+            assert(!t.mouse_button);
+            quiet(fds[0]);
+        }
+        else
+        {
+            if (which == CANCEL)
+            {
+                end_drag(&t);
+            }
+            if (which == BLUR)
+            {
+                focus(&t, 0);
+            }
+            if (which == SWITCH)
+            {
+                other.tabs = &tabs;
+                other.default_title = "Terminal";
+                activate(&other);
+            }
+            assert(!t.mouse_button);
+            receive(fds[0], "\033[<0;1;1m");
+            end_drag(&t);
+            quiet(fds[0]);
+        }
+    }
+    close(fds[0]);
+    free_tab(&t);
+}
+
+static void missing_folder(int home)
+{
+    static struct terminal t;
+    char cwd[512], line[1024] = {0};
+    assert(getcwd(cwd, sizeof(cwd)));
+    char* previous = getenv("HOME") ? strdup(getenv("HOME")) : NULL;
+    assert(!setenv("HOME", home ? cwd : "/missing-home-for-wlterm", 1));
+    gui_names_configure(GUI_NAMES_PLAIN, home ? GUI_LOCALE_EN : GUI_LOCALE_ZH);
+    strcpy(t.directory, "/missing-folder-for-wlterm (deleted)");
+    char* program[] = {"/bin/sh", "-c", "printf 'PWD=%s\\n' \"$PWD\"", NULL};
+    assert(!vt_init(&t.term, 80, 18));
+    t.child = spawn(&t, program);
+    assert(t.child > 0);
+    if (previous)
+    {
+        setenv("HOME", previous, 1);
+        free(previous);
+    }
+    else
+    {
+        unsetenv("HOME");
+    }
+    int status;
+    pid_t done;
+    do
+    {
+        done = waitpid(t.child, &status, 0);
+    } while (done < 0 && errno == EINTR);
+    assert(done == t.child && WIFEXITED(status) && !WEXITSTATUS(status));
+    size_t used = 0;
+    for (;;)
+    {
+        ssize_t n = read(t.master, line + used, sizeof(line) - used - 1);
+        if (n <= 0)
+        {
+            break;
+        }
+        used += (size_t)n;
+    }
+    const char* pwd = strstr(line, "PWD=");
+    assert(pwd && pwd > line && pwd[-1] == '\n' && strchr(line, '\n') == pwd - 1);
+    assert(strstr(line, home ? "home" : "根目录"));
+    assert(!strncmp(pwd + 4, home ? cwd : "/", home ? strlen(cwd) : 1));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    close(t.master);
+    vt_free(&t.term);
+}
+
+static void link_question(const char* fonts, int mouse)
+{
+    static struct terminal t;
+    t = (struct terminal){0};
+    struct tab_set tabs = {.active = &t, .count = 1, .items = {&t}, .search = &t.search, .mods = GUI_MOD_CTRL};
+    t.tabs = &tabs;
+    t.default_title = "Terminal";
+    t.mono = gui_chrome_open_app(&t.chrome, fonts, t.default_title, GUI_FACE_MONO, 14);
+    assert(t.mono && !vt_init(&t.term, 80, 18));
+    term_view_init(&t.view, &t.chrome, t.mono, 80, 18);
+    assert(!term_search_init(&t.search, &t.view, &t.term, &t.select, &t.scrollback));
+    int fds[2];
+    assert(!pipe2(fds, O_NONBLOCK | O_CLOEXEC));
+    t.master = fds[1];
+    copies = 0;
+    int x = GUI_CONTENT_X + TERM_PAD, y = TERM_HEADER + TERM_PAD;
+    gui_canvas canvas;
+    uint32_t* pixels = calloc((size_t)t.view.width * t.view.height, 4);
+    gui_canvas_init(&canvas, pixels, t.view.width, t.view.height, t.view.width);
+    char uri[512] = "https://example.org/";
+    memset(uri + strlen(uri), 'W', sizeof(uri) - strlen(uri) - 1);
+    if (mouse)
+    {
+        output(&t.term, "\033[?1002;1006h");
+    }
+    uint32_t digest = 0;
+    for (int i = 0; i < 3; ++i)
+    {
+        gui_names_configure(GUI_NAMES_PLAIN, mouse ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+        uri[510] = i ? 'B' : 'A';
+        output(&t.term, "\r\033]8;;");
+        output(&t.term, uri);
+        output(&t.term, "\007X\033]8;;\007");
+        pointer_button(&t, x, y, 0x110, 1);
+        pointer_button(&t, x, y, 0x110, 0);
+        assert(!copies);
+        quiet(fds[0]);
+        if (i == 1)
+        {
+            gui_canvas clipped;
+            gui_canvas_init(&clipped, pixels, t.view.width, TERM_HEADER + 96, t.view.width);
+            assert(!draw_link(&t, &clipped));
+            clipped = canvas;
+            clipped.bounds = (gui_rect){0, 0, 12, 12};
+            gui_canvas_unclip(&clipped);
+            draw(&t, &clipped);
+            presented(&t, 2, 0);
+            assert(!t.link_shown);
+        }
+        draw(&t, &canvas);
+        uint32_t next = gui_canvas_digest(&canvas);
+        if (i == 1)
+        {
+            assert(next != digest);
+        }
+        digest = next;
+        if (i != 1)
+        {
+            presented(&t, i + 1, 0);
+        }
+        if (i == 2)
+        {
+            /* Evict the link before the user confirms the snapshot. */
+            for (int j = 0; j <= VT_LINKS; ++j)
+            {
+                output(&t.term, "\033]8;;different\007");
+            }
+        }
+        terminal_press(&t, i ? 21 : 1, i ? GUI_MOD_CTRL | GUI_MOD_SHIFT : 0);
+        assert(copies == (i == 2));
+        quiet(fds[0]);
+    }
+    assert(!strcmp(copied, uri));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    free(pixels);
+    close(fds[0]);
+    term_cache_free(&tabs.cache);
+    term_search_free(&t.search);
+    free_tab(&t);
+    gui_chrome_close(&t.chrome);
+}
+
 static void callbacks(const char* fonts)
 {
     static struct terminal t;
@@ -543,7 +858,9 @@ static void callbacks(const char* fonts)
     output(&t.term, "\033c\033]8;;https://example.org\007A\033]8;;\007");
     tabs.mods = GUI_MOD_CTRL;
     pointer_button(&t, GUI_CONTENT_X + TERM_PAD, TERM_HEADER + TERM_PAD, 0x110, 1);
-    assert(copies == 1 && !strcmp(copied, "https://example.org"));
+    assert(!copies);
+    terminal_press(&t, 21, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    assert(!copies);
     wheel(&t, 0, 0, -2);
     assert(t.font_size == 16 && t.term.cols < 80);
     struct winsize ws;
@@ -553,16 +870,25 @@ static void callbacks(const char* fonts)
     output(&t.term, "\033]52;c;aGVsbG8=\007");
     assert(t.term.clipboard_pending);
     terminal_press(&t, 21, confirm);
-    assert(copies == 1);
+    assert(!copies);
     gui_canvas canvas;
     uint32_t* pixels = calloc((size_t)tabs.width * tabs.height, 4);
+    gui_canvas_init(&canvas, pixels, tabs.width, tabs.height, tabs.width);
+    output(&t.term, "\033]52;c;aGVsbG8=\007");
+    canvas.bounds = (gui_rect){0, 0, 12, 12};
+    gui_canvas_unclip(&canvas);
+    draw(&t, &canvas);
+    presented(&t, 1, 0);
+    assert(!t.clip_shown);
+    terminal_press(&t, 21, confirm);
+    assert(!copies);
     gui_canvas_init(&canvas, pixels, tabs.width, tabs.height, tabs.width);
     output(&t.term, "\033]52;c;aGVsbG8=\007");
     draw(&t, &canvas);
     presented(&t, 1, 0);
     output(&t.term, "\033c\033]52;c;YQ==\007");
     terminal_press(&t, 21, confirm);
-    assert(copies == 1);
+    assert(!copies);
     for (int i = 0; i < 2; ++i)
     {
         output(&t.term, "\033]52;c;aGVsbG8=\007");
@@ -570,13 +896,18 @@ static void callbacks(const char* fonts)
         presented(&t, i + 1, 0);
         assert(t.clip_shown);
         terminal_press(&t, i ? 21 : 1, i ? confirm : 0);
-        assert(!t.term.clipboard_pending && copies == i + 1);
+        assert(!t.term.clipboard_pending && copies == i);
     }
     assert(!strcmp(copied, "hello"));
-    free(pixels);
     t.child = getpid();
     close_request(&t);
     assert(t.asking);
+    canvas.bounds = (gui_rect){0, 0, 12, 12};
+    gui_canvas_unclip(&canvas);
+    draw(&t, &canvas);
+    presented(&t, 3, 0);
+    assert(!t.shown_warning);
+    free(pixels);
     terminal_press(&t, 1, 0);
     assert(!t.asking);
     terminal_press(&t, 20, confirm);
@@ -650,6 +981,15 @@ int main(int argc, char** argv)
     protocols();
     frame_work(mono);
     callbacks(argv[1]);
+    link_controls();
+    link_question(argv[1], 0);
+    link_question(argv[1], 1);
+    for (int i = OUTSIDE; i <= BACKPRESSURE; ++i)
+    {
+        mouse_reports(i);
+    }
+    missing_folder(1);
+    missing_folder(0);
     tokens();
     editing(ui);
     drawing_and_quit(ui);

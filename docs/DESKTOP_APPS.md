@@ -255,6 +255,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Ctrl+Shift+T, the plus sign or a middle click on the grid opens a
   shell in the current directory. The terminal uses the child’s
   `/proc/PID/cwd` link or the OSC 7 directory reported by the prompt.
+  If the folder is gone or inaccessible, the child tries the home
+  directory and then `/`. A single line announces the fallback.
   Each of six tabs has its own PTY, history, title and zoom. Click a tab,
   use Ctrl+Tab with optional Shift, or Ctrl+PageUp and Ctrl+PageDown.
   Middle-click a tab, press Ctrl+Shift+Q or use Close to close that tab.
@@ -287,10 +289,19 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   Use Shift+PageUp, Shift+PageDown or the wheel for history.
 - Programs can request SGR mouse reports (1006 with 1000, 1002 or
   1003), focus reports (1004) and bracketed paste (2004). Shift keeps
-  mouse actions local. OSC 0 and 2 set the title. Ctrl+click copies an
-  underlined OSC 8 target from the last 32 links. OSC 52 accepts a
-  clipboard write up to 3072 decoded bytes only after the question is
-  presented and Ctrl+Shift+Y is pressed. Escape refuses. Reads are ignored.
+  new mouse actions local. A drag already reported to a program ends
+  at the nearest cell even outside the grid, during Find or with Shift
+  held. Cancelling the drag, losing focus or switching tabs also sends a
+  release. Motion reports require a cell change and pause with 4 KiB of
+  input waiting. A reported press reserves queue space for its release.
+- OSC 0 and 2 set the title with controls removed. OSC 7 directories
+  and OSC 8 links must be valid UTF-8 without controls, line separators
+  or direction overrides. Ctrl+click an underlined link from the last
+  32 targets to inspect a fixed copy of the address. The address wraps
+  over the grid. Enlarge the window if the address or question cannot fit.
+  Ctrl+Shift+Y copies only after the whole preview has been presented.
+  Escape cancels. OSC 52 has a separate question with the same keys.
+  It accepts writes up to 3072 decoded bytes and ignores reads.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
   blanks after a line's text dropped, wide characters taken whole; words
@@ -420,8 +431,13 @@ brackets are highlighted. The bracket scan skips strings and comments
 and looks up to 64 KiB away with a depth limit of 1024. The line tokenizer recognises C, C++,
 Python, shell, Lua, JSON, Markdown and INI by extension. Each token
 records its outgoing state so recolouring can stop as soon as the
-unchanged text has the same state. The file worker builds the first
-index. Edits update nearby line checkpoints and shift the suffix.
+unchanged text has the same state. Opening, editing and changing file
+type with Save As start a pass of at most 64 KiB. A 4 ms timer continues
+at token boundaries between events. Each tab keeps its own progress.
+Unfinished text uses the normal colour and bracket matching waits for
+the relevant tokens. Edits and undo during a pass carry forward any
+unfinished range. The file worker builds the first index. Edits update
+nearby line checkpoints and shift the suffix.
 The visible run of a long line is limited to 1024 bytes for shaping.
 
 Enter carries indentation forward. An opening brace, parenthesis,
@@ -438,8 +454,11 @@ save destination and undo history.
 15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
-document shows a warning. Only a fresh Ctrl+Q after the warning frame
-can discard it. Further close requests leave it open. F10 opens
+document shows a warning. Only a fresh Ctrl+Q after presentation of the
+complete instruction can discard it. Further close requests leave it open.
+The same rule applies to Ctrl+W, New, Reload, replacing an existing file
+and answering a disk conflict. A partial redraw outside the status bar
+cannot confirm any of these actions. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB per tab, always retaining the newest step. An edit
