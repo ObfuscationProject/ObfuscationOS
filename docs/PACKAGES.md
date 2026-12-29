@@ -102,45 +102,73 @@ srv/repo2/
 - Give each incompatible release track a distinct trusted key. During a
   planned rotation include a second public key for that same track. Serials
   increase per track and architecture, including across key rotation.
-- Build an unsigned directory with `okpkg.py index --repo DIR --arch ARCH
-  --serial N`. On the separate signing host, use `okpkg.py sign --repo DIR
-  --key EXTERNAL_FILE`. It rechecks every input before creating INDEX.sig.
-  Keep signing material outside all build and repository directories.
-  Product image builders take `--public-key FILE` and optionally
-  `--next-public-key FILE`. Omitting both creates disposable qualification
-  fixtures, including the recovery signing key. These are separate from
-  product inputs.
+- On the signing host, `python3 tools/okpkg.py keygen --out DIR` creates
+  `signing.key` and `signing.pub`. The host public file is one ASCII line,
+  `okpkg-ed25519-public`, one space, 64 lowercase hex digits and LF.
+  Both the verifier's `--pub` and the builder's public key options require
+  that tag. Never add it to an unidentified file. The guest still reads
+  just the hex digits and LF.
+- Review the full SHA-256 fingerprint printed by keygen. It hashes the 32
+  decoded public bytes. Put the 64 lowercase digits in the `primary` array
+  of [config/package-keys.json](../config/package-keys.json). During rotation,
+  approve the second fingerprint under `rotation`. The two key IDs must be
+  distinct. Commit the reviewed policy with the release sources. An empty
+  role cannot admit a key. Keep signing material off the build host.
+- Without public key options, `xmake packages-build` produces disposable
+  qualification credentials and recovery fixtures without consulting this
+  policy. Never approve a fixture fingerprint.
 
 ### Product seed
 
-Supply `--seed DIR --catalogue FILE` alongside the public key options to
-`xmake packages-build`. The directory contains exactly the signed INDEX,
-INDEX.sig and its store packages for one architecture. The catalogue is a
-separate JSON input. For example, substitute the actual hash and recipe.
+Use the builder's `package.producer` object from each local `manifest.json`
+as the value under the exact package filename. The greet fixture builder
+records it under `packages.greet-VERSION.producer`. Assemble the catalogue
+outside the repository. For example, for a single Python package run
 
-```json
-{
-  "track": "example",
-  "minimum_abi": "example-1",
-  "packages": {
-    "tool-1.okpkg": {
-      "sha256": "ARCHIVE_SHA256",
-      "license": "MIT",
-      "notice": "ports/tool/LICENSE",
-      "recipe": "ports/tool/port.json",
-      "ports": ["tool"]
-    }
-  }
-}
+```sh
+python3 - "$PYTHON_BUILD/manifest.json" "$CATALOGUE" "$TRACK" "$MIN_ABI" <<'PYTHON'
+import json, sys
+from pathlib import Path
+manifest, destination, track, abi = sys.argv[1:]
+package = json.loads(Path(manifest).read_bytes())["package"]
+with Path(destination).open("x") as output:
+    json.dump({"track": track, "minimum_abi": abi,
+               "packages": {Path(package["file"]).name: package["producer"]}}, output)
+PYTHON
 ```
 
-List every upstream port, including static inputs. The builder expands
-descriptor dependencies and includes musl. First-party packages can name
-an OS recipe and notice with an empty ports list. Use repository-relative
-paths and SPDX identifiers. Review the declared dependency set and rebuild
-instructions against the actual link before release. The image starts with
-the seed serial as its replay floor, both configured public keys and no
-fixture repositories. Use a distinct key for incompatible tracks.
+Each producer records the package SHA-256, recipe and recipe hash, licence,
+port archive hashes including static dependencies, notice hashes and local
+`build_roots`. Admission compares these with the reviewed recipe in
+`tools/package_seed.py` and this revision's port descriptors. Python needs
+musl, Python and zlib. The Wayland bridge needs musl and the compositor
+builder's six ports. A new product recipe needs a corresponding inventory
+check. Old catalogues with a single notice or an empty port list fail.
+
+Place only the packages for one architecture in a new directory. Make the
+index, transfer the repository and private catalogue to the signing host,
+then sign and verify there.
+
+```sh
+python3 tools/okpkg.py index --repo "$REPO" --arch "$ARCH" --serial "$SERIAL"
+python3 tools/okpkg.py sign --repo "$REPO" --key "$KEY/signing.key" --catalogue "$CATALOGUE"
+python3 tools/okpkg.py verify --repo "$REPO" --pub "$KEY/signing.pub"
+```
+
+Signing checks each package against its producer hash and scans the bytes
+for build paths. The signature covers INDEX. Transfer the catalogue from
+the trusted producer separately and retain it privately for admission.
+For a standalone repository, `okpkg.py pack --record FILE` writes the hash
+and roots needed for signing. Repeat `--build-root DIR` for source and build
+directories outside the current directory, staged tree and output directory.
+These minimal records alone cannot supply a product seed.
+
+Give `xmake packages-build` the signed `--seed DIR`, private `--catalogue FILE`,
+`--public-key FILE` and optionally `--next-public-key FILE`. The seed must
+contain exactly INDEX, INDEX.sig and the indexed store packages. The builder
+checks both keys and the seed before staging either key. Image admission
+rechecks the policy, signature, package bytes and producer paths. The guest
+starts with the seed serial as its replay floor and no fixture repositories.
 
 ### Offline and HTTP use
 
@@ -160,6 +188,13 @@ pkg search tool
 pkg upgrade
 pkg update
 ```
+
+`pkg verify [NAME]` returns 0 for a complete match. If permissions prevent
+a full check, it lists the unreadable entries and returns 3. Run
+`admin pkg verify NAME` for each affected package. A detected change or
+other failure takes precedence and returns 1. Usage errors return 2.
+With `--records`, a permissions-only result is `result=unreadable` and
+`checked` excludes the skipped entries.
 
 Results are sentences. With `--records` each is one `OK_PKG...` line of
 `KEY=VALUE` instead, the form for scripts and tests.

@@ -54,9 +54,9 @@ was not the busiest program; it now looks again for up to a minute. That and
 later commits change gates, documents and a check in `xmake qemu-desktop`, not
 what is in an image.
 
-ppc and loongarch64 have no clock the kernel can read there
-(the kernel's `docs/qualification/QUALIFIED_REALTIME.md`):
-the time comes from the network, and the clock step compares the panel with that.
+Those ppc and loongarch64 runs checked only network time. The current
+workflow requires the initial offset clock on all ten profiles and checks
+ppc and loongarch64 again after `admin sntp`.
 Seconds are wall-clock seconds of a loaded host and say nothing about speed.
 
 The same gate also passed on x86_64 at 1024x768 (381 frames shown, 268 compared)

@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
-from test_package_seed import product_input  # noqa: E402
+from test_package_seed import approved_keys, producer, product_input  # noqa: E402
 import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402
@@ -71,6 +71,7 @@ class ReleaseTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
+        approved_keys(self, self.base)
         self.mapped = f"/builder/{self.base.name}"
         self.archives = self.base / "archives"
         self.archives.mkdir()
@@ -198,7 +199,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({name.split("/")[1] for name in files if "/" in name},
                          {"ObfuscationOS", "wlroots", "packages", *self.records})
         self.assertIn(b"greet-2.0.okpkg", files["SOURCES.txt"])
-        self.assertEqual(files["LICENSES/packages/greet-1.0.okpkg.txt"], (ROOT / "LICENSE").read_bytes())
+        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.okpkg.txt"])
+        self.assertIn("/opt/ci/repo-build-17", json.loads(self.record.read_bytes())["local"]["paths"])
+        self.assertNotIn(b"build_roots", files["BUILD.json"])
+        self.assertNotIn(b"/opt/ci/repo-build-17", files["BUILD.json"])
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.LIB"], b"LGPL2.1")
@@ -324,12 +328,13 @@ class ReleaseTests(unittest.TestCase):
             release.check_paths("README", os.fsencode(ROOT))
 
     def test_package_checks_generated_files_and_archive_bytes(self):
-        with self.assertRaisesRegex(SystemExit, "BUILD.json"):
+        with self.assertRaisesRegex(SystemExit, "QEMU version"):
             self.package("x86_64", "out", "--qemu-version", f"10.2 at {self.mapped}/qemu")
         with patch.object(release, "start_sh", return_value="/Users/" + "builder/src"), \
                 self.assertRaisesRegex(SystemExit, "start.sh"):
             self.package()
-        with patch.object(release, "licences", return_value={"upstream": b"/media/" + b"worker/file"}), \
+        notices = release.licences(self.archives, self.records)
+        with patch.object(release, "licences", return_value={**notices, "upstream": b"/media/" + b"worker/file"}), \
                 self.assertRaisesRegex(SystemExit, "LICENSES/upstream"):
             self.package()
         self.assertEqual(list((self.base / "out").iterdir()), [])
@@ -384,6 +389,50 @@ class ReleaseTests(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "kernel.bin contains"):
             release.sums(made.parent, ROOT, self.archives, ["x86_64"])
         self.assertFalse((made.parent / "SHA256SUMS").exists())
+
+    @unittest.skipUnless(os.environ.get("RELEASE_ARCHIVES"), "needs pinned Python and zlib archives")
+    def test_python_sources_and_notices(self):
+        from test_package_manager import build_repo
+        import package_seed
+        import ports
+        descriptors = ports.load()
+        for name in ("python", "zlib"):
+            self.records[name] = descriptors[name]
+            archive = self.records[name]["archive"]
+            (self.archives / archive).symlink_to(Path(os.environ["RELEASE_ARCHIVES"]).resolve() / archive)
+        notices = release.licences(self.archives, {name: self.records[name] for name in ("python", "zlib")})
+        files = {"share/licenses/python/" + leaf: notices[name] for name, leaf in package_seed.PYTHON_NOTICES.items()}
+        version = descriptors["python"]["version"]
+        repo = build_repo(self.base / "python", bytes(range(32)), 1, {version: {"files": files}}, "python")
+        package = repo / f"python-{version}.okpkg"
+        item = producer(package, "python", "zlib")
+        record = json.loads(self.record.read_bytes())
+        seed = record["seed"]
+        catalogue = seed["sources"]["catalogue"]
+        catalogue["packages"] = {package.name: item}
+        seed.update(package_seed.inspect(repo, [package_seed.okpkg.public_key(bytes(range(32))).hex()],
+                                         "x86_64", catalogue))
+        seed.pop("build_roots")
+        seed["catalogue_sha256"] = release.sha(release.encoded(seed["sources"]["catalogue"]))
+        record["pins"] = release.pins(seed["sources"]["ports"])
+        self.record.write_text(json.dumps(record))
+        made = self.package()
+        with zipfile.ZipFile(made) as archive:
+            combined = archive.read(f"{made.stem}/LICENSES/packages/{package.name}.txt")
+            for name in package_seed.PYTHON_NOTICES:
+                self.assertIn(notices[name], combined)
+        with patch.object(release, "git_archive", return_value=b"export"):
+            self.sources()
+        source = made.parent / f"{release.PREFIX}-sources.tar"
+        with tarfile.open(source) as archive:
+            for name in ("python", "zlib"):
+                pin = descriptors[name]
+                data = archive.extractfile(f"{source.stem}/ports/{pin['archive']}").read()
+                self.assertEqual(release.sha(data), pin["sha256"])
+        notices = release.licences(self.archives, record["pins"])
+        notices["zlib/LICENSE"] = b"unrelated"
+        with self.assertRaisesRegex(SystemExit, "package notice"):
+            release.package_notices(seed["sources"]["catalogue"], notices)
 
     def test_package_source_closure_and_record_mismatch(self):
         record = json.loads(self.record.read_bytes())
@@ -455,6 +504,48 @@ class ReleaseTests(unittest.TestCase):
         (self.sdk / "manifest.json").write_bytes(b"replacement")
         with self.assertRaisesRegex(SystemExit, "export"):
             self.package()
+
+    def test_protocol_references_require_their_own_port_and_notice(self):
+        record = json.loads(self.record.read_bytes())
+        record["qemu_version"] = "10.2.0"
+        for name in release.PROTOCOLS:
+            record["pins"] = release.pins([name], backend="native")
+            notices = release.licences(self.archives, record["pins"])
+            files = release.package_files(record, notices)
+            for port, paths in release.PROTOCOLS.items():
+                for path in paths:
+                    reference = f"LICENSES/{port}/{Path(path).name}.txt"
+                    self.assertEqual(reference.encode() in files["SOURCES.txt"], port == name)
+                    self.assertEqual(reference in files, port == name)
+            del notices[f"{name}/{Path(release.PROTOCOLS[name][0]).name}.txt"]
+            with self.assertRaisesRegex(SystemExit, "missing licence reference"):
+                release.package_files(record, notices)
+
+    def test_minimum_qemu_at_package_and_sums(self):
+        for arch in release.ARCHES:
+            major, minor = {"ppc": (10, 2), "loongarch64": (9, 1)}.get(arch, (8, 2))
+            with self.subTest(arch=arch):
+                release.check_qemu_version(arch, f"{major}.{minor}")
+                release.check_qemu_version(arch, f"{major + 1}.0.0")
+                with self.assertRaisesRegex(SystemExit, "QEMU version"):
+                    release.check_qemu_version(arch, f"{major}.{minor - 1}.99")
+        self.build_record("ppc")
+        for version in ("8.2.2", "10.1.99", "10", "10.2.0rc1", "unknown"):
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "QEMU version"):
+                self.package("ppc", "out", "--qemu-version", version)
+        made = self.package("ppc")
+        (made.parent / f"{release.PREFIX}-sources.tar").touch()
+        with zipfile.ZipFile(made) as archive:
+            members = {entry: archive.read(entry) for entry in archive.infolist()}
+        with zipfile.ZipFile(made, "w") as archive:
+            for entry, data in members.items():
+                if entry.filename.endswith(("/BUILD.json", "/README.txt")):
+                    data = data.replace(b"10.2.0", b"8.2.2")
+                archive.writestr(entry, data)
+        with patch.object(release, "source_files"), patch.object(release, "verify_sources"), \
+                self.assertRaisesRegex(SystemExit, "QEMU version"):
+            release.sums(made.parent, ROOT, self.archives, ["ppc"])
+        self.assertFalse((made.parent / "SHA256SUMS").exists())
 
     def test_package_requires_a_qualified_version(self):
         with self.assertRaisesRegex(SystemExit, "QEMU version"):

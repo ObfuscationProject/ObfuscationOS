@@ -104,7 +104,8 @@ def library_sources() -> list[Path]:
 
 
 def build_inputs(library=None) -> dict:
-    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET]
+    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/release_paths.py",
+             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET]
     return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
@@ -114,16 +115,20 @@ def trust(out: Path, public: Path | None, next_public: Path | None) -> tuple[dic
     secret = None
     if public:
         keys = [okpkg.read_public(path) for path in (public, next_public) if path]
+        package_seed.product_keys([key.hex() for key in keys])
     else:
         keys = [okpkg.keygen(out / "key")]
         secret = okpkg.read_secret(out / "key/signing.key")
-    for key in keys:
-        path = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(key)}.pub"
-        with path.open("x") as file:
-            file.write(key.hex() + "\n")
-        path.chmod(0o644)
     return {"id": okpkg.key_id(keys[0]), "public": keys[0].hex(), "source": "public" if public else "generated",
             "trusted": [key.hex() for key in keys]}, secret
+
+
+def stage_keys(out: Path, trusted: list[str]) -> None:
+    for value in trusted:
+        path = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(bytes.fromhex(value))}.pub"
+        with path.open("x") as file:
+            file.write(value + "\n")
+        path.chmod(0o644)
 
 
 def build(args) -> dict:
@@ -152,14 +157,17 @@ def build(args) -> dict:
         raise ValueError(f"output already exists; choose a new --out directory: {out}")
     validate_build_path(out)
     profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
-    for directory in ("objects", "programs", "trees", "stage/bin", "stage/etc/pkg/keys"):
-        (out / directory).mkdir(parents=True)
-    (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
-    driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
-    debug = ["-g"] if args.mode == "debug" else []
     if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
         raise ValueError("a product build needs --public-key, --seed and --catalogue together")
     key, secret = trust(out, args.public_key, args.next_public_key)
+    if not secret:
+        seed = package_seed.stage(args.seed, out / "stage/var/pkg/repo", key["trusted"], args.arch, args.catalogue)
+    for directory in ("objects", "programs", "trees", "stage/bin", "stage/etc/pkg/keys"):
+        (out / directory).mkdir(parents=True)
+    stage_keys(out, key["trusted"])
+    (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
+    driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
+    debug = ["-g"] if args.mode == "debug" else []
     commands: list[list[str]] = []
     library = library_sources()
     manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
@@ -206,12 +214,13 @@ def build(args) -> dict:
                                   f"package gate demonstration program {version}")
                 packages[version] = out / "packages" / okpkg.package_filename("greet", version)
                 packages[version].write_bytes(blob)
-                manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
+                manifest["packages"][f"greet-{version}"] = {
+                    "sha256": digest(packages[version]), "exports": exports,
+                    "producer": package_seed.producer(packages[version], profile, {"musl": musl_manifest["archive_sha256"]})}
             if secret:
                 repositories(out / "stage", packages, args.arch, secret)
             else:
-                manifest["seed"] = package_seed.stage(args.seed, out / "stage/var/pkg/repo",
-                                                       key["trusted"], args.arch, args.catalogue)
+                manifest["seed"] = seed
             for directory in ("stage/etc", "stage/etc/pkg", "stage/etc/pkg/keys"):
                 (out / directory).chmod(0o755)
         for path in sorted((out / "stage").rglob("*")):
@@ -266,7 +275,12 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if key["source"] == "public":
         seed = manifest.get("seed", {})
         repo = build_dir / "stage/var/pkg/repo"
-        if not seed or package_seed.inspect(repo, trusted, arch, seed["sources"]["catalogue"]) != seed:
+        if not isinstance(seed.get("build_roots"), dict) or not seed["build_roots"]:
+            raise ValueError("missing seed producer build roots")
+        catalogue = seed["sources"]["catalogue"]
+        packages = {name: {**item, "build_roots": seed["build_roots"].get(name)}
+                    for name, item in catalogue["packages"].items()}
+        if package_seed.inspect(repo, trusted, arch, {**catalogue, "packages": packages}) != seed:
             raise ValueError("invalid seed inventory")
         required = {"stage/bin/pkg", *[f"stage/etc/pkg/keys/{okpkg.key_id(bytes.fromhex(item))}.pub" for item in trusted]}
         required.update(p.relative_to(build_dir).as_posix() for p in repo.iterdir())

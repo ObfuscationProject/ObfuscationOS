@@ -225,6 +225,11 @@ def desktop_service_config(config: bytes, network: bool, backend: str = "wayland
 
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """Stage public keys and the signed seed, or full-profile gate fixtures."""
+    if manifest["key"]["source"] == "public":
+        from package_seed import product_keys
+        product_keys(manifest["key"]["trusted"])
+    elif not fixtures:
+        raise SystemExit("release images require public-only package inputs")
     copy_admitted(build, manifest, "stage/bin/pkg", out / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (out / relative).mkdir()
@@ -241,8 +246,6 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
         return
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
     copy_admitted(build, manifest, f"stage/{key}", out / key, 0o644)
-    if not fixtures:
-        return
     (out / "srv").mkdir()
     (out / "srv").chmod(0o755)
     for repository in manifest["repositories"]:

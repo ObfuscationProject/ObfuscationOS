@@ -414,7 +414,7 @@ def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
 def bridge_inputs() -> dict:
     files = [*BRIDGE, *BRIDGE_HEADERS, *APP_HEADERS, OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py"]
+             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py", ROOT / "tools/package_seed.py"]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
@@ -662,8 +662,13 @@ def command_build(args) -> int:
                 manifest["files"][f"stage/bin/{name}"] = digest(path)
             manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
             if args.bridge:
+                import package_seed
                 package = bridge_package(out, args.arch)
-                manifest["package"] = {"name": package.name, "sha256": digest(package)}
+                archives = {name: item["sha256"] for name, item in manifest["ports"].items()}
+                archives["musl"] = musl_manifest["archive_sha256"]
+                producer = package_seed.producer(package, profile, archives, args.scanner, args.archives,
+                                                 trees=prepared["trees"])
+                manifest["package"] = {"name": package.name, "sha256": digest(package), "producer": producer}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"

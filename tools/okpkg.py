@@ -4,8 +4,9 @@
   okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
   okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
                    [--export PATH]... [--summary TEXT] --out FILE.okpkg
+                   [--record FILE [--build-root DIR]...]
   okpkg.py index   --repo DIR --arch A --serial N   write unsigned INDEX
-  okpkg.py sign    --repo DIR --key FILE            recheck and sign INDEX separately
+  okpkg.py sign    --repo DIR --key FILE --catalogue FILE   recheck and sign INDEX separately
   okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
   okpkg.py inspect FILE.okpkg                        print the manifest
 
@@ -21,6 +22,7 @@ import argparse
 import atexit
 import functools
 import hashlib
+import json
 import os
 import re
 import stat
@@ -424,7 +426,27 @@ def package_filename(name: str, version: str) -> str:
     return filename
 
 
-def index_text(repo: Path, arch: str, serial: int) -> str:
+def producer_record(blob: bytes, roots) -> dict:
+    return {"sha256": hashlib.sha256(blob).hexdigest(),
+            "build_roots": sorted({str(Path(path).resolve()) for path in roots})}
+
+
+def check_producer(name: str, blob: bytes, record: dict) -> None:
+    from release_paths import check_paths
+    roots = record.get("build_roots") if isinstance(record, dict) else None
+    if not isinstance(roots, list) or not roots or any(
+            not isinstance(root, str) or not Path(root).is_absolute() or root == "/" or
+            str(Path(root)) != root or ".." in Path(root).parts or "\0" in root for root in roots):
+        raise ValueError(f"missing or invalid producer build roots for {name}")
+    if record.get("sha256") != hashlib.sha256(blob).hexdigest():
+        raise ValueError(f"producer hash differs for {name}")
+    try:
+        check_paths(name, blob, roots)
+    except SystemExit as error:
+        raise ValueError(str(error)) from error
+
+
+def index_text(repo: Path, arch: str, serial: int, producers: dict | None = None) -> str:
     if not 1 <= serial <= 0xFFFFFFFF:
         raise ValueError("index serial must be a positive 32-bit integer")
     lines = [INDEX_MAGIC, f"arch {arch}", f"serial {serial}"]
@@ -433,11 +455,15 @@ def index_text(repo: Path, arch: str, serial: int) -> str:
         raise ValueError("too many index rows")
     if not packages:
         raise ValueError(f"repository holds no packages: {repo}")
+    if producers is not None and (not isinstance(producers, dict) or set(producers) != {p.name for p in packages}):
+        raise ValueError("producer source inventory differs from repository")
     seen = set()
     for path in packages:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > PAYLOAD_MAX + MANIFEST_MAX + 64:
             raise ValueError(f"invalid package file: {path.name}")
         blob = path.read_bytes()
+        if producers is not None:
+            check_producer(path.name, blob, producers[path.name])
         admit_bytes("package", blob)
         info = parse(blob)
         if info["arch"] != arch:
@@ -469,11 +495,15 @@ def read_secret(path: Path) -> bytes:
     return bytes.fromhex(text)
 
 
+def public_text(public: bytes) -> str:
+    return f"okpkg-ed25519-public {public.hex()}\n"
+
+
 def read_public(path: Path) -> bytes:
-    text = path.read_text().strip()
-    if not re.fullmatch(r"[0-9a-f]{64}", text):
-        raise ValueError(f"not an okpkg public key: {path}")
-    return bytes.fromhex(text)
+    match = re.fullmatch(rb"okpkg-ed25519-public ([0-9a-f]{64})\n", path.read_bytes())
+    if not match:
+        raise ValueError(f"not a tagged okpkg public key: {path}")
+    return bytes.fromhex(match[1].decode())
 
 
 def unsigned_index(repo: Path, arch: str, serial: int) -> None:
@@ -482,13 +512,19 @@ def unsigned_index(repo: Path, arch: str, serial: int) -> None:
         file.write(text)
 
 
-def sign_index(repo: Path, key: Path) -> None:
+def sign_index(repo: Path, key: Path, catalogue: Path) -> None:
     if key.resolve().is_relative_to(repo.resolve()):
         raise ValueError("keep the signing key outside the repository")
+    if catalogue.resolve().is_relative_to(repo.resolve()):
+        raise ValueError("keep the producer catalogue outside the repository")
+    records = json.loads(catalogue.read_bytes())
+    producers = records.get("packages") if isinstance(records, dict) else None
+    if not isinstance(producers, dict) or not producers:
+        raise ValueError("missing package producers")
     text = (repo / "INDEX").read_bytes()
     admit_bytes("index", text)
     lines = text.decode("ascii").splitlines()
-    if text != index_text(repo, lines[1][5:], int(lines[2][7:])).encode("ascii"):
+    if text != index_text(repo, lines[1][5:], int(lines[2][7:]), producers).encode("ascii"):
         raise ValueError("unsigned index differs from repository")
     signature = signature_text(read_secret(key), text)
     with (repo / "INDEX.sig").open("x", encoding="ascii") as file:
@@ -496,13 +532,14 @@ def sign_index(repo: Path, key: Path) -> None:
 
 
 def write_index(repo: Path, arch: str, serial: int, secret: bytes) -> dict:
+    """Disposable qualification fixtures only. Product signing requires sign_index."""
     text = index_text(repo, arch, serial).encode("ascii")
     (repo / "INDEX").write_bytes(text)
     (repo / "INDEX.sig").write_text(signature_text(secret, text))
     return {"index_sha256": hashlib.sha256(text).hexdigest(), "key_id": key_id(public_key(secret))}
 
 
-def verify_repo(repo: Path, public: bytes) -> list[dict]:
+def verify_repo(repo: Path, public: bytes, producers: dict | None = None) -> list[dict]:
     text = (repo / "INDEX").read_bytes()
     sig = re.fullmatch(rb"ed25519 ([a-f0-9]{16}) ([a-f0-9]{128})\n", (repo / "INDEX.sig").read_bytes())
     if (not sig or sig[1].decode() != key_id(public) or len(text) > INDEX_MAX
@@ -510,7 +547,7 @@ def verify_repo(repo: Path, public: bytes) -> list[dict]:
         raise ValueError("repository index signature does not verify")
     admit_bytes("index", text)
     lines = text.decode("ascii").splitlines()
-    if text != index_text(repo, lines[1][5:], int(lines[2][7:])).encode("ascii"):
+    if text != index_text(repo, lines[1][5:], int(lines[2][7:]), producers).encode("ascii"):
         raise ValueError("signed index differs from repository")
     rows = []
     for line in lines[3:-1]:
@@ -529,7 +566,7 @@ def keygen(out: Path) -> bytes:
     with os.fdopen(os.open(out / "signing.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         file.write(secret.hex() + "\n")
     public = public_key(secret)
-    (out / "signing.pub").write_text(public.hex() + "\n")
+    (out / "signing.pub").write_bytes(public_text(public).encode("ascii"))
     return public
 
 
@@ -546,6 +583,8 @@ def main() -> int:
     p.add_argument("--root", type=Path, required=True)
     p.add_argument("--export", action="append", default=[])
     p.add_argument("--summary", default="")
+    p.add_argument("--record", type=Path)
+    p.add_argument("--build-root", action="append", type=Path, default=[])
     p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("index")
     p.add_argument("--repo", type=Path, required=True)
@@ -554,6 +593,7 @@ def main() -> int:
     p = sub.add_parser("sign")
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--key", type=Path, required=True)
+    p.add_argument("--catalogue", type=Path, required=True)
     p = sub.add_parser("verify")
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--pub", type=Path, required=True)
@@ -563,17 +603,24 @@ def main() -> int:
     try:
         if args.command == "keygen":
             public = keygen(args.out)
-            print(f"[okpkg] key {key_id(public)}: {args.out}")
+            print(f"[okpkg] key {key_id(public)} SHA-256 {hashlib.sha256(public).hexdigest()}: {args.out}")
         elif args.command == "pack":
             blob = pack(args.name, args.version, args.arch, args.layout, args.root, args.export, args.summary)
             if args.out.exists():
                 raise ValueError(f"output exists: {args.out}")
-            args.out.write_bytes(blob)
+            if args.build_root and not args.record:
+                raise ValueError("--build-root requires --record")
+            if args.record:
+                record = producer_record(blob, [Path.cwd(), args.root, args.out.parent, *args.build_root])
+                with args.record.open("x") as file:
+                    json.dump(record, file, indent=2)
+            with args.out.open("xb") as file:
+                file.write(blob)
             print(f"[okpkg] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
         elif args.command == "index":
             unsigned_index(args.repo, args.arch, args.serial)
         elif args.command == "sign":
-            sign_index(args.repo, args.key)
+            sign_index(args.repo, args.key, args.catalogue)
         elif args.command == "verify":
             rows = verify_repo(args.repo, read_public(args.pub))
             print(f"[okpkg] {len(rows)} packages verified")

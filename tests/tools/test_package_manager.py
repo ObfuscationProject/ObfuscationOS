@@ -452,6 +452,31 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("recover", PKG_DENY="B1")
             self.assertEqual(self.state(), (None, None, [], []))
 
+    def test_verify_private_file(self):
+        tree = make_tree(self.work / "tree", {"private": "hidden", "visible": "ok"})
+        (tree / "private").chmod(0o600)
+        repo = self.work / "repo"
+        repo.mkdir()
+        (repo / "tool-1.okpkg").write_bytes(okpkg.pack("tool", "1", ARCH, "store", tree, []))
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        self.run_pkg("install", "tool", repo=repo)
+        self.run_pkg("verify", "tool")
+        for args, records in ((("tool",), False), ((), True)):
+            result = self.run_pkg("verify", *args, ok=False, records=records, PKG_UNREADABLE="/files/private")
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("unreadable", result.stdout)
+            self.assertIn("unreadable file", result.stderr)
+            self.assertIn("admin pkg verify tool", result.stderr)
+            self.assertNotIn("changed", result.stderr)
+            self.assertNotIn("differ", result.stderr)
+            if records:
+                self.assertIn("checked=1 result=unreadable", result.stdout)
+        (self.root / "var/pkg/store/tool/1/files/visible").write_text("no")
+        result = self.run_pkg("verify", ok=False, PKG_UNREADABLE="/files/private")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("changed file", result.stderr)
+        self.assertIn("admin pkg verify tool", result.stderr)
+
     def test_legacy_admin_command(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         generation = self.root / "var/pkg/store/greet/1.0"
@@ -1622,23 +1647,30 @@ class RecoveryTree(unittest.TestCase):
     def test_unsigned_snapshot_and_public_only_builder(self):
         import build_packages
         from unittest.mock import patch
+        from test_package_seed import approved_keys, producer
+        import json
+        approved_keys(self, self.base, self.secret)
         repo = self.build / "packages"
+        catalogue = self.base / "catalogue.json"
+        catalogue.write_text(json.dumps({"packages": {p.name: producer(p)
+                                                       for p in repo.glob("*.okpkg")}}))
         okpkg.unsigned_index(repo, ARCH, 1)
         self.assertFalse((repo / "INDEX.sig").exists())
         key = self.build / "key/signing.key"
         with self.assertRaisesRegex(ValueError, "outside"):
-            okpkg.sign_index(repo, repo / "secret")
-        okpkg.sign_index(repo, key)
+            okpkg.sign_index(repo, repo / "secret", catalogue)
+        okpkg.sign_index(repo, key, catalogue)
         self.assertEqual(len(okpkg.verify_repo(repo, okpkg.public_key(self.secret))), 2)
         out = self.base / "product"
         directory = out / "stage/etc/pkg/keys"
         directory.mkdir(parents=True)
         public = self.base / "public"
-        public.write_text(okpkg.public_key(self.secret).hex())
+        public.write_text(okpkg.public_text(okpkg.public_key(self.secret)))
         other = self.base / "rotation"
-        other.write_text(okpkg.public_key(bytes(32)).hex())
+        other.write_text(okpkg.public_text(okpkg.public_key(bytes(32))))
         with patch.object(okpkg, "read_secret", side_effect=AssertionError):
             trust, secret = build_packages.trust(out, public, other)
+            build_packages.stage_keys(out, trust["trusted"])
         self.assertIsNone(secret)
         self.assertEqual(len(trust["trusted"]), 2)
         self.assertEqual(len(list(directory.glob("*.pub"))), 2)

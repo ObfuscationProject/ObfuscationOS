@@ -89,7 +89,8 @@ def pins(extra=(), backend="wayland") -> dict:
 def product_seed(root: Path, manifest: dict) -> dict:
     if manifest["key"]["source"] != "public":
         raise SystemExit("product requires public-only package inputs")
-    seed = manifest["seed"]
+    seed = dict(manifest["seed"])
+    seed.pop("build_roots")
     files = {name.removeprefix("stage/"): value for name, value in manifest["files"].items()}
     files["var/pkg/serial"] = sha(f"{seed['serial']}\n".encode())
     actual = {"bin/pkg"}
@@ -214,7 +215,10 @@ def product(args) -> Path:
         applications |= {"native" if native else "wayland"} if data["name"] == "desktop-apps" else set()
         ports.check_inputs(data, BUILDERS["native-desktop-apps" if native else data["name"]]())
         if data["name"] == "packages":
-            seed = product_seed(root, build_packages.admit(directory, expected_hash, args.arch, args.mode))
+            admitted = build_packages.admit(directory, expected_hash, args.arch, args.mode)
+            seed = product_seed(root, admitted)
+            for roots in admitted["seed"]["build_roots"].values():
+                paths.update(map(Path, roots))
         current = compiler_runtime(data["toolchain"]["version"])
         if runtime and runtime != current:
             raise SystemExit("product inputs disagree on the GCC toolchain version")
@@ -279,7 +283,10 @@ def check_record(record: dict, expected: str | None) -> None:
         raise SystemExit("inconsistent product record or SDK")
     seed = record["seed"]
     sources = seed["sources"]
-    if (not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
+    package_seed.check_fingerprints(seed["fingerprints"])
+    if (set(seed) != {"serial", "signer", "index_sha256", "fingerprints", "sources", "catalogue_sha256"}
+            or seed["signer"] not in {key[:16] for key in seed["fingerprints"]}
+            or not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
             or not re.fullmatch("[a-f0-9]{64}", seed["index_sha256"])
             or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):

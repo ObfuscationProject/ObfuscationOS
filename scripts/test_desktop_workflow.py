@@ -77,10 +77,8 @@ SENTENCE = "我爱北京天安门"
 WORD = "clip42"
 DOCUMENT = f"{SENTENCE}\n{WORD}\n"
 URL = "http://files.example.test/payload.bin"
-# The boards whose clock the kernel cannot read (the kernel's
-# docs/qualification/QUALIFIED_REALTIME.md): the time comes from the network.
 DEFAULT_SIZE = "1024x768"
-NO_RTC = ("loongarch64", "ppc")
+SYNC_CLOCK = ("loongarch64", "ppc")
 MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
 
 
@@ -267,7 +265,7 @@ def clock(g: Guest, offset: timedelta) -> str:
 def fetch(g: Guest) -> dict:
     started(g, "terminal", "OK_TERM")
     result = {}
-    if g.args.arch in NO_RTC:
+    if g.args.arch in SYNC_CLOCK:
         g.type("admin sntp\n", "terminal")
         admin_password(g, 1, PASSWORD)
         output(g, None, r"^sntp: clock set to \d+", "the clock set from the network")
@@ -663,6 +661,16 @@ def on_disk(disk: Path, path: str) -> bytes:
     return subprocess.run(["debugfs", "-R", f"cat {path}", str(disk)], capture_output=True).stdout
 
 
+def first_session(step) -> None:
+    step("account", gate.account)
+    step("desktop", lambda g: gate.desktop(g, 1))
+    step("network", network)
+    step("clock", lambda g: {"shown": clock(g, g.offset)})
+    for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
+                         ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
+        step(name, action)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -708,14 +716,7 @@ def main() -> int:
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command
-            step("account", gate.account)
-            step("desktop", lambda g: gate.desktop(g, 1))
-            step("network", network)
-            if args.arch not in NO_RTC:
-                step("clock", lambda g: {"shown": clock(g, g.offset)})
-            for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
-                                 ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
-                step(name, action)
+            first_session(step)
             finish("boot1")
             if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:
                 raise RuntimeError("the fetched file on the disk is not the server's")
