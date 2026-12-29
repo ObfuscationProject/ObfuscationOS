@@ -193,6 +193,9 @@ class BackendTests(unittest.TestCase):
         self.assertIn("greeter", objects)
         self.assertIn("tasks", objects)
         for call in builder.link.call_args_list:
+            if call.args[0] == "admin":  # has no window
+                self.assertEqual(call.args[2], [])
+                continue
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
 

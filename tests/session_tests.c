@@ -75,7 +75,13 @@ static void secrets(void)
         "OKSESS1 AUTHENTICATE user= secret=00\n",
         "OKSESS1 AUTHENTICATE secret=00 user=a\n",
         "OKSESS1 AUTHENTICATE user=a  secret=00\n",
-        "OKSESS1 LOCK id=3 secret=00\n"
+        "OKSESS1 LOCK id=3 secret=00\n",
+        "OKSESS1 AUTHENTICATE user=a secret=00 locale=en\n",
+        "OKSESS1 ENROLL user=a secret=00 locale=\n",
+        "OKSESS1 ENROLL user=a secret=00 locale=fr\n",
+        "OKSESS1 ENROLL user=a secret=00 locale=zhx\n",
+        "OKSESS1 ENROLL user=a secret=00 locale=zh locale=en\n",
+        "OKSESS1 ENROLL user=a locale=zh secret=00\n"
     };
     assert(
         !ss_parse(unlock, strlen(unlock), &m) && m.kind == SS_UNLOCK && m.id == 3 && m.secret_size == 3
@@ -95,6 +101,9 @@ static void secrets(void)
     }
     int first = sprintf(line, "OKSESS1 ENROLL_LOGIN user=ada secret=00\n");
     assert(!ss_parse(line, (size_t)first, &m) && m.kind == SS_ENROLL_LOGIN && m.secret_size == 1);
+    assert(!m.locale[0]);
+    first = sprintf(line, "OKSESS1 ENROLL_LOGIN user=ada secret=00 locale=zh\n");
+    assert(!ss_parse(line, (size_t)first, &m) && !strcmp(m.locale, "zh") && m.secret_size == 1);
     assert(!ss_encode(&m, out, sizeof(out)));
     /* The longest secret is SS_SECRET bytes; a line is complete or too long. */
     int head = sprintf(line, "OKSESS1 AUTHENTICATE user=a secret=");

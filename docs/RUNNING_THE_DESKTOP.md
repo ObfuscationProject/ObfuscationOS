@@ -130,11 +130,13 @@ console switches to the login prompt automatically.
 ## Use
 
 1. **The first start asks for an account**: a name, and a password twice. This
-   first account is the administrator (root); its files are in `/root`. The
+   is the account you work with; its files are in `/home/NAME`. The same start
+   makes the administrator, `root`, with the same password. The
    name takes 1–31 characters. Start with a-z or _ and continue with
    a-z, 0-9, _ or -. The keyboard layout is US. Passwords use 1–128 ASCII
    characters, without pinyin. Ctrl+U clears the field. The button at the
-   lower left switches the screen between English and Chinese.
+   lower left switches the screen between English and Chinese. The language of
+   this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
    choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
@@ -153,15 +155,30 @@ console switches to the login prompt automatically.
    the window closes. Closing the window is like pulling the plug: the file system
    recovers, but what was not saved is lost.
 
-Language, wallpaper and the style of the programs' names are in Settings. What
-the administrator chooses there is also what the login screen shows from then on.
+Language, wallpaper and the style of the programs' names are in Settings and
+hold for your account. The login and lock screens use the system's: change its
+language with `admin desktop-settings locale zh` (or `en`).
+
+## The administrator
+
+Changes to the system need the administrator. Put `admin` in front of the command in
+the terminal and give the administrator's password, which begins as your own:
+
+```sh
+admin pkg install python
+admin sntp pool.ntp.org
+admin
+```
+
+The last line opens a shell as the administrator; `exit` leaves it. `:passwd` at the
+console's login prompt gives either account another password. See [ADMIN](ADMIN.md).
 
 ## More accounts
 
 On the serial console (`exit` first if you are logged in there) answer `Login:`
-with `:useradd`, then the administrator's name and password, and the new
+with `:useradd`, then the administrator's name, `root`, and password, and the new
 account's. It is an ordinary account: its files are in `/home/NAME`, it cannot read
-the administrator's or end another user's programs. The login screen lists it.
+another's or end another user's programs. The login screen lists it.
 `:passwd` at the same prompt changes a password. The desktop has no page for
 accounts yet.
 
@@ -169,7 +186,7 @@ accounts yet.
 
 - Without a network time client running, the clock is the machine's own. The ppc
   and loongarch64 machines have a clock the kernel cannot read. With working
-  networking, run `sntp SERVER` as administrator with a reachable NTP host
+  networking, run `admin sntp SERVER` with a reachable NTP host
   name or address. In the release, bare `sntp` needs an NTP server from DHCP.
   Only the test network supplies a static fallback.
 - An x86 machine with a card that asks for a very large PCI window, such as a VGA

@@ -314,9 +314,33 @@ static void ask(enum ss_kind kind)
 {
     replies[0] = 0;
     struct ss_message message = {.kind = kind, .text = "ada", .secret = "hi", .secret_size = 2};
+    if (kind == SS_AUTHENTICATE)
+    {
+        strcpy(message.text, "root");
+    }
     struct ok_ucred peer = {.uid = OK_SYSTEM_GREETER_UID};
     clients[0].fd = 101;
     request(&clients[0], &message, &peer);
+}
+
+/* Both accounts of the first start, and nothing half done. */
+static void published(void)
+{
+    struct ok_users users;
+    int fd = open("users", O_RDONLY);
+    assert(fd >= 0 && read(fd, &users, sizeof(users)) == (ssize_t)sizeof(users) && !close(fd));
+    assert(users.count == 1 && users.entries[0].uid == 1000 && !strcmp(users.entries[0].name, "ada"));
+    assert(!access("account", F_OK) && !access("prepared-ada", F_OK) && access("staged-add", F_OK));
+}
+
+/* As on a new disk. */
+static void forget(void)
+{
+    accounts_ready = 0;
+    unlink("account");
+    unlink("users");
+    unlink("staged-add");
+    rmdir("prepared-ada");
 }
 
 static void response(struct account_worker* job)
@@ -367,7 +391,7 @@ int main(void)
     assert(strstr(replies, "OKSESS1 OK"));
     ask(SS_USERS);
     verdict(&query);
-    assert(strstr(replies, "USER uid=0 name=ada\nUSER uid=1000 name=bob\nEND\n"));
+    assert(strstr(replies, "USER uid=0 name=root\nUSER uid=1000 name=ada\nEND\n"));
     close(creat("lock-timeout", 0600));
     ask(SS_USERS);
     verdict(&query);
@@ -385,8 +409,7 @@ int main(void)
     assert(strstr(replies, "code=failed") && !login.id);
 
     /* Deadline after permission: finish both writes, suppress the verdict. */
-    accounts_ready = 0;
-    unlink("account");
+    forget();
     ask(SS_ENROLL);
     response(&worker);
     assert(worker.fd >= 0);
@@ -395,11 +418,10 @@ int main(void)
     assert(worker.fd >= 0 && !expire_worker(&worker));
     verdict(&worker);
     assert(!strstr(replies, "OKSESS1 OK"));
-    assert(!access("account", F_OK));
+    published();
 
     /* The deadline can pass while handling another ready descriptor. */
-    accounts_ready = 0;
-    unlink("account");
+    forget();
     ask(SS_ENROLL_LOGIN);
     response(&worker);
     assert(worker.committing);
@@ -407,10 +429,9 @@ int main(void)
     elapsed = 1;
     response(&worker);
     assert(worker.fd < 0 && strstr(replies, "code=failed") && !login.id && !strstr(replies, "START"));
-    assert(!access("account", F_OK));
+    published();
 
-    accounts_ready = 0;
-    unlink("account");
+    forget();
     ask(SS_ENROLL_LOGIN);
     pid_t waiting = worker.pid;
     now = worker.deadline - 1;
@@ -463,8 +484,7 @@ int main(void)
     }
     assert(!access("waiting", F_OK));
     unlink("stall");
-    accounts_ready = 0;
-    unlink("account");
+    forget();
     clients[2] = clients[0];
     clients[2].fd = 104;
     ask(SS_ENROLL);
@@ -476,7 +496,7 @@ int main(void)
     power_step();
     assert(access("power", F_OK) && worker.fd >= 0);
     verdict(&worker);
-    assert(!access("account", F_OK));
+    published();
     power_step();
     assert(!access("power", F_OK));
     return 0;

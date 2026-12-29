@@ -4,7 +4,7 @@ CPython 3.15.3 runs on ObfuscationOS without a patch. It is not part of the
 image: it is the package `python`, installed from a repository.
 
 ```sh
-pkg install python
+admin pkg install python
 python3 -c 'print("hello")'
 ```
 

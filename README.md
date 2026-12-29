@@ -175,7 +175,8 @@ The release product stages `init-login.elf` as `/init`. It reads
 `/etc/services.conf` from [the desktop service configuration](config/services-desktop.conf)
 and starts an independent serial console login through `getty`. On the
 graphical side, `devd` prepares the devices before `seatd`, `sessiond` and
-the compositor start in order. The greeter handles enrolment and login
+the compositor start in order. `admind` runs commands as the administrator
+for [`admin`](docs/ADMIN.md). The greeter handles enrolment and login
 before the desktop session starts. BusyBox supplies the shell and utilities.
 The product omits startup acceptance programs.
 

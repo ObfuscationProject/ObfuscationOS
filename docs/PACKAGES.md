@@ -148,6 +148,10 @@ The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
 Use `-r DIR` for an explicit local repository. The first remote update
 requires an operator-supplied HTTP directory. No server is built in.
 
+Anyone may run `search`, `list`, `info` and `verify`. The rest changes the
+system and is the administrator's: in the terminal of an ordinary account put
+[`admin`](ADMIN.md) in front, as in `admin pkg install tool`.
+
 ```sh
 pkg search
 pkg install tool

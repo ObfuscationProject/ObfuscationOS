@@ -52,9 +52,10 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(len(orders), len(set(orders)))
 
     def test_every_program_has_an_entry(self):
-        # The greeter, the desktop and the command-line tool are not launched from the menu.
+        # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS} - {"/bin/wlgreeter", "/bin/wldesktop", "/bin/desktop-settings", "/bin/wlime"}
+        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS} - {"/bin/wlgreeter", "/bin/wldesktop", "/bin/desktop-settings", "/bin/admin",
+                                                                         "/bin/wlime"}
         self.assertLessEqual(built, launched)
 
 

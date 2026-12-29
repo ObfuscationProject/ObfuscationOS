@@ -30,5 +30,8 @@ without a sunset rule meant every new service doubled the work.
   utilities stay on okcrt. Everything else migrates as the musl toolchain and
   job control (`feat/tty-jobctl`) land.
 - okcrt gains no new wrappers except those `/init` and rescue need.
+- The services of accounts, seats and sessions (`seatd`, `devd`, `sessiond`,
+  `admind`) are native too: they share the account store with `login` and use the
+  kernel's process jobs. Their clients in the desktop are musl programs.
 - The common UAPI numbering remains project-specific; this decision does not claim
   Linux binary compatibility.

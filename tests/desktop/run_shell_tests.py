@@ -181,7 +181,7 @@ class Sessiond(threading.Thread):
             number = int(fields.get("id", 0))
             user = fields.get("user") or self.sessions[number]["user"]
             if verb == "ENROLL_LOGIN" and not self.accounts:
-                self.accounts[user] = bytes.fromhex(fields["secret"]).decode()
+                self.accounts |= dict.fromkeys(("root", user), bytes.fromhex(fields["secret"]).decode())
             good = self.accounts.get(user) == bytes.fromhex(fields["secret"]).decode()
             reply = "OKSESS1 ERROR code=denied"
             if good and verb == "UNLOCK":
@@ -412,7 +412,7 @@ class Session(shell.PanelDriver):
             found = shell.frames(self.text(name), None, self.mode)
             users = ",".join(self.sessiond.accounts) or "-"
             result[name] = shell.replay(self.tools(), found, self.entries, self.work / f"{name}-replay.txt",
-                                        [f"users {users}", f"lock {next(iter(self.sessiond.accounts), '-')}"])
+                                        [f"users {users}", "lock ann"])
         for path in (self.work / "dump").glob("frame-*.ppm"):
             path.unlink()
         return result
@@ -608,8 +608,8 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
             raise AssertionError(f"{name} outlived the session")
 
     # The same greeter logs in again, then shuts down.
-    s.until("greeter", r"mode=login message=none .*users=1 ", "the login screen")
-    s.screen("login", {"greeter": (0, 0)}, ["users ann", "dots 0 0"])
+    s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen")
+    s.screen("login", {"greeter": (0, 0)}, ["users root,ann", "dots 0 0"])
     s.type(PASSWORD)
     s.tap("ret")
     s.until("desktop", r"OK_DESKTOP ready .* session=2", "the second session")
@@ -618,10 +618,12 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     d.leader.terminate()
     if not d.ended.wait(20):
         raise AssertionError("the second session did not end")
-    s.until("greeter", r"mode=login message=none .*users=1 .*\n(?:.*\n)*.*mode=opening(?:.*\n)*.*mode=login",
+    s.until("greeter", r"mode=login message=none .*users=2 .*\n(?:.*\n)*.*mode=opening(?:.*\n)*.*mode=login",
             "the login screen again")
     s.settle()
-    s.tap("tab", "shift") # the language, the restart and the shutdown button lie behind the field
+    # Backwards: the list of accounts, the language, the restart and the shutdown button.
+    s.tap("tab", "shift")
+    s.tap("tab", "shift")
     s.tap("tab", "shift")
     s.tap("ret")
     s.until("greeter", r"confirm=8 busy=0|confirm=7 busy=0", "the question")
@@ -637,7 +639,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
 
 
 def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> dict:
-    s = Session(work, args, mode, locale, {"ann": PASSWORD, "bob": "x"}, persistent=False, delay=0.2)
+    s = Session(work, args, mode, locale, {"root": "x", "ann": PASSWORD}, persistent=False, delay=0.2)
     d = s.sessiond
     s.write_entry("stubborn", "/bin/sh " + str(work / "stubborn.sh"), "recovery", 5)
     (work / "stubborn.sh").write_text("trap '' TERM\nwhile :; do sleep 1; done\n")

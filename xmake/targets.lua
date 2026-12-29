@@ -1,4 +1,4 @@
-local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe", "seatd", "seatctl", "seatclient", "devd", "devctl", "sessiond", "sessionctl"}
+local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe", "seatd", "seatctl", "seatclient", "devd", "devctl", "sessiond", "sessionctl", "admind"}
 
 local arch, arch_spec = ok_user_require_arch(ok_user_current_arch())
 local project = os.projectdir()
@@ -158,6 +158,16 @@ local function define_app(name, login)
             add_files(path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"))
             if name == "seatd" then add_files(path.join(project, "apps", "seat", "seat_broker.c")) end
+        end
+        if name == "admind" then
+            add_files(path.join(project, "apps", "admind", "protocol.c"),
+                      path.join(project, "apps", "admind", "command.c"),
+                      path.join(project, "apps", "seat", "seat_protocol.c"),
+                      path.join(project, "apps", "seat", "seat_transport.c"),
+                      path.join(project, "apps", "login", "password.c"))
+            for _, source in ipairs({"accounts", "lock", "store"}) do
+                add_files(path.join(project, "apps", "login", source .. ".c"))
+            end
         end
         if name == "posix-check" then
             add_files(path.join(project, "apps", "posix-check", "fat.c"))
@@ -864,7 +874,7 @@ end
 -- be rejected.
 -- The driver modules load from the boot archive, never from a SimpleFS root.
 local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl,chcpu," ..
-    "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl," ..
+    "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl,admind," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
     "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"

@@ -45,6 +45,7 @@ pid_t ac_start(
     const char* name,
     const unsigned char* secret,
     size_t size,
+    const char* locale,
     int* descriptor,
     int* permit
 );

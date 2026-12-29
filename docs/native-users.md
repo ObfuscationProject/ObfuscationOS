@@ -82,8 +82,9 @@ workspace is 8392 bytes on the checked x86_64 ABI. Parsing uses one temporary
 record and name spans instead of nested registry copies. Close clears the
 workspace and salts/verifiers. The caller owns hidden password input, trusted
 entropy, plaintext clearing, home publication and final credential readback.
-Two programs open these stores: the console login and `sessiond`, which
-enrolls and authenticates for the graphical login. The writer lock of
+Three programs open these stores: the console login, `sessiond`, which
+enrolls and authenticates for the graphical login, and `admind`
+([ADMIN](ADMIN.md)), which only reads. The writer lock of
 `apps/login/lock.h` serializes them. A process holds it to open the stores and
 from the first staging of a transaction to its last publication, never while a
 person types; a store opened before a prompt compares its observed bytes again
@@ -111,6 +112,9 @@ store controls, including independent wire fixtures, sixteen-user preservation,
 strict recovery successors and syscall-failure boundaries. The test namespace
 and ownership/sync seams are substitutes and establish no guest execution.
 
+The first start at the graphical login makes the administrator `root` and one
+ordinary user with one password; the console's own enrollment ("Create the
+first administrator") makes the administrator alone, under a name of choice.
 The login interface exposes `:useradd` for administrator-authenticated creation
 and `:passwd` for the selected account's password rotation. Ordinary sessions
 remain unavailable during administrator activation/recovery or a staged ADD.

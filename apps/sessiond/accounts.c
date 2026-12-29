@@ -9,9 +9,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <stdio.h>
 #include <string.h>
 
 enum
@@ -233,13 +235,102 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
     return verdict;
 }
 
-static int enroll(const char* name, const unsigned char* secret, size_t size, struct ac_result* login)
+/* The first start makes two accounts: the administrator, always called root,
+ * and the one the user works with. */
+static const char administrator_name[] = "root";
+
+/* With the administrator just published under this lock. A failure before the
+ * addition is staged leaves root alone. After it the next login of root completes
+ * the addition; on a full disk that cannot be done either, until the console's
+ * `:canceladd` takes the addition back (docs/native-users.md). */
+static int first_user(const char* name, const struct ok_account* administrator, struct ac_result* login)
+{
+    struct ok_user user = {0};
+    int verdict = AC_CONFIGURED;
+    memcpy(user.name, name, strlen(name) + 1);
+    /* Both begin with one password, and deriving it takes seconds: they share
+     * its verifier until one of them is changed. */
+    memcpy(user.salt, administrator->salt, sizeof(user.salt));
+    memcpy(user.verifier, administrator->verifier, sizeof(user.verifier));
+    if (ok_users_store_open(&users, administrator->name) == 0 && !users.recovering && !users.users.count
+        && ok_login_user_next_uid(&users.users, &user.uid) == 0)
+    {
+        user.gid = user.uid;
+        if (ok_login_home_available(&user) == 0 && ok_users_store_stage_add(&users, &user) == 0
+            && users.change_index < users.users.count
+            && ok_login_home_prepare(&users.users.entries[users.change_index]) == 0
+            && ok_users_store_recover(&users) == 0)
+        {
+            verdict = AC_GRANTED;
+            if (login)
+            {
+                login->uid = user.uid;
+                login->gid = user.gid;
+                memcpy(login->name, user.name, sizeof(login->name));
+            }
+        }
+    }
+    ok_password_clear(&user, sizeof(user));
+    return verdict;
+}
+
+/* The language of the first start is the system's, which the login screen and
+ * new accounts use (docs/DESKTOP_SHELL.md). A setting that is there stays. An
+ * account without it is worth more than none, so nothing here fails. */
+static void first_language(const char* locale)
+{
+    static const char directory[] = "/etc/okgui", file[] = "/etc/okgui/settings.conf", next[] = "/etc/okgui/.first";
+    char text[] = "locale = en\n";
+    int fd = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0 || errno != ENOENT)
+    {
+        if (fd >= 0)
+        {
+            close(fd);
+        }
+        return;
+    }
+    memcpy(text + sizeof(text) - 4, locale, 2);
+    if ((mkdir(directory, 0755) < 0 && errno != EEXIST) || chmod(directory, 0755) < 0)
+    {
+        return;
+    }
+    (void)unlink(next);
+    fd = open(next, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+    if (fd < 0)
+    {
+        return;
+    }
+    const int whole =
+        write(fd, text, sizeof(text) - 1) == (ssize_t)sizeof(text) - 1 && fchmod(fd, 0644) == 0 && fsync(fd) == 0;
+    close(fd);
+    if (!whole || renameat(AT_FDCWD, next, AT_FDCWD, file) < 0)
+    {
+        (void)unlink(next);
+        return;
+    }
+    fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd >= 0)
+    {
+        (void)fsync(fd);
+        close(fd);
+    }
+}
+
+static int enroll(
+    const char* name,
+    const unsigned char* secret,
+    size_t size,
+    const char* locale,
+    struct ac_result* login
+)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = {.state = OK_ACCOUNT_ACTIVE};
     int verdict = AC_FAILED;
     size_t used = 0;
-    if (!ok_account_name_valid(name, strlen(name)) || !ok_account_name_available(name))
+    if (!ok_account_name_valid(name, strlen(name)) || !ok_account_name_available(name)
+        || !strcmp(name, administrator_name))
     {
         return AC_NAME;
     }
@@ -249,7 +340,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
     {
         return AC_CONFIGURED;
     }
-    memcpy(next.name, name, strlen(name) + 1);
+    memcpy(next.name, administrator_name, sizeof(administrator_name));
     while (used < sizeof(next.salt))
     {
         ssize_t count = getrandom(next.salt + used, sizeof(next.salt) - used, 0);
@@ -272,20 +363,10 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
         }
         else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
-            verdict = AC_GRANTED;
-            if (login)
+            verdict = first_user(name, &next, login);
+            if (*locale)
             {
-                /* A staged addition still needs normal authenticated recovery. */
-                if (ok_users_store_open(&users, next.name) < 0
-                    || (users.recovering && users.recovery_kind == OK_USERS_ADD))
-                {
-                    verdict = AC_CONFIGURED;
-                }
-                else
-                {
-                    login->uid = login->gid = 0;
-                    memcpy(login->name, next.name, sizeof(login->name));
-                }
+                first_language(locale); /* last: the accounts need the space more */
             }
         }
     }
@@ -300,6 +381,7 @@ pid_t ac_start(
     const char* name,
     const unsigned char* secret,
     size_t size,
+    const char* locale,
     int* descriptor,
     int* permit
 )
@@ -340,10 +422,14 @@ pid_t ac_start(
     permission = gate[0];
     pr_close_from(output, permission);
     unsigned char copy[SS_SECRET];
-    char account[SS_NAME] = {0};
+    char account[SS_NAME] = {0}, language[3] = {0};
     struct ac_result result = {0};
     memcpy(copy, secret, size);
     memcpy(account, name, strlen(name));
+    if (strlen(locale) < sizeof(language))
+    {
+        memcpy(language, locale, strlen(locale));
+    }
     if (kind == SS_STATE)
     {
         int state = ac_state(&result, 0);
@@ -355,7 +441,7 @@ pid_t ac_start(
     }
     else if (kind == SS_ENROLL || kind == SS_ENROLL_LOGIN)
     {
-        result.verdict = enroll(account, copy, size, kind == SS_ENROLL_LOGIN ? &result : 0);
+        result.verdict = enroll(account, copy, size, language, kind == SS_ENROLL_LOGIN ? &result : 0);
     }
     else
     {

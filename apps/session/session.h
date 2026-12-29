@@ -18,8 +18,11 @@
  *   OKSESS1 TERMINATE id=N         SIGTERM session N's processes (root)
  *   OKSESS1 STATE                  whether an account exists, what is shown
  *   OKSESS1 USERS                  account names (greeter), then END
- *   OKSESS1 ENROLL user=NAME secret=HEX         first administrator (greeter)
- *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX  first administrator and session (greeter)
+ *   OKSESS1 ENROLL user=NAME secret=HEX [locale=en|zh]
+ *                                  root and the first user (greeter); the language
+ *                                  becomes the system's, unless it has one
+ *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX [locale=en|zh]
+ *                                  the same and the user's session (greeter)
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
@@ -88,6 +91,7 @@ struct ss_message
      * it (and the line) after use. */
     size_t secret_size;
     unsigned char secret[SS_SECRET];
+    char locale[3]; /* enrollment: "en", "zh" or empty */
 };
 
 enum ss_phase

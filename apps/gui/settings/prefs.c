@@ -399,7 +399,7 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
             canvas,
             SECTION_LANGUAGE,
             text(app, "Language", "语言"),
-            text(app, "Auto follows $LANG. Applies to every window.", "自动即跟随 $LANG。对所有窗口生效。")
+            text(app, "Auto follows the system. Applies to every window.", "自动即跟随系统。对所有窗口生效。")
         );
         heading(
             app,

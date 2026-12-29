@@ -10,13 +10,13 @@ and the pointer travel QMP -> virtio-input -> seat0 -> the compositor.
   account    a fresh install shows the first-account form; two different
              passwords are refused; the account is made and logged in
   desktop    wallpaper and panel; the launcher starts the terminal, a command
-             there runs in the session and the account's home (the first
-             account is the administrator, uid 0); the terminal is minimised
+             there runs in the session, as the ordinary user (uid 1000) and in
+             that user's home; the terminal is minimised
              and restored
   settings   Settings, started from the launcher, switches the running
              desktop to Chinese and the wallpaper to the paper one
-  lock       a wrong password leaves it locked, the right one shows the same
-             terminal
+  lock       the lock screen has the system's language and wallpaper; a wrong
+             password leaves it locked, the right one shows the same terminal
   log out    Enter alone cancels; confirmed, every program ends and the
              greeter lists the account
   shut down  after a second login, from the desktop: QEMU exits by itself and
@@ -46,6 +46,7 @@ import desktop_shell as shell
 import test_desktop_apps as apps
 
 ROOT = Path(__file__).resolve().parents[1]
+ADMINISTRATOR = "root"  # made with the first account
 USER, PASSWORD, WRONG = "ann", "Seal-7 ink", "seal-7 ink"
 BUTTONS = {0x110: "left", 0x112: "middle"}
 
@@ -172,9 +173,9 @@ def terminal(g: Guest) -> None:
     g.expect(r"^OK_DESKTOP start=terminal(?: pid=\d+)? result=0", "the terminal started")
     g.until_tasks(lambda tasks: tasks == [("org.obfuscationos.terminal", 1)], "the terminal")
     g.quiet()
-    g.type("echo $OK_SESSION_ID-$((6*7))$PWD", "terminal")
+    g.type("echo $OK_SESSION_ID-$((6*7))-$(id -u)$PWD", "terminal")
     g.tap("ret")
-    g.expect(r"^OK_TERM row=\d+ text=(?:3[0-9])+2d3432" + b"/root".hex() + r"(?:20)* ", "the command's output")
+    g.expect(r"^OK_TERM row=\d+ text=(?:3[0-9])+2d3432" + f"-1000/home/{USER}".encode().hex() + r"(?:20)* ", "the command's output")
     g.press_panel("task", 0)
     g.until_tasks(lambda tasks: tasks[0][1] == 2, "the minimised terminal")
     g.press_panel("task", 0)
@@ -198,6 +199,7 @@ def settings(g: Guest) -> None:
     launch(g, "settings")
     g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
     g.quiet()
+    g.expect(r"^OK_PREFS frame=1 .* locale=0 ", "no language of the user's own yet")
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
     g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 ", "the panel in Chinese")
@@ -228,7 +230,7 @@ def lock(g: Guest) -> None:
     g.quiet()
     g.tap("ret")
     g.expect(r"^OK_DESKTOP request=lock result=ok", "the lock")
-    g.expect(r"mode=lock message=none .* locale=1 .* wallpaper=1 ", "the lock screen in the chosen language and wallpaper")
+    g.expect(r"mode=lock message=none .* locale=0 .* wallpaper=0 ", "the lock screen with the system's settings")
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
     g.secret(WRONG)
     g.tap("ret")
@@ -274,12 +276,12 @@ def log_out(g: Guest) -> None:
     g.quiet()
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
-    login = r"mode=login message=none .*users=1 "
+    login = r"mode=login message=none .*users=2 "
     before = g.count(login)
     power(g, 1, "log out", True)
     g.expect(r"^OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
     g.expect(login, "the login screen", before + 1)
-    g.screen("login", {"greeter": (0, 0)}, [f"users {USER}", "dots 0 0"])
+    g.screen("login", {"greeter": (0, 0)}, [f"users {ADMINISTRATOR},{USER}", "dots 0 0"])
 
 
 def shut_down(g: Guest) -> None:
@@ -346,7 +348,7 @@ def main() -> int:
                     raise RuntimeError("a password is on the serial console")
             found = shell.frames(text, None, guest.mode)
             result["replay"] = shell.replay(guest.tools(), found, guest.entries, out / "replay.txt",
-                                            [f"users {USER}", f"lock {USER}"])
+                                            [f"users {ADMINISTRATOR},{USER}", f"lock {USER}"])
             fsck = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True, text=True)
             (out / "e2fsck.txt").write_text(fsck.stdout + fsck.stderr)
             if fsck.returncode:

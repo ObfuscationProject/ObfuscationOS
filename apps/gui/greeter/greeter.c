@@ -199,10 +199,13 @@ static void apply_users(gr_app* app)
     {
         return;
     }
-    int selected = 0;
+    /* The administrator is the first; the next one is for every day. What was
+     * selected stays, if there was a choice. */
+    int selected = app->pending_users > 1;
     for (int i = 0; i < app->pending_users; ++i)
     {
-        if (app->user >= 0 && app->user < app->user_count && !strcmp(app->users[app->user], app->snapshot[i]))
+        if (app->user_count > 1 && app->user >= 0 && app->user < app->user_count
+            && !strcmp(app->users[app->user], app->snapshot[i]))
         {
             selected = i;
         }
@@ -1311,7 +1314,22 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
     {
         draw_labels(app, canvas);
         const gui_widget* last = app->again_field ? app->again_field : app->secret_field;
-        text_centred(app, canvas, app->small, last->y + FIELD + 7, message_text(app), OK_THEME_CINNABAR);
+        const char* message = message_text(app);
+        if (!*message && app->mode == GR_ENROLL)
+        {
+            text_centred(
+                app,
+                canvas,
+                app->small,
+                last->y + FIELD + 7,
+                gui_text(
+                    "root, the administrator, starts with the same password.",
+                    "管理员账户 root 的初始口令与此相同。"
+                ),
+                OK_THEME_MUTED
+            );
+        }
+        text_centred(app, canvas, app->small, last->y + FIELD + 7, message, OK_THEME_CINNABAR);
     }
     else if (!app->confirm || app->busy)
     {

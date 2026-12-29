@@ -86,7 +86,8 @@ The English fun names are provisional; changing one is a data edit.
 - `names = plain | fun`: plain is the default, also when the file is
   absent (a fresh install has none). `fun` swaps every `app` name for its
   fun name; `platform` names do not change;
-- `locale = zh | en`: absent, `$LANG` decides (`zh*` is zh, else en).
+- `locale = zh | en`: absent, the system's file decides, then `$LANG` (`zh*` is
+  zh, else en). Settings calls that "Auto".
 
 The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
 selected by default; its own title follows the choice at once ("Settings",

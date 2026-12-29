@@ -1579,7 +1579,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
         refuse(c, "busy");
         return;
     }
-    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &job->fd, &job->permit);
+    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, m->locale, &job->fd, &job->permit);
     if (pid < 0)
     {
         refuse(c, "failed");

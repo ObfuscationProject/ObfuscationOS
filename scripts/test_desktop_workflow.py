@@ -8,9 +8,13 @@ only the programs of the image run. The network is the scripted peer
 of tools/net_services_peer.py: DHCP, DNS, SNTP and an HTTP file server.
 
 First boot
-  account    the first account in the greeter, which logs it in
+  account    the first account in the greeter, which logs it in; the
+             administrator, root, is made with the same password
   network    the panel shows the network up and the machine's clock (QEMU's
              RTC runs --clock-offset ahead of the host)
+  administrator  `admin` in the terminal: a wrong password, then the right one;
+             the command's exit status; a root shell; a client that is ended
+             restores its terminal and takes its command along
   fetch      in the terminal, a file from the HTTP server by name; a word of
              the terminal's output is copied
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
@@ -23,7 +27,7 @@ First boot
              a login of its own
   ordinary   that account logs in after a log out. It cannot signal the
              administrator's program from a shell nor in the task manager, nor
-             read the seat's input or display, nor the administrator's files
+             read the seat's input or display, nor the first user's files
   shut down  the first account logs in again and shuts down from the panel;
              QEMU exits by itself and e2fsck finds the root clean
 Second boot, same disk
@@ -68,6 +72,7 @@ from test_tablet_input import axis_value
 
 USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
 ORDINARY, ORDINARY_PASSWORD = "bob", "Plain-4 tea"
+USERS = [gate.ADMINISTRATOR, USER, ORDINARY]  # as the login screen lists them
 SENTENCE = "我爱北京天安门"
 WORD = "clip42"
 DOCUMENT = f"{SENTENCE}\n{WORD}\n"
@@ -210,9 +215,10 @@ def show(g: Guest, name: str) -> None:
     g.quiet()
 
 
-def output(g: Guest, command: str, pattern: str, what: str) -> str:
-    """A command in the newest terminal, until a row matches."""
-    g.type(command + "\n", "terminal")
+def output(g: Guest, command: str | None, pattern: str, what: str) -> str:
+    """A command in the newest terminal, or what runs there, until a row matches."""
+    if command is not None:
+        g.type(command + "\n", "terminal")
 
     def row() -> str | None:
         rows = ds.terminal_script(g.since("OK_TERM ready"))[1]["screen"].values()
@@ -262,7 +268,9 @@ def fetch(g: Guest) -> dict:
     started(g, "terminal", "OK_TERM")
     result = {}
     if g.args.arch in NO_RTC:
-        output(g, "sntp", r"^sntp: clock set to \d+", "the clock set from the network")
+        g.type("admin sntp\n", "terminal")
+        admin_password(g, 1, PASSWORD)
+        output(g, None, r"^sntp: clock set to \d+", "the clock set from the network")
         result["clock"] = clock(g, timedelta(0))
     line = output(g, f"fetch -o payload.bin {URL}", r"^fetch: HTTP 200 OK, 49152 bytes", "the file fetched")
     output(g, "echo clip$((6*7))", rf"^{WORD}$", "a word to copy")
@@ -281,6 +289,44 @@ def fetch(g: Guest) -> dict:
     g.expect(rf"^OK_TERM copy bytes={len(WORD)} fnv=0x\w+ result=0$", "the word copied")
     g.picture("terminal")
     return result | {"fetch": line}
+
+
+def spoken(g: Guest) -> bytes:
+    """What the newest terminal's programs wrote."""
+    return bytes.fromhex("".join(found.group(2) for found in ds.TERM_PTY.finditer(g.since("OK_TERM ready"))))
+
+
+def admin_password(g: Guest, prompt: int, password: str) -> None:
+    g.until(lambda: spoken(g).count(b"Administrator's password: ") >= prompt, "the prompt for the administrator's password")
+    g.type(password + "\n", "terminal")
+
+
+def administrator(g: Guest) -> dict:
+    started(g, "terminal", "OK_TERM")
+    output(g, "cat /etc/accounts.db; echo own=$?", r"^own=[1-9]", "the account store refused")
+    g.type("admin sh -c 'id -u; exit 7'; echo status=$?\n", "terminal")
+    admin_password(g, 1, WRONG)
+    g.until(lambda: b"Wrong password." in spoken(g), "the wrong password refused")
+    admin_password(g, 2, PASSWORD)
+    output(g, None, r"^status=7$", "the command's status")
+    if not re.search(rb"\n0\r\nstatus=7", spoken(g)):
+        raise RuntimeError(f"the command did not run as the administrator: {spoken(g)[-300:]}")
+    g.type("admin\n", "terminal")
+    admin_password(g, 3, PASSWORD)
+    g.until(lambda: re.search(rb"# $", spoken(g)) is not None, "the administrator's shell")
+    output(g, "echo $USER-$(id -u)-$HOME", r"^root-0-/root$", "its account")
+    output(g, "exit 3", r"\$ *$", "its exit")
+    output(g, "echo left=$?", r"^left=3$", "the shell left")
+    g.type("(until [ -s /tmp/up ]; do sleep 1; done; kill $(pidof admin)) & "
+           "admin sh -c 'echo $$ >/tmp/up; exec sleep 66666'; echo ended=$?\n", "terminal")
+    admin_password(g, 4, PASSWORD)
+    g.expect(r"^OK_ADMIN event=ended uid=1000 by=client", "the end of the abandoned command")
+    output(g, None, r"^ended=143$", "the client's own end, in a terminal that is as before")
+    output(g, "[ -d /proc/$(cat /tmp/up) ]; echo there=$?", r"^there=1$", "nothing of it left")
+    g.picture("administrator")
+    g.type("exit\n", "terminal")
+    g.until_tasks(lambda tasks: not tasks, "the terminal gone")
+    return {"prompts": spoken(g).count(b"Administrator's password: ")}
 
 
 def compose(g: Guest, text: str) -> None:
@@ -387,7 +433,7 @@ def choose(g: Guest, pid: int) -> None:
 def runaway(g: Guest) -> dict:
     g.use_tablet()
     show(g, "terminal")
-    output(g, "while :; do :; done &", r"# *$", "a busy loop in the background")
+    output(g, "while :; do :; done &", r"\$ *$", "a busy loop in the background")
     started(g, "tasks", "OK_TASKS")
     # The first samples still have the task manager's own start in them, and on
     # a slow machine it takes its whole share beside the loop.
@@ -397,7 +443,7 @@ def runaway(g: Guest) -> dict:
         first, last = samples(g)[-2:]
         spent = {pid: row["ticks"] - first["rows"].get(pid, row)["ticks"] for pid, row in last["rows"].items()}
         pid = max((pid for pid in spent if last["rows"][pid]["name"] != "wltasks"), key=spent.get)
-        if (last["rows"][pid]["name"], last["rows"][pid]["user"]) == ("sh", "root"):
+        if (last["rows"][pid]["name"], last["rows"][pid]["uid"]) == ("sh", 1000):
             break
         if time.monotonic() > limit:
             raise RuntimeError(f"the busiest process is not the loop: {spent} {last['rows']}")
@@ -422,7 +468,7 @@ def runaway(g: Guest) -> dict:
 def lock(g: Guest) -> dict:
     """The clipboard still holds the word."""
     show(g, "terminal")
-    output(g, "(sleep 45; wledit late.txt) &", r"# *$", "an editor that starts later")
+    output(g, "(sleep 45; wledit late.txt) &", r"\$ *$", "an editor that starts later")
     editors, menus = g.count(r"^OK_EDIT ready "), g.count(r"^OK_DESKTOP frame=1 surface=power ")
     g.press_panel("power")
     g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu", menus + 1)
@@ -478,7 +524,7 @@ def ordinary_account(g: Guest) -> None:
         print(f"  console: {what}", flush=True)
     wait(r"Login: ", "the automatic login prompt")
     for answer, pattern, what in ((":useradd", r"Login: ", "the administrator's name"),
-                                  (USER, r"Password: ", "the administrator's password"),
+                                  (gate.ADMINISTRATOR, r"Password: ", "the administrator's password"),
                                   (PASSWORD, r"New account name: ", "the new name"),
                                   (ORDINARY, r"New password: ", "a new password"),
                                   (ORDINARY_PASSWORD, r"Repeat new password: ", "again"),
@@ -490,7 +536,7 @@ def ordinary_account(g: Guest) -> None:
 
 
 def log_out(g: Guest) -> None:
-    login = r"mode=login message=none .*users=2 "
+    login = r"mode=login message=none .*users=3 "
     ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
     before, ends = g.count(login), g.count(ended)
     gate.power(g, 1, "log out", True)
@@ -500,13 +546,12 @@ def log_out(g: Guest) -> None:
 
 def log_in(g: Guest, name: str, password: str, session: int) -> None:
     g.quiet()
-    users = [USER, ORDINARY]
-    if f" user={users.index(name)} users=2 " not in g.since("OK_GREETER frame="):
+    if f" user={USERS.index(name)} users=3 " not in g.since("OK_GREETER frame="):
         g.tap("tab", "shift")
         g.quiet()
         g.tap("down" if name == ORDINARY else "up")
         g.tap("ret")  # to the password
-        g.expect_since("OK_GREETER frame=", rf" user={users.index(name)} users=2 focus=1 ", f"{name} chosen")
+        g.expect_since("OK_GREETER frame=", rf" user={USERS.index(name)} users=3 focus=1 ", f"{name} chosen")
         g.quiet()
     g.secret(password)
     g.tap("ret")
@@ -516,12 +561,12 @@ def log_in(g: Guest, name: str, password: str, session: int) -> None:
 
 def ordinary(g: Guest) -> dict:
     log_out(g)
-    g.screen("login", {"greeter": (0, 0)}, [f"users {USER},{ORDINARY}", "dots 0 0"])
+    g.screen("login", {"greeter": (0, 0)}, [f"users {','.join(USERS)}", "dots 0 0"])
     log_in(g, ORDINARY, ORDINARY_PASSWORD, 2)
     started(g, "terminal", "OK_TERM")
-    output(g, "echo $USER-$(id -u)", rf"^{ORDINARY}-1000$", "the ordinary account's shell")
+    output(g, "echo $USER-$(id -u)", rf"^{ORDINARY}-1001$", "the ordinary account's shell")
     tries = {"signal": "kill $(pidof sleep)", "input": "head -c1 /dev/input/event0", "display": "head -c1 /dev/display0",
-             "files": "cat /root/notes.txt"}
+             "files": f"cat /home/{USER}/notes.txt"}
     for number, (name, command) in enumerate(tries.items(), 1):
         output(g, f"{command}; echo {number}=$?", rf"{number}=[1-9]\d*$", f"refused: {name}")
     output(g, "pidof sleep; echo 5=$?", r"5=0$", "the administrator's program still runs")
@@ -559,7 +604,11 @@ def recovery(g: Guest) -> None:
     for program, marker in (("window-compositor", "OK_WINDOW_COMPOSITOR ready "), ("pinyin", "OK_IME ready "),
                             ("wldesktop", "OK_DESKTOP ready ")):
         count = g.count("^" + marker)
-        g.type(f"kill -9 $(pidof {program})\n", "terminal")
+        if program == "window-compositor":  # a service, and not this user's
+            g.type(f"admin sh -c 'kill -9 $(pidof {program})'\n", "terminal")
+            admin_password(g, 1, PASSWORD)
+        else:
+            g.type(f"kill -9 $(pidof {program})\n", "terminal")
         g.expect("^" + marker, f"{program} killed and started again", count + 1)
         g.quiet()
         if program == "wldesktop":
@@ -582,7 +631,7 @@ def recovery(g: Guest) -> None:
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
-    g.expect(r"mode=login message=none .*users=2 ", "the login screen")
+    g.expect(r"mode=login message=none .*users=3 ", "the login screen")
     g.use_tablet()
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0
@@ -600,7 +649,7 @@ def replays(g: Guest, name: str) -> dict:
         if secret in text or secret.encode().hex() in text:
             raise RuntimeError("a password is on the serial console")
     return shell.replay(g.tools(), shell.frames(text, None, g.mode), g.entries, g.out / f"{name}-replay.txt",
-                        [f"users {USER},{ORDINARY}", f"lock {USER}"])
+                        [f"users {','.join(USERS)}", f"lock {USER}"])
 
 
 def clean(disk: Path, out: Path, name: str) -> None:
@@ -664,17 +713,17 @@ def main() -> int:
             step("network", network)
             if args.arch not in NO_RTC:
                 step("clock", lambda g: {"shown": clock(g, g.offset)})
-            for name, action in (("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
+            for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
                                  ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
                 step(name, action)
             finish("boot1")
-            if on_disk(disk, "/root/payload.bin") != guest.peer.payload:
+            if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:
                 raise RuntimeError("the fetched file on the disk is not the server's")
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")
             step("second-boot", second_boot)
             finish("boot2")
-            if on_disk(disk, "/root/notes.txt") != DOCUMENT.encode():
-                raise RuntimeError(f"the document on the disk: {on_disk(disk, '/root/notes.txt')!r}")
+            if on_disk(disk, f"/home/{USER}/notes.txt") != DOCUMENT.encode():
+                raise RuntimeError(f"the document on the disk: {on_disk(disk, f'/home/{USER}/notes.txt')!r}")
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} size={args.size} {','.join(result['steps'])} "
                   f"frames={result['boot1_replay']['frames'] + result['boot2_replay']['frames']} "

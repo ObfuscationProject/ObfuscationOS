@@ -405,6 +405,16 @@ int gui_settings_get(const char* key, char* value, size_t capacity)
     return 0;
 }
 
+int gui_settings_own(const char* key)
+{
+    char *data = NULL, value[160];
+    size_t length = 0;
+    const int found =
+        !gui_read_regular(gui_settings_path(), 4096, &data, &length) && setting(data, key, value, sizeof(value));
+    free(data);
+    return found;
+}
+
 static int make_parents(const char* path)
 {
     char directory[512];
