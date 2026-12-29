@@ -412,6 +412,25 @@ int main()
     const auto waits = Model::waits;
     assert(tagged.flush() && Model::waits == waits);
 
+    // A spin service that never takes the line does not hold a finished request back.
+    // The first round uses up the signal of the request before it.
+    smp::spin_service = [] {};
+    for (unsigned round = 0; round < 2; ++round)
+    {
+        flush = queue.submit({Kind::flush});
+        assert(flush);
+        Model::complete();
+        bool found = false;
+        for (unsigned pass = 0; pass <= os::drivers::detail::silent_passes && !found; ++pass)
+        {
+            const auto result = queue.poll_tag(flush.value());
+            assert(result);
+            found = result.value();
+        }
+        assert(found);
+    }
+    smp::spin_service = nullptr;
+
     // The last barriers of a shutdown complete without any interrupt, although the line stays bound.
     started = false;
     flush = queue.submit({Kind::flush});

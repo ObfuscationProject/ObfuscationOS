@@ -55,8 +55,21 @@ inline ok::Status validate_transfer(BlockTransfer request, BlockLimits limits, o
     return {};
 }
 
-// On boards without a local spin service, one line wait admits the top
-// half. A refused wait leaves the caller responsible for the final check.
+// Profiles whose device lines reach every CPU. The spin service, which the
+// kernel sets on all profiles, takes a pending line only on these.
+#if defined(__x86_64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
+inline constexpr bool spin_takes_lines = true;
+#else
+inline constexpr bool spin_takes_lines = false;
+#endif
+inline constexpr ok::u32 silent_passes = 16;
+inline constinit std::atomic<ok::u32> block_passes{};
+
+// Elsewhere, and before the service exists, one line wait admits the top
+// half. A refused wait leaves the caller responsible for the final check. So
+// does every 16th pass without a signal, as in wait_until(): the device lost
+// an interrupt, or this x86_64 board has no I/O APIC and its lines stay out of
+// the spin service's reach.
 // Shutdown retires the platform lines before the last storage barriers: a
 // binding made earlier then delivers nothing, and the caller has to poll.
 inline bool service_block_irqs(ok::interrupt::DeviceBinding& binding, const DeviceSignal& signal)
@@ -67,12 +80,24 @@ inline bool service_block_irqs(ok::interrupt::DeviceBinding& binding, const Devi
         return false;
     }
     static_cast<void>(ok::interrupt::drain_platform_irqs());
-    if (!ok::smp::spin_service && !signal.pending())
+    if (signal.pending())
+    {
+        return true;
+    }
+    if (!spin_takes_lines || !ok::smp::spin_service)
     {
         ok::interrupt::DeviceCompletion wake{binding};
-        return signal.pending() || wake.wait();
+        if (signal.pending())
+        {
+            return true;
+        }
+        if (!wake.wait())
+        {
+            return false;
+        }
     }
-    return true;
+    return signal.pending()
+           || block_passes.fetch_add(1, std::memory_order_relaxed) % silent_passes != silent_passes - 1;
 }
 
 // A slot stays reserved after hardware completion until its owner takes the result.
