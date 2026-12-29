@@ -30,7 +30,8 @@ class QemuDesktopTests(unittest.TestCase):
         import test_pc_devices_guest as guest
         for arch in ARCHES:
             args = SimpleNamespace(arch=arch, device="usb-audio", out=Path("/out"),
-                                   qemu=Path("/q"), kernel=Path("/k.bin"), rootfs=Path("/disk"), smp=1)
+                                   qemu=Path("/q"), kernel=Path("/k.bin"), rootfs=Path("/disk"), smp=1,
+                                   backend="absent" if arch in MMIO else "wav")
             command, marker = guest.machine(args)
             self.assertIn("file=/disk,format=raw,if=none,id=fsdisk,snapshot=on", command)
             if arch in MMIO:
@@ -38,6 +39,7 @@ class QemuDesktopTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.command(arch, usb_hub=True)
                 continue
+            self.assertEqual(sum(item.endswith(",path=/out/playback.wav") for item in command), 1)
             for device in ("usb-hub", "usb-storage", "usb-uas", "usb-audio", "usb-tablet", "qemu-xhci"):
                 self.assertEqual(sum(item.startswith(device + ",") for item in command), 1)
             self.assertIn("scsi-hd,bus=uas.0,scsi-id=0,lun=0,drive=scsidisk", command)

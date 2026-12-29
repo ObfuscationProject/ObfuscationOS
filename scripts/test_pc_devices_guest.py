@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Boot a maintenance root with snapshot USB disks and one playback path."""
+"""Boot a maintenance root with snapshot USB disks and one playback path.
+
+`--backend wav` also captures what the device played and compares every frame."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +10,7 @@ import re
 
 from qemu_desktop import desktop_command
 from qemu_distro import normalize_arch
-from test_audio_playback import run
+from test_audio_playback import compare_wav, run
 from test_display_input import MMIO, client_view
 
 
@@ -19,10 +21,13 @@ def machine(args: argparse.Namespace) -> tuple[list[str], bytes]:
     if not absent:
         extra = dict(usb_hub=True, usb_tablet=True, usb_storage=args.out / "bot.raw",
                      usb_uas=args.out / "uas.raw", usb_audio=usb,
-                     intel_hda=None if usb else args.device)
+                     intel_hda=None if usb else args.device, pc_backend=args.backend)
     command = desktop_command(args.qemu, args.arch, args.kernel, args.rootfs, cpus=args.smp, **extra)
     at = command.index(f"file={args.rootfs},format=raw,if=none,id=fsdisk")
     command[at] += ",snapshot=on"
+    if args.backend == "wav":
+        at = next(i for i, item in enumerate(command) if item.startswith("wav,id=pcpcm,"))
+        command[at] += ",path=" + str(args.out / "playback.wav").replace(",", ",,")
     marker = b"OK_AUDIO_PROBE device=pc-sound0 frames=24000 drain=pass release=pass"
     return command, marker
 
@@ -56,10 +61,12 @@ def main() -> int:
     for name in ("qemu", "kernel", "rootfs", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--device", choices=("usb-audio", "hda-output", "hda-duplex"), default="usb-audio")
+    parser.add_argument("--backend", choices=("none", "wav"), default="none")
     parser.add_argument("--smp", type=int, default=1)
     parser.add_argument("--timeout", type=float, default=240)
     args = parser.parse_args()
-    args.backend = "absent" if args.arch in MMIO else "none"
+    if args.arch in MMIO:
+        args.backend = "absent"
     args.out.mkdir(parents=True, exist_ok=False)
     if args.arch not in MMIO:
         for disk in ("bot.raw", "uas.raw"):
@@ -68,7 +75,8 @@ def main() -> int:
     command, marker = machine(args)
     serial, start = run(command, args, marker)
     verify(serial, start, args.arch, args.device, marker)
-    print("PASS scope=guest", args.arch, args.device, args.backend)
+    offset = f" offset={compare_wav(args.out / 'playback.wav')}" if args.backend == "wav" else ""
+    print("PASS scope=guest", args.arch, args.device, args.backend + offset)
     return 0
 
 
