@@ -68,7 +68,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlviewer", "wlpkg", "admin", "passwd", "wlinstall")
+                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlpkg", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -88,6 +88,8 @@ HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
                                              "secret.c", "repeat.c", "preedit.c", "find.c")]
+APPKIT = [ROOT / "lib/gui" / name for name in ("appkit.c", "kit_files.c", "kit_loop.c")]
+ABOUT_MAIN = ROOT / "apps/gui/about/main.c"
 GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
 GUI_NATIVE = [ROOT / "lib/gui/native" / name for name in ("window.c", "pictures.c", "popup.c", "input.c", "clipboard.c", "shell.c")]
 GUI_NATIVE += native_ime.CLIENT + native_ime.COMMON
@@ -145,7 +147,8 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
+           ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h", ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
@@ -293,7 +296,6 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                   generated / "ok-shell-v1-protocol.c",
                                                   *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
                                  gui_flags)
-    libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
                                                                          "calc", "viewer",
                                                                          "greeter", "desktop", "ime")]
@@ -305,6 +307,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     shot = builder.objects("shot", [SHOT_MAIN], app_flags)
     probe = builder.objects("image-probe", [IMAGE_PROBE], app_flags)
     image = builder.objects("image", IMAGE, app_flags)
+    kit = builder.objects("appkit", APPKIT, gui_flags)
+    libraries["libokgui.a"] = builder.archive("libokgui.a", core + window + kit + image + probe)
     viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags) + image
     viewer_core = viewer_model + probe
     viewer = builder.objects("viewer", [VIEWER_MAIN], app_flags)
@@ -356,6 +360,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     }
     programs.update({
         "wlpkg": builder.link("wlpkg", pkg, toolkit, system),
+        "wlabout": builder.link("wlabout", builder.objects("about", [ABOUT_MAIN], app_flags), toolkit, system),
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
@@ -388,6 +393,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core
                                               + shot_core,
                                               headless, ["-lm", "-Wl,--wrap=malloc", "-Wl,--wrap=FT_Set_Pixel_Sizes"])
+        kit_tests = builder.objects("appkit-tests", [ROOT / "tests/desktop/appkit_tests.c"],
+                                    app_flags + ["-I" + str(ROOT / "lib")])
+        programs["appkit_tests"] = builder.link("appkit_tests", kit_tests, toolkit, [*system, "-pthread"])
+        pixels = builder.objects("appkit-pixels", [ROOT / "tests/desktop/appkit_pixels.c"], app_flags)
+        programs["appkit_pixels"] = builder.link("appkit_pixels", pixels + calc_core + prefs_core, toolkit, system)
         calc_tests = builder.objects("calc-tests", [CALC_TEST], app_flags)
         programs["calc_tests"] = builder.link("calc_tests", calc_tests + calc_core + core, headless, system)
         pkg_tests = builder.objects("pkg-tests", [PKG_TEST], app_flags)
@@ -468,6 +478,7 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 def launcher_files() -> list[Path]:
     # Executable launch commands have an explicit inventory, like the binaries.
     entries = [
+        "about",
         "calc",
         "editor",
         "files",
@@ -494,7 +505,7 @@ def source_hashes(native: bool = False) -> dict:
                  *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *PKG_CORE, PKG_MAIN, PKG_CLIENT, *SHOT_CORE, SHOT_MAIN,
                  *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
-                 *GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
+                 *GUI, *APPKIT, ABOUT_MAIN, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
@@ -506,7 +517,7 @@ def source_hashes(native: bool = False) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],

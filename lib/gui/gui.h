@@ -278,6 +278,7 @@ extern "C"
     typedef struct gui_glyph
     {
         uint16_t font;
+        uint16_t rtl;
         uint32_t id;
         int64_t x;        /* pen position + horizontal offset, 26.6 */
         int64_t pen;      /* pen position before the glyph, 26.6 */
@@ -488,6 +489,7 @@ extern "C"
         char text[512];
         size_t length;
         int begin, end;
+        int dark;
     } gui_preedit;
 
     void gui_preedit_set(gui_preedit* preedit, const gui_text_edit* edit);
@@ -582,6 +584,9 @@ extern "C"
         int (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only);
         /* menu: the button that opens it */
         gui_widget* anchor;
+        int hidden_rows;
+        void (*draw_row)(gui_widget*, gui_canvas*, int item, int y, int baseline, uint32_t colour);
+        void (*paint)(gui_widget*, gui_canvas*, int focused);
     };
 
 #define GUI_MAX_WIDGETS 32
@@ -606,6 +611,7 @@ extern "C"
         gui_widget* reserved;
         size_t reserved_from, reserved_to, reserved_length;
         unsigned revision, reserved_revision;
+        int dark, reduced_motion, rtl;
     };
 
     void gui_ui_init(gui_ui* ui, gui_fontset* fonts);

@@ -36,9 +36,15 @@ HOST_FILES = (
     "tools/okpkg.py", "tools/release_paths.py", "xmake/app.lua", "tests/packages/okpkg_cli.c",
     "lib/okpkg/include/okpkg/okpkg.h", "lib/okpkg/src/crypto.c", "lib/okpkg/src/format.c",
     "lib/okpkg/src/text.c", "lib/netproto/include/netproto/netproto.h", "lib/netproto/src/sha256.c",
+    "lib/image/image.h", "lib/image/internal.h", "lib/image/inflate.h", "lib/image/image.c",
+    "lib/image/probe.c", "lib/image/png.c", "lib/image/inflate.c", "lib/image/jpeg.c", "lib/image/gif.c",
+    "docs/APP_SDK.md", "docs/APPKIT.md", "sdk/appkit.symbols",
     "examples/app-sdk/xmake.lua", "examples/app-sdk/hello.c", "examples/app-sdk/button.c",
+    "examples/app-sdk/welcome.c", "examples/app-sdk/sdk-welcome.desktop", "examples/app-sdk/notes.c",
+    "examples/app-sdk/pictures.c", "examples/app-sdk/network.c", "examples/app-sdk/gallery.c",
 )
-HEADERS = ("gui/gui.h", "gui/theme.h", "gui/find.h", "image/png_encode.h", "ok/uapi/window.h", "ok/uapi/input.h")
+HEADERS = ("gui/appkit.h", "gui/appkit.hpp", "image/image.h",
+           "gui/gui.h", "gui/theme.h", "gui/find.h", "image/png_encode.h", "ok/uapi/window.h", "ok/uapi/input.h")
 GUI_LIBS = ("libokgui.a", "libharfbuzz.a", "libfreetype.a")
 SOFTFP = "libobfuscation-mips64-softfp.a"
 USR = "sysroot/usr/"
@@ -187,6 +193,7 @@ def main() -> int:
             p.add_argument("--name", required=True)
             p.add_argument("--version", required=True)
             p.add_argument("--gui", action="store_true")
+            p.add_argument("--launcher", type=Path)
             p.add_argument("sources", type=Path, nargs="+")
     args = parser.parse_args()
     root = Path(args.sdk)

@@ -152,6 +152,17 @@ def run(root: Path, sdk: dict, args) -> None:
         (stage / "bin").mkdir(parents=True)
         (stage / "bin").chmod(0o755)
         build(sdk, driver, sources, args.gui, work, stage / "bin" / name)
+        launcher = getattr(args, "launcher", None)
+        if launcher is not None:
+            if not args.gui or launcher.suffix != ".desktop" or not launcher.is_file() or launcher.stat().st_size > 4096:
+                raise ValueError("expected a GUI launcher declaration of at most 4096 bytes")
+            directory = stage / "share" / "applications"
+            directory.mkdir(parents=True)
+            directory.parent.chmod(0o755)
+            directory.chmod(0o755)
+            entry = directory / launcher.name
+            entry.write_bytes(launcher.read_bytes())
+            entry.chmod(0o644)
         blob = okpkg.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
         okpkg.admit_bytes("package", blob)
         record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])

@@ -1190,6 +1190,10 @@ def main() -> int:
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
         run([str(tools["bin"] / "packages_tests"), str(tools["fonts"])], log, cwd=out)
+        scratch = out / "appkit"
+        scratch.mkdir()
+        run([str(tools["bin"] / "appkit_tests"), str(tools["fonts"])], log, cwd=scratch)
+        run([str(tools["bin"] / "appkit_pixels"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)

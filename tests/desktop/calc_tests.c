@@ -152,6 +152,11 @@ static void ui(const char* dir, int zh)
     assert(!strcmp(c->plain, "4000") && !strcmp(c->entry->text, "Ans*1000"));
     calc_button(c, c->list->x + 8, c->list->y + 4, 0x110, 1);
     assert(!strcmp(c->plain, "4001"));
+    int height = c->list->height;
+    c->list->height = gui_row_height(&c->ui) + 10;
+    calc_button(c, c->list->x + 8, c->list->y + c->list->height - 3, 0x110, 1);
+    assert(!strcmp(c->plain, "4001") && c->list->selected == 0);
+    c->list->height = height;
     click(c, c->keys[9]);
     click(c, c->angle);
     click(c, c->more);

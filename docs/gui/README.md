@@ -1,7 +1,8 @@
 # Workspace GUI (renderer fixture)
 
 This page describes the [frozen kernel extension](../GUI.md). For the
-installed desktop see the [handbook](../RUNNING_THE_DESKTOP.md#quick-guide).
+installed desktop see the [handbook](../RUNNING_THE_DESKTOP.md#quick-guide). Its
+applications use the [shared palette](../../lib/gui/theme.h) and [AppKit](../APPKIT.md).
 
 The compositor uses a 480 x 270 logical framebuffer, displayed at 960 x 540. Kernel
 `ok/gui/theme.hpp` defines the shared light, cool-gray and blue tokens;

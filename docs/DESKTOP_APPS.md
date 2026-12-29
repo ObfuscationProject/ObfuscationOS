@@ -40,7 +40,12 @@ ext4 root and on the boot-archive root, so its sockets never outlive a boot.
 
 ## okgui (lib/gui)
 
-The C11 application interface is in [gui.h](../lib/gui/gui.h).
+Use [AppKit 1](APPKIT.md) for new programs. Its opaque C handles own
+the window, fonts and controls. Calculator and Settings use its internal
+control and frame helpers while retaining their own event loops and replay
+hooks. The gallery and hosted input tests share the same view construction.
+See the [AppKit frame comparison](qualification/APPKIT.md).
+The lower-level C11 toolkit remains available in [gui.h](../lib/gui/gui.h).
 
 | File | Content |
 | --- | --- |
@@ -50,6 +55,7 @@ The C11 application interface is in [gui.h](../lib/gui/gui.h).
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text using US or UK ASCII punctuation, with modifiers from `wl_keyboard.modifiers` (XKB default masks) |
+| `appkit.c`, `kit_loop.c`, `kit_files.c` | Views, table and tree navigation, overlay and split controls, timer and worker dispatch, file and settings services |
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
@@ -330,6 +336,13 @@ commands. Repaint tests drive both clients. The desktop workflow compares
 the opening list or error screen with the reference renderer. Only opening
 records and frames are replayed. The window never reports keys.
 
+## wlabout (apps/gui/about)
+
+About presents the same three lines as the console `about` command, followed
+by the lines of `/etc/os-release` in a scrollable list and a Done button.
+The console command still writes the original text to standard output.
+The historical About screenshot in `docs/gui` is a separate fixture.
+
 ## wlcalc (apps/gui/calc)
 
 `wlcalc [--size WxH] [--font-size PX] [--font-dir DIR]` runs as the desktop
@@ -345,8 +358,9 @@ the 32 px client title bar in the height on Wayland. The default font is
   The display groups decimal thousands with commas. Input and copied
   results use a dot and no grouping. Full-width ASCII, ideographic space,
   minus (−), × and ÷ work in typed, pasted and committed text.
-- The last 24 successes stay in this window. Click a row or use Up and
-  Down in the entry to restore its expression, mode and result. An ellipsis
+- The last 24 successes stay in this window. Click a visible row or use Up
+  and Down in the entry to restore its expression, mode and result. Clicking
+  the space below the rows leaves the expression unchanged. An ellipsis
   marks a shortened row. Recall restores the complete value. Enter
   evaluates it again with the current `Ans`. Math and programmer modes
   have separate last answers. Errors leave them alone. Closing with
@@ -929,7 +943,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wlshot`, `wlcalc`, `wlviewer`, `wlpkg`,
+`wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlpkg`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.

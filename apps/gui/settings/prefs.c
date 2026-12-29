@@ -1,6 +1,8 @@
 /* The Settings window's core (prefs.h). */
 #include "prefs.h"
 
+#include "controls.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -418,9 +420,18 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
         return -1;
     }
     int y = app->done->y;
-    app->display = gui_button(ui, left, y, 92, 30, text(app, "Display", "显示器"), page_action, app);
-    app->sound = gui_button(ui, left + 100, y, 84, 30, text(app, "Sound", "声音"), sound_action, app);
-    app->password = gui_button(ui, left + 192, y, 108, 30, text(app, "Password", "口令"), password_action, app);
+    app->display =
+        kit_control(ui, AK_BUTTON, (ak_rect){left, y, 92, 30}, text(app, "Display", "显示器"), page_action, app);
+    app->sound =
+        kit_control(ui, AK_BUTTON, (ak_rect){left + 100, y, 84, 30}, text(app, "Sound", "声音"), sound_action, app);
+    app->password = kit_control(
+        ui,
+        AK_BUTTON,
+        (ak_rect){left + 192, y, 108, 30},
+        text(app, "Password", "口令"),
+        password_action,
+        app
+    );
     for (int i = 0; i < 3; ++i)
     {
         app->fields[i] = gui_secret_field(
@@ -582,7 +593,7 @@ int prefs_presented(prefs_app* app)
 void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
     app->drawn_trial = app->trial - 1;
-    gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
+    kit_background(&app->ui, canvas, app->width, app->height);
     if (app->sound_page)
     {
         heading(
@@ -680,15 +691,11 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
         );
     }
     gui_ui_draw(&app->ui, canvas);
-    gui_chrome_status(
+    kit_frame(
         app->chrome,
         canvas,
         app->width,
         app->height,
         app->display_page ? display_status(app) : app->status->text
     );
-    if (app->chrome)
-    {
-        gui_chrome_draw(app->chrome, canvas, app->width, app->height, NULL);
-    }
 }

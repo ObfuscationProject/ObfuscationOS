@@ -505,6 +505,8 @@ class AdmissionTests(unittest.TestCase):
             del manifest["files"]["stage/share/applications/calc.desktop"]
             with self.assertRaisesRegex(SystemExit, "calc.desktop"):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            self.assertEqual((out / "bin/wlabout").stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wlabout", (out / "usr/share/applications/about.desktop").read_text())
             self.assertEqual((out / "bin/wlcalc").stat().st_mode & 0o777, 0o755)
             self.assertIn("EXEC=/bin/wlcalc", (out / "usr/share/applications/calc.desktop").read_text())
 
