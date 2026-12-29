@@ -64,7 +64,9 @@ typedef struct gui_layer_options
     int keyboard;
     /* Pixels painted GUI_TRANSPARENT show what lies below. */
     int transparent;
-    int buffers; /* 1 for a surface that hardly changes, else 2 */
+    unsigned zone;
+    uint32_t preview; /* native overlay: the toplevel to show */
+    int buffers;      /* 1 for a surface that hardly changes, else 2 */
 } gui_layer_options;
 
 /* The key colour of transparent layers; no theme colour is near it. */
@@ -87,6 +89,8 @@ typedef struct gui_layer_handlers
     void (*closed)(void* user);
     gui_ui* widgets; /* content cursor hints */
 #ifdef OK_GUI_NATIVE
+    void (*leave)(void* user);
+    void (*key_cancel)(void* user);
     int (*text_state)(void* user, gui_text_state* out);
     void (*text_edit)(void* user, const gui_text_edit* edit);
 #endif
@@ -124,6 +128,9 @@ gui_layer* gui_layer_open(
     void* user
 );
 /* May be called from any handler. */
+#ifdef OK_GUI_NATIVE
+void gui_panel_keyboard(gui_layer* layer, int idle);
+#endif
 void gui_layer_close(gui_layer* layer);
 void gui_layer_redraw(gui_layer* layer);
 /* Redraw, telling the compositor that only this rectangle changes. */

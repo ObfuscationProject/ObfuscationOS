@@ -2,25 +2,10 @@
 #define OK_SCREENSHOT_SHORTCUT_H
 
 #include "../session/shot.h"
-#include "gui.h"
+#include "shortcuts.h"
 
-static inline int shot_shortcut(const gui_key* key)
+static inline int shot_shortcut(int action)
 {
-    /* evdev SysRq / Print Screen, or the dedicated Print key. */
-    if (key->pressed != 1 || (key->code != 99 && key->code != 210))
-    {
-        return 0;
-    }
-    switch (key->mods & ~GUI_MOD_CAPS)
-    {
-        case 0:
-            return SHOT_SCREEN;
-        case GUI_MOD_ALT:
-            return SHOT_WINDOW;
-        case GUI_MOD_SHIFT:
-            return SHOT_AREA;
-        default:
-            return 0;
-    }
+    return (unsigned)action <= GUI_SC_AREA ? SHOT_SCREEN + action : 0;
 }
 #endif

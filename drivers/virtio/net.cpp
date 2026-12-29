@@ -8,6 +8,7 @@
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
 #include "probe.hpp"
+#include "traffic.hpp"
 #include "transport.hpp"
 
 #include <utility>
@@ -320,6 +321,7 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return Status::fault("Virtio net notification unavailable");
     }
+    network_bytes.add(frame.size());
     return id;
 }
 
@@ -543,6 +545,7 @@ Result<usize> VirtioNetDevice::poll_receive_locked(usize budget)
             retired_ = true;
             return completed.status();
         }
+        network_bytes.add(size);
         ++adopted;
     }
     if (adopted && !network_events.bound())

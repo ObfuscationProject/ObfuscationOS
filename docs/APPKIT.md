@@ -38,11 +38,11 @@ Never serialise them or allocate an opaque handle yourself.
 | --- | --- |
 | `ak_create` | Write a new app to `out`. Supply a stable program ID and a font directory or NULL for the desktop's UI and fallback subsets. IDs and settings keys use 1–31 ASCII letters, digits, dots, underscores or hyphens and cannot start with a dot. |
 | `ak_destroy` | Join outstanding work, release all views and free the app. NULL is safe. |
-| `ak_style` | Replace the style with a bitwise combination of `AK_DARK`, `AK_REDUCED_MOTION` and `AK_RTL`, plus an em size from 12 to 32 pixels. Initial values are light and 14. Menus and list metrics are measured again. Choose room for large text when laying out controls. Reduced motion keeps pressed buttons stationary. |
+| `ak_style` | Replace the style with a bitwise combination of `AK_DARK`, `AK_REDUCED_MOTION` and `AK_RTL`, plus an em size from 12 to 32 pixels. Initial values are light and 14. Menus and list metrics are measured again. Choose room for large text when laying out controls. Reduced motion keeps pressed buttons stationary. The native desktop can also enable it for all windows. |
 | `ak_run` | Open a window with title and content dimensions of 16–4096 pixels, dispatch until close or quit, join any remaining worker, close and return status. Use the graphical session's inherited desktop. |
 | `ak_quit` | Ask the running loop to end. Safe outside the loop. |
 | `ak_cell` | Write the zero-based, row-major cell of a rectangle to `out`. Specify positive columns and rows, a nonnegative pixel gap and flags. Integer partitioning distributes spare pixels. `AK_RTL` mirrors the column positions. Every cell needs at least one pixel. |
-| `ak_add` | Append a view of the given kind, bounds, optional text, optional action and user data. Return it through `out`. Up to 32 views including menus. Bounds start at nonnegative content coordinates, are at least 12 by 12 and end at or before 32767. Text is limited to 4096 bytes. Collections start empty. |
+| `ak_add` | Append a view of the given kind, bounds, optional text, optional action and user data. Return it through `out`. Up to 36 views including menus. Bounds start at nonnegative content coordinates, are at least 12 by 12 and end at or before 32767. Text is limited to 4096 bytes. Collections start empty. |
 | `ak_place` | Change a view's bounds. This also places its attached menu or panes. Menus follow their anchor. |
 | `ak_bounds` | Return the current rectangle in window coordinates. |
 | `ak_show` | Show or hide a view. A dialog opens modally and restores previous focus on dismissal when still eligible. A second dialog returns `EBUSY`. Toasts and dialogs start hidden. Menus open from their button. |

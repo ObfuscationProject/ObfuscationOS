@@ -140,6 +140,20 @@ int ts_request_parse(const char* bytes, size_t size, struct ts_request* request)
     {
         prepared.operation = TS_STATUS;
     }
+    else if (!take(&in, "OKT1 SYNC\n") && in.at == size)
+    {
+        prepared.operation = TS_SYNC;
+    }
+    else if (!take(&in, "OKT1 ZONE "))
+    {
+        int64_t minutes;
+        if (signed_value(&in, &minutes) || minutes < -720 || minutes > 840 || take(&in, "\n") || in.at != size)
+        {
+            return -1;
+        }
+        prepared.operation = TS_ZONE;
+        prepared.seconds = minutes * 60;
+    }
     else
     {
         in.at = 0;
@@ -161,6 +175,19 @@ int ts_request_encode(const struct ts_request* request, struct ts_buffer* out)
     if (request->operation == TS_STATUS)
     {
         text(out, "OKT1 STATUS\n");
+    }
+    else if (request->operation == TS_SYNC)
+    {
+        text(out, "OKT1 SYNC\n");
+    }
+    else if (
+        request->operation == TS_ZONE && request->seconds >= -43200 && request->seconds <= 50400
+        && !(request->seconds % 60)
+    )
+    {
+        text(out, "OKT1 ZONE ");
+        signed_number(out, request->seconds / 60);
+        text(out, "\n");
     }
     else if (
         request->operation == TS_SET && request->seconds >= 0 && (uint64_t)request->seconds < TS_MAX_SECONDS

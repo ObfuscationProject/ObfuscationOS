@@ -22,7 +22,6 @@ static inline unsigned setup_save(int directory, const struct setup_request* r, 
     text_u64(&t, r->look);
     text_u64(&t, r->large);
     text_add(&t, r->language ? "\nlocale = zh\n" : "\nlocale = en\n");
-    text_add(&t, r->keyboard ? "keyboard = gb\n" : "keyboard = us\n");
     text_add(&t, "wallpaper = ");
     text_add(&t, wallpapers[r->look]);
     text_add(&t, "\n");

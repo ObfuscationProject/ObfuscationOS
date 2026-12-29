@@ -328,9 +328,12 @@ class ExportTests(unittest.TestCase):
         root = self.root / "invalid"
         manifest = root / "manifest.json"
         files = dict(self.manifest["files"])
+        no_notice = dict(files)
+        del no_notice[app_sdk.USR + "share/licenses/freetype/LICENSE.TXT"]
         del files[app_sdk.USR + "lib/crt1.o"]
         for change, reason in (({"schema": True}, "schema"), ({"interface": 1.0}, "interface"),
                                ({"backend": "wayland"}, "backend"), ({"files": files}, "required"),
+                               ({"files": no_notice}, "required"),
                                ({"driver": dict(self.manifest["driver"], defines=[])}, "compiler"),
                                ({"driver": dict(self.manifest["driver"], elf_abi_version=1)}, "compiler"),
                                ({"driver": dict(self.manifest["driver"], frontend={})}, "compiler")):

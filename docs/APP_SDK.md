@@ -282,6 +282,7 @@ No Kernel SDK files are needed on the application build machine.
   pins where applicable. Admission checks the source SHA-256 format and
   matches libgcc and libstdc++ versions to the toolchain and C++ records,
   respectively. Licence files are under `sysroot/usr/share/licenses`.
+  The FreeType directory must contain both `LICENSE.TXT` and `FTL.TXT`.
 - The driver and toolchain records contain ABI flags, target triple, link
   layout, compiler version and tool hashes. Admission requires the target's
   exact flags, including int-sized enums on arm32. Building binds local executable

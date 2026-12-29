@@ -57,7 +57,11 @@ class EntryTests(unittest.TestCase):
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
         hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
         built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
-        self.assertLessEqual(built, launched)
+        installer = (ROOT / "apps/gui/installer/installer.desktop").read_text().splitlines()
+        self.assertIn("EXEC=/bin/wlinstall", installer)
+        self.assertNotIn("/bin/wlinstall", launched)
+        self.assertEqual(built, launched | {"/bin/wlinstall"})
+        self.assertEqual(len(build_desktop.launcher_files()), 12)
 
 
 class SourceTests(unittest.TestCase):
@@ -77,9 +81,13 @@ class SourceTests(unittest.TestCase):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
         sources = sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c"))
+        sources += [ROOT / "lib/gui/shortcuts.h", *sorted((ROOT / "apps/gui").glob("*/*.h"))]
         for path in sources + sorted((ROOT / "apps/passwd").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}
+            if path == ROOT / "apps/gui/terminal/vt.c":
+                # The cell renderer draws these DEC graphics itself.
+                missing -= set("␉␌␍␊␤␋⎺⎻⎼⎽")
             self.assertEqual(missing, set(), path)
 
     def test_the_seal_is_in_the_bold_face(self):

@@ -4,6 +4,7 @@
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
 #include "probe.hpp"
+#include "traffic.hpp"
 #include "transport.hpp"
 
 #include <array>
@@ -181,6 +182,7 @@ public:
         }
         ++stats_.read_operations;
         stats_.bytes_read += size;
+        disk_bytes.add(size);
         return Status::success();
     }
 
@@ -216,6 +218,7 @@ public:
         }
         ++stats_.write_operations;
         stats_.bytes_written += size;
+        disk_bytes.add(size);
         return Status::success();
     }
 

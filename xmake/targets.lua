@@ -173,7 +173,8 @@ local function define_app(name, login)
                       path.join(project, "lib", "netproto", "src", "sha256.c"))
         end
         if name == "admind" then
-            add_files(path.join(project, "apps", "admind", "protocol.c"),
+            add_files(path.join(project, "apps", "init", "native_control_client.c"),
+                      path.join(project, "apps", "admind", "protocol.c"),
                       path.join(project, "apps", "admind", "command.c"),
                       path.join(project, "apps", "admind", "change.c"),
                       path.join(project, "apps", "seat", "seat_protocol.c"),

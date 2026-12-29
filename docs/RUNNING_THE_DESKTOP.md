@@ -142,17 +142,18 @@ console switches to the login prompt automatically.
 
 ## Use
 
-1. **The first start asks for an account**: a name, and a password twice. This
+1. **First start** lets you choose the language, US or UK keyboard, time zone
+   and wallpaper. To create an account, enter a name and a password twice. This
    is the account you work with; its files are in `/home/NAME`. The same start
    makes the administrator, `root`, with the same password. The
    name takes 1–31 characters. Start with a-z or _ and continue with
-   a-z, 0-9, _ or -. The keyboard layout is US. Passwords use 1–128 ASCII
+   a-z, 0-9, _ or -. Passwords use 1–128 ASCII
    characters, without pinyin. Ctrl+U clears the field. The button at the
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Package Manager and Help. Click **← Previous** or **Next →**, scroll
+   Picture Viewer, Package Manager, About and Help. Click **← Previous** or **Next →**, scroll
    or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
@@ -209,149 +210,218 @@ application names. The development build above omits the optional
 <!-- guide -->
 Desktop quick guide
 
-Help opens in Text Editor. Use Page Down and Page Up to read. Press Ctrl+F to
-search. Press Ctrl+Q to close.
+Read Help in Text Editor with Page Down and Page Up. Ctrl+F searches. Ctrl+Q
+closes.
 
 1 / First start
 
-On a new desktop disk, choose a name. Use 1-31 characters. Start with a-z or
-_. You can also use digits and - after that.
+If asked, choose language, US or UK keys, time zone and wallpaper. Choose
+Use DHCP for wired access or Skip network to work offline.
 
-The names root, display, greeter and audio are reserved. Use the button at the
-lower left to switch languages.
+Pick a name of 1-31 characters. Start with a-z or _. Digits and - can
+follow.
 
-Type the same password twice. Choose Create account. Your files go in
-/home/NAME. Replace NAME with your login name.
+Names root, display, greeter and audio are reserved. Switch languages at
+bottom left.
 
-Use the US keyboard. Passwords take 1-128 printable ASCII characters. Ctrl+U
-clears the password field.
+Type the password twice. Choose Create account. Your folder is /home/NAME
+with your login name for NAME.
 
-The administrator, root, starts with the same password. Change it separately.
+Use 1-128 printable ASCII characters on your chosen keyboard. Ctrl+U clears
+the field.
 
-Next time, select your name. Enter your password and choose Log in. On the
-lock screen choose Unlock.
+Administrator root starts with the same password. Change it separately.
+
+Next time, select your name, type the password and choose Log in or, when
+locked, Unlock.
 
 2 / Desktop
 
-Click Desktop on the top panel. Use Page Down or Page Up for more programs.
-Pick one with the arrow keys and press Enter.
+Click Desktop on the top panel. Page Down and Page Up show more apps. Use
+arrows and press Enter.
 
-Click a window's panel button to bring it forward. Click again to minimise it.
-This guide uses the default names.
+Click a panel button to raise a window, again to minimise. We use default
+names.
+
+On native, tap Super for the launcher, Super+P for the panel. Use Tab or
+arrows, press Enter to choose, Esc to return. Super+L locks even during
+launch.
+
+Right-click an app or press Shift+F10 to pin it. Its panel menu reorders
+pins, moves windows between desktops and reopens recent files. Click the
+clock for a calendar.
+
+Hold Alt and tap Tab to preview windows. Shift reverses. Release Alt to
+switch, Esc to cancel. Super+D hides and restores only those windows.
+
+Click or scroll the desktop number to switch and close menus. A window menu
+offers On all desktops.
+
+Super+Up maximises, Super+Down restores. Side and corner keys request sizes.
+Drag to an edge for a guide. The service places windows.
+
+For notifications right-click the clock (click on Wayland), use Ctrl+Alt+N
+in a window or F8 in a shell menu. Up and Down browse the last 16 until
+logout.
+
+Press Enter to reopen a sender if offered, Delete to dismiss, Esc to close.
+D toggles Do not disturb.
 
 3 / Files and text
 
-In Files, select a folder, text file or picture in the list. Press Enter to
-open it. Backspace goes up one folder.
+In Files, select a folder, text or picture and press Enter. Backspace goes
+up.
 
-Press Ctrl+N in Files. Replace the name in the field. Press F7 to create that
-folder. To rename an item, select it first, change the name and press F2.
+Press Ctrl+N, type a folder name and press F7 to create it. To rename,
+select an item, edit its name and press F2.
 
-In Text Editor, press Ctrl+N for a new document. Ctrl+S saves. Ctrl+Shift+S
-lets you choose a new name.
+In Text Editor, Ctrl+N starts a document. Ctrl+S saves, Ctrl+Shift+S saves
+as.
+
+Ctrl+T adds a tab, Ctrl+W closes it. Ctrl+O opens a path. Ctrl+E lists
+recent files. A number reopens one at its saved position.
+
+Colours follow file extensions. In large files keep typing as colours
+update. Press Enter to indent. Ctrl+/ toggles comments on current or
+selected lines. Ctrl+Z undoes.
 
 4 / Terminal
 
-Open Terminal. Type pwd and press Enter to see your folder. Try ls to list
-files. Type exit to leave the shell.
+Type pwd and press Enter for your folder, ls for files and exit to leave.
 
-Select text. Use Ctrl+Shift+C to copy and Ctrl+Shift+V to paste in Terminal.
-In Text Editor use Ctrl+C and Ctrl+V.
+Copy a selection with Ctrl+Shift+C and paste with Ctrl+Shift+V. In Text
+Editor use Ctrl+C and Ctrl+V.
+
+Ctrl+Shift+T or middle-click in the grid opens a shell here. If the folder
+vanished you get a notice and your home folder. Ctrl+Shift+Q closes the tab,
+asking if a program is running.
+
+In both apps click a tab or use Ctrl+Tab to switch. Shift reverses.
+Middle-click a tab to close.
+
+Ctrl and wheel zoom. Hold Shift to select if an app uses the mouse. Hold
+Ctrl and click a link for its full address. Enlarge the window if asked.
+
+Ctrl+Shift+Y copies, Esc cancels. Use the same keys to allow or refuse
+clipboard changes.
 
 5 / Packages
 
-Open Package Manager. Reload (F5) reads the local list. Choose Available.
-Press Ctrl+F to search. Select a package and choose Install.
+In Package Manager, Reload (F5) reads the local list. Choose Available,
+search with Ctrl+F, select a package and click Install.
 
-Under Updates, choose a package and click Update. To remove one, choose
-Installed, select it and click Remove. Check the names, versions and space
-needed.
+Select a package in Updates for Update or in Installed for Remove. Check
+names, versions and space.
 
-Choose Continue. Enter the administrator's password. Wait for the result. Stop
-safely can take time. Changes already made stay.
+Choose Continue, give the administrator password and wait. Stop safely takes
+time and keeps completed changes.
 
-Check online needs a network and a repository. Some images have no catalogue.
-Run installed commands in Terminal. Only some packages add a launcher entry.
+Check online needs a network and repository. Some images lack a catalogue.
+Run commands in Terminal. Only some packages add launchers.
 
-To set a repository, replace HOST/PATH with its address. In Terminal run this
-command.
+To set a repository, substitute its address for HOST/PATH in Terminal.
 
 admin pkg -r http://HOST/PATH update
 
 6 / Accounts and passwords
 
-In Settings choose Password. Enter your current password and the new one
-twice. Choose Change password. Use the new one to unlock.
+In Settings choose Password. Type the old password, then the new one twice.
+Choose Change password. Unlock with the new one.
 
-This leaves root's password alone. To change it, open Terminal. Run admin
-passwd root. Enter the administrator's password. Type the new one twice.
+To change root's password separately run admin passwd root in Terminal. Give
+the administrator password, then the new one twice.
 
-To add another user, type :useradd at the serial console's Login: prompt. Give
-the administrator's name and password. Follow the prompts.
+For another account type :useradd at the serial Login: prompt. Give the
+administrator name and password and follow prompts.
 
 7 / Network
 
-Click the network indicator on the panel. Look for an address. The release
-asks for one automatically using DHCP. A development image can start offline.
+Click the network icon for your address. Releases use DHCP by default.
+Development images may start offline.
 
-If you see "Waiting for an address." try again later. An address alone does
-not mean you can reach an online store.
+If waiting for an address, retry later. An address alone cannot guarantee
+store access.
+
+In Settings choose System. Use arrows and press Enter. Tab moves, Left and
+Right choose. Click Apply. Changes last until restart.
+
+Network offers DHCP, fixed IPv4 with prefix and optional gateway, or DNS.
+Clear DNS for automatic use. Fixed IP can interrupt DHCP. Recheck
+unconfirmed changes by reopening.
+
+Date and time takes minutes east of UTC. Sync now checks once. Storage shows
+disk and home use. About lists hardware and licences. Sound and Display are
+on the first page.
 
 8 / Sound
 
-In Settings choose Sound. Select Master. Adjust with -5% or +5%. Use Mute / on
-to toggle sound. Choose Test sound.
+In Settings choose Sound, then Master. Use -5%, +5%, Mute / on and Test
+sound.
 
-"Sound unavailable." means the controls cannot reach playback. Check that the
-machine was started with sound enabled.
+For "Sound unavailable." check that sound was enabled at startup.
 
 9 / Keyboard and languages
 
-Choose a language under Language in Settings. Auto follows the system. Reopen
-programs to see the change.
+In Settings choose Language. Auto follows the system. Reopen apps.
 
-In a text field, Ctrl+Space switches pinyin on or off. Type a syllable. Press
-Space for the highlighted choice or type a candidate number.
+Ctrl+Space toggles pinyin. Type a syllable. Press Space for the highlighted
+choice or type its number.
 
-Page Up and Page Down change candidate pages. Password fields use direct
-input.
+Page Up and Page Down page through candidates. Passwords use direct input.
+
+System sets keyboard layout and repeat, wheel direction and speed, and
+default text and log readers.
+
+Native Settings offers Desktop keys for 2-8 desktops, reduced motion, larger
+text and high contrast. Reopen apps for larger text.
+
+Select a shortcut, press Enter and type new keys. Settings warns of
+conflicts or unsupported keys. Native Help ends with current bindings.
 
 10 / Screenshots
 
-On the native desktop, open Screenshot from Desktop. Choose Whole screen,
-Active window or Rectangle. Click Capture.
+On native, open Screenshot from Desktop. Select Whole screen, Active window
+or Rectangle and click Capture.
 
-For a rectangle, drag on the preview and choose Save. Look in ~/Pictures for
-the PNG or choose Show in Files.
+Print requests a screenshot. Add Alt for a window or Shift for an area.
+Confirm in the desktop prompt if an app has focus.
+
+For Rectangle drag on the preview and Save. Find the PNG in ~/Pictures or
+choose Show in Files.
 
 11 / A program stops responding or closes
 
-Wait for any save to finish. In Task Manager select the stuck program. Choose
-End task. Check the name before you confirm.
+In Task Manager, Ctrl+T toggles the tree, Ctrl+G changes processor. Select
+for details. Delete asks to end, Ctrl+P to stop or continue.
 
-Use Force end only as a last resort. Unsaved work can be lost.
+Ctrl+S opens Services. Select one, Tab to Start or Stop and give the
+administrator password if asked. Esc returns. Services needed for restarts
+are protected.
 
-After a crash, choose Open again if offered. Otherwise start the program from
-Desktop. Check the last saved file.
+Wait for saves. Select the stuck program in Task Manager. Choose End task.
+Check its name before confirming.
+
+Force end may lose work. Use it last.
+
+After a crash choose Open again if offered or restart from Desktop. Check
+the last saved file.
 
 12 / Leaving safely
 
-Click the power button on the right of the panel. Lock keeps your session. To
-switch users, save your work and choose Log out.
+Use the top right power button. Lock keeps your session. To switch users,
+save and Log out.
 
-Save your work. Close programs. Choose Shut down. Confirm with Shut down or
-Ask to close. If you see Force exit, choose Cancel to check your work.
+Save and close apps. Choose Shut down. Confirm with Shut down or Ask to
+close. At Force exit choose Cancel to check your work.
 
-Wait for power off. Closing the machine window cuts power and can lose data.
+Wait for power off. Closing the machine window risks data loss.
 
 13 / Alpha limits
 
-Keep copies of important files outside this disk. Run only programs you trust.
-They can read your files. Only one desktop is visible at a time. Network and
-sound depend on the devices provided.
+Back up files outside this disk. Run only trusted apps. They can read your
+files. One desktop is visible. Network and sound need suitable devices.
 
-Screenshots are unavailable at login, while locked and on the Wayland desktop.
-Press Ctrl+Q to close this guide.
+No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
 <!-- /guide -->
 
 ## Change your password
@@ -372,9 +442,11 @@ On the native desktop, open **Screenshot** (截图) from the launcher. Choose
 Whole screen, Active window or Rectangle and optionally In 3 seconds.
 Click Capture or press Enter. With the launcher or chooser focused, Print
 takes the screen immediately, Alt+Print takes the active window and
-Shift+Print starts a rectangle. These keys cannot reach the shell while an
-ordinary application has focus. Capture is unavailable at login, on the
-lock screen and in the Wayland build.
+Shift+Print starts a rectangle. With a native okgui application or a
+bridged window focused, press Enter in the desktop prompt to confirm the
+requested mode. Escape cancels. The shell checks the requesting process
+and waits for the prompt to appear before accepting the press. Capture is
+unavailable at login, on the lock screen and in the Wayland build.
 
 Drag on the preview or use arrows to move and Shift+arrows to resize.
 Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.

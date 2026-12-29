@@ -459,15 +459,22 @@ static void change_world(void)
     }
 }
 
+/* The stub child exits immediately. Drive its PTY, not the SIGCHLD pipe. */
+int repaint_terminal(int fd)
+{
+    char name[64];
+    if (ptsname_r(fd, name, sizeof(name)))
+    {
+        return 0;
+    }
+    terminal_fd = fd;
+    return 1;
+}
+
 #ifdef OK_GUI_SERVER_FRAME
 void repaint_world(void)
 {
     change_world();
-}
-
-void repaint_terminal(int fd)
-{
-    terminal_fd = fd;
 }
 #else
 /* Watched descriptors */
@@ -477,13 +484,9 @@ static int watched_count;
 
 int repaint_watch(int fd, short events)
 {
-    char name[64];
     assert(watched_count < 16);
     watched[watched_count++] = (struct pollfd){.fd = fd, .events = events};
-    if (!ptsname_r(fd, name, sizeof(name)))
-    {
-        terminal_fd = fd;
-    }
+    repaint_terminal(fd);
     return 0;
 }
 
@@ -508,7 +511,7 @@ void repaint_poll(void (*ready)(void* user, int fd, short revents), void* user)
         {
             one.revents = (short)(repaint_below(3) ? one.events : 0);
         }
-        else if (poll(&one, 1, 0) <= 0)
+        else if (terminal_fd >= 0 || poll(&one, 1, 0) <= 0)
         {
             one.revents = 0;
         }
@@ -904,6 +907,10 @@ int gui_window_run(gui_window* window)
         if (!window->quit)
         {
             repaint_poll(window->handlers.ready, window->user);
+            if (terminal_fd >= 0 && window->handlers.timer)
+            {
+                window->handlers.timer(window->user);
+            }
         }
         if (tracing)
         {

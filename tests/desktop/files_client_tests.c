@@ -132,6 +132,10 @@ int run_window(gui_window* window)
 {
     struct app* app = (void*)window;
     finish(app);
+#ifdef OK_GUI_NATIVE
+    struct gui_recent recent;
+    assert(gui_recent_list("files", &recent, NULL) > 0 && strstr(recent.path[0], "/rows"));
+#endif
     test_changes(app);
     app->files.io.copy = full_disk;
     gui_set_text(app->files.name_entry, "copy");
@@ -172,14 +176,14 @@ static int kind(const char* bytes, size_t length)
 /* Open goes by the content, whatever the name says. */
 static void test_probe(void)
 {
-    static char text[(1 << 20) + 1];
+    static char text[(10 << 20) + 1];
     memset(text, 'x', sizeof(text));
     assert(!kind("", 0) && !kind("a\tb\r\n", 5) && !kind("P3 notes", 8));
     assert(kind("P3 1 1 1 0 0 0", 14) == FILES_PICTURE && kind("GIF89a", 6) == FILES_PICTURE);
     assert(kind("a\0b", 3) == ENOTSUP && kind("\xc0\x80", 2) == ENOTSUP && kind("\xe4\xb8", 2) == ENOTSUP);
     /* A character split by the 4 KiB reads. */
     memcpy(text + 4095, "\xe4\xb8\xad", 3);
-    assert(!kind(text, 1 << 20) && kind(text, sizeof(text)) == EFBIG);
+    assert(!kind(text, 10 << 20) && kind(text, sizeof(text)) == EFBIG);
     text[4096] = 'x';
     assert(kind(text, 8192) == ENOTSUP);
     assert(probe_file(".") == ENOTSUP && probe_file("missing") == ENOENT);
@@ -192,6 +196,10 @@ int main(int argc, char** argv)
 {
     assert(argc == 2);
     test_probe();
+#ifdef OK_GUI_NATIVE
+    char cwd[512];
+    assert(getcwd(cwd, sizeof(cwd)) && !setenv("XDG_RUNTIME_DIR", cwd, 1));
+#endif
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static files_app app;
     files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename};

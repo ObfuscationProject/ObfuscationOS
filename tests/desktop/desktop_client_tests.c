@@ -7,6 +7,24 @@
 #define gui_layer_close test_close_layer
 #define gui_shell_output test_output
 #define gui_shell_close_toplevel test_close_task
+#ifdef OK_GUI_NATIVE
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <assert.h>
+
+static int model_peer(int fd, int level, int option, void* value, socklen_t* size)
+{
+    assert(fd >= 0 && level == SOL_SOCKET && option == SO_PEERCRED && *size == sizeof(struct ucred));
+    *(struct ucred*)value = (struct ucred){.pid = getpid(), .uid = geteuid()};
+    return 0;
+}
+
+#define getsockopt model_peer
+#define gui_shell_list_toplevels list_tasks
+#define gui_shell_activate activate_task
+#define gui_shell_minimize minimize_task
+#endif
 #define gui_shell_dismissed_press test_dismissed
 #define gui_shell_watch test_watch
 #define gui_shell_unwatch test_unwatch
@@ -52,6 +70,9 @@ static void model_damage(gui_layer* layer, int x, int y, int width, int height)
 #endif
 #include "../../apps/gui/desktop/main.c"
 #undef main
+#ifdef OK_GUI_NATIVE
+#undef getsockopt
+#endif
 
 static struct desktop desktop;
 
@@ -69,6 +90,9 @@ static int redraws[SURFACES];
 static int closes, calls;
 static int reports, service;
 static int interval;
+#ifdef OK_GUI_NATIVE
+static void (*cancel_keys)(void*);
+#endif
 #ifndef OK_GUI_NATIVE
 static int status_next, entry_next = -1, logged, launched;
 
@@ -115,6 +139,12 @@ gui_layer* test_open_layer(gui_shell* shell, const gui_layer_options* options, c
     {
         assert(options->layer == GUI_LAYER_OVERLAY && options->keyboard == GUI_KEYBOARD_NONE);
     }
+#ifdef OK_GUI_NATIVE
+    if (s->kind == SURFACE_SHEET)
+    {
+        cancel_keys = h->key_cancel;
+    }
+#endif
     return (gui_layer*)((char*)&desktop + s->kind);
 }
 
@@ -185,6 +215,456 @@ int test_dismissed(const gui_shell* shell)
 {
     return 0;
 }
+
+#ifdef OK_GUI_NATIVE
+static int listed, activated, minimized;
+
+int list_tasks(gui_shell* shell)
+{
+    ++listed;
+    return 0;
+}
+
+void activate_task(gui_shell* shell, uint32_t id)
+{
+    activated = id;
+}
+
+void minimize_task(gui_shell* shell, uint32_t id)
+{
+    minimized = id;
+}
+
+static void send_action(struct desktop* d, unsigned char action)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    assert(write(pair[0], &action, 1) == 1);
+    close(pair[0]);
+    accept_action(d, pair[1]);
+    assert(d->key_fd == -1);
+}
+
+static void remote_actions(void)
+{
+    static struct desktop d;
+    d.key_listener = d.key_fd = -1;
+    d.spaces.count = 2;
+    toplevel(&d, 12, getpid() + 1, GUI_TOPLEVEL_ACTIVATED, "one", "First");
+    toplevel(&d, 13, getpid(), 0, "two", "Second");
+    d.listed = 1;
+    send_action(&d, GUI_SC_NEXT);
+    struct surface* sheet = &d.surfaces[SURFACE_SHEET];
+    assert(listed && !sheet->layer);
+    d.spaces.tasks[0].pid = getpid();
+    send_action(&d, GUI_SC_NEXT);
+    assert(sheet->layer && d.sheet.kind == DK_SWITCH && d.sheet.target == 13 && !activated);
+    send_action(&d, GUI_SC_ACCEPT);
+    assert(!sheet->layer && activated == 13);
+    perform(&d, GUI_SC_FORWARD, 0);
+    assert(d.spaces.current == 1 && minimized == 13 && (d.panel.tasks[0].state & DK_OTHER_DESKTOP));
+    perform(&d, GUI_SC_BACK, 0);
+    assert(!d.spaces.current && activated == 12 && !(d.panel.tasks[0].state & DK_OTHER_DESKTOP));
+    perform(&d, GUI_SC_ALL, 0);
+    assert(d.spaces.tasks[0].all);
+    perform(&d, GUI_SC_DESKTOP, 0);
+    assert(d.spaces.showing && d.spaces.tasks[0].hidden == DK_SHOWING);
+    perform(&d, GUI_SC_DESKTOP, 0);
+    assert(!d.spaces.showing && !d.spaces.tasks[0].hidden);
+    int channel[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+    d.control = channel[0];
+    d.entry_count = 1;
+    strcpy(d.entries[0].exec, SHOT_PROGRAM);
+    send_action(&d, GUI_SC_AREA);
+    assert(sheet->layer && d.sheet.kind == DK_CAPTURE && !d.pending);
+    gui_key enter = {.pressed = 1, .sym = GUI_KEY_ENTER};
+    surface_key(sheet, &enter);
+    assert(!d.pending);
+    sheet->shown = 1;
+    surface_key(sheet, &enter);
+    struct native_command command;
+    assert(read(channel[1], &command, sizeof(command)) == sizeof(command) && command.shot == SHOT_AREA);
+    close(channel[0]);
+    close(channel[1]);
+}
+
+static void write_settings(const char* text);
+
+static struct desktop* action_model(void)
+{
+    static struct desktop d;
+    memset(&d, 0, sizeof(d));
+    d.key_listener = d.key_fd = d.control = -1;
+    d.fonts = desktop.fonts;
+    d.refresh_due = ms + 60000;
+    d.spaces.count = 2;
+    toplevel(&d, 12, getpid(), GUI_TOPLEVEL_ACTIVATED, "one", "First");
+    toplevel(&d, 13, getpid(), 0, "two", "Second");
+    toplevel_done(&d);
+    activated = minimized = 0;
+    return &d;
+}
+
+static void lock_after_launch(void)
+{
+    for (int document = 0; document <= 1; ++document)
+    {
+        struct desktop* d = action_model();
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        d->control = pair[0];
+        d->entry_count = 1;
+        strcpy(d->entries[0].id, "files");
+        strcpy(d->entries[0].exec, "/bin/files");
+        int launch = document ? NATIVE_DOCUMENT : NATIVE_RUN;
+        assert(!submit(d, launch, 0, 0));
+        struct native_command command;
+        assert(read(pair[1], &command, sizeof(command)) == sizeof(command));
+        if (document)
+        {
+            choose_power(d, DK_LOCK);
+        }
+        else
+        {
+            perform(d, GUI_SC_LOCK, 1);
+            perform(d, GUI_SC_LOCK, 1);
+        }
+        struct native_fault fault = {.tag = '!', .id = "files"};
+        assert(write(pair[1], &fault, sizeof(fault)) == sizeof(fault));
+        session_reply(d);
+        session_reply(d);
+        assert(d->fault_count == 1);
+        assert(d->pending == launch && read(pair[1], &command, sizeof(command)) < 0 && errno == EAGAIN);
+        assert(write(pair[1], document ? "-" : "+", 1) == 1);
+        session_reply(d);
+        assert(d->pending == NATIVE_LOCK);
+        assert(read(pair[1], &command, sizeof(command)) == sizeof(command) && command.action == NATIVE_LOCK);
+        assert(write(pair[1], "+", 1) == 1);
+        session_reply(d);
+        assert(!d->pending && read(pair[1], &command, sizeof(command)) < 0 && errno == EAGAIN);
+        close(pair[0]);
+        close(pair[1]);
+    }
+}
+
+static void launch_in_progress(void)
+{
+    struct desktop* d = action_model();
+    d->pending = NATIVE_RUN;
+    perform(d, GUI_SC_FORWARD, 1);
+    assert(d->spaces.current == 1 && d->pending == NATIVE_RUN);
+    d->entry_count = 1;
+    strcpy(d->entries[0].exec, SHOT_PROGRAM);
+    request_shot(d, SHOT_AREA);
+    assert(d->pending == NATIVE_RUN && d->surfaces[SURFACE_NOTICE].layer);
+}
+
+static void reduced_space(void)
+{
+    struct desktop* d = action_model();
+    dk_spaces_resize(&d->spaces, 3);
+    change_space(d, 1);
+    toplevel(d, 14, getpid(), GUI_TOPLEVEL_ACTIVATED, "three", "Third");
+    change_space(d, 2);
+    toplevel(d, 14, getpid(), GUI_TOPLEVEL_MINIMIZED, "three", "Third");
+    toplevel(d, 15, getpid(), GUI_TOPLEVEL_ACTIVATED, "four", "Fourth");
+    perform(d, GUI_SC_DESKTOP, 0);
+    toplevel(d, 15, getpid(), GUI_TOPLEVEL_MINIMIZED, "four", "Fourth");
+    assert(d->spaces.showing);
+    write_settings("desktops = 2\n");
+    panel_settings(d);
+    assert(d->spaces.current == 1 && !d->spaces.showing && !d->spaces.focus[2]);
+    assert(activated == 14 && !d->spaces.tasks[3].hidden);
+}
+
+static void restored_task(void)
+{
+    struct desktop* d = action_model();
+    perform(d, GUI_SC_DESKTOP, 0);
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_MINIMIZED, "one", "First");
+    toplevel(d, 13, getpid(), GUI_TOPLEVEL_MINIMIZED, "two", "Second");
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_ACTIVATED, "one", "First");
+    minimized = 0;
+    change_space(d, 1);
+    assert(minimized == 12);
+    minimized = 0;
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_ACTIVATED, "one", "First");
+    assert(minimized == 12 && active_task(d) < 0);
+}
+
+static void manual_minimize(void)
+{
+    struct desktop* d = action_model();
+    toplevel_removed(d, 13);
+    perform(d, GUI_SC_DESKTOP, 0);
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_MINIMIZED, "one", "First");
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_ACTIVATED, "one", "First");
+    toplevel(d, 12, getpid(), GUI_TOPLEVEL_MINIMIZED, "one", "First");
+    perform(d, GUI_SC_DESKTOP, 0);
+    assert(!activated);
+}
+
+static void wheel_menu(void)
+{
+    struct desktop* d = action_model();
+    program_menu(d, -1, 0, 10);
+    assert(d->surfaces[SURFACE_SHEET].layer);
+    d->visible.layout = (struct dk_layout){.width = 800, .menu_width = 40, .pin_x = 80};
+    struct surface panel = {.desktop = d, .kind = SURFACE_PANEL};
+    surface_wheel(&panel, 50, 10, 1);
+    assert(d->spaces.current == 1 && !d->surfaces[SURFACE_SHEET].layer);
+}
+
+static void stale_menu(void)
+{
+    struct desktop* d = action_model();
+    program_menu(d, -1, 0, 10);
+    d->spaces.tasks[0].home = 1;
+    sheet_action(d, 0);
+    assert(!activated);
+}
+
+static void stale_panel(void)
+{
+    struct desktop* d = action_model();
+    d->visible.layout = (struct dk_layout){
+        .width = 800,
+        .tasks_x = 40,
+        .task_width = 100,
+        .shown = 1,
+        .im_x = 600,
+        .net_x = 620,
+        .sound_x = 640,
+        .clock_x = 660,
+        .power_x = 760,
+        .more_x = -1
+    };
+    d->visible.id[0] = 13;
+    change_space(d, 1);
+    panel_button(d, 50, 10, 0x110, 1);
+    assert(!activated);
+}
+
+static void switch_hold(void)
+{
+    struct desktop* d = action_model();
+    perform(d, GUI_SC_NEXT, 1);
+    ms += 6000;
+    tick(d);
+    perform(d, GUI_SC_ACCEPT, 1);
+    assert(activated == 13 && !d->surfaces[SURFACE_SHEET].layer);
+    perform(d, GUI_SC_LEFT_HALF, 1);
+    assert(d->preview_due);
+    ms += 500;
+    tick(d);
+    assert(!d->surfaces[SURFACE_SHEET].layer);
+}
+
+static void switch_focus(void)
+{
+    struct desktop* d = action_model();
+    perform(d, GUI_SC_NEXT, 1);
+    toplevel(d, 12, getpid(), 0, "one", "First");
+    toplevel(d, 13, getpid(), GUI_TOPLEVEL_ACTIVATED, "two", "Second");
+    toplevel_done(d);
+    assert(!d->surfaces[SURFACE_SHEET].layer);
+    perform(d, GUI_SC_ACCEPT, 1);
+    assert(!activated);
+}
+
+static void local_cancel(void)
+{
+    struct desktop* d = action_model();
+    perform(d, GUI_SC_NEXT, 0);
+    struct surface* sheet = &d->surfaces[SURFACE_SHEET];
+    assert(sheet->layer);
+    if (cancel_keys)
+    {
+        cancel_keys(sheet);
+    }
+    assert(!sheet->layer && !activated);
+}
+
+static void extended_code(void)
+{
+    gui_shortcuts keys;
+    gui_shortcuts_parse(&keys, "");
+    assert(gui_shortcut(&keys, &(gui_key){.code = 355, .pressed = 1}) < 0);
+    assert(!gui_valid_chord(gui_chord(355, 0)));
+}
+
+static void stale_pins(void)
+{
+    struct desktop* d = action_model();
+    d->entry_count = 3;
+    strcpy(d->entries[0].id, "a");
+    strcpy(d->entries[1].id, "b");
+    strcpy(d->entries[2].id, "c");
+    write_settings("pin1 = a\npin2 = b\n");
+    panel_settings(d);
+    write_settings("pin1 = a\npin2 = b\npin3 = c\n");
+    change_pin(d, "b", -1, 0);
+    panel_settings(d);
+    assert(d->panel.pin_count == 3 && !strcmp(d->panel.pins[0], "b") && !strcmp(d->panel.pins[2], "c"));
+}
+
+static void reordered_menu(void)
+{
+    struct desktop* d = action_model();
+    d->entry_count = 2;
+    strcpy(d->entries[0].id, "a");
+    strcpy(d->entries[1].id, "b");
+    write_settings("pin1 = a\npin2 = b\n");
+    panel_settings(d);
+    panel_menu(d);
+    assert(d->surfaces[SURFACE_SHEET].layer);
+    write_settings("pin1 = b\npin2 = a\n");
+    panel_settings(d);
+    assert(!d->surfaces[SURFACE_SHEET].layer);
+}
+
+static void pending_reopen(void)
+{
+    struct desktop* d = action_model();
+    d->pending = NATIVE_RUN;
+    d->entry_count = 1;
+    strcpy(d->entries[0].id, "files");
+    d->fault_count = d->notice.fault = 1;
+    sheet_begin(d, DK_CHOICES, "Panel");
+    row(&d->sheet, REOPEN, 0, "Open again");
+    sheet_action(d, 0);
+    assert(d->fault_count == 1 && d->pending == NATIVE_RUN);
+}
+
+static void desktop_models(const dk_fonts* fonts)
+{
+    gui_shortcuts keys, parsed;
+    gui_shortcuts_parse(&keys, "");
+    char value[GUI_SC_COUNT * 4 + 1], line[128];
+    gui_shortcuts_write(&keys, value);
+    gui_shortcuts_parse(&parsed, value);
+    for (int i = 0; i < GUI_SC_COUNT; ++i)
+    {
+        assert(gui_valid_chord(keys.chord[i]));
+        assert(gui_binding_for(&parsed, keys.chord[i]) == i);
+        gui_shortcut_line(&keys, i, 1, line, sizeof(line));
+        assert(strstr(line, "    ") && *line);
+    }
+    parsed.chord[1] = parsed.chord[0];
+    gui_shortcuts_write(&parsed, value);
+    gui_shortcuts_parse(&parsed, value);
+    assert(!memcmp(&parsed, &keys, sizeof(keys)));
+    gui_key super = {.code = 126, .pressed = 1, .mods = GUI_MOD_SUPER};
+    assert(gui_shortcut(&keys, &super) < 0);
+    super.pressed = 0;
+    assert(gui_shortcut(&keys, &super) == GUI_SC_LAUNCHER);
+    super.pressed = 1;
+    assert(gui_shortcut(&keys, &super) < 0);
+    assert(gui_shortcut(&keys, &(gui_key){.code = 10, .pressed = 1, .mods = GUI_MOD_SUPER}) == GUI_SC_LAST_PROGRAM);
+    super.pressed = 0;
+    assert(gui_shortcut(&keys, &super) < 0);
+    assert(
+        gui_shortcut(&keys, &(gui_key){.code = 15, .pressed = 1, .mods = GUI_MOD_SHIFT | GUI_MOD_ALT})
+        == GUI_SC_PREVIOUS
+    );
+    assert(
+        gui_shortcut(&keys, &(gui_key){.code = 105, .pressed = 1, .mods = GUI_MOD_SUPER | GUI_MOD_SHIFT})
+        == GUI_SC_TOP_LEFT
+    );
+    assert(
+        gui_shortcut(&keys, &(gui_key){.code = 106, .pressed = 1, .mods = GUI_MOD_SUPER | GUI_MOD_ALT})
+        == GUI_SC_BOTTOM_RIGHT
+    );
+
+    dk_spaces spaces = {0};
+    dk_spaces_resize(&spaces, 8);
+    dk_spaces_resize(&spaces, 9);
+    assert(spaces.count == 8);
+    spaces.tasks[1].home = 7;
+    spaces.tasks[2].all = 1;
+    spaces.tasks[2].home = 3;
+    static dk_panel panel;
+    panel.width = 1024;
+    panel.desktops = 8;
+    assert(dk_pin_edit(&panel, "files", 0) && dk_pin_edit(&panel, "editor", 0));
+    assert(dk_pin_edit(&panel, "editor", -1) && !dk_pin_index(&panel, "editor"));
+    assert(!dk_pin_edit(&panel, "editor", -1) && dk_pin_edit(&panel, "files", 0));
+    for (int i = 0; i < 3; ++i)
+    {
+        dk_panel_task(&panel, i + 1, dk_here(&spaces, i) ? 0 : DK_OTHER_DESKTOP, "app", "test");
+    }
+    struct dk_layout layout = dk_panel_layout(&panel, fonts);
+    assert(layout.total == 2 && layout.index[1] == 2 && layout.pin_count == 1);
+    int task;
+    assert(dk_layout_hit(layout, layout.pin_x, 10, &task) == DK_HIT_PIN && task == 0);
+    assert(dk_layout_hit(layout, layout.menu_width + 1, 10, &task) == DK_HIT_SPACE);
+    panel.width = 360;
+    layout = dk_panel_layout(&panel, fonts);
+    assert(!layout.pin_count && layout.task_width > 0);
+    assert(dk_cycle(&panel, &spaces, 1, 1) == 2 && dk_cycle(&panel, &spaces, 1, -1) == 2);
+    assert(dk_visibility(&spaces, 1, 0) == -1 && dk_visibility(&spaces, 1, GUI_TOPLEVEL_MINIMIZED) == 0);
+    spaces.current = 7;
+    assert(dk_visibility(&spaces, 1, GUI_TOPLEVEL_MINIMIZED) == 1 && dk_visibility(&spaces, 2, 0) == 0);
+    spaces.showing = 1;
+    assert(dk_visibility(&spaces, 1, GUI_TOPLEVEL_MINIMIZED) == 0 && dk_visibility(&spaces, 2, 0) == -1);
+    spaces.showing = 0;
+    assert(
+        !dk_visibility(&spaces, 1, GUI_TOPLEVEL_MINIMIZED) && dk_visibility(&spaces, 2, GUI_TOPLEVEL_MINIMIZED) == 1
+    );
+    dk_spaces_resize(&spaces, 2);
+    assert(spaces.current == 1 && spaces.tasks[1].home == 1);
+    dk_spaces_remove(&spaces, 1, 2);
+    assert(spaces.tasks[1].all && !spaces.tasks[2].all);
+
+    dk_sheet sheet = {.kind = DK_DATE, .date = {.tm_year = 100, .tm_mon = 1, .tm_mday = 29, .tm_wday = 2}};
+    assert(dk_calendar_days(1900, 1) == 28 && dk_calendar_days(2000, 1) == 29);
+    dk_month(&sheet.date, 1);
+    assert(sheet.date.tm_mon == 2 && sheet.date.tm_wday == 3);
+    dk_month(&sheet.date, -1);
+    assert(sheet.date.tm_mon == 1 && sheet.date.tm_wday == 2);
+    assert(dk_sheet_hit(&sheet, 250, 10) == 1);
+    sheet.kind = DK_CHOICES;
+    sheet.selected = sheet.count = DK_ROWS;
+    row(&sheet, OPEN_POWER, 0, "Power");
+    assert(dk_sheet_hit(&sheet, 50, 50) == DK_ROWS);
+    dk_sheet_describe(&sheet, line, sizeof(line));
+    memset(&sheet, 0, sizeof(sheet));
+    assert(!dk_sheet_restore(&sheet, line) && !strcmp(sheet.rows[0].label, "Power"));
+
+    char cwd[512];
+    assert(getcwd(cwd, sizeof(cwd)) && !setenv("XDG_RUNTIME_DIR", cwd, 1));
+    struct gui_recent recent;
+    assert(!gui_recent_list("terminal", &recent, "/a"));
+    assert(gui_recent_list("editor", &recent, "/a b") == 1);
+    assert(gui_recent_list("editor", &recent, "/c") == 2);
+    assert(gui_recent_list("editor", &recent, "/a b") == 2);
+    assert(
+        gui_recent_list("editor", &recent, NULL) == 2 && !strcmp(recent.path[0], "/a b")
+        && !strcmp(recent.path[1], "/c")
+    );
+    unlink("recent-editor");
+    remote_actions();
+    static dk_panel restored;
+    char state[1024];
+    dk_panel_describe(&panel, state, sizeof(state));
+    assert(!dk_panel_restore(&restored, state) && restored.desktops == 8 && restored.pin_count == 1);
+    assert(restored.tasks[1].state & DK_OTHER_DESKTOP);
+    write_settings("access = 7\n");
+    dk_fonts large;
+    assert(!dk_fonts_open(&large, fonts->data));
+    assert(gui_fontset_size(large.ui) == OK_THEME_FONT_UI + 2 && gui_access_read() == 7);
+    dk_fonts_close(&large);
+    uint32_t pixel = 0;
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, &pixel, 1, 1, 1);
+    gui_fill(&canvas, 0, 0, 1, 1, OK_THEME_MUTED);
+    assert(pixel == OK_THEME_MUTED);
+    canvas.contrast = 1;
+    gui_fill(&canvas, 0, 0, 1, 1, OK_THEME_MUTED);
+    assert(pixel == OK_THEME_INK);
+}
+#endif
 
 static void panel_click(struct desktop* d)
 {
@@ -510,6 +990,73 @@ static void faults(struct desktop* d)
     d->entry_count = 0;
 }
 
+static void notification_channel(struct desktop* d)
+{
+    d->inbox = (dk_inbox){.quiet = 1};
+    d->entry_count = 1;
+    d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit"};
+    const char request[] = "OKNOTE1 O finished\n";
+#ifdef OK_GUI_NATIVE
+    int channel[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+    d->control = channel[0];
+#else
+    d->programs.count = 1;
+    d->programs.children[0] = (pg_child){.pid = 77, .entry = 0};
+#endif
+    for (int i = 0; i < 2; i++)
+    {
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        d->note_fd = pair[0];
+        d->note_pid = i ? 77 : 78;
+        d->note_deadline = ms + 100;
+        assert(write(pair[1], request, 5) == 5);
+        note_read(d);
+        assert(d->note_used == 5 && !d->inbox.count);
+        assert(write(pair[1], request + 5, sizeof(request) - 6) == sizeof(request) - 6);
+        note_read(d);
+        close(pair[1]);
+#ifdef OK_GUI_NATIVE
+        struct native_command query;
+        assert(read(channel[1], &query, sizeof(query)) == sizeof(query));
+        assert(query.action == NATIVE_IDENTIFY && query.shot == (unsigned)d->note_pid);
+        struct native_fault reply = {.tag = '?'};
+        if (i)
+        {
+            strcpy(reply.id, "editor");
+        }
+        assert(write(channel[1], &reply, sizeof(reply)) == sizeof(reply));
+        session_reply(d);
+        session_reply(d);
+#endif
+        assert(d->inbox.count == i && !d->surfaces[SURFACE_NOTICE].layer);
+    }
+    assert(!strcmp(d->inbox.items[0].reopen, "editor") && !strcmp(d->inbox.items[0].notice.body, "finished"));
+    d->visible.layout = (struct dk_layout){.width = 800, .clock_x = 680, .power_x = 762};
+    panel_button(d, 710, 10, 0x110u, 1);
+#ifdef OK_GUI_NATIVE
+    assert(d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE);
+    panel_button(d, 710, 10, 0x111u, 1);
+    assert(!d->surfaces[SURFACE_SHEET].layer);
+#endif
+    struct surface* inbox = &d->surfaces[SURFACE_INBOX];
+    assert(inbox->layer);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = {'d'}});
+    assert(!d->inbox.quiet && !d->panel.unread);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_DELETE});
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
+    assert(!inbox->layer && !d->inbox.count);
+#ifdef OK_GUI_NATIVE
+    close(channel[0]);
+    close(channel[1]);
+    d->control = -1;
+#else
+    d->programs.count = 0;
+#endif
+    d->entry_count = 0;
+}
+
 static void fixture_file(FILE* info, const char* path, unsigned mode, const void* data, size_t size)
 {
     char name[160], hex[65];
@@ -831,9 +1378,28 @@ int main(int argc, char** argv)
     deny_watch = 0;
     idle(d);
     faults(d);
+    notification_channel(d);
     store_menu(d);
     panel_click(d);
     leave(d);
+#ifdef OK_GUI_NATIVE
+    desktop_models(&d->fonts);
+    lock_after_launch();
+    launch_in_progress();
+    reduced_space();
+    restored_task();
+    manual_minimize();
+    wheel_menu();
+    stale_menu();
+    stale_panel();
+    switch_hold();
+    switch_focus();
+    local_cancel();
+    extended_code();
+    stale_pins();
+    reordered_menu();
+    pending_reopen();
+#endif
     dk_fonts_close(&d->fonts);
     gui_font_data_free(data);
     unlink("settings.conf");

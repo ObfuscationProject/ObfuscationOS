@@ -60,6 +60,9 @@ enum sp_kind
     SP_REVOKED,
     SP_DISABLED,
     SP_STATUS,
+    SP_KEYBOARD,
+    SP_MOUSE,
+    SP_DEFAULTS,
     SP_SWITCH,
     SP_REVOKE,
     /* seatd messages */
@@ -75,6 +78,7 @@ struct sp_message
     enum sp_kind kind;
     uint64_t id, grant, generation, error;
     char code[24];
+    uint64_t first, second;
 };
 
 /* Canonical unsigned decimal: no sign, padding or leading zero. */

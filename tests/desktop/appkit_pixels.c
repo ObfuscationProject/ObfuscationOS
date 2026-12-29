@@ -12,6 +12,22 @@ static void frame(gui_canvas* c, const char* name, int zh)
     printf("%s %s %dx%d %08x\n", name, zh ? "zh" : "en", c->width, c->height, gui_canvas_digest(c));
 }
 
+static void pressed(gui_ui* ui, gui_widget* button, gui_canvas* c)
+{
+    button->pressed = 1;
+    uint32_t digest[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        c->reduced_motion = i == 1;
+        ui->reduced_motion = i == 2;
+        gui_fill(c, 0, 0, c->width, c->height, OK_THEME_PAPER);
+        gui_ui_draw(ui, c);
+        digest[i] = gui_canvas_digest(c);
+    }
+    assert(digest[0] != digest[1] && digest[1] == digest[2]);
+    ui->reduced_motion = button->pressed = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -42,6 +58,7 @@ int main(int argc, char** argv)
                 && key->height == (y + 1) * height / 5 - y * height / 5 - 8
             );
         }
+        pressed(&calc.ui, calc.keys[24], &c);
         calc_key(&calc, &(gui_key){.pressed = 1, .sym = GUI_KEY_F2});
         calc_draw(&calc, &c);
         frame(&c, "functions", zh);
@@ -57,6 +74,7 @@ int main(int argc, char** argv)
         frame(&c, "settings", zh);
         assert(pixels[(prefs.done->y + 8) * 440 + prefs.done->x + 8] == OK_THEME_CINNABAR);
         assert(pixels[(420 - 8) * 440 + 420] == OK_THEME_AGED);
+        pressed(&prefs.ui, prefs.display, &c);
         gui_focus(&prefs.ui, prefs.display);
         prefs_key(&prefs, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 1});
         assert(prefs.display_page);

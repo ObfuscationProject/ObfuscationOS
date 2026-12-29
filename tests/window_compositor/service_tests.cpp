@@ -97,7 +97,16 @@ int device_open(const char* path, int)
         errno = ENOENT;
         return -1;
     }
-    return std::strcmp(path, "/dev/windows") == 0 ? windows : display;
+    if (!std::strcmp(path, "/dev/windows"))
+    {
+        return windows;
+    }
+    if (!std::strcmp(path, "/dev/seat0") || !std::strcmp(path, "/dev/display0"))
+    {
+        return display;
+    }
+    errno = ENOENT;
+    return -1;
 }
 
 int device_clock(clockid_t clock, timespec* now)
@@ -794,8 +803,34 @@ bool Titles::draw_title(const char*, int widest, TitleMask& mask)
 }
 } // namespace ok::screen
 
+void mirror_retries()
+{
+    ok::screen::Mirror output;
+    output.retry.schedule(100);
+    const auto due = output.retry.due;
+    const int delay = output.retry.delay;
+    assert(!output.take_retry(due - 1) && output.retry.timeout(due - 1) == 1);
+    assert(output.take_retry(due));
+    ok::screen::Pictures missing;
+    ok_window_scene_window item{};
+    item.window = item.picture = 1;
+    item.offset = offset;
+    item.length = sizeof(picture);
+    assert(!missing.get(windows, item, due));
+    // No PRESENT while a picture is missing. Its timeout must win.
+    assert(output.reset && output.retry.timeout(due, missing.timeout(due)) == 25);
+    assert(!output.take_retry(due + 1));
+    output.retry.schedule(due + 25);
+    assert(output.retry.delay > delay);
+    output.fd = display;
+    assert(output.map() && output.reset && !output.retry.due && !output.retry.delay);
+    scanout_drop(display, &output.frame);
+    attempts = drops = 0;
+}
+
 void service_tests()
 {
+    mirror_retries();
     picture[0] = picture[320] = 0x123456;
     char name[] = "window-compositor";
     char* args[]{name, nullptr};

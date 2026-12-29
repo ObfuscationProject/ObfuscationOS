@@ -33,6 +33,15 @@ static void close_request(void* user)
     ++closed;
 }
 
+static unsigned pointer_mods;
+static int scrolled;
+
+static void zoom(void* user, int x, int y, int steps)
+{
+    assert(pointer_mods == GUI_MOD_CTRL && steps == -3);
+    ++scrolled;
+}
+
 int main(void)
 {
     gui_ui ui = {.menu_open = -1, .text_field = 1};
@@ -48,6 +57,11 @@ int main(void)
     w.clip->text->references = 1;
     w.clip->text->length = 1;
     w.clip->text->data[0] = 'a';
+    w.handlers.pointer_mods = &pointer_mods;
+    w.handlers.wheel = zoom;
+    w.repeat.wheel = -3;
+    pointer_axis(&w, NULL, 0, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(1));
+    assert(scrolled == 1);
     keyboard_key(&w, NULL, 1, 0, 47, 1);
     keyboard_key(&w, NULL, 2, 0, 31, 1);
     toplevel_close(&w, NULL);

@@ -61,8 +61,8 @@ Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 On native connections, the toolkit defers presentation callbacks and the
 next draw until reads reach EAGAIN, even across a full dispatch quota.
-This also keeps older Ctrl+Q presses from confirming an editor or
-terminal warning.
+This keeps older Ctrl+Q and Ctrl+W presses from confirming an editor
+warning and older Ctrl+Shift+Q presses from closing a busy terminal tab.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
 On native desktops the root session service owns the programs. A shell
@@ -199,6 +199,78 @@ means that the login was given up; the shell then exits (failure code `start`).
 On Wayland the session ends with its shell leader. On native windows
 sessiond replaces the shell and retains the programs it launched.
 
+### Native desktop controls
+
+Tap Super to open the launcher. A chord using Super cancels the tap.
+Super+P opens a keyboard menu for the panel, including window actions,
+pin menus, the input method, sound, network, clock, power and actions
+on a fault notice. Tab and Shift+Tab or the arrows move the visible
+selection. Home, End and Page Up/Down also work in lists. Enter chooses
+and Escape cancels. In the volume popup, Tab moves the focus ring between
+mute and the slider.
+
+Terminal, Files and Settings start pinned. Right-click a program in the
+launcher or press Shift+F10 on it to pin or unpin it. The program menu
+moves a pin left or right. The shell edits the saved order under the settings
+lock and closes an open program list when its pin order changes.
+Up to nine launcher IDs are stored as
+`pin1` through `pin9` in the user's settings. Super+1 through Super+9
+activate or start pins in order, then activate tasks on the current
+desktop. Narrow panels leave room for the task list. Super+P still lists
+all pins. Hover over a task for 350 ms to see its picture. The clock opens
+a calendar. The arrows browse months and the highlighted day is today.
+
+Files, Text Editor and Image Viewer each remember three recent paths in
+the user's runtime directory. The list drops duplicate paths and stays out
+of the settings file. A `NATIVE_DOCUMENT` message on the private shell
+stream selects one of those readers by ID. Sessiond passes an absolute
+path as a single argument, preserving spaces. Other IDs are refused.
+
+Use the desktop number on the panel, the wheel over it, or Super+Ctrl+Left
+and Right to change desktops. Add Shift to send the active window there.
+Super+Ctrl+A toggles visibility on every desktop. The same controls are
+in the window menu. **Settings → Desktop keys** selects two to eight
+desktops. Reducing the count moves displaced windows to the last desktop.
+Removing the current desktop also ends Show Desktop.
+The shell minimises windows that are away and records which ones it hid.
+Super+D shows the desktop and restores only windows hidden by the shell.
+Restoring a window from the panel releases that claim. A later manual
+minimise survives Super+D. Changing desktops dismisses the old menus and
+previews. A click on a task from an older panel frame is ignored if the
+window now belongs elsewhere.
+The session still counts all windows for logout. Membership belongs to
+one running shell and resets on shell replacement.
+
+Super+E opens Files and Super+L requests a lock. While a program or document
+is starting, the shell remembers a lock request from the shortcut or the
+power menu. It sends one lock after the launch reply, even on failure.
+Other desktop controls stay usable. The shell asks the user to retry a
+second launch or logout after the first reply.
+
+Hold Alt and tap Tab to cycle through local windows, including windows on
+all desktops. Shift reverses direction. The preview stays up while Alt is
+held. Release Alt to activate the selection or press Escape to cancel.
+A focus change or input cancellation ends the switch without activation. Alt+F4 uses the application's normal close request, including
+its unsaved changes prompt. Hover and switch previews use the native
+[scene](WINDOW_COMPOSITOR.md#window-previews-and-sizing). A minimised
+window without a picture still has a title.
+
+Native okgui and the optional bridge interpret the same saved
+[shortcut table](../lib/gui/shortcuts.h). Only physical codes that fit in
+eight bits can form a chord. Native clients suppress the release paired
+with a handled press by code and serial. A modifier delivered to the
+program also reaches it on release, even when it accepts a switch.
+A keyboard action for the
+shell is one byte on `$XDG_RUNTIME_DIR/keys.sock`. The shell checks the
+peer UID and compares its PID with the active task in a fresh enumeration.
+It drops incomplete requests after 250 ms. The panel requests keyboard
+focus while no program window is visible. Modal confirmations take
+precedence. Window v3 supplies no global key subscription. Clients using
+the protocol directly must participate to get these shortcuts. The
+standalone Wayland backend keeps its own keyboard handling.
+
+### Common shell controls
+
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
@@ -219,7 +291,9 @@ sessiond replaces the shell and retains the programs it launched.
   program or press Enter to start it. Escape closes the launcher.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
-  The shell loads the image entries at startup. It checks installed
+  The normal image has 12 entries, including Help and About. The live
+  installer adds its own entry. The shell loads the image entries at startup.
+  It checks installed
   packages at startup, when the menu opens and when inotify reports a
   change to `/var/pkg/txn`. The package manager clears this transaction
   after switching the active generation and updating exports.
@@ -271,6 +345,31 @@ that interval. If the package watch fails, the open menu uses it too.
 It reads a changed network report even if the size stayed the same.
 The next clock minute, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
+
+### Notifications
+
+Right-click the panel clock on native or click it on Wayland.
+Ctrl+Alt+N opens notifications from an okgui window. F8 works
+from a shell menu. Up and Down browse the 16 most recent messages.
+Enter reopens the sender when offered, Delete dismisses one and Esc closes
+the list. D toggles Do not disturb. It suppresses popups while retaining
+history. Gold beside the clock marks unread messages and grey marks quiet
+mode. Both history and quiet mode belong to the current session.
+
+Programs call GUI helper gui_notify in lib/gui/notify.h. The per-user
+stream socket at $XDG_RUNTIME_DIR/notify.sock accepts one line per connection.
+Send OKNOTE1, a space, O to offer reopening or - for no action, a space,
+1–159 bytes of UTF-8 message and LF. The shell drops controls, invalid
+UTF-8, unmatched peers and incomplete requests after 500 ms. It takes the
+UID and PID from SO_PEERCRED and resolves the launcher from its child table
+on Wayland or the private sessiond channel on native windows. The client
+supplies neither a display name nor a command. Each launcher gets four
+messages per ten-second window and the desktop admits sixteen overall.
+Delivery is best effort. OKNOTE1 PANEL opens the history from the toolkit.
+
+Package changes and screenshot saves post results. Program faults use
+the same history. The shell checks free space on / once a minute. It warns
+at 5% available or below and rearms above 10%.
 
 ### Program faults
 
@@ -379,5 +478,6 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   the greeter may write (uid 72) would have to outrank the administrator's.
   `admin desktop-settings locale zh|en` changes the login language.
 - A further account is made on the serial console (`:useradd`).
-- One output, one graphical session, no user switching.
-- No desktop icons, no search in the launcher, no calendar behind the clock.
+- One logical output and one graphical session. Native secondary displays
+  mirror the first. User switching and extended layouts are unavailable.
+- No desktop icons or search in the launcher. The calendar is native only.

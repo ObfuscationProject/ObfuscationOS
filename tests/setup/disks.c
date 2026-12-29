@@ -273,7 +273,7 @@ static void settings(const char* path)
     int fd = openat(dir, "settings.conf", O_RDONLY);
     char text[100] = {0};
     assert(fd >= 0 && read(fd, text, sizeof(text) - 1) > 0 && !close(fd));
-    assert(!strcmp(text, "# setup 411321\nlocale = zh\nkeyboard = gb\nwallpaper = plain\n"));
+    assert(!strcmp(text, "# setup 411321\nlocale = zh\nwallpaper = plain\n"));
     fail_sync = 0;
     assert(setup_save(dir, &prefs, ok_sync_persistent) == SAVED);
     assert(faccessat(dir, "offline", F_OK, 0) < 0 && errno == ENOENT);

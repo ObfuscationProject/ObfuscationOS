@@ -202,6 +202,7 @@ class StoreTests(unittest.TestCase):
 
     def test_terminal_programs(self):
         for name in ("tmux", "htop", "less"):
+            self.assertIn(store.WLTERM, store.RECIPES[name].inputs)
             self.args.out = self.out = self.work / name
             self.ncurses(store.prefix(name) + "/share/terminfo")
             self.archive("libevent", {"LICENSE": "BSD", "configure": r"""#!/bin/sh
@@ -230,6 +231,7 @@ printf '%s:\n\t$(CC) $(CFLAGS) $(AM_LDFLAGS) $(LDFLAGS) main.c -lncursesw -o $@\
 """.replace("@NAME@", name)})
             files = self.checked()
             self.assertIn("share/terminfo/t/tmux-256color", files)
+            self.assertIn("share/terminfo/w/wlterm-256color", files)
             if name == "htop":
                 self.assertIn(b"hide_userland_threads=1", files["etc/htoprc"]["data"])
             if name == "tmux":
@@ -536,6 +538,17 @@ case "$*" in
         cat > compiler <<'SH'
 #!/bin/sh
 set -eu
+if [ "$1" = -x ]; then
+    test "$2" = -o
+    grep -q '^wlterm-256color|' "$4"
+    mkdir -p "$3/w"
+    printf '\032\001' > "$3/w/wlterm-256color"
+    exit 0
+fi
+case "$4" in
+    vt100,xterm,xterm-256color|vt100,xterm,xterm-256color,screen,screen-256color,tmux,tmux-256color) ;;
+    *) exit 1 ;;
+esac
 for term in $(echo "$4" | tr , " "); do
     dir=$2/$(echo "$term" | cut -c1)
     mkdir -p "$dir"
@@ -563,7 +576,7 @@ printf 'all: ../lib/ready\n\ttest -f "$(LIBS)"\n\t$(CC) $(CPPFLAGS) -static main
         files = self.checked()
         self.assertEqual(files["share/licenses/nano/COPYING"]["data"], b"GPL")
         self.assertEqual(files["share/licenses/ncurses/COPYING"]["data"], b"X11")
-        for term in ("vt100", "xterm", "xterm-256color"):
+        for term in ("vt100", "xterm", "xterm-256color", "wlterm-256color"):
             self.assertIn(f"share/terminfo/{term[0]}/{term}", files)
 
     def test_system_vim(self):

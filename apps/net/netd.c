@@ -27,6 +27,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -57,7 +58,7 @@ struct config
 
 struct outcome
 {
-    const char* method;     /* "dhcp" or "static" */
+    const char* method;     /* "dhcp", "static" or "none" */
     char dhcp[160];         /* DHCP result text for the state file */
     int applied;            /* the kernel runs this address */
     const char* apply_step; /* the interface request that failed */
@@ -403,14 +404,20 @@ static int dhcp_timeout(const struct np_dhcp_client* client)
     return wait > INT32_MAX ? INT32_MAX : (int)wait;
 }
 
+static int listener = -1;
+
 static int wait_dhcp(int fd, const struct np_dhcp_client* client)
 {
-    struct pollfd entry = {fd, POLLIN, 0};
+    struct pollfd entries[] = {{fd, POLLIN, 0}, {listener, POLLIN, 0}};
     int timeout = dhcp_timeout(client);
-    int result = poll(client ? &entry : NULL, client ? 1 : 0, timeout);
+    int result = poll(entries, listener >= 0 ? 2 : client ? 1 : 0, timeout);
     if (result >= 0)
     {
-        if (entry.revents & (POLLERR | POLLHUP | POLLNVAL))
+        if (entries[1].revents & POLLIN)
+        {
+            return 2;
+        }
+        if (entries[0].revents & (POLLERR | POLLHUP | POLLNVAL))
         {
             errno = EIO;
             return -1;
@@ -478,9 +485,12 @@ static void use_lease(const struct np_dhcp_lease* lease, struct outcome* result)
     memcpy(result->server, lease->server, 4);
 }
 
-/* Runs the client until BOUND, FAILED or the transport fails. */
+static int reconfigure(const struct config* boot, struct config* config);
+
+/* Positive means a new profile superseded the acquisition. */
 static int run_dhcp(
-    const struct config* config,
+    const struct config* boot,
+    struct config* config,
     struct np_dhcp_client* client,
     struct transport* t,
     struct outcome* result
@@ -524,6 +534,14 @@ static int run_dhcp(
         {
             text_error(&text, "poll", errno);
             return -1;
+        }
+        if (ready == 2)
+        {
+            if (reconfigure(boot, config))
+            {
+                return 1;
+            }
+            continue;
         }
         if (!ready)
         {
@@ -650,7 +668,8 @@ static void publish(const struct config* config, struct outcome* result)
         text_error(&line.text, "cannot write " NET_STATE_PATH " errno", errno);
         net_line_end(&line, 2);
     }
-    if (net_write_file(NET_RESOLV_DYNAMIC, resolv, r.size) < 0)
+    if (net_write_file(NET_STATE_DIR "/lease.conf", resolv, r.size) < 0
+        || (symlink("lease.conf", NET_RESOLV_DYNAMIC) < 0 && errno != EEXIST))
     {
         net_line_begin(&line, program);
         text_error(&line.text, "cannot write " NET_RESOLV_DYNAMIC " errno", errno);
@@ -746,6 +765,155 @@ static int setup_wait(void)
     return 1;
 }
 
+static int control_open(void)
+{
+    struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/run/netd.sock"};
+    if (geteuid())
+    {
+        return -1;
+    }
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    unlink(address.sun_path);
+    mode_t mask = umask(0177);
+    int failed = bind(fd, (const struct sockaddr*)&address, sizeof(address)) || listen(fd, 2);
+    umask(mask);
+    if (failed)
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int usable_address(const uint8_t ip[4], unsigned prefix)
+{
+    uint32_t host = ((uint32_t)ip[0] << 24) | ((uint32_t)ip[1] << 16) | ((uint32_t)ip[2] << 8) | ip[3];
+    uint32_t mask = UINT32_MAX >> prefix;
+    return ip[0] && ip[0] != 127 && ip[0] < 224 && (host & mask) && (host & mask) != mask;
+}
+
+/* Keep the boot profile as DHCP's fallback, never the last manual address. */
+static int control_parse(const char* line, size_t n, unsigned uid, const struct config* boot, struct config* out)
+{
+    if (uid || !n || n >= 80 || line[n - 1] != '\n')
+    {
+        return -1;
+    }
+    char text[80];
+    for (size_t i = 0; i < n - 1; i++)
+    {
+        if (line[i] < ' ' || line[i] > '~')
+        {
+            return -1;
+        }
+        text[i] = line[i];
+    }
+    text[n - 1] = 0;
+    struct config next = *boot;
+    if (!strcmp(text, "OKN1 DHCP"))
+    {
+        next.dhcp = 1;
+    }
+    else
+    {
+        if (strncmp(text, "OKN1 FIXED ", 11))
+        {
+            return -1;
+        }
+        char* router = strchr(text + 11, ' ');
+        if (!router)
+        {
+            return -1;
+        }
+        *router++ = 0;
+        if (np_ipv4_prefix_parse(text + 11, strlen(text + 11), next.address, &next.prefix) || !next.prefix
+            || next.prefix > 30 || !usable_address(next.address, next.prefix))
+        {
+            return -1;
+        }
+        next.have_gateway = strcmp(router, "-") != 0;
+        if (next.have_gateway)
+        {
+            if (np_ipv4_parse(router, strlen(router), next.gateway) || !usable_address(next.gateway, next.prefix)
+                || !memcmp(next.address, next.gateway, 4))
+            {
+                return -1;
+            }
+            for (unsigned i = 0; i < next.prefix; i++)
+            {
+                if ((next.address[i / 8] ^ next.gateway[i / 8]) & (128u >> (i % 8)))
+                {
+                    return -1;
+                }
+            }
+        }
+        next.dhcp = 0;
+        next.have_address = next.fallback_static = 1;
+    }
+    *out = next;
+    return 0;
+}
+
+static int reconfigure(const struct config* boot, struct config* config)
+{
+    int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    struct ucred peer;
+    socklen_t len = sizeof(peer);
+    char line[80];
+    size_t used = 0;
+    struct config next;
+    int ok = 0;
+    uint64_t now;
+    if (net_clock_ms(&now) < 0)
+    {
+        close(fd);
+        return 0;
+    }
+    uint64_t until = now + 250;
+    if (!getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) && len == sizeof(peer) && !peer.uid)
+    {
+        while (used < sizeof(line) && net_wait(fd, POLLIN, until, NULL) > 0)
+        {
+            ssize_t n = read(fd, line + used, sizeof(line) - used);
+            if (n <= 0)
+            {
+                break;
+            }
+            used += (size_t)n;
+            if (memchr(line, '\n', used))
+            {
+                /* A queued request may have outlived its caller. */
+                char extra;
+                ok = !control_parse(line, used, peer.uid, boot, &next) && read(fd, &extra, 1) < 0 && errno == EAGAIN
+                     && !net_clock_ms(&now) && now < until;
+                break;
+            }
+        }
+    }
+    if (ok)
+    {
+        ok = send(fd, "OKN1 OK\n", 8, MSG_NOSIGNAL) == 8;
+        if (ok)
+        {
+            *config = next;
+        }
+    }
+    else
+    {
+        (void)send(fd, "OKN1 ERROR\n", 11, MSG_NOSIGNAL);
+    }
+    close(fd);
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     const char* path = NET_CONFIG_PATH;
@@ -792,13 +960,21 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+    const struct config boot = config;
+    listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
+configure:
     probe_kernel(&config);
     find_hwaddr(&config);
     struct outcome result;
     struct np_dhcp_client client;
     struct transport transport = {-1, 0, 0, 0};
     memset(&result, 0, sizeof(result));
-    int bound = config.dhcp && run_dhcp(&config, &client, &transport, &result) == 0;
+    int acquired = config.dhcp ? run_dhcp(&boot, &config, &client, &transport, &result) : -1;
+    if (acquired > 0)
+    {
+        goto restart;
+    }
+    int bound = acquired == 0;
     const int fallback = config.fallback_static && config.have_address;
     unsigned retry_s = RETRY_FIRST_S;
     if (!bound && !fallback)
@@ -852,6 +1028,14 @@ int main(int argc, char** argv)
             if (bound)
             {
                 int ready = wait_dhcp(transport.fd, &client);
+                if (ready == 2)
+                {
+                    if (reconfigure(&boot, &config))
+                    {
+                        goto restart;
+                    }
+                    continue;
+                }
                 if (ready < 0)
                 {
                     net_print(1, program, "dhcp: transport wait failed");
@@ -913,21 +1097,56 @@ int main(int argc, char** argv)
         }
         if (!config.dhcp)
         {
-            if (wait_dhcp(-1, NULL) < 0 && errno != EINTR)
+            int ready = wait_dhcp(-1, NULL);
+            if (ready == 2 && reconfigure(&boot, &config))
+            {
+                goto restart;
+            }
+            if (ready < 0 && errno != EINTR)
             {
                 return 1;
             }
             continue;
         }
         const unsigned wait_s = fallback || retry_s > config.dhcp_retry_s ? config.dhcp_retry_s : retry_s;
-        struct timespec pause = {(time_t)wait_s, 0};
-        while (nanosleep(&pause, &pause) < 0 && errno == EINTR)
+        if (listener < 0)
         {
+            struct timespec pause = {(time_t)wait_s, 0};
+            while (nanosleep(&pause, &pause) < 0 && errno == EINTR)
+            {
+            }
+        }
+        else
+        {
+            struct pollfd control = {.fd = listener, .events = POLLIN};
+            uint64_t retry_at = net_now_ms() + wait_s * 1000u;
+            for (;;)
+            {
+                uint64_t current = net_now_ms();
+                if (current >= retry_at)
+                {
+                    break;
+                }
+                int waiting = poll(&control, 1, (int)(retry_at - current));
+                if (waiting < 0 && errno != EINTR)
+                {
+                    return 1;
+                }
+                if (waiting > 0 && reconfigure(&boot, &config))
+                {
+                    goto restart;
+                }
+            }
         }
         struct outcome next;
         memset(&next, 0, sizeof(next));
         retry_s = wait_s * 2;
-        if (run_dhcp(&config, &client, &transport, &next) == 0)
+        acquired = run_dhcp(&boot, &config, &client, &transport, &next);
+        if (acquired > 0)
+        {
+            goto restart;
+        }
+        if (!acquired)
         {
             retry_s = RETRY_FIRST_S;
             bound = 1;
@@ -935,4 +1154,17 @@ int main(int argc, char** argv)
             result = next;
         }
     }
+restart:
+    if (transport.fd >= 0)
+    {
+        close(transport.fd);
+    }
+    deconfigure(&config);
+    if (config.dhcp)
+    {
+        /* The old address is no longer active while acquisition waits. */
+        result = (struct outcome){.method = "none", .dhcp = "acquiring"};
+        publish(&config, &result);
+    }
+    goto configure;
 }

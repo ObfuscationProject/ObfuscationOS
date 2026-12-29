@@ -1,6 +1,7 @@
 /* The launcher, the power menu, the confirmation and notices (desktop.h).
  * Popups are paper cards with a hard shadow on a transparent surface. */
 #include "desktop.h"
+#include "workspace.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +27,8 @@ static void card(gui_canvas* canvas, uint32_t fill, uint32_t border)
     gui_box_shadow(canvas, 0, 0, width, height, OK_THEME_RADIUS_WINDOW, SHADOW, OK_THEME_SHADOW);
     gui_box(canvas, 0, 0, width, height, OK_THEME_RADIUS_WINDOW, fill, border, OK_THEME_BORDER_WINDOW);
 }
+
+#include "inbox.h"
 
 /* ---- launcher -------------------------------------------------------------------- */
 
@@ -619,4 +622,254 @@ void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* ca
     uint32_t color = muted ? OK_THEME_MUTED : OK_THEME_CINNABAR;
     gui_fill(canvas, 18, 56, volume * 2, 6, color);
     gui_fill_round(canvas, 10 + volume * 2, 51, 16, 16, 8, color);
+}
+
+void dk_volume_focus(gui_canvas* canvas, int mute)
+{
+    if (mute)
+    {
+        gui_frame(canvas, 126, 4, 98, 40, OK_THEME_BORDER_FOCUS, OK_THEME_CINNABAR);
+    }
+    else
+    {
+        gui_frame(canvas, 6, 44, 224, 30, OK_THEME_BORDER_FOCUS, OK_THEME_CINNABAR);
+    }
+}
+
+static int first_row(const dk_sheet* sheet)
+{
+    return sheet->selected / DK_ROWS * DK_ROWS;
+}
+
+int dk_sheet_hit(const dk_sheet* sheet, int x, int y)
+{
+    if (x < 8 || x >= 288)
+    {
+        return -1;
+    }
+    if (sheet->kind == DK_DATE)
+    {
+        if (y < 8 || y >= 40)
+        {
+            return -1;
+        }
+        return x < 48 ? 0 : x >= 248 ? 1 : -1;
+    }
+    if (sheet->kind == DK_PREVIEW || sheet->kind == DK_SWITCH)
+    {
+        return 0;
+    }
+    if (y < 44 || y >= 44 + DK_ROWS * 32)
+    {
+        return -1;
+    }
+    int i = first_row(sheet) + (y - 44) / 32;
+    return i < sheet->count ? i : -1;
+}
+
+static void centred(gui_canvas* c, gui_fontset* font, int x, int y, const char* label, uint32_t ink)
+{
+    gui_draw_text(
+        c,
+        font,
+        x - gui_text_width(font, label, strlen(label)) / 2,
+        middle(font, y, 30),
+        label,
+        strlen(label),
+        ink
+    );
+}
+
+static void calendar(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
+{
+    static const char* days[] = {"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"};
+    static const char* week[] = {"日", "一", "二", "三", "四", "五", "六"};
+    const struct tm* date = &sheet->date;
+    char text[48];
+    int year = date->tm_year + 1900;
+    snprintf(text, sizeof(text), gui_text("%04d / %02d", "%d 年 %d 月"), year, date->tm_mon + 1);
+    centred(c, fonts->bold, 148, 9, text, OK_THEME_TEXT);
+    for (int i = 0; i < 2; ++i)
+    {
+        int x = i ? 266 : 30;
+        gui_box(
+            c,
+            x - 17,
+            8,
+            34,
+            32,
+            OK_THEME_RADIUS_CONTROL,
+            OK_THEME_PAPER_HI,
+            sheet->selected == i ? OK_THEME_CINNABAR : OK_THEME_AGED_LINE,
+            2
+        );
+        centred(c, fonts->bold, x, 9, i ? ">" : "<", OK_THEME_INK);
+    }
+    for (int i = 0; i < 7; ++i)
+    {
+        centred(c, fonts->small, 34 + 38 * i, 44, gui_text(days[i], week[i]), OK_THEME_MUTED);
+    }
+    int start = (date->tm_wday + 36 - date->tm_mday) % 7;
+    for (int day = 1; day <= dk_calendar_days(year, date->tm_mon); ++day)
+    {
+        int cell = start + day - 1;
+        int x = 34 + 38 * (cell % 7), y = 76 + 31 * (cell / 7);
+        int today = sheet->today == day;
+        if (today)
+        {
+            gui_fill_round(c, x - 16, y, 32, 30, OK_THEME_RADIUS_CONTROL, OK_THEME_CINNABAR);
+        }
+        snprintf(text, sizeof(text), "%d", day);
+        centred(c, fonts->ui, x, y, text, today ? OK_THEME_PAPER_HI : OK_THEME_TEXT);
+    }
+}
+
+void dk_sheet_draw(const dk_sheet* sheet, const dk_fonts* fonts, gui_canvas* c)
+{
+    card(c, OK_THEME_PAPER, OK_THEME_INK);
+    if (sheet->kind == DK_DATE)
+    {
+        calendar(sheet, fonts, c);
+        return;
+    }
+    dk_draw_cut(
+        c,
+        fonts->bold,
+        16,
+        middle(fonts->bold, 6, 34),
+        sheet->count > DK_ROWS || sheet->pages > 1 ? 202 : 264,
+        sheet->heading,
+        OK_THEME_TEXT
+    );
+    if (sheet->count > DK_ROWS || sheet->pages > 1)
+    {
+        char page[32];
+        snprintf(
+            page,
+            sizeof(page),
+            "%d/%d",
+            sheet->pages ? sheet->page : sheet->selected / DK_ROWS + 1,
+            sheet->pages ? sheet->pages : (sheet->count + DK_ROWS - 1) / DK_ROWS
+        );
+        centred(c, fonts->small, 251, 8, page, OK_THEME_MUTED);
+    }
+    if (sheet->kind == DK_PREVIEW || sheet->kind == DK_SWITCH)
+    {
+        gui_box(
+            c,
+            10,
+            40,
+            276,
+            160,
+            OK_THEME_RADIUS_CONTROL,
+            OK_THEME_DAI,
+            sheet->kind == DK_SWITCH ? OK_THEME_CINNABAR : OK_THEME_INK,
+            2
+        );
+        centred(c, fonts->ui, 148, 105, gui_text("No picture", "暂无画面"), OK_THEME_PAPER);
+        return;
+    }
+    for (int row = 0; row < DK_ROWS && row + first_row(sheet) < sheet->count; ++row)
+    {
+        int i = first_row(sheet) + row, y = 44 + row * 32, focused = i == sheet->selected;
+        if (focused)
+        {
+            gui_box(c, 8, y, 280, 32, OK_THEME_RADIUS_CONTROL, OK_THEME_INK, OK_THEME_CINNABAR, OK_THEME_BORDER_FOCUS);
+        }
+        dk_draw_cut(
+            c,
+            fonts->ui,
+            16,
+            middle(fonts->ui, y, 32),
+            264,
+            sheet->rows[i].label,
+            focused ? OK_THEME_PAPER_HI : OK_THEME_TEXT
+        );
+    }
+}
+
+void dk_sheet_describe(const dk_sheet* sheet, char* out, size_t size)
+{
+    int first = first_row(sheet), count = sheet->count - first;
+    if (count > DK_ROWS)
+    {
+        count = DK_ROWS;
+    }
+    size_t used = snprintf(
+        out,
+        size,
+        "kind=%d selected=%d date=%d,%d,%d,%d today=%d rows=%d page=%d/%d",
+        sheet->kind,
+        sheet->selected - first,
+        sheet->date.tm_year,
+        sheet->date.tm_mon,
+        sheet->date.tm_mday,
+        sheet->date.tm_wday,
+        sheet->today,
+        count,
+        sheet->selected / DK_ROWS + 1,
+        (sheet->count + DK_ROWS - 1) / DK_ROWS
+    );
+    for (int i = -1; i < count && used < size; ++i)
+    {
+        const char* label = i < 0 ? sheet->heading : sheet->rows[first + i].label;
+        char hex[256];
+        gui_hex(hex, label, strlen(label));
+        used += (size_t)snprintf(out + used, size - used, " %s", *hex ? hex : "-");
+    }
+}
+
+int dk_sheet_restore(dk_sheet* sheet, const char* state)
+{
+    int n;
+    if (sscanf(
+            state,
+            "kind=%d selected=%d date=%d,%d,%d,%d today=%d rows=%d page=%d/%d%n",
+            &sheet->kind,
+            &sheet->selected,
+            &sheet->date.tm_year,
+            &sheet->date.tm_mon,
+            &sheet->date.tm_mday,
+            &sheet->date.tm_wday,
+            &sheet->today,
+            &sheet->count,
+            &sheet->page,
+            &sheet->pages,
+            &n
+        ) != 10
+        || (unsigned)sheet->count > DK_ROWS || (unsigned)sheet->selected >= DK_ROWS
+        || (unsigned)sheet->date.tm_mon >= 12 || sheet->date.tm_year < -1899 || sheet->date.tm_year > 8099
+        || (unsigned)sheet->date.tm_mday > 31 || (unsigned)sheet->date.tm_wday > 6)
+    {
+        return -1;
+    }
+    state += n;
+    for (int i = -1; i < sheet->count; ++i)
+    {
+        if (*state++ != ' ')
+        {
+            return -1;
+        }
+        char* label = i < 0 ? sheet->heading : sheet->rows[i].label;
+        int used = 0;
+        if (*state == '-')
+        {
+            ++state;
+        }
+        else
+        {
+            while (*state && *state != ' ')
+            {
+                unsigned byte;
+                if (used >= 127 || !state[1] || sscanf(state, "%2x", &byte) != 1)
+                {
+                    return -1;
+                }
+                label[used++] = (char)byte;
+                state += 2;
+            }
+        }
+        label[used] = 0;
+    }
+    return *state ? -1 : 0;
 }

@@ -47,6 +47,7 @@ def main():
                    "wlshot": desktop.SHOT_MAIN,
                    "wlviewer": desktop.VIEWER_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
+                   "wlabout": desktop.ABOUT_MAIN, "wlinstall": desktop.SETUP / "main.c",
                    "wlcalc": desktop.CALC_MAIN, "wlpkg": desktop.PKG_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
                    "pinyin": desktop.native_ime.ENGINE[0]}

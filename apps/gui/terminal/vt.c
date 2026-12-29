@@ -1,6 +1,8 @@
 /* The terminal's VT100/xterm subset (vt.h, docs/DESKTOP_APPS.md). */
 #include "vt.h"
 
+#include "widths.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +70,12 @@ static void reset_state(vt* term)
     term->x = term->y = term->wrap_pending = 0;
     term->saved_x = term->saved_y = 0;
     term->fg = term->bg = VT_DEFAULT;
-    term->attrs = 0;
+    term->attrs = term->underline = term->saved_underline = 0;
+    ++term->mouse_epoch;
+    term->cursor_shape = term->mouse = term->sgr_mouse = term->focus_events = term->synchronized = 0;
+    term->graphics[0] = term->graphics[1] = term->charset = 0;
+    term->link = term->clipboard_pending = 0;
+    term->last_printed = 0;
     term->saved_fg = term->saved_bg = VT_DEFAULT;
     term->saved_attrs = 0;
     term->top = 0;
@@ -93,7 +100,7 @@ int vt_init(vt* term, int cols, int rows)
     term->cols = cols;
     term->rows = rows;
     size_t cells = (size_t)cols * (size_t)rows;
-    term->primary = calloc(cells, sizeof(vt_cell));
+    term->storage = term->primary = calloc(2 * cells, sizeof(vt_cell));
     term->alternate = calloc(cells, sizeof(vt_cell));
     term->history = calloc((size_t)VT_SCROLLBACK * (size_t)cols, sizeof(vt_cell));
     if (!term->primary || !term->alternate || !term->history)
@@ -115,7 +122,8 @@ int vt_init(vt* term, int cols, int rows)
 
 void vt_free(vt* term)
 {
-    free(term->primary);
+    free(term->storage);
+    term->storage = NULL;
     free(term->alternate);
     free(term->history);
     term->primary = term->alternate = term->history = term->screen = NULL;
@@ -167,6 +175,20 @@ static void scroll_up(vt* term, int top, int bottom, int count)
         if (top == 0 && !term->alternate_active)
         {
             push_history(term, 0);
+            /* Slide through spare rows, compacting only once per screenful. */
+            if (bottom == term->rows - 1)
+            {
+                term->primary += term->cols;
+                size_t cells = (size_t)bottom * term->cols;
+                if (term->primary >= term->storage + cells + term->cols)
+                {
+                    memmove(term->storage, term->primary, cells * sizeof(vt_cell));
+                    term->primary = term->storage;
+                }
+                term->screen = term->primary;
+                clear_cells(term, bottom, 0, term->cols);
+                continue;
+            }
         }
         memmove(
             row_of(term, top),
@@ -205,6 +227,140 @@ static void linefeed(vt* term)
     {
         ++term->y;
     }
+}
+
+static int used_columns(const vt_cell* line, int cols)
+{
+    if (line[cols - 1].attrs & VT_WRAPPED)
+    {
+        return cols - !!(line[cols - 1].attrs & VT_WRAP_PAD);
+    }
+    while (cols && line[cols - 1].codepoint == ' ' && !line[cols - 1].marks[0] && !line[cols - 1].attrs
+           && line[cols - 1].bg == VT_DEFAULT && !line[cols - 1].link)
+    {
+        --cols;
+    }
+    return cols;
+}
+
+/* Rebuild logical lines in a second bounded grid. The alternate grid is
+ * addressed by coordinates, so only crop or extend it. */
+int vt_resize(vt* term, int cols, int rows)
+{
+    if (cols == term->cols && rows == term->rows)
+    {
+        return 0;
+    }
+    vt* next = malloc(sizeof(*next));
+    if (!next || vt_init(next, cols, rows))
+    {
+        free(next);
+        return -1;
+    }
+    int cx = term->alternate_active ? term->primary_x : term->x;
+    int cy = term->alternate_active ? term->primary_y : term->y;
+    int pending = term->alternate_active ? term->primary_wrap : term->wrap_pending;
+    int last = term->rows - 1;
+    while (last > cy && !used_columns(term->primary + last * term->cols, term->cols))
+    {
+        --last;
+    }
+    int cursor = -1, column = 0;
+    for (int row = -term->history_count; row <= last; ++row)
+    {
+        const vt_cell* line =
+            row < 0 ? vt_line(term, (long long)term->history_total + row) : term->primary + row * term->cols;
+        int used = used_columns(line, term->cols);
+        int anchor = row == cy ? cx + pending : -1;
+        if (anchor > used)
+        {
+            used = anchor;
+        }
+        for (int x = 0; x <= used; ++x)
+        {
+            int width = x < used ? line[x].width : 0;
+            if (width && next->x + width > cols)
+            {
+                if (cursor >= 0 && next->y == rows - 1 && (int)next->history_total == cursor)
+                {
+                    goto cropped;
+                }
+                row_of(next, next->y)[cols - 1].attrs |= VT_WRAPPED | (next->x < cols ? VT_WRAP_PAD : 0);
+                linefeed(next);
+                next->x = 0;
+            }
+            if (x == anchor)
+            {
+                cursor = (int)next->history_total + next->y;
+                column = next->x - (x < used && !width && x > 0);
+            }
+            if (width)
+            {
+                for (int i = 0; i < width; ++i)
+                {
+                    vt_cell cell = line[x + i];
+                    cell.attrs &= ~(VT_WRAPPED | VT_WRAP_PAD);
+                    row_of(next, next->y)[next->x++] = cell;
+                }
+            }
+        }
+        if (row != last && !(line[term->cols - 1].attrs & VT_WRAPPED))
+        {
+            if (cursor >= 0 && next->y == rows - 1 && (int)next->history_total == cursor)
+            {
+                break;
+            }
+            linefeed(next);
+            next->x = 0;
+        }
+    }
+cropped:
+    for (int y = 0; y < rows && y < term->rows; ++y)
+    {
+        vt_cell* dest = next->alternate + y * cols;
+        int count = cols < term->cols ? cols : term->cols;
+        memcpy(dest, term->alternate + y * term->cols, (size_t)count * sizeof(*dest));
+        if (dest[count - 1].width == 2)
+        {
+            dest[count - 1] = blank(next);
+        }
+    }
+    vt_free(term);
+    term->storage = next->storage;
+    term->primary = next->primary;
+    term->alternate = next->alternate;
+    term->screen = term->alternate_active ? term->alternate : term->primary;
+    term->history = next->history;
+    term->history_total = term->history_total - term->history_count + next->history_total;
+    term->history_count = next->history_count;
+    term->history_head = next->history_head;
+    term->cols = cols;
+    term->rows = rows;
+    term->top = 0;
+    term->bottom = rows - 1;
+    term->primary_x = column == cols ? cols - 1 : column;
+    term->primary_y = cursor < (int)next->history_total ? 0 : cursor - (int)next->history_total;
+    term->primary_wrap = column == cols && term->autowrap;
+    if (!term->alternate_active)
+    {
+        term->x = term->primary_x;
+        term->y = term->primary_y;
+        term->wrap_pending = term->primary_wrap;
+    }
+    else
+    {
+        if (term->x >= cols)
+        {
+            term->x = cols - 1;
+        }
+        if (term->y >= rows)
+        {
+            term->y = rows - 1;
+        }
+        term->wrap_pending = 0;
+    }
+    free(next);
+    return 0;
 }
 
 static void reverse_index(vt* term)
@@ -284,9 +440,42 @@ static void delete_chars(vt* term, int count)
     }
 }
 
+int vt_width(uint32_t c)
+{
+    if (c >= 32 && c < 127)
+    {
+        return 1;
+    }
+    size_t low = 0, high = sizeof(widths) / sizeof(widths[0]);
+    while (low < high)
+    {
+        size_t mid = (low + high) / 2;
+        if (c < widths[mid].first)
+        {
+            high = mid;
+        }
+        else if (c > widths[mid].last)
+        {
+            low = mid + 1;
+        }
+        else
+        {
+            return widths[mid].width;
+        }
+    }
+    return 1;
+}
+
 static void print(vt* term, uint32_t codepoint)
 {
-    int width = gui_wcwidth(codepoint);
+    if (term->graphics[term->charset] && codepoint >= 96 && codepoint <= 126)
+    {
+        static const uint32_t graphics[] = {U'◆', U'▒', U'␉', U'␌', U'␍', U'␊', U'°', U'±', U'␤', U'␋', U'┘',
+                                            U'┐', U'┌', U'└', U'┼', U'⎺', U'⎻', U'─', U'⎼', U'⎽', U'├', U'┤',
+                                            U'┴', U'┬', U'│', U'≤', U'≥', U'π', U'≠', U'£', U'·'};
+        codepoint = graphics[codepoint - 96];
+    }
+    int width = vt_width(codepoint);
     if (width <= 0)
     {
         /* A pending wrap still belongs to the last glyph on this row. */
@@ -337,8 +526,15 @@ static void print(vt* term, uint32_t codepoint)
     {
         break_wide(term, line, term->x + 1);
     }
-    vt_cell cell =
-        {.codepoint = codepoint, .width = (uint8_t)width, .fg = term->fg, .bg = term->bg, .attrs = term->attrs};
+    vt_cell cell = {
+        .codepoint = codepoint,
+        .width = (uint8_t)width,
+        .fg = term->fg,
+        .bg = term->bg,
+        .attrs = term->attrs,
+        .underline = term->underline,
+        .link = term->link
+    };
     line[term->x] = cell;
     if (width == 2)
     {
@@ -362,6 +558,7 @@ static void save_cursor(vt* term)
     term->saved_fg = term->fg;
     term->saved_bg = term->bg;
     term->saved_attrs = term->attrs;
+    term->saved_underline = term->underline;
 }
 
 static void restore_cursor(vt* term)
@@ -370,6 +567,7 @@ static void restore_cursor(vt* term)
     term->fg = term->saved_fg;
     term->bg = term->saved_bg;
     term->attrs = term->saved_attrs;
+    term->underline = term->saved_underline;
 }
 
 static void use_alternate(vt* term, int on, int save)
@@ -380,10 +578,14 @@ static void use_alternate(vt* term, int on, int save)
     }
     if (on)
     {
-        if (save)
-        {
-            save_cursor(term);
-        }
+        term->primary_x = term->x;
+        term->primary_y = term->y;
+        term->primary_wrap = term->wrap_pending;
+        term->primary_fg = term->fg;
+        term->primary_bg = term->bg;
+        term->primary_underline = term->underline;
+        term->primary_attrs = term->attrs;
+        term->wrap_pending = 0;
         term->screen = term->alternate;
         term->alternate_active = 1;
         for (int row = 0; row < term->rows; ++row)
@@ -397,7 +599,12 @@ static void use_alternate(vt* term, int on, int save)
         term->alternate_active = 0;
         if (save)
         {
-            restore_cursor(term);
+            move_to(term, term->primary_x, term->primary_y);
+            term->wrap_pending = term->primary_wrap;
+            term->fg = term->primary_fg;
+            term->bg = term->primary_bg;
+            term->underline = term->primary_underline;
+            term->attrs = term->primary_attrs;
         }
     }
 }
@@ -423,7 +630,7 @@ static void sgr(vt* term)
     if (term->param_count == 0)
     {
         term->fg = term->bg = VT_DEFAULT;
-        term->attrs = 0;
+        term->attrs = term->underline = 0;
         return;
     }
     for (int index = 0; index < term->param_count; ++index)
@@ -432,15 +639,29 @@ static void sgr(vt* term)
         if (value == 0)
         {
             term->fg = term->bg = VT_DEFAULT;
-            term->attrs = 0;
+            term->attrs = term->underline = 0;
         }
         else if (value == 1)
         {
             term->attrs |= VT_BOLD;
         }
-        else if (value == 4)
+        else if (value == 3 || value == 23)
         {
-            term->attrs |= VT_UNDERLINE;
+            term->attrs = value == 3 ? term->attrs | VT_ITALIC : term->attrs & ~VT_ITALIC;
+        }
+        else if (value == 9 || value == 29)
+        {
+            term->attrs = value == 9 ? term->attrs | VT_STRIKE : term->attrs & ~VT_STRIKE;
+        }
+        else if (value == 4 || value == 21 || value == 24)
+        {
+            int style = value == 24 ? 0 : value == 21 ? 2 : 1;
+            if (value == 4 && index + 1 < term->param_count && term->colon[index + 1])
+            {
+                style = term->params[++index];
+            }
+            term->underline = style <= 5 ? style : 1;
+            term->attrs = style ? term->attrs | VT_UNDERLINE : term->attrs & ~VT_UNDERLINE;
         }
         else if (value == 7)
         {
@@ -449,10 +670,6 @@ static void sgr(vt* term)
         else if (value == 22)
         {
             term->attrs &= (uint8_t)~VT_BOLD;
-        }
-        else if (value == 24)
-        {
-            term->attrs &= (uint8_t)~VT_UNDERLINE;
         }
         else if (value == 27)
         {
@@ -482,32 +699,42 @@ static void sgr(vt* term)
         {
             term->bg = (uint8_t)(value - 100 + 8);
         }
-        else if (value == 38 || value == 48)
+        else if (value == 38 || value == 48 || value == 58)
         {
-            /* 38;5;N and 38;2;R;G;B: indexed colours below 16 are kept;
-             * other colours map to the default (no 256-colour palette). */
-            uint8_t colour = VT_DEFAULT;
+            uint32_t colour;
             if (index + 2 < term->param_count && term->params[index + 1] == 5)
             {
-                if (term->params[index + 2] < 16)
-                {
-                    colour = (uint8_t)term->params[index + 2];
-                }
                 index += 2;
+                if (term->params[index] > 255)
+                {
+                    continue;
+                }
+                colour = (uint32_t)term->params[index];
             }
             else if (index + 4 < term->param_count && term->params[index + 1] == 2)
             {
+                /* ISO form has a colour-space field, usually empty. */
+                if (index + 5 < term->param_count && term->colon[index + 1] && term->colon[index + 5])
+                {
+                    ++index;
+                }
                 index += 4;
+                unsigned r = term->params[index - 2], g = term->params[index - 1], b = term->params[index];
+                if ((r | g | b) > 255)
+                {
+                    continue;
+                }
+                colour = VT_DIRECT | (r << 16) | (g << 8) | b;
             }
             else
             {
-                index = term->param_count;
+                break;
             }
             if (value == 38)
             {
                 term->fg = colour;
             }
-            else
+            else if (value == 48)
             {
                 term->bg = colour;
             }
@@ -543,6 +770,38 @@ static void set_mode(vt* term, int on)
                     break;
                 case 1049:
                     use_alternate(term, on, 1);
+                    break;
+                case 1000:
+                case 1002:
+                case 1003:
+                    if (!!term->mouse != !!on)
+                    {
+                        ++term->mouse_epoch;
+                    }
+                    term->mouse = on ? value : 0;
+                    break;
+                case 1004:
+                    term->focus_events = on;
+                    break;
+                case 1006:
+                    if (term->sgr_mouse != on)
+                    {
+                        ++term->mouse_epoch;
+                    }
+                    term->sgr_mouse = on;
+                    break;
+                case 2026:
+                    term->synchronized = on;
+                    break;
+                case 1048:
+                    if (on)
+                    {
+                        save_cursor(term);
+                    }
+                    else
+                    {
+                        restore_cursor(term);
+                    }
                     break;
                 case 2004:
                     term->bracketed_paste = on;
@@ -596,7 +855,15 @@ static void csi_dispatch(vt* term, char final)
     int n = param(term, 0, 1);
     if (term->intermediate)
     {
-        return; /* e.g. DECSCUSR (CSI Ps SP q): accepted, ignored */
+        if (term->intermediate == ' ' && final == 'q' && n <= 6)
+        {
+            term->cursor_shape = param(term, 0, 0);
+        }
+        if (term->private_marker == '?' && term->intermediate == '$' && final == 'p' && n == 2026)
+        {
+            respond(term, term->synchronized ? "\033[?2026;1$y" : "\033[?2026;2$y");
+        }
+        return;
     }
     if (term->private_marker && final != 'h' && final != 'l' && final != 'c' && final != 'n')
     {
@@ -637,12 +904,23 @@ static void csi_dispatch(vt* term, char final)
             move_to(term, param(term, 1, 1) - 1, n - 1);
             break;
         case 'I':
-            for (int step = 0; step < n; ++step)
+            for (int step = 0; step < n && term->x < term->cols - 1; ++step)
             {
                 int col = term->x + 1;
                 while (col < term->cols - 1 && !term->tabs[col])
                 {
                     ++col;
+                }
+                move_to(term, col, term->y);
+            }
+            break;
+        case 'Z':
+            while (n-- && term->x)
+            {
+                int col = term->x - 1;
+                while (col && !term->tabs[col])
+                {
+                    --col;
                 }
                 move_to(term, col, term->y);
             }
@@ -704,7 +982,7 @@ static void csi_dispatch(vt* term, char final)
             term->wrap_pending = 0;
             break;
         case 'b':
-            for (int step = 0; step < n && term->last_printed; ++step)
+            for (int step = 0; step < n && step < term->cols * term->rows && term->last_printed; ++step)
             {
                 print(term, term->last_printed);
             }
@@ -778,18 +1056,150 @@ static void csi_dispatch(vt* term, char final)
     }
 }
 
+const char* vt_link(const vt* term, const vt_cell* cell)
+{
+    if (!cell->link || term->last_link - cell->link >= VT_LINKS)
+    {
+        return NULL;
+    }
+    return term->links[cell->link % VT_LINKS];
+}
+
+/* Only stage clipboard writes. A second request cannot replace the one shown. */
+static void clipboard_request(vt* term, const char* text)
+{
+    if (term->clipboard_pending)
+    {
+        return;
+    }
+    const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t size = 0;
+    unsigned bits = 0, count = 0;
+    for (; *text && *text != '='; ++text)
+    {
+        const char* p = strchr(alphabet, *text);
+        if (!p)
+        {
+            return;
+        }
+        bits = (bits << 6) | (unsigned)(p - alphabet);
+        count += 6;
+        if (count >= 8)
+        {
+            count -= 8;
+            unsigned char c = (unsigned char)(bits >> count);
+            if (!c || size >= VT_CLIPBOARD)
+            {
+                return;
+            }
+            term->clipboard[size++] = (char)c;
+        }
+    }
+    if ((count == 0 && *text) || (count == 2 && strcmp(text, "=")) || (count == 4 && strcmp(text, "==")) || count == 6
+        || (bits & ((1u << count) - 1)))
+    {
+        return;
+    }
+    term->clipboard[size] = 0;
+    term->clipboard_length = size;
+    if (!++term->clipboard_serial)
+    {
+        ++term->clipboard_serial;
+    }
+    term->clipboard_pending = term->clipboard_serial;
+}
+
+size_t vt_mouse(const vt* term, int col, int row, int button, int motion, int release, unsigned mods, char out[40])
+{
+    if (!term->mouse || !term->sgr_mouse || (mods & GUI_MOD_SHIFT) || row < 0 || row >= term->rows || col < 0
+        || col >= term->cols || (motion && (term->mouse == 1000 || (term->mouse == 1002 && button == 3))))
+    {
+        return 0;
+    }
+    int code = button | (motion ? 32 : 0) | (mods & GUI_MOD_CTRL ? 16 : 0) | (mods & GUI_MOD_ALT ? 8 : 0);
+    return (size_t)snprintf(out, 40, "\033[<%d;%d;%d%c", code, col + 1, row + 1, release ? 'm' : 'M');
+}
+
+/* Check decoded characters. A continuation byte can look like a control. */
+static int printable(const char* p, size_t n, uint32_t c)
+{
+    return c >= 32 && (c < 127 || c > 159) && (c != GUI_REPLACEMENT || (n == 3 && !memcmp(p, "\357\277\275", 3)))
+           && c != 0x061c && c != 0x200e && c != 0x200f && (c < 0x2028 || c > 0x202e) && (c < 0x2066 || c > 0x2069);
+}
+
+static int safe_target(const char* text)
+{
+    size_t left = strlen(text);
+    while (left)
+    {
+        uint32_t c;
+        size_t n = gui_utf8_next(text, left, &c);
+        if (!printable(text, n, c))
+        {
+            return 0;
+        }
+        text += n;
+        left -= n;
+    }
+    return 1;
+}
+
 static void osc_dispatch(vt* term)
 {
     term->osc[term->osc_length] = 0;
+    if (!term->osc_overflow && !strncmp(term->osc, "7;file:///", 10) && strlen(term->osc + 9) < sizeof(term->directory)
+        && safe_target(term->osc + 9))
+    {
+        strcpy(term->directory, term->osc + 9);
+    }
+    if (!strncmp(term->osc, "8;", 2))
+    {
+        term->link = 0;
+        const char* uri = strchr(term->osc + 2, ';');
+        if (!term->osc_overflow && uri && *++uri && strlen(uri) < sizeof(term->links[0]) && safe_target(uri))
+        {
+            if (!++term->last_link)
+            {
+                ++term->last_link;
+            }
+            term->link = term->last_link;
+            strcpy(term->links[term->link % VT_LINKS], uri);
+        }
+        return;
+    }
+    if (!term->osc_overflow && !strncmp(term->osc, "52;", 3))
+    {
+        const char* p = term->osc + 3;
+        if (*p == 'c')
+        {
+            ++p;
+        }
+        if (*p == ';')
+        {
+            clipboard_request(term, p + 1);
+        }
+        return;
+    }
     if ((term->osc[0] == '0' || term->osc[0] == '2') && term->osc[1] == ';')
     {
         size_t length = 0;
-        for (const char* p = term->osc + 2; *p && length + 1 < sizeof(term->title); ++p)
+        const char* p = term->osc + 2;
+        size_t left = strlen(p);
+        while (left)
         {
-            if ((unsigned char)*p >= 0x20)
+            uint32_t c;
+            size_t n = gui_utf8_next(p, left, &c);
+            if (printable(p, n, c))
             {
-                term->title[length++] = *p;
+                if (length + n >= sizeof(term->title))
+                {
+                    break;
+                }
+                memcpy(term->title + length, p, n);
+                length += n;
             }
+            p += n;
+            left -= n;
         }
         term->title[length] = 0;
     }
@@ -823,6 +1233,10 @@ static void control(vt* term, uint32_t c)
         case 0x0c:
             linefeed(term);
             break;
+        case 0x0e:
+        case 0x0f:
+            term->charset = c == 0x0e;
+            break;
         case 0x0d:
             term->x = 0;
             term->wrap_pending = 0;
@@ -847,10 +1261,11 @@ static void escape(vt* term, uint8_t byte)
             term->private_marker = 0;
             term->intermediate = 0;
             memset(term->params, 0, sizeof(term->params));
+            memset(term->colon, 0, sizeof(term->colon));
             break;
         case ']':
             term->state = OSC;
-            term->osc_length = 0;
+            term->osc_length = term->osc_overflow = 0;
             break;
         case 'P':
         case 'X':
@@ -864,6 +1279,7 @@ static void escape(vt* term, uint8_t byte)
         case '+':
         case '#':
         case '%':
+            term->designate = byte == '(' ? 0 : byte == ')' ? 1 : -1;
             term->state = ESCAPE_SKIP;
             break;
         case '7':
@@ -902,7 +1318,7 @@ static void csi_byte(vt* term, uint8_t byte)
     {
         if (!term->param_started)
         {
-            if (term->param_count < 16)
+            if (term->param_count < VT_PARAMS)
             {
                 ++term->param_count;
             }
@@ -916,9 +1332,13 @@ static void csi_byte(vt* term, uint8_t byte)
     }
     else if (byte == ';' || byte == ':')
     {
-        if (!term->param_started && term->param_count < 16)
+        if (!term->param_started && term->param_count < VT_PARAMS)
         {
             ++term->param_count; /* an empty parameter */
+        }
+        if (term->param_count < VT_PARAMS)
+        {
+            term->colon[term->param_count] = byte == ':';
         }
         term->param_started = 0;
     }
@@ -979,6 +1399,10 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                 escape(term, byte);
                 break;
             case ESCAPE_SKIP:
+                if (term->designate >= 0)
+                {
+                    term->graphics[term->designate] = byte == '0';
+                }
                 term->state = byte == 0x1b ? ESCAPE : GROUND;
                 break;
             case CSI:
@@ -994,13 +1418,24 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                 {
                     term->state = OSC_ESCAPE;
                 }
-                else if (term->osc_length + 1 < sizeof(term->osc))
+                else if (byte && term->osc_length + 1 < sizeof(term->osc))
                 {
                     term->osc[term->osc_length++] = (char)byte;
                 }
+                else
+                {
+                    term->osc_overflow = 1;
+                }
                 break;
             case OSC_ESCAPE:
-                osc_dispatch(term);
+                if (byte == '\\')
+                {
+                    osc_dispatch(term);
+                }
+                else if (term->osc_length >= 2 && !memcmp(term->osc, "8;", 2))
+                {
+                    term->link = 0;
+                }
                 term->state = GROUND;
                 if (byte != '\\')
                 {

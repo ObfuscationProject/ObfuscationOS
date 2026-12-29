@@ -4,6 +4,7 @@
 #include "drivers/virtio/net.cpp"
 #include "drivers/virtio/net_module.cpp"
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cstdio>
 #include <cstdlib>

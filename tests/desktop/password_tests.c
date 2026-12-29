@@ -95,6 +95,185 @@ static void empty(prefs_app* app)
     assert(!memcmp(zero, app->secrets, sizeof(zero)));
 }
 
+#ifdef OK_GUI_NATIVE
+static int save_desktop(void* context, const char* key, const char* value)
+{
+    return gui_settings_set(&key, &value, 1);
+}
+
+static int edit_settings(void* context, const char* key, const char* value, const gui_settings_edit* edit)
+{
+    int replaced;
+    return gui_settings_apply(&key, &value, 1, &replaced, edit);
+}
+
+static const gui_key activate = {.sym = GUI_KEY_ENTER, .code = 28, .pressed = 1};
+
+static void open_desktop(struct app* w)
+{
+    prefs_io io = {.save = save_desktop, .edit = edit_settings, .context = w};
+    assert(!prefs_init(&w->prefs, NULL, NULL, &io, 440, 420));
+    gui_focus(&w->prefs.ui, w->prefs.desktop);
+    prefs_key(&w->prefs, &activate);
+    assert(w->prefs.options->visible && !w->prefs.system->visible);
+}
+
+static struct app first, second;
+
+static void two_windows(const char* file)
+{
+    assert(!setenv("OKGUI_SETTINGS", file, 1));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    open_desktop(&first);
+    open_desktop(&second);
+}
+
+static void close_windows(void)
+{
+    prefs_free(&first.prefs);
+    prefs_free(&second.prefs);
+}
+
+static void edit_row(struct app* w, int index)
+{
+    w->prefs.options->selected = index;
+    prefs_key(&w->prefs, &activate);
+}
+
+static void access_merge(void)
+{
+    two_windows("access.conf");
+    edit_row(&first, 0);
+    edit_row(&second, 1);
+    assert(gui_access_read() == (GUI_LESS_MOTION | GUI_LARGE_TEXT));
+    close_windows();
+}
+
+static void count_merge(void)
+{
+    two_windows("desktops.conf");
+    edit_row(&first, 3);
+    edit_row(&second, 3);
+    assert(gui_desktops_read() == 4);
+    close_windows();
+}
+
+static void focus_refresh(void)
+{
+    two_windows("focus.conf");
+    edit_row(&first, 2);
+    edit_row(&first, 3);
+    second.prefs.options->selected = 7;
+    focus(&second, 1);
+    assert(second.prefs.access == GUI_CONTRAST && second.prefs.desktops == 3);
+    assert(second.prefs.options->selected == 7 && strstr(second.prefs.options->items[2], "On"));
+    focus(&second, 0);
+    close_windows();
+}
+
+static void bind_key(struct app* w, int row, unsigned code)
+{
+    edit_row(w, 4 + row);
+    assert(w->prefs.capture);
+    prefs_key(&w->prefs, &(gui_key){.code = code, .mods = GUI_MOD_SUPER, .pressed = 1});
+    assert(!w->prefs.capture);
+}
+
+static void shortcut_merge(void)
+{
+    two_windows("merge.conf");
+    bind_key(&first, GUI_SC_FILES, 33);
+    bind_key(&second, GUI_SC_LOCK, 34);
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(33, GUI_MOD_SUPER));
+    assert(keys.chord[GUI_SC_LOCK] == gui_chord(34, GUI_MOD_SUPER));
+    close_windows();
+}
+
+static void shortcut_conflict(void)
+{
+    two_windows("conflict.conf");
+    bind_key(&first, GUI_SC_FILES, 33);
+    bind_key(&second, GUI_SC_LOCK, 33);
+    assert(strstr(second.prefs.status->text, "already uses"));
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(33, GUI_MOD_SUPER));
+    close_windows();
+}
+
+static void capture_extended(void)
+{
+    two_windows("extended.conf");
+    edit_row(&first, 4 + GUI_SC_AREA);
+    prefs_key(&first.prefs, &(gui_key){.code = 355, .pressed = 1});
+    assert(!first.prefs.capture && !gui_settings_own("shortcuts"));
+    assert(strstr(first.prefs.status->text, "cannot be used"));
+    gui_key reserved[] =
+        {{.code = 49, .mods = GUI_MOD_CTRL | GUI_MOD_ALT}, {.code = 66}, {.code = 68, .mods = GUI_MOD_SHIFT}};
+    for (unsigned i = 0; i < sizeof(reserved) / sizeof(*reserved); ++i)
+    {
+        edit_row(&first, 4 + GUI_SC_AREA);
+        reserved[i].pressed = 1;
+        prefs_key(&first.prefs, &reserved[i]);
+        assert(!first.prefs.capture && !gui_settings_own("shortcuts"));
+        assert(strstr(first.prefs.status->text, "Reserved"));
+    }
+    close_windows();
+}
+
+static void desktop_page(prefs_app* app)
+{
+    gui_key enter = {.sym = GUI_KEY_ENTER, .code = 28, .pressed = 1};
+    gui_focus(&app->ui, app->desktop);
+    prefs_key(app, &enter);
+    assert(app->options->visible && app->options->item_count == 4 + GUI_SC_COUNT);
+    assert(gui_focused(&app->ui) == app->options);
+    for (int i = 0; i < 3; ++i)
+    {
+        app->options->selected = i;
+        prefs_key(app, &enter);
+        assert(gui_access_read() == (2u << i) - 1);
+    }
+    app->options->selected = 3;
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_LEFT, .pressed = 1});
+    assert(gui_desktops_read() == 8);
+    prefs_key(app, &enter);
+    assert(gui_desktops_read() == 2);
+    app->options->selected = 4 + GUI_SC_FILES;
+    prefs_key(app, &enter);
+    assert(app->capture);
+    prefs_key(app, &(gui_key){.code = 32, .mods = GUI_MOD_SUPER, .pressed = 1});
+    assert(!app->capture && strstr(app->status->text, "已使用"));
+    assert(!gui_settings_own("shortcuts"));
+    prefs_key(app, &enter);
+    prefs_key(app, &(gui_key){.code = 33, .mods = GUI_MOD_SUPER, .pressed = 1});
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(33, GUI_MOD_SUPER));
+    assert(strstr(app->options->items[4 + GUI_SC_FILES], "Super+F"));
+    gui_focus(&app->ui, app->defaults);
+    prefs_key(app, &enter);
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(18, GUI_MOD_SUPER));
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_ESCAPE, .pressed = 1});
+    assert(!app->options->visible && gui_focused(&app->ui) == app->desktop && app->system->visible);
+    gui_focus(&app->ui, app->system);
+    prefs_key(app, &enter);
+    assert(app->page == PREFS_SYSTEM && !app->desktop->visible);
+    for (int i = 0; i < 32; ++i)
+    {
+        assert(!gui_list_add(app->pages, "Row"));
+    }
+    prefs_wheel(app, app->pages->x + 8, app->pages->y + 8, 1);
+    assert(app->pages->top == 3);
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_ESCAPE, .pressed = 1});
+    assert(app->desktop->visible && app->system->visible);
+    gui_focus(&app->ui, app->names);
+}
+#endif
+
 int main(void)
 {
     gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
@@ -103,8 +282,22 @@ int main(void)
     gui_text_state state = {0};
     prefs_app* app = &window.prefs;
     prefs_io io = {.change = change_password, .context = &window};
+#ifdef OK_GUI_NATIVE
+    access_merge();
+    count_merge();
+    focus_refresh();
+    shortcut_merge();
+    shortcut_conflict();
+    capture_extended();
+#endif
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     assert(!prefs_init(app, NULL, NULL, &io, 440, 420) && !strcmp(app->password->text, "口令"));
+#ifdef OK_GUI_NATIVE
+    setenv("OKGUI_SETTINGS", "settings.conf", 1);
+    app->io.save = save_desktop;
+    app->io.edit = edit_settings;
+    desktop_page(app);
+#endif
     prefs_key(app, &tab);
     prefs_key(app, &enter);
     assert(app->password_page && !app->display->visible && gui_focused(&app->ui) == app->fields[0]);

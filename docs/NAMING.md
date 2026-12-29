@@ -104,8 +104,10 @@ or "Upsettings" with fun names). `desktop-settings names plain|fun`,
 `desktop-settings locale zh|en|auto` and `desktop-settings show` do the same
 from the command line. Each action changes only the selected key. Both
 writers take an exclusive `flock` on the persistent sibling `settings.conf.lock`
-before reading the current file. They validate the resulting names and
-locale under the lock. A malformed retained value fails the save with
+before reading the current file. The native desktop also uses this lock
+to apply an individual shortcut, accessibility, desktop count or pin
+edit to the latest saved values. Writers validate the resulting names
+and locale under the lock. A malformed retained value fails the save with
 `EINVAL` and leaves the file intact. Updating the malformed key itself
 can repair it. Writers hold the lock until the new file and its directory
 are on the disk. Exit releases the lock even if a writer dies during the

@@ -6,10 +6,12 @@
 #include "../module_interfaces.hpp"
 #include "../module_lifecycle.hpp"
 #include "net.hpp"
+#include "traffic_node.hpp"
 
 namespace
 {
 using namespace ok;
+os::drivers::TrafficNode<os::drivers::network_bytes> traffic;
 
 class Ethernet final : public os::drivers::EthernetDriver
 {
@@ -101,7 +103,7 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    return os::drivers::DriverModule<shutdown>::load(
+    auto loaded = os::drivers::DriverModule<shutdown>::load(
         context,
         [&]() -> Status
         {
@@ -114,6 +116,11 @@ Status init(NativeModuleContext& context)
             );
         }
     );
+    if (loaded)
+    {
+        traffic.publish(context, "net-traffic");
+    }
+    return loaded;
 }
 
 Status exit(NativeModuleContext& context)
@@ -121,6 +128,10 @@ Status exit(NativeModuleContext& context)
     if (ethernet.active() || !os::drivers::virtio_net_device().shutdown_owner())
     {
         return Status::busy("virtio-net link is active");
+    }
+    if (auto status = traffic.remove(context); !status)
+    {
+        return status;
     }
     return native_module_withdraw_device(context, os::drivers::ethernet_device);
 }

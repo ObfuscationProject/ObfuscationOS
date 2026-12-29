@@ -29,6 +29,8 @@
 #include "files.h"
 #include "filewatch.h"
 #include "gui.h"
+#include "recent.h"
+#include "seat_options.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -241,7 +243,7 @@ static int probe_file(const char* path)
             break;
         }
         total += used;
-        if (total > (1u << 20))
+        if (total > (10u << 20))
         {
             result = EFBIG;
             break;
@@ -300,6 +302,17 @@ static int real_open(void* context, const char* path)
         char* with_fonts[] = {program, (char*)"--font-dir", (char*)app->font_dir, (char*)path, NULL};
         char* plain[] = {program, (char*)path, NULL};
         signal(SIGPIPE, SIG_DFL);
+        if (!picture && !strcmp(app->editor, "/bin/wledit"))
+        {
+            int text = 0, logs = 0;
+            gui_seat_options("defaults", &text, &logs);
+            if (gui_use_logs(path, text, logs))
+            {
+                char* args[] = {"wllogs", "--source", "3", (char*)path, NULL};
+                execv("/bin/wllogs", args);
+                _exit(127);
+            }
+        }
         execv(picture ? app->viewer : app->editor, app->font_dir ? with_fonts : plain);
         _exit(127);
     }
@@ -391,6 +404,10 @@ static void close_request(void* user);
 static void watch_directory(void* user, const char* path)
 {
     struct app* app = user;
+#ifdef OK_GUI_NATIVE
+    struct gui_recent list;
+    gui_recent_list("files", &list, path);
+#endif
     app->delay = app->rescan = 0;
     gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 0);
     gui_watch_start(&app->watch, app->window, path, 1, GUI_WATCH_ENTRIES);

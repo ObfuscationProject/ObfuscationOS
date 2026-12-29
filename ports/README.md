@@ -147,7 +147,8 @@ syntax, terminal colours and internal diff. It excludes GUI and clipboard
 interfaces, external interpreters, NetBeans, channels, jobs and the embedded
 terminal. The latter three lack guest PTY qualification. Vim and nano share
 the ncursesw build recipe and host `tic`. The system database in
-`/usr/share/terminfo` has `vt100`, `xterm` and `xterm-256color`. Nano keeps
+`/usr/share/terminfo` has `vt100`, `xterm`, `xterm-256color` and
+`wlterm-256color`. Nano keeps
 its private database so existing standalone packages still work.
 
 The full, desktop and release musl images carry one stripped `/bin/vim`

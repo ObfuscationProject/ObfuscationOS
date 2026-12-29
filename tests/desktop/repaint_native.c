@@ -369,15 +369,16 @@ static int request(unsigned long command, void* data)
             desktop = !strcmp(r->application, "org.obfuscationos.desktop");
             editor = !strcmp(r->application, "org.obfuscationos.editor");
             terminal = !strcmp(r->application, "org.obfuscationos.terminal");
-            if (!desktop)
+            if (terminal)
+            {
+                assert(!(r->fields & OK_WINDOW_SET_LIMITS));
+                assert((r->fields & OK_WINDOW_SET_CURSOR) && r->cursor == OK_WINDOW_CURSOR_TEXT);
+            }
+            else if (!desktop)
             {
                 assert(
                     (r->fields & OK_WINDOW_SET_LIMITS) && r->minimum_width == s->width && r->minimum_height == s->height
                 );
-            }
-            if (terminal)
-            {
-                assert((r->fields & OK_WINDOW_SET_CURSOR) && r->cursor == OK_WINDOW_CURSOR_TEXT);
             }
         }
         if (r->fields & OK_WINDOW_SET_TITLE)
@@ -756,8 +757,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     {
         if (terminal)
         {
-            repaint_terminal(fds[i].fd);
-            fds[i].revents = repaint_below(3) ? fds[i].events : 0;
+            fds[i].revents = repaint_terminal(fds[i].fd) && repaint_below(3) ? fds[i].events : 0;
         }
         else
         {

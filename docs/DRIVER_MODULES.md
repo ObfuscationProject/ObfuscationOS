@@ -6,6 +6,17 @@ archive and loaded at boot through the kernel's module loader
 (`ObfuscationKernel/docs/modules/native-module-loader.md`). No driver is linked
 into `distro_image` or the fixture images.
 
+## Traffic counters
+
+The Virtio block and network modules optionally publish /dev/blk-traffic
+and /dev/net-traffic through the SDK module file interface. Each read-only
+node returns one native-endian unsigned 64-bit byte count per open. Block
+counts successful transfers. Network counts submitted and received
+Ethernet frames without Virtio headers. The queues serialize writers and
+bounded reads retry a changing sequence on all ten profiles. The counters
+have no process attribution. Failure to register telemetry leaves the
+device usable.
+
 ## Build
 
 | Module | Sources | Device | Interface |

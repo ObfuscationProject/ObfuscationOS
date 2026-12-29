@@ -13,6 +13,7 @@ enum pw_result
     PW_UNKNOWN,
     PW_ACCOUNTS,
     PW_INTERRUPTED,
+    PW_REQUIRED,
     PW_FAILED,
     PW_UNCERTAIN
 };
@@ -30,6 +31,7 @@ enum
 };
 
 /* Current, new, repeat. The caller wipes all three after this returns. */
+enum pw_result pw_control(struct pw_call* call, const char* command, const gui_secret* secret);
 enum pw_result pw_start(struct pw_call* call, const char* name, const gui_secret fields[3]);
 enum pw_result pw_read(struct pw_call* call);
 const char* pw_message(enum pw_result result);

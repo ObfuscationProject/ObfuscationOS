@@ -38,7 +38,7 @@ ssize_t model_read(int fd, void* data, size_t size);
 ssize_t model_write(int fd, const void* data, size_t size);
 int model_readable(int fd);
 int model_connect(void);
-void model_close(int fd);
+int model_close(int fd);
 
 /* The compositor as the model runs it. */
 void model_compositor_start(void);

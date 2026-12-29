@@ -20,13 +20,25 @@
 #define TERM_CLOSE_WARNING_EN "A program is running: Ctrl+Shift+Q again to close"
 #define TERM_CLOSE_WARNING_ZH "有程序正在运行：再按 Ctrl+Shift+Q 关闭"
 
+/* One raster per window, shared by its rotating presentation buffers. */
+typedef struct term_cache
+{
+    gui_canvas raster;
+    vt_cell* cells;
+    int cols, rows;
+} term_cache;
+
+void term_cache_free(term_cache* cache);
+
 typedef struct term_view
 {
     gui_chrome* chrome; /* NULL: no title bar text (hosted unit tests) */
     gui_fontset* mono;
     int cols, rows;
     int cell_width, cell_height, ascent;
-    int width, height;
+    int width, height, tab_height;
+    term_cache* cache;
+    unsigned* painted;          /* Optional hosted work counter. */
     const gui_preedit* preedit; /* shown at the cursor, or NULL */
 } term_view;
 
@@ -34,7 +46,8 @@ typedef struct term_view
 typedef struct term_picture
 {
     vt_cell* cells;
-    int valid, x, y, cursor;
+    int valid, x, y, cursor, shape, back;
+    unsigned long long bytes;
     long long first;
     term_select selection;
     gui_preedit preedit;

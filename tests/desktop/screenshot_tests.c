@@ -29,19 +29,21 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* text, size_t length, i
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    gui_shortcuts keys;
+    gui_shortcuts_parse(&keys, "");
     gui_key key = {.pressed = 1, .code = 99};
-    assert(shot_shortcut(&key) == SHOT_SCREEN);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_SCREEN);
     key.mods = GUI_MOD_SHIFT;
-    assert(shot_shortcut(&key) == SHOT_AREA);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_AREA);
     key.mods = GUI_MOD_ALT | GUI_MOD_CAPS;
-    assert(shot_shortcut(&key) == SHOT_WINDOW);
+    assert(shot_shortcut(gui_shortcut(&keys, &key)) == SHOT_WINDOW);
     key.pressed = 2;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
     key.pressed = 0;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
     key.pressed = 1;
     key.mods = GUI_MOD_CTRL;
-    assert(!shot_shortcut(&key));
+    assert(!shot_shortcut(gui_shortcut(&keys, &key)));
 
     enum
     {

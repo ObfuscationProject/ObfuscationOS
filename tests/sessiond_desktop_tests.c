@@ -578,6 +578,17 @@ static void test_session(void)
     close(child.far);
     step(&launch);
     CHECK(heard(channel) == '+');
+    /* The launch record decides the sender, even for a forged name. */
+    struct native_command who = {.action = NATIVE_IDENTIFY, .shot = (uint32_t)child.pid, .id = "forged"};
+    struct native_fault identity;
+    for (int i = 0; i < 2; ++i)
+    {
+        CHECK(write(channel, &who, sizeof(who)) == sizeof(who));
+        step(&launch);
+        CHECK(read(channel, &identity, sizeof(identity)) == sizeof(identity));
+        CHECK(identity.tag == '?' && !strcmp(identity.id, i ? "" : "editor"));
+        who.shot = 0;
+    }
     CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
     logged();
     step(&launch);
@@ -639,6 +650,22 @@ static void test_session(void)
         command(channel, NATIVE_RUN, bad[i]);
         CHECK(heard(channel) == '-' && starts == before);
     }
+    command(channel, NATIVE_DOCUMENT, "file.txt");
+    CHECK(heard(channel) == '-' && starts == before);
+    invalid = (struct native_command){.action = NATIVE_DOCUMENT, .id = "terminal", .exec = "/home/a b.txt"};
+    CHECK(write(channel, &invalid, sizeof(invalid)) == sizeof(invalid));
+    step(&launch);
+    CHECK(heard(channel) == '-' && starts == before);
+    command(channel, NATIVE_DOCUMENT, "/home/a b.txt");
+    CHECK(
+        starts == before + 1 && child.arguments == 2 && !strcmp(child.program, "/bin/wledit")
+        && !strcmp(child.argument, "/home/a b.txt")
+    );
+    close(child.far);
+    step(&launch);
+    CHECK(heard(channel) == '+');
+    CHECK(!dt_exited(child.pid, 0, now));
+    before = starts;
     command(channel, NATIVE_RUN, SHOT_PROGRAM " 1");
     CHECK(heard(channel) == '-' && starts == before);
     command(channel, NATIVE_RUN, SHOT_PROGRAM);

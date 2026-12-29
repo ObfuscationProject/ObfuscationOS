@@ -456,12 +456,27 @@ static int make_parents(const char* path)
     }
 }
 
+struct gui_settings_view
+{
+    const char *own, *system;
+};
+
+int gui_settings_lookup(const gui_settings_view* view, const char* key, char* value, size_t capacity)
+{
+    if (!view)
+    {
+        return gui_settings_get(key, value, capacity);
+    }
+    return setting(view->own, key, value, capacity) || setting(view->system, key, value, capacity);
+}
+
 static int update_settings(
     const char* path,
     const char* const* keys,
     const char* const* values,
     int count,
-    int* replaced
+    int* replaced,
+    const gui_settings_edit* edit
 )
 {
     char *old = NULL, text[4096];
@@ -474,6 +489,26 @@ static int update_settings(
     if (error)
     {
         used = (size_t)snprintf(text, sizeof(text), "# okgui settings (docs/NAMING.md)\n");
+    }
+    if (edit)
+    {
+        char* system = NULL;
+        error = 0;
+        if (!getenv("OKGUI_SETTINGS") && strcmp(path, GUI_SETTINGS))
+        {
+            error = gui_read_regular(GUI_SETTINGS, sizeof(text), &system, &length);
+        }
+        if (!error || error == ENOENT)
+        {
+            gui_settings_view view = {old, system};
+            error = edit->prepare(edit->context, &view);
+        }
+        free(system);
+        if (error)
+        {
+            free(old);
+            return error;
+        }
     }
     /* Every line that does not set one of the keys stays as it is. */
     for (const char* line = old; line && *line;)
@@ -532,6 +567,17 @@ int gui_settings_set(const char* const* keys, const char* const* values, int cou
 
 int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced)
 {
+    return gui_settings_apply(keys, values, count, replaced, NULL);
+}
+
+int gui_settings_apply(
+    const char* const* keys,
+    const char* const* values,
+    int count,
+    int* replaced,
+    const gui_settings_edit* edit
+)
+{
     *replaced = 0;
     const char* path = gui_settings_path();
     char lock[600];
@@ -563,7 +609,7 @@ int gui_settings_set_result(const char* const* keys, const char* const* values, 
             }
             if (!error)
             {
-                error = update_settings(path, keys, values, count, replaced);
+                error = update_settings(path, keys, values, count, replaced, edit);
             }
             close(fd);
         }

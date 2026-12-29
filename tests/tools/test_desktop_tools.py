@@ -63,7 +63,17 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        english = " ".join(pages["guide-en.txt"].split())
+        chinese = pages["guide-zh.txt"].replace("\n", "")
+        for instruction in ("full address", "home folder", "keep typing"):
+            self.assertIn(instruction, english)
+        for instruction in ("完整地址", "主目录", "继续输入"):
+            self.assertIn(instruction, chinese)
         for page in pages.values():
+            self.assertLessEqual(len(page.encode()), 8192 - 850)  # Leave room for native bindings.
+            for shortcut in ("Ctrl+Alt+N", "Ctrl+G", "Ctrl+P", "Ctrl+T", "Ctrl+/", "Ctrl+E", "Ctrl+Tab",
+                             "Ctrl+Shift+T", "Ctrl+Shift+Y", "Super+P", "Super+L", "Super+D", "Shift+F10"):
+                self.assertIn(shortcut, page.replace("\n", ""))
             self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 14)])
             self.assertIn("admin pkg -r http://HOST/PATH update", page)
         shortcuts = r"Ctrl\+(?:Shift\+)?[A-Za-z]+|Page (?:Up|Down)|Backspace|Space|\bF[257]\b"
@@ -101,7 +111,7 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(len(build_desktop.gb2312_hanzi()), 6763)
         self.assertEqual(len(set(cjk)), len(cjk))
         self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))
-        self.assertTrue({0x4E2D, 0x6587, 0x3042, 0x30AB, 0xFF21, 0x2500} <= set(cjk))
+        self.assertTrue({0x4E2D, 0x6587, 0x3042, 0x30AB, 0xFF21, 0x2500, 0x3C0, 0x2260, 0x2264, 0x2265} <= set(cjk))
         sample = (ROOT / "apps/gui/samples/cjk-sample.txt").read_text()
         self.assertEqual({ord(c) for c in sample if c != "\n"} - set(cjk), set())
 
@@ -212,9 +222,25 @@ class BackendTests(unittest.TestCase):
             links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
             self.assertIn("passwd", build_desktop.NATIVE_PROGRAMS if sdk else build_desktop.PROGRAMS)
             self.assertIn(ROOT / "apps/passwd/main.c", links["passwd"])
-            for name in ("wlsettings", "passwd"):
+            for name in ("wlsettings", "wltasks", "passwd"):
                 self.assertIn(ROOT / "apps/passwd/client.c", links[name])
                 self.assertIn(ROOT / "apps/admind/protocol.c", links[name])
+
+    def test_terminal_and_editor_share_sources(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], False, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            for name, folder, sources in (("wlterm", "terminal", ("main", "vt", "select", "view", "search")),
+                                          ("wledit", "editor", ("main", "editor", "syntax"))):
+                for source in sources:
+                    self.assertIn(ROOT / "apps/gui" / folder / f"{source}.c", links[name])
+            hashes = build_desktop.source_hashes(bool(sdk))
+            for path in ("apps/gui/editor/syntax.h", "apps/gui/terminal/widths.h", "ports/utf8proc/LICENSE.md"):
+                self.assertIn(path, hashes)
 
     def test_native_has_no_wayland_inputs(self):
         builder = Mock()
@@ -232,6 +258,8 @@ class BackendTests(unittest.TestCase):
         self.assertIn("-DOK_GUI_SERVER_FRAME", objects["terminal"][1])
         self.assertNotIn("ime", objects)
         self.assertIn("-DOK_GUI_NATIVE", flags)
+        self.assertIn("-DOK_GUI_NATIVE", objects["okgui"][1])
+        self.assertNotIn("-DOK_GUI_SERVER_FRAME", objects["okgui"][1])
         native = build_desktop.native_ime
         self.assertEqual(objects["native-ime"][0], native.ENGINE)
         self.assertLessEqual(set(native.CLIENT + native.COMMON), set(sources))
@@ -239,6 +267,9 @@ class BackendTests(unittest.TestCase):
         hashes = build_desktop.source_hashes(True)
         for path in native.CLIENT + native.COMMON + native.HEADERS + native.ENGINE + build_desktop.PINYIN:
             self.assertEqual(hashes[str(path.relative_to(ROOT))], build_desktop.wl.digest(path))
+        for header in ("lib/gui/shortcuts.h", "lib/gui/access.h", "lib/gui/recent.h",
+                       "lib/gui/native/desktop_keys.h", "apps/gui/desktop/workspace.h", "apps/gui/desktop/actions.h"):
+            self.assertEqual(hashes[header], build_desktop.wl.digest(ROOT / header))
         self.assertNotIn("lib/gui/textinput.c", hashes)
         self.assertNotIn("apps/gui/ime/main.c", hashes)
         self.assertIn("desktop", objects)
@@ -258,6 +289,17 @@ class BackendTests(unittest.TestCase):
             for source in (*build_desktop.PKG_CORE, build_desktop.PKG_MAIN, build_desktop.PKG_CLIENT,
                            build_desktop.PKG_MAIN.with_name("packages.h"), build_desktop.ENTRIES / "pkg.desktop"):
                 self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
+    def test_shared_desktop_sources(self):
+        for native in (False, True):
+            sources = build_desktop.source_hashes(native)
+            for path in ("lib/gui/appkit.h", "lib/gui/controls.h", "lib/gui/kit_internal.h",
+                         "apps/gui/settings/pages.h", "apps/gui/settings/system.h",
+                         "lib/gui/seat_options.h", "lib/gui/notify.h", "apps/time/zone.h",
+                         "apps/gui/desktop/inbox.h", "apps/gui/desktop/notification_service.h",
+                         "apps/gui/taskmgr/history.h", "apps/gui/taskmgr/services.h",
+                         "apps/gui/installer/flow.c", "apps/gui/about/main.c", "lib/gui/appkit.c"):
+                self.assertEqual(sources[path], build_desktop.wl.digest(ROOT / path))
 
     def test_calculator_inputs(self):
         for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
@@ -660,10 +702,22 @@ class MarkerTests(unittest.TestCase):
     def test_terminal_warning(self):
         script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))
         self.assertIn("frame 1 2 0 0000abcd 1 warning=2 -", script)
+        serial = TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n").replace("\n", "\r\n")
+        self.assertEqual(ds.terminal_script(serial)[0], script)
 
     def test_terminal_gap_is_refused(self):
         with self.assertRaises(RuntimeError):
             ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
+
+    def test_saved_position_replay(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\n"
+                "OK_EDIT recent=42 path=2f61\nOK_EDIT async\n")
+        self.assertEqual(ds.editor_script(text)[0][-1], "recent 42 2f61")
+
+    def test_recent_serial_lines(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\r\n"
+                "OK_EDIT recent=0 path=2f62\r\nOK_EDIT recent=73 path=2f61\r\n")
+        self.assertEqual(ds.editor_script(text)[0][-2:], ["recent 0 2f62", "recent 73 2f61"])
 
     def test_editor_script(self):
         text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874 title=466f72676574706164\n"
@@ -768,6 +822,7 @@ class MarkerTests(unittest.TestCase):
             ds.window_of(text, "terminal")
 
     def test_keys(self):
+        self.assertEqual([ds.EVDEV[key] for key in ("alt", "super", "f4", "f8", "print")], [56, 125, 62, 66, 99])
         self.assertEqual(ds.key_strokes("a$Z\n"), [("a", False), ("4", True), ("z", True), ("ret", False)])
         with self.assertRaises(ValueError):
             ds.key_strokes("中")
@@ -930,7 +985,7 @@ class RegistryTests(unittest.TestCase):
             self.assertRegex(theme, rf"#define OK_THEME_{token} 0x{value}u\b")
         self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
         import re
-        for source in sorted((ROOT / "apps/gui").rglob("*.c")):
+        for source in sorted((ROOT / "apps/gui").rglob("*.[ch]")):
             self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
                               f"{source} has a colour literal; use theme.h")
 

@@ -26,7 +26,7 @@ tests and the reference renderer with the host compilers
              editor's text is pasted back into `cat > file` with and without
              bracketed paste, and undo removes a paste; every frame of both
              replayed; then a 300 KB document crosses from the editor to the
-             terminal byte for byte, and a paste too large is refused;
+             terminal byte for byte, then pastes take the document over 1 MiB;
   packages   catalogue, review, admin exchange and opening frames;
   calc       decimal comparisons, input, clipboard and history, then frame replay;
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
@@ -635,7 +635,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
         raise AssertionError(f"the large paste arrived as {back.stat().st_size} of {len(content)} bytes")
     session.tap("d", "ctrl")
     session.type("stty echo\n")
-    # The document would exceed its limit: refused, unchanged.
+    # The third paste crosses the old 1 MiB boundary.
     session.click(*where.corner(where.editor))
     for count in range(1, 4):
         session.tap("end", "ctrl")
@@ -644,7 +644,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
                       f"large paste {count} in the editor")
     session.settle()
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
-    if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
+    if max(sizes) != 4 * len(content) or sizes[-1] != 4 * len(content):
         raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
     frames = session.text().count("OK_EDIT frame=")
     session.tap("q", "ctrl")
@@ -1197,6 +1197,7 @@ def main() -> int:
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "program_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)

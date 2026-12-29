@@ -637,7 +637,7 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
         {
             /* A hard 3 px shadow; pressed, the button sits on it. Primary:
              * cinnabar with bold paper text; secondary: paper. */
-            int shift = widget->pressed && !ui->reduced_motion ? OK_THEME_SHADOW_BUTTON : 0;
+            int shift = widget->pressed && !ui->reduced_motion && !canvas->reduced_motion ? OK_THEME_SHADOW_BUTTON : 0;
             if (!widget->pressed)
             {
                 gui_box_shadow(

@@ -1,10 +1,72 @@
+#include "../lib/publish.h"
 #include "../lib/server_wait.h"
 #include "../time/time_service.h"
+#include "../time/zone.h"
 
 #include <errno.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <stdio.h>
+
+static pid_t sync_pid;
+static const char sync_path[] = "/run/timed.sync";
+
+static void sync_status(const char* state)
+{
+    if (publish_value(sync_path, state))
+    {
+        unlink(sync_path);
+    }
+}
+
+/* A new instance cannot reap the previous instance's SNTP child. */
+static void recover_sync(void)
+{
+    int fd = open(sync_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+    {
+        return;
+    }
+    char state[8];
+    ssize_t count;
+    do
+    {
+        count = read(fd, state, sizeof(state));
+    } while (count < 0 && errno == EINTR);
+    close(fd);
+    if (count == 7 && !memcmp(state, "pending", 7))
+    {
+        sync_status("interrupted");
+    }
+}
+
+static int configure(const struct ts_request* request)
+{
+    if (request->operation == TS_ZONE)
+    {
+        unsigned char value[TS_ZONE_SIZE];
+        return ts_zone_encode((int)(request->seconds / 60), value) || publish_bytes(TS_ZONE_PATH, value, sizeof(value));
+    }
+    if (sync_pid > 0)
+    {
+        return -1;
+    }
+    sync_pid = fork();
+    if (!sync_pid)
+    {
+        char* args[] = {"/bin/sntp", "-a", "1", 0};
+        char* env[] = {0};
+        execve(args[0], args, env);
+        _Exit(127);
+    }
+    if (sync_pid < 0)
+    {
+        return -1;
+    }
+    sync_status("pending");
+    return 0;
+}
 
 int main(int argc, char** argv, char** environment)
 {
@@ -21,6 +83,8 @@ int main(int argc, char** argv, char** environment)
     {
         goto done;
     }
+    recover_sync();
+    server.configure = configure;
     for (;;)
     {
         uint64_t now;
@@ -29,6 +93,25 @@ int main(int argc, char** argv, char** environment)
             break;
         }
         int step = ts_server_step(&server, now);
+        if (sync_pid > 0)
+        {
+            int status;
+            pid_t ended = waitpid(sync_pid, &status, WNOHANG);
+            if (ended == sync_pid || (ended < 0 && errno != EINTR))
+            {
+                sync_status(ended > 0 && WIFEXITED(status) && !WEXITSTATUS(status) ? "ok" : "failed");
+                sync_pid = 0;
+            }
+            else if (!step && server.client.fd < 0)
+            {
+                struct pollfd wait = {.fd = server.listener, .events = POLLIN};
+                if (poll(&wait, 1, 200) < 0 && errno != EINTR)
+                {
+                    server_backoff(50);
+                }
+                continue;
+            }
+        }
         if (server_wait(
                 step,
                 server.listener,

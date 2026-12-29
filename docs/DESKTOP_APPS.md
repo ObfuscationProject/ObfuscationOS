@@ -50,7 +50,7 @@ The lower-level C11 toolkit remains available in [gui.h](../lib/gui/gui.h).
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with ash on musl |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, general toolkit widths from libc `wcwidth`. Terminal uses the utf8proc table in `widths.h` |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
@@ -121,7 +121,11 @@ Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
 does not retain old glyph bounds. Scrolling and changes to document
 height can also require the scrollbar and chrome to be repainted. The terminal compares the visible cells, cursor, selection,
-preedit and title with the previous request. Output with no visible effect
+preedit and title with the previous request. A single grid raster per
+window avoids drawing unchanged glyphs when several damage rectangles
+merge or a second buffer needs repair. Above four million pixels or on
+allocation failure the view draws directly into the damaged region.
+Output with no visible effect
 can advance the byte count without a new picture. Both use the same
 clipped drawing functions as a full render. Each buffer starts with a full
 paint and accumulates the damage it missed while idle or in use by the
@@ -172,7 +176,7 @@ while the owner is still connected. Up to eight pastes from that copy can
 run independently.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
-past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
+past 10 MiB. An entry takes at most 4 KiB. Pasted text loses every control
 character but tab and line ends, and bytes that are not UTF-8 become U+FFFD.
 wlterm queues what it writes to its PTY (at most 2 MiB) and polls for room,
 so a program that does not read cannot stop the window.
@@ -228,9 +232,10 @@ initialized raster face is cached. If opening or sizing it fails, the next
 glyph draw retries without reopening the font set.
 
 The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
-character the input method can write is drawn. It is 1852052 bytes, 823928
-more than with level 1 alone (3755 hanzi); each ordinary application reads
-the two font files once. The content, bold title and status faces share
+character the input method can write is drawn. It also supplies the Greek
+and mathematical symbols in the DEC graphics set. Terminal draws the four
+scan lines and six control pictures missing from the font directly in the
+cell. Each ordinary application reads the two font files once. The content, bold title and status faces share
 those bytes until the window closes. The terminal keeps its monospaced
 content face, and controls that need bold text still use the title face.
 
@@ -255,36 +260,57 @@ time and keeps byte offsets for subsequent steps.
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
 default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
-- PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
-  master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
-  with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
-  current PTY size after a resize. The master is non-blocking and
-  polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
-  drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
-  stops the master watch. The window stays responsive while a 50 ms timer
-  checks for child exit with `waitpid(WNOHANG)`.
-- With a live child, Close or Ctrl+Shift+Q shows a warning. Only a new
-  Ctrl+Shift+Q after the full instruction has been drawn and its frame
-  completed sends SIGHUP and hangs up. The window ends with the program, or
-  two seconds later if that ignores the signal. When the program ends by
-  itself its last output is read, and the window closes even if a background
-  job still holds the terminal. Ctrl+Q alone goes to the program: it is the line
-  discipline's resume character after Ctrl+S. Escape cancels without sending a byte.
-  On a terminal too narrow for the warning, exit the program directly.
-- The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
-  charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
-  a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
-  modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
-  first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
-  DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
-  hold a base and up to two trailing zero-width code points shaped together,
-  width (1, 2, or 0 for the right half of a wide
-  character), colours and attributes; writing over either half of a wide
-  character clears both. Insertion before a wide character moves both
-  cells. Inserting between them clears the pair. A wide character at the
-  last column wraps whole and its padding is omitted from copied text.
-  Autowrap uses the pending-wrap rule. 256 lines of scrollback
-  (Shift+PageUp/PageDown, the wheel) and an alternate screen.
+- Ctrl+Shift+T, the plus sign or a middle click on the grid opens a
+  shell in the current directory. The terminal uses the child’s
+  `/proc/PID/cwd` link or the OSC 7 directory reported by the prompt.
+  If the folder is gone or inaccessible, the child tries the home
+  directory and then `/`. A single line announces the fallback.
+  Each of six tabs has its own PTY, history, title and zoom. Click a tab,
+  use Ctrl+Tab with optional Shift, or Ctrl+PageUp and Ctrl+PageDown.
+  Middle-click a tab, press Ctrl+Shift+Q or use Close to close that tab.
+  An idle shell closes directly. A foreground job or a separate program
+  needs a fresh Ctrl+Shift+Q after the complete warning has been shown.
+  Escape cancels. Ctrl+Q resumes output after Ctrl+S.
+- The session leader opens the slave as its controlling terminal. The
+  master sets `TIOCSWINSZ` on launch, resize and Ctrl+wheel zoom. The child
+  has `TERM=wlterm-256color`, `COLORTERM=truecolor` and no `COLUMNS` or
+  `LINES` override. The terminfo source is `wlterm.terminfo` in the app
+  directory. Compile with `tic -x` for the extended capabilities.
+- A poll reads at most 2 KiB per ready PTY and drains replies every
+  512 bytes. Input stays live between reads. A 16 ms timer groups output
+  before searching and comparing cells. Repaints between ticks use the
+  last grid and cursor covered by the damage report. The parser honours synchronized
+  output (2026) with a one-second escape from an unfinished update.
+  Exit is reaped asynchronously. After a confirmed hangup a program can
+  keep its tab for at most two more seconds.
+- The VT model handles scrolling regions, insertion, erasure, pending
+  autowrap, DEC line drawing, device and cursor reports, application
+  cursors and alternate screens. SGR supports the theme's 16 colours,
+  the xterm cube and greys, 24-bit RGB, bold, italic, reverse, strike
+  and single, double, curly, dotted and dashed underline. DECSCUSR selects
+  a block, underline or bar. The shapes are steady.
+- Widths come from the pinned utf8proc port. Run
+  `tools/desktop/terminal_widths.c` against that port to regenerate
+  `widths.h`. A cell holds a base plus up to four zero-width marks. A
+  double-width character occupies two cells and wraps whole. The primary
+  screen reflows soft wraps together with up to 256 history rows. Alternate
+  screen coordinates stay fixed. The grid is at most 256 by 128 cells.
+  Use Shift+PageUp, Shift+PageDown or the wheel for history.
+- Programs can request SGR mouse reports (1006 with 1000, 1002 or
+  1003), focus reports (1004) and bracketed paste (2004). Shift keeps
+  new mouse actions local. A drag already reported to a program ends
+  at the nearest cell even outside the grid, during Find or with Shift
+  held. Cancelling the drag, losing focus or switching tabs also sends a
+  release. Motion reports require a cell change and pause with 4 KiB of
+  input waiting. A reported press reserves queue space for its release.
+- OSC 0 and 2 set the title with controls removed. OSC 7 directories
+  and OSC 8 links must be valid UTF-8 without controls, line separators
+  or direction overrides. Ctrl+click an underlined link from the last
+  32 targets to inspect a fixed copy of the address. The address wraps
+  over the grid. Enlarge the window if the address or question cannot fit.
+  Ctrl+Shift+Y copies only after the whole preview has been presented.
+  Escape cancels. OSC 52 has a separate question with the same keys.
+  It accepts writes up to 3072 decoded bytes and ignores reads.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
   blanks after a line's text dropped, wide characters taken whole; words
@@ -302,9 +328,14 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
-- Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
-  default), mouse reporting, resizing (the compositor ignores it), a primary
-  selection.
+The hosted `program_tests FONT_DIR` checks work per frame, PTY input
+under sustained output and recorded 44 by 10 screens from Vim, Neovim
+and htop. Split panes and a full-screen editor have synthetic fixtures.
+For another capture run `tests/desktop/record_terminal.py` with Python and
+the program plus arguments, redirecting stdout to a binary file. The
+single argument `tmux` starts a session with a fixed status line on hosts
+that support its local socket. Run `program_tests STREAM EXPECTED` with
+ten UTF-8 rows of independently expected text, omitting trailing blanks.
 
 ## wlpkg (apps/gui/packages)
 
@@ -404,7 +435,35 @@ of 0.1 and 0.2, replays its frames and compares the window pixels.
 
 ## wledit (apps/gui/editor)
 
-Documents up to and including 1 MiB can be saved and reopened. A missing
+Ctrl+T creates an empty tab. Ctrl+O and Open take a path and select an
+existing tab or open the file in one of six tabs. Click a tab or press
+Ctrl+Tab or Ctrl+Shift+Tab to switch. Middle-click or Ctrl+W closes a
+tab. Confirm discarding edits separately for each affected document.
+Ctrl+E lists six recent files. Click or press 1–6 to reopen at the
+saved byte offset. On exit, paths and offsets go to the private file
+`$HOME/.wledit-recent`. Undo history stays in memory with the tab.
+
+The gutter numbers lines. The current line and a matching pair of
+brackets are highlighted. The bracket scan skips strings and comments
+and looks up to 64 KiB away with a depth limit of 1024. The line tokenizer recognises C, C++,
+Python, shell, Lua, JSON, Markdown and INI by extension. Each token
+records its outgoing state so recolouring can stop as soon as the
+unchanged text has the same state. Opening, editing and changing file
+type with Save As start a pass of at most 64 KiB. A 4 ms timer continues
+at token boundaries between events. Each tab keeps its own progress.
+Unfinished text uses the normal colour and bracket matching waits for
+the relevant tokens. Edits and undo during a pass carry forward any
+unfinished range. The file worker builds the first index. Edits update
+nearby line checkpoints and shift the suffix.
+The visible run of a long line is limited to 1024 bytes for shaping.
+
+Enter carries indentation forward. An opening brace, parenthesis,
+square bracket or Python colon can add a level. Ctrl+/ toggles comments
+on the current or selected lines in one undo step. JSON has no comments.
+Tab actions, indentation and comment changes use the same ordered queue
+as typing, conversion, paste, undo and save.
+
+Documents up to and including 10 MiB can be saved and reopened. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
@@ -412,11 +471,14 @@ save destination and undo history.
 15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
-document shows a warning. Only a fresh Ctrl+Q after the warning frame
-can discard it. Further close requests leave it open. F10 opens
+document shows a warning. Only a fresh Ctrl+Q after presentation of the
+complete instruction can discard it. Further close requests leave it open.
+The same rule applies to Ctrl+W, New, Reload, replacing an existing file
+and answering a disk conflict. A partial redraw outside the status bar
+cannot confirm any of these actions. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
-erasing is one step. The editor keeps up to 512 steps or 4 MiB. An edit
+erasing is one step. The editor keeps up to 512 steps or 4 MiB per tab, always retaining the newest step. An edit
 whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
@@ -447,7 +509,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   `/usr/share/desktop-apps`. Rootfs staging checks both digests against the
   generated text when installing Help. The Chinese page keeps short mixed
   lines together so the repository command fits on one line. Rebuild the
-  desktop after edits.
+  desktop after edits. The native reader appends the current shortcut rows
+  in the selected language when it opens the guide.
   [Hosted checks](../tests/tools/test_desktop_tools.py) also cover the
   launcher, shortcuts, glyphs and missing or stale pages.
 - Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
@@ -456,7 +519,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   match. Ctrl+Enter in either field or **All** replaces every match.
   An empty replacement deletes matches. Each action is one undo step.
   Replace All builds the changed span once, without searching inserted
-  text. If it would exceed 1 MiB, the whole action is refused.
+  text. If it would exceed 10 MiB, the whole action is refused.
 - Ctrl+G opens Go to line. Enter a line number starting at 1 and press
   Enter or click **Go**. The last empty line after a line break counts.
 - The status bar shows LF, CRLF or Mixed for the opened file. New files
@@ -465,7 +528,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   line endings and use LF for new ones. Both bytes of CRLF count toward
   the size limit. The editor indexes line counts by KiB and shapes a
   window of very long lines to keep distant matches visible.
-- load: a regular file through exactly 1 MiB. Only an extra byte exceeds
+- load: a regular file through exactly 10 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
   its save path, selection and history. Even an empty untitled document
@@ -633,7 +696,7 @@ Open looks at the content, never at the name's ending. The worker reads the
 file: a picture's signature selects the viewer, valid UTF-8 without control
 characters (tab, line ends and form feed are allowed) the editor. For
 anything else Files says that the file is neither text nor a supported
-picture. Text above the editor's 1 MiB reports an error.
+picture. Text above the editor's 10 MiB reports an error.
 
 ## wlviewer (apps/gui/viewer)
 
@@ -769,9 +832,8 @@ the timer until Follow is enabled again.
 
 `wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--proc DIR]`,
 600x452: the processes with name, PID, user, state, CPU and memory, a search
-field, an End task button, CPU and memory meters, and the totals (tasks, CPU,
-memory, uptime) in the status bar. It samples the kernel's `/proc` every two
-seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
+field, task controls, four history plots and totals in the status bar.
+The foreground sampling interval starts at two seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
 docs/modules/procfs.md): shares are of all CPUs since the previous sample, so
 the first shows none, and memory is the resident size (what is shared with
 another process counts in both).
@@ -780,6 +842,25 @@ another process counts in both).
   PID. A paste into Search stops at the last complete cluster within 4 KiB,
   including in the replay report. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
   the order round. Up, Down, Page and Home/End select.
+- Ctrl+G cycles through online processors. Each has its own 48-sample
+  history. Memory shows used space. Network and disk show combined traffic
+  in bytes per second. An absent or reset counter leaves a gap. The sampler
+  reads net/dev and diskstats when available, with [Virtio counters](DRIVER_MODULES.md#traffic-counters)
+  as the fallback for the live system.
+- Ctrl+T toggles tree order. Search still finds children of filtered parents.
+  The selection shows the parent PID, threads, open descriptor count and start
+  time since boot. Only the selected PID incurs directory and I/O reads on
+  the next sample. Per-process disk bytes require the read_bytes and
+  write_bytes fields of PID/io. SDK 107 lacks these fields.
+- Ctrl+P asks to stop or continue the selected process. The safe answer
+  has focus. Root processes have an additional warning.
+- Ctrl+S switches to [services](native-init.md). Choose a service with the
+  arrows and Tab to Start or Stop. Confirm the named operation, giving the
+  administrator password when asked. Esc backs out. The service list polls
+  only while visible and freezes during confirmation. The
+  [administrator service](ADMIN.md#desktop-controls) refuses to stop
+  services needed to recover the desktop and Task Manager explains why.
+  If confirmation is lost, check the refreshed service state before retrying.
 - Ending asks first: Delete or End task, then "End task" in the question.
   The question's focus is on Cancel, so Enter alone, or a held key, ends
   nothing. The task gets SIGTERM. One that is still there after three
@@ -787,18 +868,23 @@ another process counts in both).
   once. Neither action raises a [program fault notice](DESKTOP_SHELL.md#program-faults).
 - PID 1, an ended process, the kernel's own records and a process this user may not signal
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
-  decides in the end. Before a signal the start time is read again, so a
-  reused PID is never hit.
+  decides in the end. A changed start time cancels a pending operation.
+  The client rechecks immediately before signalling. PID lookup and signal
+  delivery remain separate system calls.
 
 The window speaks the configured language, English or Chinese.
 
+Each sample budgets 125 ms of delay per millisecond spent sampling or
+charged to the process between samples, whichever is greater. Loss of
+focus multiplies the delay by four. This targets 0.8% of one CPU. Guest
+CPU accounting is needed to check the actual share.
 The sampler stops once the needed records are complete, avoiding a second
 procfs generation just to read EOF. Partial lines still require another read.
 A PID stat record needs a newline after a parseable suffix through RSS,
 since names can contain both closing parentheses and newlines.
 It passes typed rows directly to the core. The signal check and the PID and
-start-time check still run. On a stable list only changed visible rows and
-the bottom totals need painting. List size or control changes can redraw
+start-time check still run. On a stable list only the graphs, changed visible rows,
+details and totals need painting. List size or control changes can redraw
 the window. An unchanged event still waits for the latest event that
 requested a redraw, even when the window has no free buffer.
 
@@ -830,6 +916,33 @@ the desktop is plain only: 桌面 / Desktop (decision 0010).
 
 ## wlsettings (apps/gui/settings)
 
+The native **Desktop keys** page lists accessibility switches, the virtual
+desktop count and the active bindings from `lib/gui/shortcuts.h`.
+Select a row and press Enter. To change a binding press the new chord
+or Escape to cancel. A duplicate or unsupported key leaves the old value
+in place and displays a sentence. Ctrl+Alt+N and F8 are reserved for
+notifications and Shift+F10 for the launcher menu. Reset shortcuts
+restores all defaults.
+The `shortcuts` setting contains one four-digit hexadecimal value per
+row, with the modifier mask above an eight-bit physical key code.
+Capture and dispatch reject larger codes. An invalid or duplicate table
+falls back to the defaults as a unit.
+
+The page refreshes its rows on focus without changing the selection.
+Each accessibility toggle, desktop-count step or shortcut edit reads
+the latest value under the settings lock. Shortcut conflicts are checked
+against that table, so editing one row preserves other windows' changes.
+
+The `desktops` setting defaults to two. `access` combines reduced motion
+(1), larger text (2) and high contrast (4). Reduced motion pauses automatic
+picture animation, keeps pressed buttons stationary and omits transient
+placement overlays. The native
+panel reloads its fonts and okgui programs take the larger font size
+(two additional pixels) on reopening. They refresh the high-contrast
+palette and bindings when focused. Pixel content such as photographs
+keeps its own colours. Applications outside okgui control their own
+fonts and colours. See [native controls](DESKTOP_SHELL.md#native-desktop-controls).
+
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
 display names, the language and the wallpaper as segmented toggles (Left/Right
 or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
@@ -843,6 +956,26 @@ The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
+
+**System** opens Network, Date and time, Keyboard, Mouse, Storage, About
+and Defaults. Use arrows and Enter to open a page, Tab between controls
+and Esc to go back. Apply sends one request. Network and clock controls use
+[admind](ADMIN.md#desktop-controls). The connection summary comes from netd
+and the active resolver configuration. Reopen to see the outcome of DHCP or
+clock synchronisation. A fixed address can interrupt a DHCP attempt.
+Settings shows the setup time zone until a runtime offset overrides it.
+It shows an interrupted sync after timed restarts during a check.
+If a request has no confirmation, reopen the page to check the current
+state before applying again. These settings are runtime changes.
+
+[Seat preferences](SEAT_SESSION.md#seat-preferences) select QWERTY or
+QWERTZ (swap Y and Z, retaining US or UK punctuation from setup), repeat off, normal or fast, and wheel direction
+and steps. Files opens text and .log files independently in Text Editor or
+Logs. Pictures continue to use Viewer. Storage shows filesystem capacity,
+disks reported by devd and logical file sizes by kind under Home. A scan
+stops at 1,024 entries or five subdirectory levels, skips links and marks
+partial results. About reads the release, hardware inventory and installed
+licence directory.
 
 **Sound** shows the native mixer's output format and active programs.
 Select Master or a program and use the five-point buttons or mute.
@@ -944,7 +1077,9 @@ a menu dismissal on focus loss and `close` records a window close request.
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
 `wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlpkg`,
-`wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
+`wldesktop`, `wlgreeter`, `desktop-settings`, `admin`, `passwd` and the setup-only
+`wlinstall`. Wayland adds `wlime` for 18 programs. Native adds `pinyin`,
+`audiod`, `audioctl` and `wavplay` for 21. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 
@@ -986,8 +1121,8 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The application windows set minimum dimensions for their initial
-  layouts. Larger canvases show extra background. There is no terminal reflow.
+  Fixed layouts set minimum dimensions. Terminal accepts size changes
+  on both backends and reflows the primary grid.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
 - A redraw needs both a completed frame and a writable buffer. The

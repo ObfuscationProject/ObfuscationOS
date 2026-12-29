@@ -78,6 +78,9 @@ static void protocol(void)
 {
     static const char* good[] = {
         "OKSEAT1 OPEN\n",
+        "OKSEAT1 KEYBOARD first=0 second=2\n",
+        "OKSEAT1 MOUSE first=1 second=0\n",
+        "OKSEAT1 DEFAULTS first=1 second=1\n",
         "OKSEAT1 ACQUIRED grant=1 generation=7\n",
         "OKSEAT1 ACQUIRE-FAILED grant=3 errno=16\n",
         "OKSEAT1 DISABLED grant=18446744073709551615\n",
@@ -91,6 +94,10 @@ static void protocol(void)
         "OKSEAT1 ERROR code=no-client\n",
     };
     static const char* bad[] = {
+        "OKSEAT1 KEYBOARD first=2 second=0\n",
+        "OKSEAT1 MOUSE first=1 second=3\n",
+        "OKSEAT1 DEFAULTS first=0 second=2\n",
+        "OKSEAT1 DEFAULTS first=0 second=0 uid=0\n",
         "OKSEAT1 OPEN",
         "OKSEAT1 OPEN \n",
         "OKSEAT1  OPEN\n",

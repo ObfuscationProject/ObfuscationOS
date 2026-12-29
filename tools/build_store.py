@@ -121,7 +121,8 @@ def lua(b: Build, source: Path):
     return files
 
 
-TERMINALS = ("vt100", "xterm", "xterm-256color")
+WLTERM = ROOT / "apps/gui/terminal/wlterm.terminfo"
+TERMINALS = ("vt100", "xterm", "xterm-256color", "wlterm-256color")
 TERMINFO = "/var/pkg/store/nano/cur/files/share/terminfo"
 
 
@@ -135,7 +136,10 @@ def build_ncurses(b: Build, ncurses: Path, terminfo: str, terminals=TERMINALS):
     b.log.run([ncurses / "configure", *options], host)
     b.log.run(["make", "-C", "include"], host)
     b.log.run(["make", "-C", "progs", "tic"], host)
-    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(terminals), ncurses / "misc/terminfo.src"], host)
+    standard = [name for name in terminals if name != "wlterm-256color"]
+    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(standard), ncurses / "misc/terminfo.src"], host)
+    if "wlterm-256color" in terminals:
+        b.log.run([host / "progs/tic", "-x", "-o", info, WLTERM], host)
 
     shim = b.shim()
     tools = ["env", f"CC={shim}", "BUILD_CC=gcc", f"AR={b.prefix}ar", f"RANLIB={b.prefix}ranlib",
@@ -396,11 +400,11 @@ RECIPES = {
                   (TCC_PORT / "run.h",), tuple(TCC_RUNTIME)),
     "tmux": Recipe(terminal, "tmux terminal multiplexer",
                    {**CURSES_NOTICE, "tmux/COPYING": "COPYING", "tmux/NOTICES": ROOT / "ports/tmux/NOTICES",
-                    "libevent/LICENSE": "LICENSE"}),
+                    "libevent/LICENSE": "LICENSE"}, (WLTERM,)),
     "htop": Recipe(terminal, "htop interactive process viewer",
                    {**CURSES_NOTICE, "htop/COPYING": "COPYING", "htop/AUTHORS": "AUTHORS"},
-                   (HTOP_INCLUDE / "linux/capability.h", HTOP_INCLUDE.parent / "htoprc")),
-    "less": Recipe(terminal, "less terminal pager", {**CURSES_NOTICE, "less/LICENSE": "LICENSE"}),
+                   (WLTERM, HTOP_INCLUDE / "linux/capability.h", HTOP_INCLUDE.parent / "htoprc")),
+    "less": Recipe(terminal, "less terminal pager", {**CURSES_NOTICE, "less/LICENSE": "LICENSE"}, (WLTERM,)),
     "make": Recipe(gnu_make, "GNU Make build tool", {"make/COPYING": "COPYING", "make/AUTHORS": "AUTHORS"}),
     "tree": Recipe(tree, "tree directory listing", {"tree/LICENSE": "LICENSE"}),
     "curl": Recipe(curl, "curl with Mbed TLS and Mozilla roots", HTTP_NOTICES, HTTP_INPUTS),
@@ -413,7 +417,7 @@ RECIPES = {
     "sqlite": Recipe(sqlite, "SQLite library and command line shell", {"sqlite/NOTICE": "sqlite3.h"}),
     "lua": Recipe(lua, "Lua interpreter, bytecode compiler and library", {"lua/readme.html": "doc/readme.html"}),
     "nano": Recipe(nano, "GNU nano full-screen editor and terminal descriptions",
-                   {"nano/COPYING": "COPYING", "nano/AUTHORS": "AUTHORS", "ncurses/COPYING": "COPYING"}),
+                   {"nano/COPYING": "COPYING", "nano/AUTHORS": "AUTHORS", "ncurses/COPYING": "COPYING"}, (WLTERM,)),
     "mbedtls": Recipe(mbedtls, "Mbed TLS, CA certificates and HTTPS fetch client",
                       {"mbedtls/LICENSE": "LICENSE", "cacert/NOTICE": ROOT / "ports/cacert/NOTICE",
                        "https-fetch/LICENSE": ROOT / "LICENSE"}, tuple(TLS_INPUTS)),

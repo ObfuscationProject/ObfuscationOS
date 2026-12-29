@@ -6,6 +6,7 @@
 
 #include <errno.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 
 struct gui_layer
@@ -13,6 +14,7 @@ struct gui_layer
     gui_shell* shell;
     gui_layer* next;
     gui_window* popup;
+    struct ok_window_layer layout;
 };
 
 struct gui_shell
@@ -252,6 +254,13 @@ gui_layer* gui_layer_open(
     window->transparent = options->transparent;
     window->user = user;
     window->secret = handlers->secret;
+    window->leave = handlers->leave;
+    if (options->preview)
+    {
+        char name[48];
+        snprintf(name, sizeof(name), "okgui-preview-%u-%u", options->preview, options->zone);
+        gui_window_set_title(window, name);
+    }
     if (options->layer == GUI_LAYER_OVERLAY)
     {
         window->dismiss = handlers->dismissed;
@@ -260,6 +269,7 @@ gui_layer* gui_layer_open(
     window->handlers = (gui_window_handlers){
         .draw = handlers->draw,
         .key = handlers->key,
+        .key_cancel = handlers->key_cancel,
         .pointer_button = handlers->pointer_button,
         .pointer_motion = handlers->pointer_motion,
         .pointer_cancel = handlers->pointer_cancel,
@@ -274,11 +284,22 @@ gui_layer* gui_layer_open(
         free(result);
         return NULL;
     }
+    result->layout = layer;
     result->shell = shell;
     result->popup = window;
     result->next = shell->overlays;
     shell->overlays = result;
     return result;
+}
+
+void gui_panel_keyboard(gui_layer* layer, int idle)
+{
+    struct ok_window_layer layout = layer->layout;
+    layout.keyboard = idle ? OK_WINDOW_KEYBOARD_EXCLUSIVE : OK_WINDOW_KEYBOARD_NONE;
+    if (layout.keyboard != layer->layout.keyboard && !native_request(layer->popup, OK_WINDOW_IOC_SET_LAYER, &layout))
+    {
+        layer->layout = layout;
+    }
 }
 
 void gui_layer_close(gui_layer* layer)

@@ -427,6 +427,18 @@ int rs_server_step(struct rs_server* server, uint64_t now)
     {
         return errno == EAGAIN ? drop(client) : -1;
     }
+    if (request.operation == RS_DNS)
+    {
+        if (!count)
+        {
+            return drop(client);
+        }
+        int ok = !client->peer.uid && server->configure && !server->configure(&request);
+        const char* response = ok ? "OKR1 OK\n" : "OKR1 ERROR\n";
+        client->reply.size = strlen(response);
+        memcpy(client->reply.bytes, response, client->reply.size);
+        return 0;
+    }
     struct rs_reply reply;
     rs_dispatch(&request, server->hosts, &reply);
     /* Neither request fragments nor response progress renew this deadline. */

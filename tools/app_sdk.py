@@ -100,6 +100,7 @@ def required_files(arch: str, cxx: dict | None) -> set[str]:
         headers += [prefix + "vector", prefix + cxx["host"] + "/bits/c++config.h"]
     return {*HOST_FILES, "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
             USR + "share/licenses/musl/COPYRIGHT", USR + "share/licenses/musl/NOTICES",
+            USR + "share/licenses/freetype/LICENSE.TXT",
             USR + "share/licenses/freetype/FTL.TXT", USR + "share/licenses/harfbuzz/COPYING",
             USR + "share/licenses/noto-sans/LICENSE", USR + "share/licenses/noto-sans-mono-cjk/LICENSE",
             *(USR + "include/" + name for name in headers), *(USR + "lib/" + name for name in libs),

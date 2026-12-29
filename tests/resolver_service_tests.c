@@ -568,12 +568,41 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #define clock_gettime t_clock
 #define poll t_poll
 #define write t_write
+#include "../apps/lib/publish.h"
 #include "../apps/resolver/hosts.c"
 #include "../apps/resolver/protocol.c"
 #include "../apps/resolver/transport.c"
+
+static char dns_link[16], dns_record[32];
+static int link_error;
+
+static inline ssize_t dns_readlink(const char* path, char* data, size_t size)
+{
+    assert(!strcmp(path, "/run/netd/resolv.conf") && strlen(dns_link) <= size);
+    memcpy(data, dns_link, strlen(dns_link));
+    return (ssize_t)strlen(dns_link);
+}
+
+static int dns_publish(const char* path, const char* data)
+{
+    assert(!strcmp(path, "/run/netd/manual.conf") && strlen(data) < sizeof(dns_record));
+    strcpy(dns_record, data);
+    return 0;
+}
+
+#define readlink dns_readlink
+#define publish_value dns_publish
+#define unlink(path) ((void)(path))
+#define symlink(target, staging) ((void)(target), (void)(staging), 0)
+#define rename(staging, path) ((void)(staging), (void)(path), link_error)
 #define main resolver_daemon_main
 #include "../apps/resolved/main.c"
 #undef main
+#undef readlink
+#undef publish_value
+#undef unlink
+#undef symlink
+#undef rename
 #undef open
 #undef openat
 #undef close
@@ -727,7 +756,13 @@ static void parser_tests(void)
     assert(rs_name_normalize(maximum, 64, name) < 0);
     assert(rs_query_normalize("127.1", 5, name) < 0 && rs_query_normalize("001.2.3.4", 9, name) < 0);
 
-    const char* valid[] = {"OKR1 STATUS\n", "OKR1 LOOKUP localhost\n", "OKR1 LOOKUP 255.0.1.2\n"};
+    const char* valid[] = {
+        "OKR1 DNS auto\n",
+        "OKR1 DNS 192.0.2.53\n",
+        "OKR1 STATUS\n",
+        "OKR1 LOOKUP localhost\n",
+        "OKR1 LOOKUP 255.0.1.2\n"
+    };
     struct rs_request request;
     for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
     {
@@ -744,6 +779,9 @@ static void parser_tests(void)
     const char* folded = "OKR1 LOOKUP LOCALHOST.\n";
     assert(rs_request_parse(folded, strlen(folded), &request) == 1 && !strcmp(request.name, "localhost"));
     const char* bad[] = {
+        "OKR1 DNS 300.1.2.3\n",
+        "OKR1 DNS auto 1\n",
+        "OKR1 DNS 0.0.0.0\n",
         "OKR1 STATUS\r\n",
         "OKR1 STATUS\nx",
         "OKR1 STATUS\nOKR1 STATUS\n",
@@ -1647,8 +1685,53 @@ static void cli_entry_tests(void)
     assert(resolver_cli_main(2, status) == 1 && !cli_output_size);
 }
 
+static int configured;
+
+static int apply_change(const struct rs_request* request)
+{
+    assert(request);
+    ++configured;
+    return 0;
+}
+
+static void manual_dns_test(void)
+{
+    struct rs_request request = {.operation = RS_DNS, .name = "192.0.2.4"};
+    strcpy(dns_link, "manual.conf");
+    strcpy(dns_record, "nameserver 192.0.2.3\n");
+    link_error = -1;
+    int result = configure(&request);
+    assert(!result && !strcmp(dns_record, "nameserver 192.0.2.4\n"));
+    strcpy(dns_link, "lease.conf");
+    assert(configure(&request) && !strcmp(dns_link, "lease.conf"));
+}
+
+static void configuration_tests(void)
+{
+    struct rs_server stale;
+    start(&stale, "OKR1 DNS auto\n");
+    peer_uid = 0;
+    recv_eof = 1;
+    stale.configure = apply_change;
+    assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
+    finish(&stale);
+    for (int user = 1; user >= 0; --user)
+    {
+        struct rs_server server;
+        start(&server, "OKR1 DNS auto\n");
+        peer_uid = user;
+        server.configure = apply_change;
+        assert(!step(&server, 101) && !step(&server, 102));
+        const char* expected = user ? "OKR1 ERROR\n" : "OKR1 OK\n";
+        assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
+        finish(&server);
+    }
+}
+
 int main(void)
 {
+    manual_dns_test();
+    configuration_tests();
     parser_tests();
     hosts_parser_tests();
     file_admission_tests();

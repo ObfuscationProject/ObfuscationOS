@@ -99,6 +99,30 @@ request grants command execution. Both return just `OK` or an error code.
 [Account transactions](native-users.md) describe the lock, verification and
 recovery rules.
 
+## Desktop controls
+
+Task Manager and Settings send one OKADMIN1 CONTROL line with secret=HEX
+and a single request. A root peer uses secret=-. Other users must give
+the administrator password, with the same verification, store recheck and
+denial delay as AUTH. The worker clears the secret before forwarding.
+It accepts PID1 START or STOP, netd address selection, timed ZONE or SYNC
+and resolved DNS. It connects to fixed root services and waits for
+acceptance. This path has no terminal, command line or reusable grant.
+The GUI clears secrets on focus loss and submission and excludes password
+keystrokes and frame digests from replay.
+
+The worker checks that the requesting window is still connected after
+authentication. For STOP, admind returns `ERROR code=required` before
+contacting PID 1 for the administrator broker (`admind`), the desktop
+chain (`devd`, `seatd`, `sessiond`, `compositor`) and the recovery console
+(`console`). It also reserves `init` and `pid1`. PID 1 itself has no row in
+the desktop service graph. This keeps a way to restart services available.
+START and the root console's direct `service-ctl` interface are unchanged.
+
+Keep the connection open for the reply. An explicit refusal reports
+failure. A lost or invalid reply after submission can leave the outcome
+unknown (`ERROR code=uncertain`). Check the current state before retrying.
+
 ## Limits
 
 - It protects the system from mistakes and from other accounts, not from the

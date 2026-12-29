@@ -1,4 +1,5 @@
 /* The kernel has already chosen a window. Only its children need a hit test. */
+#include "../../lib/gui/native/desktop_keys.h"
 #include "bridge.h"
 #include "text_input.h"
 #include "xdg-shell-server-protocol.h"
@@ -338,12 +339,99 @@ static int modifier_key(int code)
     }
 }
 
+static void tile(struct bridge_peer* peer, struct comp_surface* root, int action)
+{
+    struct bridge_window* window = root->xdg->native.window;
+    if (action == GUI_SC_MAXIMIZE || (action == GUI_SC_RESTORE && (!window->saved_width || root->xdg->maximized)))
+    {
+        comp_window_set_maximized(root, action == GUI_SC_MAXIMIZE);
+        return;
+    }
+    struct ok_window_set original = window->attributes;
+    original.fields = OK_WINDOW_SET_LIMITS;
+    struct ok_window_set set = original;
+    int width = window->saved_width, height = window->saved_height;
+    if (action != GUI_SC_RESTORE)
+    {
+        struct ok_window_output output = {.size = sizeof(output)};
+        if (ioctl(peer->fd, OK_WINDOW_IOC_GET_OUTPUT, &output) || !gui_tile_size(&output, action, &width, &height))
+        {
+            return;
+        }
+        if (width < (int)set.minimum_width || height < (int)set.minimum_height
+            || (set.maximum_width && width > (int)set.maximum_width)
+            || (set.maximum_height && height > (int)set.maximum_height))
+        {
+            return;
+        }
+    }
+    set.fields |= OK_WINDOW_SET_STATE;
+    set.state = 0;
+    set.minimum_width = set.maximum_width = width;
+    set.minimum_height = set.maximum_height = height;
+    if (!ioctl(peer->fd, OK_WINDOW_IOC_SET_WINDOW, &set))
+    {
+        if (action == GUI_SC_RESTORE)
+        {
+            window->saved_width = 0;
+        }
+        else if (!window->saved_width)
+        {
+            window->saved_width = window->picture.native.width;
+            window->saved_height = window->picture.native.height;
+        }
+        ioctl(peer->fd, OK_WINDOW_IOC_SET_WINDOW, &original);
+    }
+}
+
+static int desktop_key(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event)
+{
+    if (!root->xdg || !root->xdg->toplevel || !root->xdg->native.window)
+    {
+        return 0;
+    }
+    if (event->flags & OK_WINDOW_RELEASE_CANCELLED)
+    {
+        gui_cancel_shortcuts(&peer->shortcuts, &peer->switch_key);
+        return 0;
+    }
+    gui_key key =
+        {.code = event->values[0], .pressed = event->values[1], .mods = gui_window_modifiers(event->modifiers)};
+    int action = gui_desktop_key(&peer->shortcuts, &peer->switch_key, &key);
+    if (action < 0)
+    {
+        return 0;
+    }
+    if (action == GUI_SC_CLOSE)
+    {
+        comp_xdg_close(root);
+    }
+    else
+    {
+        if (action >= GUI_SC_LEFT_HALF && action <= GUI_SC_BOTTOM_RIGHT)
+        {
+            tile(peer, root, action);
+        }
+        gui_forward_key(action, peer->switch_key);
+    }
+    /* Always pair any modifier already passed to the Wayland seat. */
+    return key.pressed;
+}
+
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event)
 {
     struct comp_server* server = &peer->server;
     struct comp_seat* seat = &server->seat;
     const int32_t* v = event->values;
     uint32_t ms = event->milliseconds;
+    if (event->type == OK_WINDOW_EVENT_FOCUS || event->type == OK_WINDOW_EVENT_SYNC_LOST)
+    {
+        gui_cancel_shortcuts(&peer->shortcuts, &peer->switch_key);
+        if (root && (event->type == OK_WINDOW_EVENT_SYNC_LOST || v[0]))
+        {
+            gui_shortcuts_load(&peer->shortcuts);
+        }
+    }
     if (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON)
     {
         unsigned code = v[0];
@@ -380,6 +468,10 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             if (root && peer->keyboard_root == root && seat->keyboard_focus
                 && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
+                if (desktop_key(peer, root, event))
+                {
+                    break;
+                }
                 peer->keys[v[0]] = v[1] ? event->serial : 0;
                 comp_seat_virtual_key(server, ms, v[0], v[1]);
                 if (v[1])

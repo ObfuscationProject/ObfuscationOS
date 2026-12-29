@@ -156,6 +156,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     """The reference script of one terminal session's markers, and a summary:
     frames (number, consumed, digest), the PTY byte count and the screen rows
     as the guest last reported them."""
+    text = text.replace("\r\n", "\n")
     ready = TERM_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_TERM ready line")
@@ -246,6 +247,7 @@ def event_line(match: re.Match) -> str:
 
 
 def editor_script(text: str) -> tuple[list[str], dict]:
+    text = text.replace("\r\n", "\n")
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
@@ -256,6 +258,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     events, frames, io = 0, [], []
     if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
         lines.append("async")
+    for position, path in re.findall(r"^OK_EDIT recent=(\d+) path=([0-9a-f]+)$", text[ready.end():], re.M):
+        lines.append(f"recent {position} {path}")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
@@ -358,7 +362,7 @@ EVDEV = {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10
          "grave_accent": 41, "shift": 42, "backslash": 43, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
          "m": 50, "comma": 51, "dot": 52, "slash": 53, "spc": 57, "esc": 1, "f10": 68, "pgup": 104, "pgdn": 109,
          "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108,
-         "left": 105, "right": 106}
+         "left": 105, "right": 106, "alt": 56, "super": 125, "f4": 62, "f8": 66, "print": 99}
 
 
 def key_strokes(text: str) -> list[tuple[str, bool]]:

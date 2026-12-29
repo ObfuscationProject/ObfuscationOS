@@ -1,7 +1,9 @@
 /* wlviewer [--size WxH] [--font-dir DIR] [PICTURE] */
 #define _GNU_SOURCE
+#include "access.h"
 #include "filejob.h"
 #include "filewatch.h"
+#include "recent.h"
 #include "viewer.h"
 
 #include <stdio.h>
@@ -27,7 +29,7 @@ typedef struct app
     unsigned events, drawn, cols, rows;
     int focus, turns, zoom;
     gui_file_watch watch;
-    int timed, reload;
+    int timed, reload, reduced;
 } app;
 
 static void decode(void* context)
@@ -66,6 +68,9 @@ static void start(app* a, int advance, int direction)
     gui_window_set_timer(a->chrome.window, gui_exit_pipe[0] < 0 ? 100 : 0);
     if (!advance)
     {
+#ifdef OK_GUI_NATIVE
+        a->reduced = gui_access_read() & GUI_LESS_MOTION;
+#endif
         a->view.message = gui_text("Loading…", "正在加载…");
     }
     /* Never fall back to decoding on the window thread. */
@@ -103,7 +108,7 @@ static void update(app* a)
 
 static void animate(app* a, unsigned delay)
 {
-    if (delay)
+    if (delay && !a->reduced)
     {
         a->timed = 1;
         gui_window_set_timer(a->chrome.window, delay);
@@ -164,6 +169,10 @@ static void completed(app* a)
         strcpy(v->path, r->path);
         if (!r->advance)
         {
+#ifdef OK_GUI_NATIVE
+            struct gui_recent list;
+            gui_recent_list("viewer", &list, r->path);
+#endif
             v->turns = 0;
             viewer_command(v, FIT);
         }
@@ -273,6 +282,21 @@ static void focus(void* user, int focused)
 {
     app* a = user;
     a->chrome.focused = focused;
+#ifdef OK_GUI_NATIVE
+    if (focused)
+    {
+        a->reduced = gui_access_read() & GUI_LESS_MOTION;
+        if (a->reduced && a->timed)
+        {
+            gui_window_set_timer(a->chrome.window, gui_exit_pipe[0] < 0 ? 100 : 0);
+            a->timed = 0;
+        }
+        else if (!a->timed && !a->job.work.run)
+        {
+            animate(a, a->view.picture.delay_ms);
+        }
+    }
+#endif
     gui_window_redraw(a->chrome.window);
 }
 

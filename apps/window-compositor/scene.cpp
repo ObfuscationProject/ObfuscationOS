@@ -158,6 +158,60 @@ void draw_window(const Canvas& canvas, const Item& item)
     }
 }
 
+long long thumbnail(const Scene& scene, const Canvas& canvas, const Item& layer)
+{
+    // Only sample toplevels in this scene. No pixels go back to the shell.
+    const auto* source = find(scene, layer.preview);
+    if (!source || !source->toplevel || !source->pixels || source->content.empty())
+    {
+        return 0;
+    }
+    Rect box{layer.content.x + 14, layer.content.y + 44, 268, 152};
+    const auto clip = box.intersection(canvas.clip).intersection(layer.content);
+    if (clip.empty())
+    {
+        return 0;
+    }
+    const int sw = source->content.width, sh = source->content.height;
+    int width = box.width, height = sh * width / sw;
+    if (height > box.height)
+    {
+        height = box.height;
+        width = sw * height / sh;
+    }
+    if (!width || !height)
+    {
+        return 0;
+    }
+    fill(canvas, OK_THEME_DAI, clip);
+    Rect picture{box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height};
+    const auto part = picture.intersection(clip);
+    for (int y = part.y; y < part.y + part.height; ++y)
+    {
+        auto* row = canvas.row(y);
+        auto* src = source->pixels + ((y - picture.y) * sh / height) * source->pitch;
+        for (int x = part.x; x < part.x + part.width; ++x)
+        {
+            row[x] = src[(x - picture.x) * sw / width] & 0xffffff;
+        }
+    }
+    return part.area();
+}
+
+template <class Paint>
+void outline_strips(Rect box, Paint paint)
+{
+    if (box.empty())
+    {
+        return;
+    }
+    constexpr int line = OK_THEME_FOCUS_LINE;
+    paint(Rect{box.x, box.y, box.width, line});
+    paint(Rect{box.x, box.y + box.height - line, box.width, line});
+    paint(Rect{box.x, box.y + line, line, box.height - 2 * line});
+    paint(Rect{box.x + box.width - line, box.y + line, line, box.height - 2 * line});
+}
+
 void draw_cursor(const Canvas& canvas, const Scene& scene)
 {
     const auto* shape = cursor_shape(scene.cursor);
@@ -202,6 +256,51 @@ Rect extent(const Item& item)
     return area;
 }
 
+unsigned edge_zone(int x, int y, Rect screen)
+{
+    bool top = y < grip, bottom = y >= screen.height - grip;
+    if (x < grip)
+    {
+        return top ? 5 : bottom ? 7 : 1;
+    }
+    if (x >= screen.width - grip)
+    {
+        return top ? 6 : bottom ? 8 : 2;
+    }
+    return top ? 3 : 0;
+}
+
+Rect placement(unsigned zone, Rect screen)
+{
+    Rect work{0, OK_THEME_PANEL_HEIGHT, screen.width, screen.height - OK_THEME_PANEL_HEIGHT};
+    if (work.height < 12 || work.width < 12 || !zone || zone == 4 || zone > 8)
+    {
+        return {};
+    }
+    if (zone == 3)
+    {
+        return work;
+    }
+    if (!(zone % 2))
+    {
+        work.x = work.width / 2;
+    }
+    work.width = work.x ? work.width - work.x : work.width / 2;
+    if (zone >= 5)
+    {
+        if (zone >= 7)
+        {
+            work.y += work.height / 2;
+            work.height -= work.height / 2;
+        }
+        else
+        {
+            work.height /= 2;
+        }
+    }
+    return work;
+}
+
 Rect cursor_area(const Scene& scene)
 {
     const auto* shape = cursor_shape(scene.cursor);
@@ -219,11 +318,32 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
         damage.add_everything();
         return;
     }
+    if (now.placement != before.placement)
+    {
+        const auto mark = [&](Rect strip) { damage.add(strip); };
+        outline_strips(now.placement, mark);
+        outline_strips(before.placement, mark);
+    }
+    const auto expose = [&](const Scene& scene, const Item& item, Rect area)
+    {
+        visible_parts(
+            scene,
+            area,
+            [&](Rect part, std::size_t cover)
+            {
+                if (!cover)
+                {
+                    damage.add(part);
+                }
+            },
+            static_cast<std::size_t>(&item - scene.items.data()) + 1
+        );
+    };
     for (const auto& old : before.windows())
     {
         if (!find(now, old.window))
         {
-            damage.add(extent(old));
+            expose(before, old, extent(old));
         }
     }
     for (std::size_t index = 0; index < now.count; ++index)
@@ -235,17 +355,33 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
         {
             if (old)
             {
-                damage.add(extent(*old));
+                expose(before, *old, extent(*old));
             }
-            damage.add(extent(item));
+            expose(now, item, extent(item));
             continue;
+        }
+        if (item.preview != old->preview)
+        {
+            damage.add(item.content);
+        }
+        else if (item.preview)
+        {
+            const auto* source = find(now, item.preview);
+            const auto* previous = find(before, item.preview);
+            if (!source != !previous
+                || (source && previous
+                    && (source->damage_count || !source->pixels != !previous->pixels
+                        || source->content != previous->content)))
+            {
+                expose(now, item, item.content);
+            }
         }
         if (item.framed
             && (old->focused != item.focused || old->unresponsive != item.unresponsive
                 || old->title_serial != item.title_serial || !old->title.pixels != !item.title.pixels))
         {
             const auto frame = outline(item);
-            damage.add({frame.x, frame.y, frame.width, OK_THEME_TITLE_HEIGHT});
+            expose(now, item, {frame.x, frame.y, frame.width, OK_THEME_TITLE_HEIGHT});
         }
         if (!item.pixels)
         {
@@ -257,18 +393,7 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
             part.x += item.content.x;
             part.y += item.content.y;
             // A change under an opaque picture can wait until it is exposed.
-            visible_parts(
-                now,
-                part.intersection(item.content),
-                [&](Rect area, std::size_t first)
-                {
-                    if (!first)
-                    {
-                        damage.add(area);
-                    }
-                },
-                index + 1
-            );
+            expose(now, item, part.intersection(item.content));
         }
     }
     // Windows that are above others than before.
@@ -291,8 +416,55 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
     }
 }
 
-void compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
+long long mirror(const Canvas& source, const Canvas& target, const Damage& damage, bool reset)
 {
+    const int sw = source.clip.width, sh = source.clip.height;
+    const int tw = target.clip.width, th = target.clip.height;
+    if (sw <= 0 || sh <= 0 || tw <= 0 || th <= 0)
+    {
+        return 0;
+    }
+    int width = tw, height = sh * tw / sw;
+    if (height > th)
+    {
+        height = th;
+        width = sw * th / sh;
+    }
+    if (!width || !height)
+    {
+        return 0;
+    }
+    const int left = (tw - width) / 2, top = (th - height) / 2;
+    Damage full(source.clip);
+    if (reset)
+    {
+        fill(target, OK_THEME_INK, target.clip);
+        full.add_everything();
+    }
+    long long copied = 0;
+    for (auto area : reset ? full : damage)
+    {
+        const int x0 = (area.x * width + sw - 1) / sw;
+        const int x1 = ((area.x + area.width) * width + sw - 1) / sw;
+        const int y0 = (area.y * height + sh - 1) / sh;
+        const int y1 = ((area.y + area.height) * height + sh - 1) / sh;
+        for (int y = y0; y < y1; ++y)
+        {
+            auto* to = target.row(top + y) + left;
+            const auto* from = source.row(y * sh / height);
+            for (int x = x0; x < x1; ++x)
+            {
+                to[x] = from[x * sw / width];
+            }
+        }
+        copied += (x1 - x0) * (y1 - y0);
+    }
+    return copied;
+}
+
+FramePixels compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
+{
+    FramePixels pixels{};
     for (const auto& part : damage)
     {
         const Canvas target{canvas.pixels, canvas.pitch, part.intersection(canvas.clip)};
@@ -306,9 +478,11 @@ void compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
             [&](Rect area, std::size_t first)
             {
                 const Canvas piece{target.pixels, target.pitch, area};
+                pixels.composed += area.area();
                 if (first)
                 {
                     const auto& base = scene.items[first - 1];
+                    pixels.copied += area.area();
                     draw(piece, base.pixels, base.pitch, false, base.content);
                 }
                 else
@@ -317,11 +491,22 @@ void compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
                 }
                 for (; first < scene.count; ++first)
                 {
-                    draw_window(piece, scene.items[first]);
+                    const auto& item = scene.items[first];
+                    if (item.pixels && !item.alpha)
+                    {
+                        pixels.copied += area.intersection(item.content).area();
+                    }
+                    draw_window(piece, item);
+                    if (item.preview)
+                    {
+                        pixels.copied += thumbnail(scene, piece, item);
+                    }
                 }
             }
         );
+        outline_strips(scene.placement, [&](Rect strip) { fill(target, OK_THEME_CINNABAR, strip); });
         draw_cursor(target, scene);
     }
+    return pixels;
 }
 } // namespace ok::screen

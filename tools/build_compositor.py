@@ -395,9 +395,9 @@ BRIDGE_DIR = ROOT / "apps/wayland-bridge"
 BRIDGE = [BRIDGE_DIR / name for name in ("session.c", "server.c", "surfaces.c", "input.c", "clipboard.c", "picture.c")]
 BRIDGE += [ROOT / "apps/compositor" / name for name in
            ("surface.c", "xdg.c", "seat.c", "text_input.c", "data_device.c", "output.c")]
-BRIDGE += [BRIDGE_DIR / "text.c", ROOT / "lib/gui/canvas.c"]
+BRIDGE += [BRIDGE_DIR / "text.c", ROOT / "lib/gui/canvas.c", ROOT / "lib/gui/names.c", ROOT / "lib/gui/fileio.c"]
 BRIDGE_HEADERS = [BRIDGE_DIR / name for name in ("bridge.h", "bridge_protocol.h", "picture.h")]
-BRIDGE_HEADERS += [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h"]
+BRIDGE_HEADERS += [ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/shortcuts.h", ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h", ROOT / "lib/gui/access.h"]
 BRIDGE_PROTOCOLS = ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")
 BRIDGE_FLAGS = ["-D_POSIX_C_SOURCE=200809L", "-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
 BRIDGE_LICENCES = {"wayland": "COPYING", "wayland-protocols": "COPYING", "pixman": "COPYING",

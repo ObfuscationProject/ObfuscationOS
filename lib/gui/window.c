@@ -9,7 +9,9 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
 #include "gui.h"
+#include "notify.h"
 #include "ok-shell-v1-client-protocol.h"
+#include "seat_options.h"
 #include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
@@ -48,7 +50,7 @@ struct gui_window
     struct xdg_surface* xdg_surface;
     struct xdg_toplevel* toplevel;
     struct gui_shm pool;
-    int width, height;
+    int width, height, proposed_width, proposed_height;
     int configured, frame_due, quit, status;
     gui_damage damage;
     gui_buffer_age age[2];
@@ -155,6 +157,24 @@ static void xdg_surface_configure(void* data, struct xdg_surface* xdg_surface, u
 {
     gui_window* window = data;
     xdg_surface_ack_configure(xdg_surface, serial);
+    if (window->proposed_width && window->proposed_height)
+    {
+        int w = window->proposed_width, h = window->proposed_height;
+        if (w != window->width || h != window->height)
+        {
+            gui_shm_destroy(&window->pool);
+            if (window->configured && gui_shm_create(&window->pool, window->shm, w, h, 2, WL_SHM_FORMAT_XRGB8888))
+            {
+                gui_window_quit(window, 1);
+                return;
+            }
+            window->width = w;
+            window->height = h;
+            memset(window->age, 0, sizeof(window->age));
+            window->damage.count = 0;
+        }
+        window->proposed_width = window->proposed_height = 0;
+    }
     window->configured = 1;
     gui_window_redraw(window);
 }
@@ -169,9 +189,13 @@ static void toplevel_configure(
     struct wl_array* states
 )
 {
-    /* The window keeps its own size: the compositor accepts and ignores
-     * resizing (docs/COMPOSITOR.md). */
-    (void)data, (void)toplevel, (void)width, (void)height, (void)states;
+    (void)toplevel, (void)states;
+    gui_window* window = data;
+    if (window->handlers.resizable && width > 0 && height > 0 && width <= 4096 && height <= 4096)
+    {
+        window->proposed_width = width;
+        window->proposed_height = height;
+    }
 }
 
 static void toplevel_close(void* data, struct xdg_toplevel* toplevel)
@@ -232,6 +256,7 @@ static void keyboard_enter(
     {
         return;
     }
+    gui_seat_refresh(&window->repeat);
     gui_clip_serial(window->clip, serial);
     if (window->handlers.focus)
     {
@@ -286,9 +311,14 @@ static void keyboard_key(
     }
     gui_clip_serial(window->clip, serial);
     gui_key translated;
-    gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    gui_key_translate(
+        gui_seat_code(&window->repeat, key),
+        window->mods,
+        state == WL_KEYBOARD_KEY_STATE_PRESSED,
+        &translated
+    );
     gui_repeat_input(&window->repeat, window->handlers.widgets, &translated, gui_now_ms());
-    if (window->handlers.key)
+    if (!gui_notify_key(&translated) && window->handlers.key)
     {
         window->handlers.key(window->user, &translated);
         gui_repeat_sync(&window->repeat, window->handlers.widgets);
@@ -382,6 +412,10 @@ static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time
     window->pointer_y = wl_fixed_to_int(y);
     if (window->handlers.pointer_motion)
     {
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
         window->handlers.pointer_motion(window->user, window->pointer_x, window->pointer_y);
     }
 }
@@ -421,6 +455,10 @@ static void pointer_button(
     }
     if (window->handlers.pointer_button)
     {
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
         window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button, pressed);
         gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
@@ -436,7 +474,16 @@ static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, 
     }
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && window->handlers.wheel)
     {
-        window->handlers.wheel(window->user, window->pointer_x, window->pointer_y, value > 0 ? 1 : -1);
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
+        window->handlers.wheel(
+            window->user,
+            window->pointer_x,
+            window->pointer_y,
+            gui_seat_scroll(&window->repeat, value > 0 ? 1 : -1)
+        );
     }
 }
 

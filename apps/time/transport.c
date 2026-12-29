@@ -421,6 +421,18 @@ int ts_server_step(struct ts_server* server, uint64_t now)
     {
         return errno == EAGAIN ? drop(client) : -1;
     }
+    if (request.operation == TS_ZONE || request.operation == TS_SYNC)
+    {
+        if (!count)
+        {
+            return drop(client);
+        }
+        int ok = !client->peer.uid && server->configure && !server->configure(&request);
+        const char* response = ok ? "OKT1 OK\n" : "OKT1 ERROR\n";
+        client->reply.size = strlen(response);
+        memcpy(client->reply.bytes, response, client->reply.size);
+        return 0;
+    }
     struct ts_reply reply;
     ts_dispatch(&request, &client->peer, &server->manual_updates, &reply);
     /* Neither fragments nor a synchronous setter renew this fixed deadline. */

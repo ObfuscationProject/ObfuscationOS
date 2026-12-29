@@ -15,18 +15,18 @@
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
  *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
  *     (N: plain names + 2 * locale mode + 6 * wallpaper + 18 * a Chinese window)
- *            N = plain + 2 * locale mode + 6 * wallpaper; titles: the title in each style
  *   OK_PREFS io=save path=HEX to=- result=E
  *   OK_PREFS retitle=HEX                    the style changed the window title
  *   OK_PREFS ev=N key=... | button=... | wheel=...
  *   OK_PREFS frame=F events=N names=fun|plain locale=M wallpaper=W focus=F digest=0x...
- *   OK_PREFS password-frame=F digest=- | password=changed|failed
+ *   OK_PREFS password-frame=F digest=- | password=changed|failed | control=changed|failed|uncertain
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
 #include "display_client.h"
 #include "gui.h"
 #include "prefs.h"
+#include "system.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -65,11 +65,17 @@ static void report_hex(char* out, size_t capacity, const char* text)
     gui_hex(out, text, length);
 }
 
-static int real_save(void* context, const char* key, const char* value)
+static int real_edit(void* context, const char* key, const char* value, const gui_settings_edit* edit)
 {
     (void)context;
     int replaced;
-    int error = gui_settings_set_result(&key, &value, 1, &replaced);
+    int error = gui_settings_apply(&key, &value, 1, &replaced, edit);
+#ifdef OK_GUI_NATIVE
+    if (replaced && (!strcmp(key, "access") || !strcmp(key, "shortcuts")))
+    {
+        gui_window_preferences(((struct app*)context)->window);
+    }
+#endif
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_operation_error("OK_PREFS", "save", error);
@@ -79,6 +85,11 @@ static int real_save(void* context, const char* key, const char* value)
     }
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
+}
+
+static int real_save(void* context, const char* key, const char* value)
+{
+    return real_edit(context, key, value, NULL);
 }
 
 static void connect_display(struct app* app)
@@ -97,8 +108,21 @@ static void password_done(struct app* app, enum pw_result result)
     gui_window_unwatch(app->window, app->password.fd);
     close(app->password.fd);
     app->password.fd = -1;
-    prefs_password_result(&app->prefs, result);
-    gui_report("OK_PREFS password=%s\n", result == PW_CHANGED ? "changed" : "failed");
+    if (app->prefs.page)
+    {
+        prefs_system_result(&app->prefs, result);
+    }
+    else
+    {
+        prefs_password_result(&app->prefs, result);
+    }
+    gui_report(
+        "OK_PREFS %s=%s\n",
+        app->prefs.page ? "control" : "password",
+        result == PW_CHANGED                        ? "changed"
+        : app->prefs.page && result == PW_UNCERTAIN ? "uncertain"
+                                                    : "failed"
+    );
     gui_window_redraw(app->window);
 }
 
@@ -120,10 +144,8 @@ static void timeout(void* user)
     }
 }
 
-static enum pw_result change_password(void* context, const gui_secret fields[3])
+static enum pw_result watch_password(struct app* app, enum pw_result result)
 {
-    struct app* app = context;
-    enum pw_result result = pw_start(&app->password, NULL, fields);
     if (result == PW_WAITING)
     {
         if (gui_window_watch(app->window, app->password.fd, POLLIN))
@@ -135,6 +157,35 @@ static enum pw_result change_password(void* context, const gui_secret fields[3])
         gui_window_set_timer(app->window, PW_TIMEOUT_MS);
     }
     return result;
+}
+
+static enum pw_result change_password(void* context, const gui_secret fields[3])
+{
+    struct app* app = context;
+    return watch_password(app, pw_start(&app->password, NULL, fields));
+}
+
+static enum pw_result system_control(void* context, const char* command, const gui_secret* secret)
+{
+    struct app* app = context;
+    if (!strncmp(command, "OKSEAT1 ", 8))
+    {
+        char request[100], reply[64];
+        snprintf(request, sizeof(request), "%s\n", command);
+        int n = gui_control("/run/seatd.sock", 0, request, reply, sizeof(reply));
+        if (n == 11 && !memcmp(reply, "OKSEAT1 OK\n", 11))
+        {
+            return PW_CHANGED;
+        }
+        return n < 0 || (n > 20 && reply[n - 1] == '\n' && !memcmp(reply, "OKSEAT1 ERROR code=", 19)) ? PW_FAILED
+                                                                                                      : PW_UNCERTAIN;
+    }
+    return watch_password(app, pw_control(&app->password, command, secret));
+}
+
+static int sensitive(const prefs_app* app)
+{
+    return app->password_page || (app->admin && app->admin->visible);
 }
 
 static void after_event(struct app* app)
@@ -166,7 +217,7 @@ static void after_event(struct app* app)
     {
         gui_window_redraw(app->window);
     }
-    else if (!app->prefs.password_page)
+    else if (!sensitive(&app->prefs))
     {
         gui_report("OK_PREFS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
     }
@@ -191,11 +242,11 @@ static void key(void* user, const gui_key* key_event)
     struct app* app = user;
     unsigned code = key_event->code % (8 * sizeof(app->secret_keys));
     unsigned char *held = &app->secret_keys[code / 8], bit = (unsigned char)(1u << code % 8);
-    if (app->prefs.password_page && key_event->pressed)
+    if (sensitive(&app->prefs) && key_event->pressed)
     {
         *held |= bit;
     }
-    int secret = app->prefs.password_page || (*held & bit);
+    int secret = sensitive(&app->prefs) || (*held & bit);
     if (!key_event->pressed)
     {
         *held &= (unsigned char)~bit;
@@ -273,13 +324,24 @@ static void ready(void* user, int fd, short events)
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
-    if (app->prefs.display_page || app->prefs.sound_page)
-    {
-        gui_ui_wheel(&app->prefs.ui, x, y, steps);
-    }
+    prefs_wheel(&app->prefs, x, y, steps);
     gui_report("OK_PREFS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     after_event(app);
 }
+
+#ifdef OK_GUI_NATIVE
+static void cancel_capture(void* user)
+{
+    struct app* app = user;
+    if (app->prefs.capture)
+    {
+        app->prefs.capture = 0;
+        app->prefs.keys.super_down = 0;
+        gui_set_text(app->prefs.status, gui_text("Shortcut unchanged.", "快捷键未更改。"));
+        gui_window_redraw(app->window);
+    }
+}
+#endif
 
 static void focus(void* user, int focused)
 {
@@ -288,7 +350,17 @@ static void focus(void* user, int focused)
     {
         return;
     }
-    if (!focused && app->prefs.password_page)
+#ifdef OK_GUI_NATIVE
+    if (focused && app->prefs.options->visible)
+    {
+        prefs_refresh_desktop(&app->prefs);
+    }
+    else if (!focused)
+    {
+        cancel_capture(app);
+    }
+#endif
+    if (!focused && sensitive(&app->prefs))
     {
         prefs_clear_password(&app->prefs);
     }
@@ -300,7 +372,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     prefs_draw(&app->prefs, canvas);
-    app->drawn_password = app->prefs.password_page;
+    app->drawn_password = sensitive(&app->prefs);
     app->drawn_events = app->events;
     app->drawn_plain = app->prefs.plain;
     app->drawn_locale = app->prefs.locale_mode;
@@ -373,7 +445,18 @@ int main(int argc, char** argv)
         return fail("fonts");
     }
     app.password.fd = -1;
-    prefs_io io = {.save = real_save, .change = change_password, .sound = audio_control, .context = &app};
+    prefs_io io = {
+        .save = real_save,
+        .change = change_password,
+        .sound = audio_control,
+        .context = &app,
+        .inspect = inspect_system,
+        .control = system_control,
+        .administrator = !geteuid()
+    };
+#ifdef OK_GUI_NATIVE
+    io.edit = real_edit;
+#endif
     if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
@@ -401,6 +484,8 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
 #ifdef OK_GUI_NATIVE
+        .capture_shortcut = &app.prefs.capture,
+        .key_cancel = cancel_capture,
         .text_state = text_state,
         .text_edit = text_edit,
 #endif
