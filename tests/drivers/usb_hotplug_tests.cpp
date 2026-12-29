@@ -76,7 +76,7 @@ void check(bool passed, int line)
 #define CHECK(condition) check(bool(condition), __LINE__)
 
 u64 ticks = 1;
-usb::ClassDriver* driver{};
+usb::ClassDriver* class_driver{};
 display::InputDevice* inputs[3]{};
 display::Seat seat;
 int housekeeping{}; // Seat service passes between the reader's GET_INFO and read.
@@ -1613,7 +1613,7 @@ void boot(std::string_view scenario)
     Model::change(1, tablet);
     if (scenario == "duplicate")
     {
-        CHECK(controller.initialize({}) && driver->bind(controller, 3));
+        CHECK(controller.initialize({}) && class_driver->bind(controller, 3));
         auto& device = controller.memory_->devices[0];
         CHECK(device.live && device.interrupt_running);
         const auto trb = controller.dma(&device.interrupt.trbs[0]);
@@ -1648,7 +1648,7 @@ void boot(std::string_view scenario)
         Model::change(2, mouse);
     }
     CHECK(controller.initialize({}));
-    CHECK(driver->bind(controller, scenario == "priority" ? 1 : 2));
+    CHECK(class_driver->bind(controller, scenario == "priority" ? 1 : 2));
     if (scenario == "priority" || scenario == "gone")
     {
         CHECK((inputs[0] != nullptr) == (scenario == "gone") && inputs[1] && !inputs[2]);
@@ -1896,8 +1896,8 @@ Status native_module_publish_device(
     }
     if (type == ModuleDeviceClass::generic)
     {
-        CHECK(name == usb::hid_device && interface == usb::class_interface && !driver);
-        driver = static_cast<usb::ClassDriver*>(object);
+        CHECK(name == usb::hid_device && interface == usb::class_interface && !class_driver);
+        class_driver = static_cast<usb::ClassDriver*>(object);
         return Status::success();
     }
     CHECK(type == ModuleDeviceClass::input && interface == display::input_interface);
@@ -1935,7 +1935,7 @@ int main(int argc, char** argv)
         failed_start();
     }
     CHECK(controller.initialize({}));
-    CHECK(driver->bind(controller, argc > 1 ? 2 : 3));
+    CHECK(class_driver->bind(controller, argc > 1 ? 2 : 3));
     if (argc > 1)
     {
         CHECK(!inputs[0] && inputs[1] && inputs[2]);

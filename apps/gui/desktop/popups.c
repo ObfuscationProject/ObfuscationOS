@@ -144,12 +144,13 @@ static void picture(gui_canvas* canvas, const dk_entry* entry, int x, int y)
             uint32_t src = entry->pixels[(j * entry->height / h) * entry->width + i * entry->width / w];
             uint32_t* dest = &canvas->pixels[dy * canvas->stride + dx];
             unsigned alpha = 255 - (src >> 24);
-            uint32_t rgb = src & 0xffffff;
+            uint32_t rgb = src & 0x00ffffffu;
             for (int shift = 0; shift < 24; shift += 8)
             {
                 rgb += (((*dest >> shift) & 255) * alpha / 255) << shift;
             }
-            *dest = rgb;
+            // That one colour means a hole.
+            *dest = rgb == GUI_TRANSPARENT ? rgb ^ 1 : rgb;
         }
     }
 }
