@@ -59,8 +59,7 @@ jobs:
           xmake-version: latest
       - name: Install QEMU runtime libraries
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          .github/apt.sh libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - name: Key the package by host, target and kernel build configuration
         id: recipe
         run: echo "key=systoolchain-0.1.1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ hashFiles('xmake.lua', 'xmake/arch.lua') }}" >> "$GITHUB_OUTPUT"
@@ -100,8 +99,7 @@ jobs:
           sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs qemu-system-x86 \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs qemu-system-x86 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - name: Locate the archive-backed notice check
         id: notices
@@ -162,8 +160,7 @@ jobs:
           toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs qemu-system-x86 \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs qemu-system-x86 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - name: Configure distro using artifacts
         run: xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk
@@ -237,8 +234,7 @@ jobs:
           key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json', 'ports/vim/port.json', 'ports/ncurses/port.json') }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - name: Fetch pinned musl, BusyBox, Vim and ncurses archives
         id: archives
@@ -336,8 +332,7 @@ jobs:
           key: store-gcc-${{ hashFiles('docs/plans/contracts/mips64-softfp.json') }}
       - name: Install host tools and resolve the compiler
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
           if [[ $GUEST == true ]]; then
             xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk
           else
@@ -380,14 +375,14 @@ jobs:
       - name: Supply the missing PowerPC soft-float multilib
         if: matrix.arch == 'ppc'
         run: |
-          sudo apt-get install -y clang-18
+          .github/apt.sh clang-18
           prefix="$HOME/store-powerpc"
           mkdir -p "$prefix/bin"
           for tool in ar as ld nm objcopy objdump ranlib readelf strip; do
             ln -sf "$TOOLCHAIN/bin/powerpc-eabi-$tool" "$prefix/bin/"
           done
           if [[ '${{ steps.multilib.outputs.cache-hit }}' != true ]]; then
-            sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
+            .github/apt.sh libgmp-dev libmpfr-dev libmpc-dev
             mkdir -p "$RUNNER_TEMP/gcc" "$RUNNER_TEMP/objects"
             export PATH="$prefix/bin:$PATH"
             tar -xf "$GCC_ARCHIVE" --strip-components=1 -C "$RUNNER_TEMP/gcc"
@@ -477,8 +472,7 @@ jobs:
           key: port-archives-${{ hashFiles('ports/e2fsprogs/port.json', 'ports/python/port.json', 'ports/zlib/port.json') }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bzip2 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - uses: ./.github/actions/restore-build
         with:
@@ -578,8 +572,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bison libexpat1-dev
+          .github/apt.sh build-essential bison libexpat1-dev
       - uses: ./.github/actions/desktop-inputs
       - name: Build the scanner and the font subsets
         run: |
@@ -608,8 +601,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bison libexpat1-dev
+          .github/apt.sh build-essential bison libexpat1-dev
       - uses: ./.github/actions/desktop-inputs
       - uses: ./.github/actions/restore-build
         with:
@@ -650,8 +642,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential bison libexpat1-dev
+          .github/apt.sh build-essential bison libexpat1-dev
       - uses: ./.github/actions/desktop-inputs
       - uses: ./.github/actions/restore-build
         with:
@@ -711,8 +702,7 @@ jobs:
           toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - uses: ./.github/actions/desktop-inputs
       - uses: ./.github/actions/restore-build
@@ -850,8 +840,7 @@ jobs:
           toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
       - name: Install host dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+          .github/apt.sh build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
       - uses: ./.github/actions/desktop-inputs
       - uses: ./.github/actions/restore-build
