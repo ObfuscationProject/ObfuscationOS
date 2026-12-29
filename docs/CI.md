@@ -151,6 +151,18 @@ soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
 okcrt lane only.
 
+## Optional store
+
+`store-packages` cross-builds the [store set](STORE.md) on all ten profiles.
+It caches SysToolchain and the archive inputs and rechecks the pins on
+each run. The x86_64 and arm32 jobs reuse the verified SDK and ports
+artifacts. Each package gets a fresh copy of the ext4 image for
+`scripts/test_store_package.py`. The other profiles need only the cross
+compiler and musl. The mips64 job builds the binary128 supplement. The
+ppc job uses the same pinned GCC sources to build and cache a multilib
+PowerPC compiler with SysToolchain binutils and uses the audited Clang 18
+frontend. The job uploads the build report, logs and guest results.
+
 ## Desktop
 
 The [compositor](COMPOSITOR.md) and [desktop](DESKTOP_APPS.md) jobs share

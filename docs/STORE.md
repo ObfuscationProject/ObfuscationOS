@@ -1,7 +1,7 @@
 # Additional store packages
 
-These optional programs use unmodified upstream sources. They do not change
-the image, kernel SDK, Python interpreter or package manager. All ten profiles
+These optional programs compile from unmodified upstream sources. A signed
+product seed can offer them offline without preinstalling them. All ten profiles
 use the static musl 1.2.5 build from [ports](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
 
@@ -23,15 +23,27 @@ inventory check, or an exported source tree.
 for name in sqlite lua nano ncurses mbedtls cacert; do
     python3 -B tools/ports.py fetch --name "$name" --dir ARCHIVES
 done
-python3 -B tools/build_store.py --name sqlite --arch x86_64 --mode release \
-    --archives ARCHIVES --musl-build MUSL --toolchain TOOLCHAIN --out OUT
+python3 -B tools/build_store.py --name all --arch x86_64 --mode release \
+    --archives ARCHIVES --musl-build MUSL --toolchain TOOLCHAIN --out OUT \
+    --track "$TRACK" --minimum-abi "$MIN_ABI"
 ```
 
-Repeat for each package with a fresh output directory. Supply the matching
-`--ppc-clang` on ppc and `--softfp-build` and `--softfp-manifest-sha256` on
-mips64. The tool builds serially, records commands and inputs in
-`manifest.json`, checks stripped static Linux executables and writes
-`packages/NAME-VERSION.okpkg`. See [PACKAGES](PACKAGES.md) for signing.
+Use a fresh output directory and the admitted musl build for this profile.
+Supply the matching `--ppc-clang` on ppc and both `--softfp-build` and
+`--softfp-manifest-sha256` on mips64. The tool builds serially, checks stripped static Linux executables
+and tests the combined repository with the guest format parser. It stops
+on the first error. Check `OUT/report.json` for the overall status, package
+paths, sizes and hashes. Each `OUT/NAME/manifest.json` records commands,
+inputs and the private `package.producer` record.
+
+Use `OUT/packages` as the repository and `OUT/catalogue.json` as the private
+catalogue for [indexing and signing](PACKAGES.md#product-seed). The builder
+does not hold a signing key. Omit both track and ABI options to build
+without a catalogue. For a single package, use e.g. `--name sqlite` without
+those options. Its manifest and `packages/` are directly under `OUT`.
+Keep the manifests and catalogue private because they contain build paths.
+Keep the pinned archives for [release packaging](RELEASES.md).
+
 The active package root is `/var/pkg/store/NAME/cur/files`. Only commands are
 exported. See `share/licenses` there for upstream notices, including musl.
 
@@ -49,12 +61,29 @@ The guest installs from a signed repository, exercises the program before
 and after a synced power cut, verifies the package, removes it and checks
 the disk and exports. Keep results outside the OS tree.
 
+The `store-packages` CI job builds the set on all ten profiles and runs
+this guest check for each package on x86_64 and arm32.
+
+## Add a package
+
+Pin the port and all its dependencies under `ports/`. Add its builder and
+one `RECIPES` entry in `tools/build_store.py`. The builder receives its
+source tree and the dependency trees by name, except for musl. Return a map
+from installed paths to files. The recipe maps paths under `share/licenses`
+to paths within the corresponding port archive or to local `Path` objects.
+List any additional OS inputs in the recipe. The build, signing, seed
+admission, CI fetch and release notice checks use this table and the port
+dependency graph. Add a guest exercise to `scripts/test_store_package.py`
+and test the new builder with small archives in `tests/tools/test_build_store.py`.
+
 ## SQLite
 
 Install with `admin pkg install sqlite`. Run `sqlite3 data.db` or
 `sqlite3 :memory: 'select 6*7;'`. The shell links the packaged library.
 Loadable extensions are disabled. The guest checks commit, rollback,
 persistence and integrity. This does not add the Python sqlite3 module.
+Only the installed `sqlite3.h` changes the sample URI path to
+`/var/db/data.db` so the examples pass the release home-directory check.
 
 ## Lua
 
@@ -69,6 +98,8 @@ Fetch both ports and build with `--name nano`. Host gcc and make build
 `tic` from the same ncurses archive. It compiles the vt100 (login default),
 xterm and xterm-256color entries. The target library searches the active
 package's `share/terminfo`. No system terminfo installation is needed.
+Use the release makefiles and nano's portable terminal handling. The
+editor does not probe Linux virtual consoles.
 Install with `admin pkg install nano`, then run `nano notes.txt`.
 The guest types text on a vt100 console, saves on exit and reads it back
 after reboot. Also check resizing and editing in a terminal session.

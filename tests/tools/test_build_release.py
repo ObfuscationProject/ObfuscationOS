@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
-from test_package_seed import approved_keys, producer, product_input  # noqa: E402
+from test_package_seed import BUILD_ROOT, approved_keys, producer, product_input  # noqa: E402
 import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402

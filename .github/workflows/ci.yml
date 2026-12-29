@@ -14,9 +14,10 @@ on:
 #
 # The static musl userland (BusyBox on musl as /bin, docs/qualification/
 # MUSL_USERLAND.md) runs in `musl-userland` on x86_64 and arm32 only. ppc runs
-# the okcrt lane alone: the SysToolchain 0.1.1 powerpc-eabi archive is built
+# only the okcrt guest lane. The SysToolchain 0.1.1 powerpc-eabi archive is built
 # --disable-multilib, so it has no soft-float `nof` libgcc and tools/ports.py
 # refuses it for ports (SysToolchain issue #1, ObfuscationOS issue #7).
+# The ten-profile store build supplies its own multilib GCC on ppc.
 #
 # The Wayland compositor and the desktop applications (docs/COMPOSITOR.md,
 # docs/DESKTOP_APPS.md) share assets and references. `desktop-host` runs the model
@@ -284,6 +285,154 @@ jobs:
             build/ports/*/*.log
             build/ports/*/manifest.json
             build/desktop/net/build.log
+  store-packages:
+    needs: [kernel-sdk, ports]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [i386, x86_64, aarch64, arm32, rv64, rv32, loongarch64, mips, mips64, ppc]
+    env:
+      ARCH: ${{ matrix.arch }}
+      GUEST: ${{ matrix.arch == 'x86_64' || matrix.arch == 'arm32' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-sdk
+        if: env.GUEST == 'true'
+        with:
+          arch: ${{ matrix.arch }}
+          sha256: ${{ needs.kernel-sdk.outputs[matrix.arch] }}
+          toolchain-key: ${{ needs.kernel-sdk.outputs[format('key_{0}', matrix.arch)] }}
+      - uses: ./.github/actions/restore-build
+        if: env.GUEST == 'true'
+        with:
+          name: ports-${{ matrix.arch }}-debug
+          sha256: ${{ needs.ports.outputs[matrix.arch] }}
+      - uses: xmake-io/github-action-setup-xmake@v1
+        if: env.GUEST != 'true'
+        with:
+          xmake-version: latest
+      - uses: actions/cache@v4
+        if: env.GUEST != 'true'
+        with:
+          path: ~/.xmake/packages/s/systoolchain
+          key: store-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ hashFiles('xmake.lua', '.github/workflows/ci.yml') }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/store-archives
+          key: store-archives-${{ hashFiles('ports/*/port.json', 'tools/build_store.py') }}
+      - uses: actions/cache@v4
+        if: matrix.arch == 'ppc' || matrix.arch == 'mips64'
+        with:
+          path: ~/store-gcc
+          key: store-gcc-${{ hashFiles('docs/plans/contracts/mips64-softfp.json') }}
+      - name: Install host tools and resolve the compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          if [[ $GUEST == true ]]; then
+            xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk
+          else
+            # Only the guest build needs the distro targets and an SDK.
+            cd "$RUNNER_TEMP"
+            cat > xmake.lua <<'LUA'
+          add_repositories("obfuscation-repo https://github.com/ObfuscationProject/ObfuscationRepo.git")
+          add_requires("systoolchain 0.1.1", {system = false, configs = {build_from_source = false}})
+          includes(path.join(os.getenv("GITHUB_WORKSPACE"), "xmake/tasks.lua"))
+          LUA
+            xmake f -y -m debug -a "$ARCH"
+          fi
+          toolchain=$(xmake toolchain-dir | tail -1)
+          test -d "$toolchain/bin"
+          echo "TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Fetch and recheck the store closure
+        run: |
+          PYTHONPATH=tools python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import build_store, ports, release_records
+          descriptors = ports.load()
+          for name in ports.order(descriptors, list(build_store.RECIPES)):
+              archive = ports.fetch(descriptors[name], Path.home() / "store-archives")
+              if name == "musl":
+                  with open(os.environ["GITHUB_ENV"], "a") as output:
+                      print(f"MUSL_ARCHIVE={archive}", file=output)
+          if os.environ["ARCH"] in ("mips64", "ppc"):
+              pin = release_records.port(release_records.SOFTFP)
+              archive = ports.fetch({**pin, "download_limit_bytes": 134217728}, Path.home() / "store-gcc")
+              with open(os.environ["GITHUB_ENV"], "a") as output:
+                  print(f"GCC_ARCHIVE={archive}", file=output)
+          PY
+      - uses: actions/cache@v4
+        if: matrix.arch == 'ppc'
+        id: multilib
+        with:
+          path: ~/store-powerpc
+          key: store-powerpc-${{ runner.arch }}-${{ hashFiles('docs/plans/contracts/mips64-softfp.json', '.github/workflows/ci.yml') }}
+      - name: Supply the missing PowerPC soft-float multilib
+        if: matrix.arch == 'ppc'
+        run: |
+          sudo apt-get install -y clang-18
+          prefix="$HOME/store-powerpc"
+          mkdir -p "$prefix/bin"
+          for tool in ar as ld nm objcopy objdump ranlib readelf strip; do
+            ln -sf "$TOOLCHAIN/bin/powerpc-eabi-$tool" "$prefix/bin/"
+          done
+          if [[ '${{ steps.multilib.outputs.cache-hit }}' != true ]]; then
+            sudo apt-get install -y libgmp-dev libmpfr-dev libmpc-dev
+            mkdir -p "$RUNNER_TEMP/gcc" "$RUNNER_TEMP/objects"
+            export PATH="$prefix/bin:$PATH"
+            tar -xf "$GCC_ARCHIVE" --strip-components=1 -C "$RUNNER_TEMP/gcc"
+            cd "$RUNNER_TEMP/objects"
+            ../gcc/configure --target=powerpc-eabi --prefix="$prefix" --enable-languages=c --enable-multilib \
+              --without-headers --with-newlib --disable-nls --disable-shared --disable-bootstrap \
+              --with-as="$prefix/bin/powerpc-eabi-as" --with-ld="$prefix/bin/powerpc-eabi-ld"
+            make -j"$(nproc)" all-gcc all-target-libgcc
+            make install-gcc install-target-libgcc
+          fi
+          echo "TOOLCHAIN=$prefix" >> "$GITHUB_ENV"
+      - name: Build every optional store package
+        run: |
+          musl=build/ports/musl-$ARCH-debug
+          extra=()
+          if [[ $ARCH == ppc ]]; then extra=(--ppc-clang=/usr/bin/clang-18); fi
+          if [[ $GUEST != true ]]; then
+            xmake port-build --name=musl --arch="$ARCH" --mode=debug --toolchain="$TOOLCHAIN" \
+              --archive="$MUSL_ARCHIVE" --out="$musl" --jobs="$(nproc)" "${extra[@]}"
+          fi
+          if [[ $ARCH == mips64 ]]; then
+            xmake mips64-softfp --archive="$GCC_ARCHIVE" --toolchain="$TOOLCHAIN" --mode=debug --out=build/softfp
+            extra=(--softfp-build build/softfp --softfp-manifest-sha256 "$(sha256sum build/softfp/manifest.json | cut -d' ' -f1)")
+          fi
+          python3 -B tools/build_store.py --name all --arch "$ARCH" --mode debug --archives "$HOME/store-archives" \
+            --musl-build "$musl" --toolchain "$TOOLCHAIN" "${extra[@]}" --out build/store --track ci --minimum-abi test
+      - name: Install, reboot, verify and remove each package in QEMU
+        if: env.GUEST == 'true'
+        run: |
+          pkg=build/ports/packages-$ARCH-debug
+          python3 -B tools/build_packages.py --arch "$ARCH" --mode debug --musl-build "build/ports/musl-$ARCH-debug" \
+            --toolchain "$TOOLCHAIN" --out "$pkg"
+          xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk --packages_build="$pkg" \
+            --packages_manifest_sha256="$(sha256sum "$pkg/manifest.json" | cut -d' ' -f1)"
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
+          out=build/$ARCH/debug
+          qemu=qemu-system-x86_64
+          if [[ $ARCH == arm32 ]]; then qemu=qemu-system-arm; fi
+          for package in build/store/packages/*.okpkg; do
+            python3 -B scripts/test_store_package.py --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
+              --kernel "$out/distro/kernel.bin" --rootfs "$out/rootfs.ext4.img" --packages-build "$pkg" \
+              --package "$package" --out "build/store-gate/$(basename "$package" .okpkg)"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-${{ matrix.arch }}-debug
+          path: |
+            build/store/report.json
+            build/store/*/build.log
+            build/store-gate
   musl-userland:
     # Pinned musl 1.2.5 and BusyBox 1.37.0 built for the profile, staged as the
     # /bin of the full ext4 root, booted with native acceptance, then the guest

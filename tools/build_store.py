@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build one static musl store package without running target code. See docs/STORE.md."""
+"""Build static musl store packages without running target code. See docs/STORE.md."""
 from __future__ import annotations
 
 import argparse
@@ -8,10 +8,13 @@ import shlex
 import shutil
 import sys
 import tarfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import musl_cc
 import okpkg
+import package_seed
 import ports
 from build_musl_probe import admit_musl_build
 from build_python import ARCH_CFLAGS, Log, new_directory
@@ -79,17 +82,22 @@ class Build:
         return target
 
 
+def sqlite_notice(header: bytes) -> bytes:
+    notice, end, _ = header.partition(b"*/")
+    if not end or b"disclaims copyright" not in notice:
+        raise ValueError("missing SQLite public domain notice")
+    return notice + end + b"\n"
+
+
 def sqlite(b: Build, source: Path):
     flags = ["-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_THREADSAFE=1", "-D_GNU_SOURCE"]
     library = b.library("libsqlite3.a", [b.compile(source / "sqlite3.c", flags)])
     shell = b.program("sqlite3", [b.compile(source / "shell.c", flags), library])
-    header = source / "sqlite3.h"
-    notice = header.read_bytes().split(b"*/", 1)[0]
-    if b"disclaims copyright" not in notice:
-        raise ValueError("missing SQLite public domain notice")
-    (b.out / "NOTICE").write_bytes(notice + b"*/\n")
+    # Keep the URI examples in the installed header clear of host home paths.
+    header = b.out / "sqlite3.h"
+    header.write_bytes((source / header.name).read_bytes().replace(b"/home/fred/data.db", b"/var/db/data.db"))
     return {"bin/sqlite3": shell, "lib/libsqlite3.a": library, "include/sqlite3.h": header,
-            "include/sqlite3ext.h": source / "sqlite3ext.h", "share/licenses/sqlite/NOTICE": b.out / "NOTICE"}
+            "include/sqlite3ext.h": source / "sqlite3ext.h"}
 
 
 def lua(b: Build, source: Path):
@@ -99,7 +107,7 @@ def lua(b: Build, source: Path):
     programs = ("lua", "luac")
     objects = [b.compile(path, flags) for path in sorted(src.glob("*.c")) if path.stem not in programs]
     library = b.library("liblua.a", objects)
-    files = {"lib/liblua.a": library, "share/licenses/lua/readme.html": source / "doc/readme.html"}
+    files = {"lib/liblua.a": library}
     for name in programs:
         files[f"bin/{name}"] = b.program(name, [b.compile(src / f"{name}.c", flags), library])
     for header in ("lua.h", "luaconf.h", "lauxlib.h", "lualib.h", "lua.hpp"):
@@ -135,12 +143,14 @@ def nano(b: Build, source: Path, ncurses: Path):
     library = target / "lib/libncursesw.a"
     if not library.is_file():
         raise ValueError("missing static ncursesw")
+    # Extraction order must not trigger regeneration of the release makefiles.
     b.log.run([*tools, f"CPPFLAGS=-I{target}/include", f"LDFLAGS=-static -L{target}/lib",
                "ac_cv_prog_NCURSESW_CONFIG=false", "ac_cv_prog_NCURSES_CONFIG=false",
-               "./configure", *cross, "--disable-nls", "--disable-libmagic"], source)
-    b.log.run(["make", f"CURSES_LIB={library}"], source)
-    files = {"bin/nano": b.strip("nano", source / "src/nano"), "share/licenses/nano/COPYING": source / "COPYING",
-             "share/licenses/nano/AUTHORS": source / "AUTHORS", "share/licenses/ncurses/COPYING": ncurses / "COPYING"}
+               "./configure", *cross, "--disable-maintainer-mode", "--disable-nls", "--disable-libmagic"], source)
+    b.log.run(["make", "-C", "lib"], source)
+    # Use terminfo on every console. The guest does not supply Linux VT ioctls.
+    b.log.run(["make", "-C", "src", f"CPPFLAGS=-I{target}/include -U__linux__", f"LIBS={library}"], source)
+    files = {"bin/nano": b.strip("nano", source / "src/nano")}
     for name in TERMINALS:
         entry = info / name[0] / name
         if entry.read_bytes()[:2] not in (b"\x1a\x01", b"\x1e\x02"):
@@ -180,10 +190,7 @@ def mbedtls(b: Build, source: Path, cacert: Path):
             with path.open("rb") as stream:
                 output.addfile(info, stream)
     files = {f"lib/{path.name}": path for path in libraries}
-    files.update({"bin/https-fetch": fetch, "include/headers.tar": headers, "share/cacert.pem": cacert,
-                  "share/licenses/cacert/NOTICE": ROOT / "ports/cacert/NOTICE",
-                  "share/licenses/mbedtls/LICENSE": source / "LICENSE",
-                  "share/licenses/https-fetch/LICENSE": ROOT / "LICENSE"})
+    files.update({"bin/https-fetch": fetch, "include/headers.tar": headers, "share/cacert.pem": cacert})
     for directory in [source, *sorted((source / "3rdparty").glob("*"))]:
         for path in sorted(directory.glob("*")):
             if path.is_file() and path.name.startswith(("LICENSE", "NOTICE", "COPYING")):
@@ -192,10 +199,30 @@ def mbedtls(b: Build, source: Path, cacert: Path):
     return files
 
 
-RECIPES = {"sqlite": (sqlite, "SQLite library and command line shell"),
-           "lua": (lua, "Lua interpreter, bytecode compiler and library"),
-           "nano": (nano, "GNU nano full-screen editor and terminal descriptions"),
-           "mbedtls": (mbedtls, "Mbed TLS, CA certificates and HTTPS fetch client")}
+@dataclass(frozen=True)
+class Recipe:
+    build: Callable
+    summary: str
+    # Paths under share/licenses and their sources in the named port or OS tree.
+    notices: dict[str, str | Path]
+    inputs: tuple[Path, ...] = ()
+
+
+RECIPES = {
+    "sqlite": Recipe(sqlite, "SQLite library and command line shell", {"sqlite/NOTICE": "sqlite3.h"}),
+    "lua": Recipe(lua, "Lua interpreter, bytecode compiler and library", {"lua/readme.html": "doc/readme.html"}),
+    "nano": Recipe(nano, "GNU nano full-screen editor and terminal descriptions",
+                   {"nano/COPYING": "COPYING", "nano/AUTHORS": "AUTHORS", "ncurses/COPYING": "COPYING"}),
+    "mbedtls": Recipe(mbedtls, "Mbed TLS, CA certificates and HTTPS fetch client",
+                      {"mbedtls/LICENSE": "LICENSE", "cacert/NOTICE": ROOT / "ports/cacert/NOTICE",
+                       "https-fetch/LICENSE": ROOT / "LICENSE"}, tuple(TLS_INPUTS)),
+}
+
+
+def notice_bytes(name: str, data: bytes) -> bytes:
+    if not data.strip():
+        raise ValueError(f"empty store notice: {name}")
+    return sqlite_notice(data) if name == "sqlite/NOTICE" else data
 
 
 def package(out: Path, port: dict, arch: str, files: dict) -> dict:
@@ -209,7 +236,7 @@ def package(out: Path, port: dict, arch: str, files: dict) -> dict:
     for directory in (tree, *(p for p in tree.rglob("*") if p.is_dir())):
         directory.chmod(0o755)
     name, version = port["name"], port["version"]
-    blob = okpkg.pack(name, version, arch, "store", tree, exports, RECIPES[name][1])
+    blob = okpkg.pack(name, version, arch, "store", tree, exports, RECIPES[name].summary)
     target = out / "packages" / okpkg.package_filename(name, version)
     target.parent.mkdir()
     target.write_bytes(blob)
@@ -243,9 +270,10 @@ def build(args):
     log = Log(out / "build.log", [], env)
     b = Build(out, profile, prefix, [sys.executable, "-B", musl_cc.__file__, driver], log)
     b.linux_target = tools["linux_target"]
-    inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "static_elf.py")]
-    if args.name == "mbedtls":
-        inputs += TLS_INPUTS
+    recipe = RECIPES[args.name]
+    inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "package_seed.py",
+                                                "release_paths.py", "static_elf.py")]
+    inputs.extend(recipe.inputs)
     names = ports.order(descriptors, [args.name])
     manifest = {"schema_version": 1, "name": args.name + "-package", "version": port["version"],
                 "architecture": args.arch, "mode": args.mode, **ports.target_inputs(ports.source_hashes(inputs, names)),
@@ -256,10 +284,21 @@ def build(args):
                 "executed": False, "status": "build-failed"}
     try:
         sources = {name: unpack(descriptors[name], args.archives, out) for name in names if name != "musl"}
-        source = sources.pop(args.name)
-        files = RECIPES[args.name][0](b, source, **sources)
+        dependencies = {name: path for name, path in sources.items() if name != args.name}
+        files = recipe.build(b, sources[args.name], **dependencies)
+        for name, source in recipe.notices.items():
+            path = source if isinstance(source, Path) else sources[name.split("/")[0]] / source
+            notice = out / "notices" / name
+            notice.parent.mkdir(parents=True, exist_ok=True)
+            notice.write_bytes(notice_bytes(name, path.read_bytes()))
+            files[f"share/licenses/{name}"] = notice
         files["share/licenses/musl/COPYRIGHT"] = musl / "sysroot/usr/share/licenses/musl/COPYRIGHT"
-        manifest["package"] = package(out, port, args.arch, files)
+        item = package(out, port, args.arch, files)
+        path = out / item["file"]
+        archives = {**manifest["archives"], "musl": sysroot["archive_sha256"]}
+        item["producer"] = package_seed.producer(path, profile, archives, args.archives)
+        okpkg.check_producer(path.name, path.read_bytes(), item["producer"])
+        manifest["package"] = item
         manifest["status"] = "built-not-executed"
     except (OSError, ValueError, tarfile.TarError, SystemExit) as error:
         manifest["failure"] = str(error)
@@ -269,9 +308,42 @@ def build(args):
     return manifest
 
 
+def build_all(args):
+    out = new_directory(args.out)
+    repo = out / "packages"
+    repo.mkdir()
+    report = {"architecture": args.arch, "mode": args.mode, "status": "build-failed",
+              "executed": False, "packages": {}}
+    producers = {}
+    try:
+        for name in RECIPES:
+            report["packages"][name] = {"status": "build-failed"}
+            options = argparse.Namespace(**{**vars(args), "name": name, "out": out / name})
+            manifest = build(options)
+            item = manifest["package"]
+            source = options.out / item["file"]
+            shutil.copyfile(source, repo / source.name)
+            producers[source.name] = item["producer"]
+            report["packages"][name] = {"status": manifest["status"], "file": item["file"],
+                                        "bytes": item["bytes"], "sha256": item["sha256"]}
+        # Exercise the guest parser and the whole repository's signing checks.
+        okpkg.index_text(repo, args.arch, 1, producers)
+        if args.track is not None:
+            catalogue = {"track": args.track, "minimum_abi": args.minimum_abi, "packages": producers}
+            package_seed.source_inventory(package_seed.public_catalogue(catalogue))
+            (out / "catalogue.json").write_text(json.dumps(catalogue, indent=2) + "\n")
+        report["status"] = "built-not-executed"
+    except (OSError, ValueError, tarfile.TarError, SystemExit) as error:
+        report["failure"] = str(error)
+        raise
+    finally:
+        (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--name", choices=sorted(RECIPES), required=True)
+    parser.add_argument("--name", choices=[*sorted(RECIPES), "all"], required=True)
     parser.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     for option in ("archives", "musl-build", "toolchain", "out"):
@@ -279,7 +351,16 @@ def main():
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--track")
+    parser.add_argument("--minimum-abi")
     args = parser.parse_args()
+    if args.track is not None or args.minimum_abi is not None:
+        if args.name != "all" or not args.track or not args.minimum_abi:
+            parser.error("supply --track and --minimum-abi together with --name all")
+    if args.name == "all":
+        report = build_all(args)
+        print(f"{args.arch}/{args.mode} {len(report['packages'])} packages, {args.out / 'report.json'}")
+        return
     result = build(args)
     print(f"[{args.name}] {args.arch}/{args.mode} {result['package']['file']} {result['package']['bytes']} bytes")
 
