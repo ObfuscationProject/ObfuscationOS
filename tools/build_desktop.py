@@ -613,14 +613,28 @@ def check_components(stage: Path) -> None:
 
 def guide_pages() -> dict[str, str]:
     source = GUIDE.read_text(encoding="utf-8")
-    _, start, body = source.partition("<!-- guide -->")
-    body, end, _ = body.partition("<!-- /guide -->")
+    start, end = "<!-- guide -->", "<!-- /guide -->"
+    if source.count(start) != 1 or source.count(end) != 1 or source.index(start) > source.index(end):
+        raise ValueError("expected one desktop guide block")
+    body = source.partition(start)[2].partition(end)[0]
     paragraphs = [" ".join(p.split()) for p in body.strip().split("\n\n")]
-    translations = dict(row.split("\t") for row in GUIDE_ZH.read_text(encoding="utf-8").splitlines())
-    if not start or not end or set(paragraphs) != translations.keys():
+    translations = {}
+    for number, row in enumerate(GUIDE_ZH.read_text(encoding="utf-8").splitlines(), 1):
+        key, _, value = row.partition("\t")
+        if key in translations or "\t" in value or not any("\u4e00" <= c <= "\u9fff" for c in value):
+            raise ValueError(f"{GUIDE_ZH}:{number}: expected one Chinese translation per paragraph")
+        translations[key] = value
+    if "" in paragraphs or set(paragraphs) != translations.keys():
         raise ValueError("desktop guide and translation differ")
+
+    def wrap_chinese(line: str) -> str:
+        # A short line containing a shell command can fit more than 26 characters.
+        if sum(1 if c.isascii() else 2 for c in line) <= 52:
+            return line
+        return textwrap.fill(line, 26)
+
     return {"guide-en.txt": "\n\n".join(textwrap.fill(p, 52) for p in paragraphs) + "\n",
-            "guide-zh.txt": "\n\n".join(textwrap.fill(translations[p], 26) for p in paragraphs) + "\n"}
+            "guide-zh.txt": "\n\n".join(wrap_chinese(translations[p]) for p in paragraphs) + "\n"}
 
 
 def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict:

@@ -155,7 +155,8 @@ okcrt lane only.
 
 ## Optional store
 
-`store-packages` cross-builds the [store set](STORE.md) on all ten profiles.
+`store-packages` cross-builds the five [store recipes](STORE.md) in
+`tools/build_store.py` on all ten profiles. PACE has a separate builder.
 It caches SysToolchain and the archive inputs and rechecks the pins on
 each run. The x86_64 and arm32 jobs reuse the verified SDK and ports
 artifacts. Each package gets a fresh copy of the ext4 image for

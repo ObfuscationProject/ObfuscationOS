@@ -3,7 +3,10 @@
 ObfuscationOS owns the distribution: user programs, libc shim, root filesystem,
 external drivers and compatibility code, external kernel extensions, and the
 user-space desktop. ObfuscationKernel owns core kernel mechanisms, native interfaces,
-boot/runtime code, and the low-level kernel compositor/debug GUI.
+boot/runtime code, the window service and the low-level debug GUI.
+
+Start with [how the system runs](docs/ARCHITECTURE.md), the
+[documentation index](docs/README.md) or [contributing](CONTRIBUTING.md).
 
 The [worktree implementation plan](docs/PLAN.md) and the [decision records](docs/decisions/README.md)
 describe how work is organised; the generated [capability matrix](docs/plans/STATUS.md)
@@ -189,26 +192,21 @@ for [`admin`](docs/ADMIN.md). The greeter handles enrolment and login
 before the desktop session starts. BusyBox supplies the shell and utilities. Vim is the system editor.
 The product omits startup acceptance programs.
 
-The libc shim includes scalar/vectored and positioned file I/O, truncate and
-sync wrappers alongside process, pipe, path and metadata operations. Rename and
-hard-link calls include dirfd-relative variants; `linkat` currently accepts flags
-zero. Object-based path resolution preserves cwd/dirfd identity and checks
-component search permissions; RAM filesystems support symbolic links, with
-`symlink[at]`, `readlink[at]`, `lstat` and bounded traversal. The ext4 subset still
-rejects symbolic-link creation. Native transfers are bounded to 4096 bytes, with
-at most 16 iovecs. Private anonymous `mmap`, `mprotect` and partial `munmap` use
-real native mappings with fixed resource limits; shared/file mappings, `brk`,
-signals, threads and sockets remain unavailable. The common UAPI
-does not provide platform-specific Linux binary compatibility.
+Native login, supervision and rescue programs use okcrt. The serial login
+starts `oksh`. New applications and services use musl and the Linux
+personality. Both kinds of program use the same files and credentials and
+can exchange messages over Unix sockets. The desktop terminal runs
+BusyBox `/bin/sh`. See the [process and service map](docs/ARCHITECTURE.md).
 
 The desktop is user-space programs on the kernel's window service (or, in an
 image built with `--desktop_backend=wayland`, over Wayland): the compositor, the login
 screen, the panel and the applications, each in a process of its own
-([DESKTOP_SESSION](docs/plans/DESKTOP_SESSION.md),
+([WINDOW_COMPOSITOR](docs/WINDOW_COMPOSITOR.md),
 [DESKTOP_SHELL](docs/DESKTOP_SHELL.md), [DESKTOP_APPS](docs/DESKTOP_APPS.md)).
 An image configured with the compositor, desktop and userland builds boots into
-it; [RUNNING_THE_DESKTOP](docs/RUNNING_THE_DESKTOP.md) has the commands. Any
-other image boots to a login on the serial console that says it has no desktop.
+it; [RUNNING_THE_DESKTOP](docs/RUNNING_THE_DESKTOP.md) has the commands. Without graphical
+builds, `rootfs-desktop` provides a console login. The maintenance profile
+can start `oksh` directly.
 The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 ([GUI](docs/GUI.md)).
 
@@ -231,12 +229,10 @@ root, with file read/write, create/delete and directory operations. See
 [FAT data media](docs/FAT_MEDIA.md) for fixed permissions, supported geometry,
 limits and the native QEMU/fsck test runner.
 
-The initial ext4 writer supports linear directories and extent-backed regular
-files, including create, read/write, truncate, unlink, rename, hard links,
-mkdir/rmdir and FLUSH.
-It explicitly rejects journals, checksums and other unsupported modern features.
-`tools/mkext4.py` selects the supported non-journalled format and checks it with
-`e2fsck`. See [storage](docs/STORAGE.md) and [driver](docs/VIRTIO_BLOCK.md).
+`rootfs-ext4` and the desktop images use journalled ext4 with metadata
+checksums and directory indexing. `rootfs-ext4-legacy` retains the smaller
+non-journalled feature set. `tools/mkext4.py` checks images with `e2fsck`.
+See [storage](docs/STORAGE.md) and [driver](docs/VIRTIO_BLOCK.md).
 
 ```sh
 xmake qemu-distro --fs=simplefs
@@ -245,12 +241,12 @@ xmake qemu-desktop
 ```
 
 These tasks build the OS image from the configured kernel SDK. They never
-reconfigure or rebuild a kernel repository. An explicit `--kernel=/path/to/image`
-can override the selected image for testing. QEMU normally uses a temporary
-rootfs copy. `xmake qemu-distro --fs=ext4 --persist --interactive` reuses the
-existing ext4 image and preserves writes. Run `sync` before closing QEMU; Notes
-synchronizes its own saves. Explicitly rebuilding `rootfs-ext4` replaces the
-generated image with freshly staged files.
+reconfigure or rebuild a kernel repository. For `qemu-distro`,
+`--kernel=/path/to/image` overrides the boot image. The task normally uses a
+temporary rootfs copy. `xmake qemu-distro --fs=ext4 --persist --interactive`
+preserves writes to the generated image. Rebuilding `rootfs-ext4` replaces
+that image. `qemu-desktop` keeps a separate writable disk across runs.
+Use the panel to shut down the desktop.
 A debug boot marker verifies the kernel model tests; it is not proof that real
 user-mode execution, hardware SMP, or dynamic native module loading works.
 The OS runner requires `OK_DISTRIBUTION boot=complete` after extension startup;
@@ -259,10 +255,7 @@ kernel boot/test markers alone do not complete distribution validation.
 For actual userland acceptance, build a debug image and run:
 
 ```sh
-python3 scripts/qemu_distro.py --arch x86_64 --qemu /usr/bin/qemu-system-x86_64 \
-  --kernel build/x86_64/debug/distro/kernel.bin \
-  --rootfs build/x86_64/debug/rootfs.simplefs.img --fs simplefs \
-  --require-native --timeout 30
+xmake qemu-distro --fs=simplefs --require-native --timeout=90
 ```
 
 The native option also requires real timer preemption and the init/POSIX/pipeline
@@ -270,7 +263,7 @@ acceptance marker. Default GUI smoke tests keep their original narrower scope.
 Here `scope=hardware` identifies executed QEMU guest instructions and device
 transactions; physical machines and hardware SMP are separate validation work.
 See the Kernel SDK provider's `docs/NATIVE_EXECUTION.md` for syscall limits and
-per-architecture evidence, and [GUI design and screenshots](docs/gui/README.md).
+per-architecture evidence, and [frozen renderer screenshots](docs/gui/README.md).
 
 ## Source format
 

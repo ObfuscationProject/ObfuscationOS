@@ -185,7 +185,7 @@ an error.
 
 ## Input method
 
-This section describes the default Wayland desktop. The native backend
+This section describes the optional Wayland desktop. The native backend
 uses [the field and socket protocol](../NATIVE_IME.md).
 
 Applications use `zwp_text_input_manager_v3` version 1 (wayland-protocols).

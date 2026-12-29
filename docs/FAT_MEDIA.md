@@ -1,7 +1,8 @@
 # FAT32 and exFAT data media
 
-The boot storage extension mounts a supported FAT32 or exFAT whole-volume Virtio
-disk at `/media`. The embedded archive remains the system root. Supported ext4
+In development images the boot storage extension mounts a supported
+FAT32 or exFAT whole-volume Virtio disk at `/media`. A release desktop
+requires an [ext4 root](STORAGE.md). The embedded archive remains the system root. Supported ext4
 media continues to replace the system root. Unknown media keeps the archive;
 recognized but invalid FAT media fails boot storage admission without formatting.
 Partition discovery and mounting a second disk are not part of this profile.
@@ -9,8 +10,9 @@ Partition discovery and mounting a second disk are not part of this profile.
 `distro_image` requires freshly exported architecture/mode-specific Kernel SDK
 artifacts containing `ok/fs/fat_fs.hpp` and `ok/fs/fat.hpp`. The SDK validator
 checks the manifest and artifact hashes before compiling the extension. The OS
-never compiles kernel filesystem sources. This is an additive provider API;
-existing module ABI 74 and UAPI 0.16 layouts are unchanged.
+never compiles kernel filesystem sources. The provider API was added
+without changing the then-current ABI 74 layouts. See the
+[current SDK requirements](ARCHITECTURE.md#how-the-two-userlands-and-the-boot-image-are-built).
 
 The provider supports regular-file read/write, creation, truncation, directory
 creation/listing, unlink/rmdir, retained descriptors after unlink, and ordinary

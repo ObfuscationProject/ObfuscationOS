@@ -41,7 +41,7 @@ from kernel_sdk import (module_exports, NATIVE_PROCESS_JOBS_DEFINES, NATIVE_AUDI
                         NATIVE_TTY_PROFILE, NATIVE_TTY_PROFILE_HEADER, NATIVE_TTY_HEADERS,
                         NATIVE_JOB_CONTROL_PROFILE, NATIVE_JOB_CONTROL_PROFILE_HEADER, NATIVE_JOB_CONTROL_HEADERS)
 
-UNIX_PATHNAME_HEADER = 'inline constexpr std::string_view native_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr std::string_view linux_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr u32 unix_pathname_module_abi = 107;\ninline constexpr usize unix_pathname_endpoint_capacity = 512;\ninline constexpr usize unix_pathname_backlog_capacity = 16;\ninline constexpr usize unix_pathname_address_capacity = 110;\ninline constexpr usize unix_pathname_text_capacity = 108;\ninline constexpr usize unix_pathname_peer_credentials_bytes = 12;\n'
+UNIX_PATHNAME_HEADER = 'inline constexpr std::string_view native_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr std::string_view linux_unix_pathname_profile = "bootcpu-ram-pathname-stream-owned-queue-direct-v1";\ninline constexpr u32 unix_pathname_module_abi = 107;\ninline constexpr usize unix_pathname_endpoint_capacity = 512;\ninline constexpr usize unix_pathname_backlog_capacity = 16;\ninline constexpr usize unix_pathname_address_capacity = 110;\ninline constexpr usize unix_pathname_text_capacity = 107;\ninline constexpr usize unix_pathname_peer_credentials_bytes = 12;\n'
 
 DIRECTORY_CREATE_HEADER = 'inline constexpr std::string_view ext4_directory_create_profile = "bounded-journalled-single-block-directory-create-ordered-free-init-v2";\ninline constexpr u32 ext4_directory_create_module_abi = 107;\ninline constexpr usize ext4_directory_create_home_capacity = 8;\ninline constexpr usize ext4_directory_create_owner_buffers = 9;\n'
 
@@ -1027,6 +1027,17 @@ class KernelSdkTests(unittest.TestCase):
 
     def test_valid_sdk(self):
         self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["arch"], "x86_64")
+
+    def test_unix_pathname_text_capacity(self):
+        name = "include/" + UNIX_PATHNAME_PROFILE_HEADER
+        header = self.sdk / name
+        field = "unix_pathname_text_capacity = 107;"
+        self.assertIn(field, header.read_text())
+        header.write_text(header.read_text().replace(field, "unix_pathname_text_capacity = 108;"))
+        self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "unix_pathname_text_capacity"):
+            validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_exact_udp_manifest_profiles(self):
         for name, valid in (("native_udp_profile", NATIVE_UDP_PROFILE), ("linux_udp_profile", LINUX_UDP_PROFILE),

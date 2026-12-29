@@ -75,8 +75,8 @@ xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
 xmake qemu-desktop
 ```
 
-This builds the kernel and the image if they changed and opens the machine in a
-window, 1024x768. Use `--size=800x600` for a smaller window or choose
+This links the boot image against the SDK, builds the root disk as needed
+and opens the machine in a window at 1024x768. Use `--size=800x600` for a smaller window or choose
 1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
 640x480 before its window is sized, which starts the guest at 1024x768.
 The pointer follows yours without being captured.
@@ -145,7 +145,7 @@ console switches to the login prompt automatically.
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Package Manager and Help. Click Previous or Next, scroll
+   Picture Viewer, Package Manager and Help. Click **← Previous** or **Next →**, scroll
    or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
@@ -162,8 +162,9 @@ console switches to the login prompt automatically.
    in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
    The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
    the folder's other pictures, R rotates the view, F fits, 1 is actual size.
-7. **A program that hangs**: open Task Manager, choose it, press Delete. It is
-   asked to end first; if it does not, the same button ends it by force.
+7. **A program that hangs** may still be saving a file. Wait, then select it
+   in Task Manager and choose **End task**. Confirm the name. Use **Force end**
+   only if you can afford to lose unsaved changes.
 8. **Shut down from the panel.** The machine writes everything to its disk and
    the window closes. Closing the window is like pulling the plug: the file system
    recovers, but what was not saved is lost.
@@ -193,23 +194,156 @@ to compare files. The login shell and Terminal default both `EDITOR` and
 
 ## Quick guide
 
-Open **Help** in the launcher to read this page in your desktop language.
+Open **Help** in the launcher to read the following handbook in English or
+Chinese. The build installs just the marked section. It uses the default
+application names. The development build above omits the optional
+[package seed](PACKAGES.md).
 
 <!-- guide -->
 Desktop quick guide
 
-Open Desktop to start a program. Click its panel button to minimise or restore it.
+Help opens in Text Editor. Use Page Down and Page Up to read. Press Ctrl+F to
+search. Press Ctrl+Q to close.
 
-In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.
+1 / First start
 
-In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
+On a new desktop disk, choose a name. Use 1-31 characters. Start with a-z or
+_. You can also use digits and - after that.
 
-Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
+The names root, display, greeter and audio are reserved. Use the button at the
+lower left to switch languages.
 
-Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.
+Type the same password twice. Choose Create account. Your files go in
+/home/NAME. Replace NAME with your login name.
 
-Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
+Use the US keyboard. Passwords take 1-128 printable ASCII characters. Ctrl+U
+clears the password field.
 
+The administrator, root, starts with the same password. Change it separately.
+
+Next time, select your name. Enter your password and choose Log in. On the
+lock screen choose Unlock.
+
+2 / Desktop
+
+Click Desktop on the top panel. Use Page Down or Page Up for more programs.
+Pick one with the arrow keys and press Enter.
+
+Click a window's panel button to bring it forward. Click again to minimise it.
+This guide uses the default names.
+
+3 / Files and text
+
+In Files, select a folder, text file or picture in the list. Press Enter to
+open it. Backspace goes up one folder.
+
+Press Ctrl+N in Files. Replace the name in the field. Press F7 to create that
+folder. To rename an item, select it first, change the name and press F2.
+
+In Text Editor, press Ctrl+N for a new document. Ctrl+S saves. Ctrl+Shift+S
+lets you choose a new name.
+
+4 / Terminal
+
+Open Terminal. Type pwd and press Enter to see your folder. Try ls to list
+files. Type exit to leave the shell.
+
+Select text. Use Ctrl+Shift+C to copy and Ctrl+Shift+V to paste in Terminal.
+In Text Editor use Ctrl+C and Ctrl+V.
+
+5 / Packages
+
+Open Package Manager. Reload (F5) reads the local list. Choose Available.
+Press Ctrl+F to search. Select a package and choose Install.
+
+Under Updates, choose a package and click Update. To remove one, choose
+Installed, select it and click Remove. Check the names, versions and space
+needed.
+
+Choose Continue. Enter the administrator's password. Wait for the result. Stop
+safely can take time. Changes already made stay.
+
+Check online needs a network and a repository. Some images have no catalogue.
+Run installed commands in Terminal. Only some packages add a launcher entry.
+
+To set a repository, replace HOST/PATH with its address. In Terminal run this
+command.
+
+admin pkg -r http://HOST/PATH update
+
+6 / Accounts and passwords
+
+In Settings choose Password. Enter your current password and the new one
+twice. Choose Change password. Use the new one to unlock.
+
+This leaves root's password alone. To change it, open Terminal. Run admin
+passwd root. Enter the administrator's password. Type the new one twice.
+
+To add another user, type :useradd at the serial console's Login: prompt. Give
+the administrator's name and password. Follow the prompts.
+
+7 / Network
+
+Click the network indicator on the panel. Look for an address. The release
+asks for one automatically using DHCP. A development image can start offline.
+
+If you see "Waiting for an address." try again later. An address alone does
+not mean you can reach an online store.
+
+8 / Sound
+
+In Settings choose Sound. Select Master. Adjust with -5% or +5%. Use Mute / on
+to toggle sound. Choose Test sound.
+
+"Sound unavailable." means the controls cannot reach playback. Check that the
+machine was started with sound enabled.
+
+9 / Keyboard and languages
+
+Choose a language under Language in Settings. Auto follows the system. Reopen
+programs to see the change.
+
+In a text field, Ctrl+Space switches pinyin on or off. Type a syllable. Press
+Space for the highlighted choice or type a candidate number.
+
+Page Up and Page Down change candidate pages. Password fields use direct
+input.
+
+10 / Screenshots
+
+On the native desktop, open Screenshot from Desktop. Choose Whole screen,
+Active window or Rectangle. Click Capture.
+
+For a rectangle, drag on the preview and choose Save. Look in ~/Pictures for
+the PNG or choose Show in Files.
+
+11 / A program stops responding or closes
+
+Wait for any save to finish. In Task Manager select the stuck program. Choose
+End task. Check the name before you confirm.
+
+Use Force end only as a last resort. Unsaved work can be lost.
+
+After a crash, choose Open again if offered. Otherwise start the program from
+Desktop. Check the last saved file.
+
+12 / Leaving safely
+
+Click the power button on the right of the panel. Lock keeps your session. To
+switch users, save your work and choose Log out.
+
+Save your work. Close programs. Choose Shut down. Confirm with Shut down or
+Ask to close. If you see Force exit, choose Cancel to check your work.
+
+Wait for power off. Closing the machine window cuts power and can lose data.
+
+13 / Alpha limits
+
+Keep copies of important files outside this disk. Run only programs you trust.
+They can read your files. Only one desktop is visible at a time. Network and
+sound depend on the devices provided.
+
+Screenshots are unavailable at login, while locked and on the Wayland desktop.
 Press Ctrl+Q to close this guide.
 <!-- /guide -->
 
@@ -328,7 +462,7 @@ account name and its current password.
   logging out.
 
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
-[DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
+[DESKTOP_APPS](DESKTOP_APPS.md) and [WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md);
 `scripts/test_desktop_workflow.py` exercises the desktop on all ten
 architectures. Its Package Manager step opens the window from the launcher,
 compares the local list or error message with the reference and closes it

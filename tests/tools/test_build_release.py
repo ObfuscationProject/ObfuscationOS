@@ -640,7 +640,13 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn(f"requires QEMU {minimum} or newer", text)
                 self.assertIn("Windows PowerShell   .\\start.cmd", text)
                 self.assertIn("Command Prompt       start.cmd", text)
-                self.assertIn("root, display and greeter are reserved", text)
+                reserved = re.findall(r'OK_FIXED_USER\(\w+, "(\w+)"', (ROOT / "apps/login/system_users.def").read_text())
+                self.assertIn(f"{', '.join(reserved[:-1])} and {reserved[-1]} are reserved", text)
+                names = {row.split("\t")[0]: row.split("\t")[-1]
+                         for row in (ROOT / "apps/gui/names/names.tsv").read_text().splitlines() if "\t" in row}
+                for entry in (ROOT / "apps/gui/entries").glob("*.desktop"):
+                    key = re.search(r"^NAME_KEY=(\w+)$", entry.read_text(), re.M)[1]
+                    self.assertIn(names[key], " ".join(text.split()))
                 ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
                 for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
                     self.assertIn(word, text)

@@ -6,6 +6,9 @@ per-requirement state is the generated [plans/STATUS.md](plans/STATUS.md). This
 document is the OS-side execution plan, organised as worktrees paired with the
 kernel worktrees in ObfuscationKernel `docs/PLAN.md`.
 
+The worktree entries below record the SDK and program set of each slice.
+For the current defaults and ABI see [the running system](ARCHITECTURE.md).
+
 ## Rules
 
 1. One worktree per topic under `../wt/os-<topic>`, branch `feat/<topic>`,

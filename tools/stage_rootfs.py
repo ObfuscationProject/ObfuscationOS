@@ -173,6 +173,12 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
                 entry = "stage/share/applications/" + Path(source).name
                 if desktop["files"].get(entry) != digest:
                     raise SystemExit(f"missing or changed desktop launcher: {entry}")
+        if "apps/gui/entries/help.desktop" in desktop["sources"]:
+            from build_desktop import guide_pages
+            for name, page in guide_pages().items():
+                relative = f"stage/share/desktop-apps/{name}"
+                if desktop["files"].get(relative) != hashlib.sha256(page.encode("utf-8")).hexdigest():
+                    raise SystemExit(f"missing or changed desktop guide: {relative}")
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):

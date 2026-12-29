@@ -4,6 +4,11 @@ Short, numbered records of architecture decisions that are not derivable from th
 code. Each record states the decision, why, and what it supersedes. A record is
 changed only by a later record that supersedes it.
 
+[The running system](../ARCHITECTURE.md) documents implementation status.
+For 0011, native windows are the default. The
+[Wayland bridge](../../apps/wayland-bridge/README.md) is optional, and the
+separate Wayland desktop is still selectable. X11 is a design goal.
+
 | ID | Decision |
 | --- | --- |
 | [0001](0001-musl-primary-userland.md) | musl over the Linux personality is the primary userland; okcrt shrinks to init/rescue |

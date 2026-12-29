@@ -4,8 +4,9 @@
 wallpaper, the panel with the launcher and the task list, the power menu and
 notices. They are static musl programs on okgui (docs/DESKTOP_APPS.md), built for native
 windows by default or as Wayland clients,
-in the look of docs/design/ART_DIRECTION.md. How they meet the compositor and
-`sessiond` is fixed in docs/plans/DESKTOP_CONTRACT.md. In a fresh install the
+in the look of docs/design/ART_DIRECTION.md. See [the native session](SEAT_SESSION.md#native-windows)
+and the [Wayland contract](plans/DESKTOP_CONTRACT.md) for their interfaces.
+In a fresh install the
 names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
 
 ## Native windows
