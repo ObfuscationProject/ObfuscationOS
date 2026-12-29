@@ -47,9 +47,13 @@ class ToolShards(unittest.TestCase):
 
     def test_shared_builds_have_one_producer_and_pinned_consumers(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        # Store packages of the profiles without a ports bundle build their own musl.
+        store = workflow.split("\n  store-packages:\n")[1].split("\n  musl-userland:\n")[0]
+        self.assertIn("if [[ $GUEST != true ]]; then\n            xmake port-build --name=musl ", store)
+        shared = workflow.replace(store, "")
         for build in ("port-build --name=musl ", "port-build --name=busybox ", "build_net_services.py ",
                       "build_compositor.py scanner ", "build_desktop.py fonts "):
-            self.assertEqual(workflow.count(build), 1, build)
+            self.assertEqual(shared.count(build), 1, build)
         for job in ("desktop-native", "desktop-guest", "musl-userland"):
             steps = workflow.split(f"\n  {job}:\n")[1]
             pins = ["kernel-sdk.outputs[matrix.arch]", "ports.outputs[matrix.arch]"]
