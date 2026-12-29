@@ -843,12 +843,18 @@ static void idle(struct desktop* d)
     d->net_path = "state";
     net_file("address 192.0.2.1\n");
     tick(d);
-    assert(reads == 1 && d->panel.net == DK_NET_UP);
+    assert(!reads);
     d->panel.width = 1024;
     d->surfaces[SURFACE_PANEL].desktop = d;
     d->surfaces[SURFACE_PANEL].kind = SURFACE_PANEL;
     d->surfaces[SURFACE_PANEL].layer = (gui_layer*)((char*)d + SURFACE_PANEL);
     d->surfaces[SURFACE_BACKGROUND].layer = (gui_layer*)d;
+    presented(&d->surfaces[SURFACE_PANEL], 1, 0);
+    assert(interval == 1 && !reads);
+    tick(d);
+    assert(reads == 1 && d->panel.net == DK_NET_UP && redraws[SURFACE_PANEL] == 1);
+    assert(!redraws[SURFACE_BACKGROUND]);
+    redraws[SURFACE_PANEL] = 0;
     d->surfaces[SURFACE_BACKGROUND].shown = 1;
     unsigned wakes = 0;
     while (ms < 600000)
@@ -1326,7 +1332,7 @@ int main(int argc, char** argv)
     startup();
     setenv("OKGUI_TRACE", "0", 1);
     setenv("OKGUI_SETTINGS", "settings.conf", 1);
-    write_settings("locale = en\n");
+    write_settings("locale = en\naccess = 2\n");
     gui_names_load(NULL, NULL);
     struct desktop* d = &desktop;
     for (int i = 0; i < WATCH_COUNT; i++)
@@ -1342,7 +1348,12 @@ int main(int argc, char** argv)
     d->entry_count = 0;
     gui_font_data* data = gui_font_data_load(argv[1]);
     assert(data && !dk_fonts_open(&d->fonts, data) && !dk_confirm_open(&d->confirm, &d->fonts, DK_RESTART, 1));
+    gui_fontset* initial = d->fonts.ui;
     read_settings(d);
+    assert(initial == d->fonts.ui);
+#ifdef OK_GUI_NATIVE
+    assert(gui_fontset_size(d->fonts.ui) == OK_THEME_FONT_UI + 2);
+#endif
     for (int kind = 0; kind < SURFACES; ++kind)
     {
         d->surfaces[kind].layer = (gui_layer*)((char*)d + kind);
@@ -1357,6 +1368,7 @@ int main(int argc, char** argv)
     assert(!redraws[SURFACE_PANEL] && gui_names_locale() == GUI_LOCALE_EN);
     ready(d, d->watches[USER_SETTINGS].fd, POLLIN);
     assert(gui_names_locale() == GUI_LOCALE_ZH);
+    assert(gui_fontset_size(d->fonts.ui) == OK_THEME_FONT_UI);
     assert(!redraws[SURFACE_BACKGROUND] && redraws[SURFACE_PANEL] && redraws[SURFACE_MENU]);
     assert(redraws[SURFACE_POWER] && redraws[SURFACE_CONFIRM]);
     /* The open question changes its buttons with its text. */

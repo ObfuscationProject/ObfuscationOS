@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
+import boot_times
 import startup
 import startup_flags
 import startup_size
@@ -86,6 +87,48 @@ int main(void) {
                 self.assertIn(source, ordinary["sources"])
             with self.assertRaisesRegex(ValueError, "startup_trace"):
                 ports.check_inputs({"name": "model", **ordinary}, traced)
+
+    def test_boot_times(self):
+        def service(event, stamp, gen=1):
+            return (f"NATIVE_PID1 scope=hardware profile=dependency-graph-v1 event={event} service=devd "
+                    f"pid=3 generation={gen} time_ms={stamp} next_ms=0 errno=0 status=0")
+
+        lines = [
+            "host_us=100000 OK_BOOT_MEMORY version=1",
+            "OK_STARTUP us=1000 pid=1 task=pid1 step=start peer=-",
+            service("launch", 2), service("notify-ready", 3, gen=2),
+            "OK_STARTUP us=5250 pid=3 task=devd step=ready peer=-",
+            "host_us=120000 OK_STARTUP us=7000 pid=5 task=greeter step=ready peer=login",
+            "OK_GREETER frame=2 secret=empty mode=login",
+            service("notify-ready", 8),
+            "OK_STARTUP us=9000 pid=5 task=greeter step=login-submit peer=-",
+            "OK_SESSIOND event=authenticate result=denied",
+            "host_us=145000 OK_STARTUP us=15000 pid=5 task=greeter step=login-submit peer=-",
+            "OK_GREETER request=3 result=sent",
+            "host_us=170000 OK_STARTUP us=23500 pid=6 task=shell step=ready peer=-",
+            "OK_DESKTOP frame=1 surface=panel size=1024x34",
+            "OK_SESSIOND event=greeter pid=8 mode=lock",
+            "OK_STARTUP us=24000 pid=8 task=greeter step=ready peer=lock",
+            "OK_SESSIOND event=greeter pid=9 mode=login",
+            "OK_GREETER frame=1 secret=empty mode=enroll",
+            "OK_GREETER request=2 result=sent",
+            "OK_GREETER frame=2 secret=empty busy=1 running=2 elapsed=4",
+            "OK_DESKTOP frame=1 surface=panel size=1024x34",
+        ]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            boot_times.report(lines)
+        text = " ".join(output.getvalue().split())
+        self.assertIn("devd notify-ready 3-8 2.000 8.000 6.000 - 5.250", text)
+        self.assertIn("kernel to first form 1-6 - 7.000 - 20.000", text)
+        self.assertIn("PID 1 to first form 2-6 1.000 7.000 6.000 -", text)
+        self.assertEqual(text.count("form login"), 1)
+        self.assertNotIn("form lock", text)
+        self.assertEqual(text.count("submit to panel"), 2)
+        self.assertIn("submit to panel 11-13 15.000 23.500 8.500 25.000", text)
+        self.assertIn("submit to panel (>=4s) 19-21 - - - -", text)
+        with self.assertRaises(ValueError):
+            boot_times.report(lines + lines)
 
     def test_timeline(self):
         lines = []
@@ -180,6 +223,13 @@ int main(void) {
                          b"short\n" + b"0" * 32767 + b"\n" + b"0" * 999 + b"1\n")
 
     @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "requires an exported SDK")
+    def test_sessiond_close_ranges(self):
+        binary = self.compile("-D_GNU_SOURCE", "-DOK_SDK_MAX_PROCESS_FDS=1024", "-idirafter", "lib/okcrt/include",
+                              "-I" + os.environ["OK_TEST_KERNEL_SDK"] + "/include", "-ffunction-sections",
+                              "-Wl,--gc-sections", "tests/sessiond_close_tests.c")
+        subprocess.run([binary], cwd=self.work, check=True, timeout=5)
+
+    @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "requires an exported SDK")
     def test_zero_storage(self):
         for source in ["login/main", "admind/change", "sessiond/accounts", "devd/main"]:
             with self.subTest(source=source):
@@ -187,6 +237,24 @@ int main(void) {
                                       "-I" + os.environ["OK_TEST_KERNEL_SDK"] + "/include", "-c", f"apps/{source}.c")
                 # No initialized registry workspace or complete device rule table.
                 self.assertLess(startup_size.elf(binary.read_bytes())[4], 1024)
+
+    @unittest.skipUnless(os.environ.get("OK_TEST_DESKTOP_HOST"), "requires hosted desktop fonts and libraries")
+    def test_greeter_snapshot_order(self):
+        build = Path(os.environ["OK_TEST_DESKTOP_HOST"]).resolve()
+        binary = self.compile("-Iapps/gui/session", "-ffunction-sections", "-Wl,--gc-sections",
+                              "tests/desktop/greeter_startup_tests.c", "apps/gui/greeter/greeter.c",
+                              "apps/gui/session/client.c", "apps/gui/installer/flow.c", "apps/gui/installer/view.c",
+                              "apps/gui/installer/client.c",
+                              *(build / "lib" / lib for lib in ("libokgui.a", "libharfbuzz.a", "libfreetype.a")),
+                              "-lm", "-pthread")
+        for trace in ("0", "1"):
+            output = subprocess.check_output([binary, build / "stage/share/fonts/okgui"], cwd=self.work, text=True,
+                                             env=dict(os.environ, OKGUI_TRACE=trace), timeout=10)
+            marks, bad = startup.parse(output.splitlines())
+            self.assertFalse(bad)
+            expected = [("ready", "enroll"), ("ready", "login"), ("login-submit", "-"),
+                        ("ready", "login"), ("ready", "lock"), ("ready", "enroll")]
+            self.assertEqual([(m.step, m.detail) for m in marks], expected if trace == "1" else [])
 
     @unittest.skipUnless(os.environ.get("OK_TEST_DESKTOP_HOST"), "requires hosted desktop fonts and libraries")
     def test_first_setup_presentation(self):
@@ -233,5 +301,5 @@ int main(int argc, char** argv)
                               "-DOK_GUI_NATIVE", "-ffunction-sections", "-Wl,--gc-sections",
                               "-Wl,--wrap=ioctl,--wrap=read,--wrap=gui_read_regular",
                               "tests/desktop/startup_tests.c", "apps/gui/desktop/entries.c", "lib/gui/names.c",
-                              "lib/gui/native/pictures.c", "lib/gui/fileio.c")
+                              "lib/gui/canvas.c", "lib/gui/fileio.c")
         subprocess.run([binary], cwd=self.work, check=True, timeout=10)

@@ -20,6 +20,7 @@
  *   OK_GREETER exit=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#define OK_GUI_STARTUP_REPORTS
 #include "../../lib/startup.h"
 #include "../installer/setup.h"
 #include "greeter.h"
@@ -50,10 +51,9 @@ struct greeter
     int watch_wait; /* ticks until WATCH is tried again */
     char drawn[400];
     int drawn_filled;
-#if OK_STARTUP_TRACE
-    int drawn_form;
-#endif
-    int started;
+    const char* drawn_form;
+    int reported_form;
+    int prefetched, prefetch_error;
 };
 
 static int signal_pipe[2] = {-1, -1};
@@ -141,16 +141,30 @@ static void pump(struct greeter* g)
     gr_call next;
     while (gr_take(&g->app, &next))
     {
-        drop_call(g);
-        int error = sc_start(
-            &g->call,
-            g->sessiond,
-            next.request,
-            next.user,
-            next.id,
-            next.secret ? next.secret->bytes : NULL,
-            next.secret ? next.secret->length : 0
-        );
+        int error;
+        if (g->prefetched && next.request == SC_USERS)
+        {
+            error = g->prefetch_error;
+        }
+        else
+        {
+            drop_call(g);
+            if (!g->live && (next.request == SC_AUTHENTICATE || next.request == SC_ENROLL_LOGIN)
+                && (OK_STARTUP_TRACE || gui_reporting()))
+            {
+                startup_mark("greeter", next.request == SC_AUTHENTICATE ? "login-submit" : "enroll-submit", "-");
+            }
+            error = sc_start(
+                &g->call,
+                g->sessiond,
+                next.request,
+                next.user,
+                next.id,
+                next.secret ? next.secret->bytes : NULL,
+                next.secret ? next.secret->length : 0
+            );
+        }
+        g->prefetched = 0;
         if (!error && gui_shell_watch(g->shell, g->call.fd, POLLIN))
         {
             error = errno;
@@ -192,6 +206,16 @@ static void start_watch(struct greeter* g)
     }
 }
 
+/* After the display grant, overlap the read-only snapshot with appearance,
+ * layout and surface creation. WATCH still precedes USERS. The first pump
+ * registers the fd or reports the error through the ordinary retry path. */
+static void prefetch_users(struct greeter* g)
+{
+    start_watch(g);
+    g->prefetched = 1;
+    g->prefetch_error = sc_start(&g->call, g->sessiond, SC_USERS, NULL, 0, NULL, 0);
+}
+
 static void tick(void* user)
 {
     struct greeter* g = user;
@@ -206,7 +230,10 @@ static void tick(void* user)
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
-    start_watch(g);
+    if (!g->prefetched)
+    {
+        start_watch(g);
+    }
     struct tm old = g->app.now;
     int clock_changed = old.tm_min != local.tm_min || old.tm_hour != local.tm_hour || old.tm_mday != local.tm_mday
                         || old.tm_mon != local.tm_mon;
@@ -227,7 +254,7 @@ static void tick(void* user)
         }
         if (elapsed != g->app.elapsed)
         {
-            damage(g, gr_card_area(&g->app));
+            damage(g, gr_busy_area(&g->app));
         }
     }
 }
@@ -302,6 +329,24 @@ static void ready(void* user, int fd, short revents)
     if (g->app.ui.dirty)
     {
         gui_layer_redraw(g->layer);
+    }
+}
+
+static void first_tick(struct greeter* g)
+{
+    tick(g);
+    if (g->call.fd >= 0 && g->call.request == SC_USERS)
+    {
+        /* Both sockets are nonblocking. A partial snapshot keeps its watch
+         * and the waiting screen. A queued mode change takes precedence. */
+        if (g->watch.fd >= 0)
+        {
+            ready(g, g->watch.fd, 0);
+        }
+        if (g->call.fd >= 0 && g->call.request == SC_USERS)
+        {
+            ready(g, g->call.fd, 0);
+        }
     }
 }
 
@@ -436,13 +481,20 @@ static void draw(void* user, gui_canvas* canvas)
         }
         g->drawn_filled = gr_filled(&g->app);
     }
-#if OK_STARTUP_TRACE
-    if (!g->drawn_form && (wizard(g) || g->app.mode == GR_LOGIN || g->app.mode == GR_ENROLL || g->app.mode == GR_LOCK))
+    if (!g->reported_form && (OK_STARTUP_TRACE || gui_reporting()))
     {
-        g->drawn_form = 1;
-        STARTUP_WAIT("greeter", "compositor");
+        /* The current state can change before this picture is acknowledged. */
+        const char* form = wizard(g)                  ? "setup"
+                           : g->app.mode == GR_LOCK   ? "lock"
+                           : g->app.mode == GR_LOGIN  ? "login"
+                           : g->app.mode == GR_ENROLL ? "enroll"
+                                                      : NULL;
+        if (form && !g->drawn_form)
+        {
+            STARTUP_WAIT("greeter", "compositor");
+        }
+        g->drawn_form = form;
     }
-#endif
 }
 
 static int secret(void* user)
@@ -453,12 +505,11 @@ static int secret(void* user)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct greeter* g = user;
-#if OK_STARTUP_TRACE
-    if (g->drawn_form)
+    if (g->drawn_form && !g->reported_form)
     {
-        STARTUP_ONCE("greeter", "ready");
+        g->reported_form = 1;
+        startup_mark("greeter", "ready", g->drawn_form);
     }
-#endif
     if (g->drawn_filled)
     {
         gui_report("OK_GREETER frame=%u secret=filled digest=- %s\n", frame, g->drawn);
@@ -535,6 +586,15 @@ int main(int argc, char** argv)
     STARTUP("greeter", "connected");
     int width, height;
     gui_shell_output(g.shell, &width, &height);
+    const char* mode = getenv("OK_GREETER_MODE");
+    int lock = mode && !strcmp(mode, "lock");
+    struct stat marker;
+    g.live = !lstat(SETUP_SESSION, &marker);
+    int setup = !g.live && !lock && !lstat(SETUP_FIRST, &marker) && lstat("/etc/users.db", &marker) && errno == ENOENT;
+    if (!g.live && !lock && !setup)
+    {
+        prefetch_users(&g);
+    }
     char name[32] = "";
     gui_appearance_load(name, sizeof(name));
     int wallpaper = gui_wallpaper_find(name);
@@ -542,10 +602,10 @@ int main(int argc, char** argv)
     {
         return fail("init");
     }
-    const char *mode = getenv("OK_GREETER_MODE"), *session = getenv("OK_SESSION_ID");
+    const char* session = getenv("OK_SESSION_ID");
     gr_begin(
         &g.app,
-        mode && !strcmp(mode, "lock"),
+        lock,
         session ? (unsigned)strtoul(session, NULL, 10) : 0,
         getenv("OK_GREETER_USER"),
         getenv("OK_GREETER_LOOK")
@@ -554,10 +614,7 @@ int main(int argc, char** argv)
     {
         return fail("layout");
     }
-    struct stat marker;
-    g.live = !lstat(SETUP_SESSION, &marker);
-    if (!g.live && !lstat(SETUP_FIRST, &marker) && lstat("/etc/users.db", &marker) && errno == ENOENT
-        && (!mode || strcmp(mode, "lock")))
+    if (setup)
     {
         char* checkpoint = NULL;
         size_t size = 0;
@@ -573,7 +630,7 @@ int main(int argc, char** argv)
     }
     STARTUP("greeter", "config");
     const gui_layer_options options =
-        {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
+        {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE, .paints_background = 1};
     const gui_layer_handlers layer = {
         .widgets = &g.app.ui,
         .draw = draw,
@@ -595,7 +652,7 @@ int main(int argc, char** argv)
         return fail("surface");
     }
     gui_report("OK_GREETER ready output=%dx%d\n", width, height);
-    tick(&g);
+    first_tick(&g);
     gui_shell_set_timer(g.shell, 1000);
     int status = gui_shell_run(g.shell);
     if (g.first.first)

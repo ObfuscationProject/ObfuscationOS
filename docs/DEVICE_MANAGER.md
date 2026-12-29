@@ -48,11 +48,13 @@ before publishing the updated entry. The next scan therefore sees no change
 from devd's own work. A failed verification lookup, a partial correction
 or an inode or attribute mismatch discards the scan even after readiness.
 Devd compares each verified scan with the last published inventory.
-Readiness depends on device policy. If publication fails, readers keep the
+Devd notifies PID 1 after policy verification, before attempting the first
+inventory write. The `OK_DEVD ready` diagnostic follows that attempt so it
+can report the resulting generation. If publication fails, readers keep the
 last complete list, or see no file until the first success. Devd reports
 the first failure and retries the latest inventory at each complete scan,
 even without new changes. A successful publication resets the warning.
-Generation zero at readiness means the first publication is still pending.
+Generation zero in the diagnostic means the first publication is still pending.
 
 The generation increases when a changed inventory is published, and
 each difference is reported on the console:

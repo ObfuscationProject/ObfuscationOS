@@ -26,6 +26,7 @@ static int model_open(const char* path, int flags, ...)
     }
     if (!strcmp(path, "/run/devd/devices.next"))
     {
+        assert(notified); /* Even a failed publication cannot hold up sessiond. */
         return open("next", flags, 0644);
     }
     errno = ENOENT;
@@ -93,6 +94,7 @@ static ssize_t model_write(int fd, const void* bytes, size_t size)
         return write(fd, bytes, size);
     }
     assert(size == 1 && !memcmp(bytes, "R", 1) && !notified);
+    assert(scans == 2 && attempts == 3); /* Complete scan and verified policy. */
     notified = 1;
     return 1;
 }

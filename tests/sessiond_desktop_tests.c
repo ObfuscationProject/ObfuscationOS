@@ -206,6 +206,10 @@ long ok_syscall_ret(long result)
 
 long ok_syscall6(long op, long job, long b, long c, long d, long e, long f)
 {
+    if (op == OK_SYS_CLOSE_RANGE)
+    {
+        return -ENOSYS; /* Exercise the individual closes in a real child. */
+    }
     CHECK(op == OK_SYS_JOB_FORK && job == 72 && !b && !c && !d && !e && !f);
     return fork();
 }

@@ -97,7 +97,10 @@ static void paint(void* user, gui_canvas* canvas)
     unsigned access = (window->parent ? window->parent : window)->access;
     canvas->contrast = (access & GUI_CONTRAST) != 0;
     canvas->reduced_motion = (access & GUI_LESS_MOTION) != 0;
-    gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
+    if (!window->paints_background)
+    {
+        gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
+    }
     if (window->handlers.draw && !window->quit)
     {
         window->handlers.draw(window->user, canvas);

@@ -872,7 +872,9 @@ int gr_resize(gr_app* app, int width, int height)
     app->width = width;
     app->height = height;
     app->compact = compact;
-    if (!clock || !date || layout(app, 1))
+    /* gr_begin (or gr_restore for replay) builds the initial form. Only
+     * a later resize has widgets and focus to preserve. */
+    if (!clock || !date || (app->clock && layout(app, 1)))
     {
         app->width = old_width;
         app->height = old_height;
@@ -1305,6 +1307,16 @@ gui_rect gr_clock_area(const gr_app* app)
 gui_rect gr_card_area(const gr_app* app)
 {
     return (gui_rect){card_x(app), app->card_y, card_width(app), app->card_height};
+}
+
+gui_rect gr_busy_area(const gr_app* app)
+{
+    /* Only the elapsed time and the five seals change between busy ticks. */
+    gui_rect area = gr_card_area(app);
+    int header = head_height(app) + 12;
+    area.y += header;
+    area.height -= header;
+    return area;
 }
 
 void gr_draw(gr_app* app, gui_canvas* canvas)

@@ -21,12 +21,28 @@
 
 static void close_except(int keep, int other, int audio)
 {
-    for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
+    /* A child has a private table. Close the gaps between the inherited
+     * channels, including the usually empty tail, before changing identity. */
+    const int inherited[] = {keep, other, audio};
+    for (int first = 3; first < OK_SDK_MAX_PROCESS_FDS;)
     {
-        if (fd != keep && fd != other && fd != audio)
+        int next = OK_SDK_MAX_PROCESS_FDS;
+        for (unsigned i = 0; i < sizeof(inherited) / sizeof(inherited[0]); ++i)
         {
-            close(fd);
+            if (inherited[i] >= first && inherited[i] < next)
+            {
+                next = inherited[i];
+            }
         }
+        if (first < next && ok_syscall6(OK_SYS_CLOSE_RANGE, first, next - 1, 0, 0, 0, 0) != 0)
+        {
+            /* Even a partial failure must leave no extra descriptor open. */
+            for (int fd = first; fd < next; ++fd)
+            {
+                close(fd);
+            }
+        }
+        first = next + 1;
     }
 }
 

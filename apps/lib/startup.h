@@ -5,7 +5,7 @@
 #define OK_STARTUP_TRACE 0
 #endif
 
-#if OK_STARTUP_TRACE
+#if OK_STARTUP_TRACE || defined(OK_GUI_STARTUP_REPORTS)
 #include "../seat/seat_text.h"
 
 #include <errno.h>
@@ -34,7 +34,9 @@ static inline void startup_mark(const char* task, const char* step, const char* 
     }
     errno = saved;
 }
+#endif
 
+#if OK_STARTUP_TRACE
 #define STARTUP(task, step) startup_mark(task, step, "-")
 #define STARTUP_WAIT(task, peer) startup_mark(task, "wait", peer)
 #define STARTUP_ONCE(task, step)                                                                                       \
