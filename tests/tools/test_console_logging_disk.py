@@ -39,10 +39,12 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
         (root / 'etc/hosts').chmod(0o644)
         return root
 
-    def run_debugfs(self, image, command):
-        result = subprocess.run([shutil.which('debugfs'), '-w', '-R', command, str(image)],
+    def run_debugfs(self, image, *commands):
+        result = subprocess.run([shutil.which('debugfs'), '-w', '-f', '-', str(image)],
+                                input=''.join(command + '\n' for command in commands), text=True,
                                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.assertNotIn(b'not found', result.stderr)
+        self.assertNotIn('not found', result.stderr)
+        self.assertEqual(result.stderr.splitlines()[1:], [], result.stderr)
 
     def replace_log(self, work, image, name, data):
         source = work / 'replacement-log'
@@ -69,9 +71,8 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
         products = disk.PRODUCTS if console_product is None else console_product['files']
         paths = ('/', '/bin', '/etc', '/root', '/var', '/var/log', '/var/log/system.log',
                  '/etc/accounts.db', '/etc/hosts', *products)
-        for name in paths:
-            for field in ('uid', 'gid'):
-                self.run_debugfs(image, 'set_inode_field ' + name + ' ' + field + ' 0')
+        self.run_debugfs(image, *(f'set_inode_field {name} {field} 0'
+                                  for name in paths for field in ('uid', 'gid')))
         log = image.with_name(image.name + '.activation.log')
         log.write_text('synthetic hosted admission fixture; no Linux activation performed\n')
         image.with_name(image.name + '.manifest.json').write_text(json.dumps(dict(

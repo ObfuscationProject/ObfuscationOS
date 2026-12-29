@@ -1,7 +1,8 @@
 /*
  * The Settings window's core (wlsettings): the display-name style
  * (整活名 / 正常名, docs/NAMING.md; 正常名, plain, by default) and the UI
- * language and the wallpaper as segmented toggles, saved at once through `prefs_io`. The
+ * language and wallpaper as segmented toggles, with separate Display, Sound
+ * and Password pages. Password fields never go through the settings writer. The
  * window's own title follows the style. Independent of Wayland and of the
  * file system, so the hosted reference renderer replays it like the other
  * apps.
@@ -9,7 +10,8 @@
 #ifndef OK_PREFS_H
 #define OK_PREFS_H
 
-#include "gui.h"
+#include "../../../lib/audio/audio.h"
+#include "../../passwd/client.h"
 
 enum
 {
@@ -22,6 +24,8 @@ typedef struct prefs_io
 {
     /* Zero on success, errno before replacement, negative errno after it. */
     int (*save)(void* context, const char* key, const char* value);
+    enum pw_result (*change)(void* context, const gui_secret fields[3]);
+    int (*sound)(enum audio_action action, const char* program, int value, struct audio_state* state);
     void* context;
 } prefs_io;
 
@@ -36,6 +40,12 @@ typedef struct prefs_app
     gui_widget *display, *sizes, *apply, *back;
     gui_display output;
     int display_page;
+    int sound_page, available;
+    struct audio_state audio;
+    gui_widget *sound, *outputs, *quieter, *louder, *mute, *test, *notices, *sound_back;
+    gui_widget *password, *fields[3], *cancel, *change;
+    gui_secret secrets[3];
+    int password_page, waiting;
     unsigned trial, drawn_trial, visible_trial;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
     int chinese;                                    /* the window's own language, fixed when it opens */
@@ -45,8 +55,11 @@ typedef struct prefs_app
 } prefs_app;
 
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
+void prefs_refresh_sound(prefs_app* app);
 void prefs_display(prefs_app* app, const gui_display* output);
 int prefs_presented(prefs_app* app);
+void prefs_password_result(prefs_app* app, enum pw_result result);
+void prefs_clear_password(prefs_app* app);
 void prefs_free(prefs_app* app);
 /* The stored choice, shown without saving. */
 void prefs_set(prefs_app* app, int plain, int locale_mode, int wallpaper);

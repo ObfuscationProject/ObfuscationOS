@@ -10,6 +10,7 @@
 #define CELL_WIDTH 112
 #define CELL_HEIGHT 104
 #define COLUMNS 3
+#define PAGE (3 * COLUMNS)
 #define TILE 60
 #define ROW 38
 
@@ -30,24 +31,47 @@ static void card(gui_canvas* canvas, uint32_t fill, uint32_t border)
 
 static int menu_rows(const dk_menu* menu)
 {
-    return menu->count ? (menu->count + COLUMNS - 1) / COLUMNS : 1;
+    int count = menu->count > PAGE ? PAGE : menu->count;
+    return count ? (count + COLUMNS - 1) / COLUMNS : 1;
 }
 
 void dk_menu_size(const dk_menu* menu, int* width, int* height)
 {
     *width = 2 * PAD + COLUMNS * CELL_WIDTH + SHADOW;
-    *height = 2 * PAD + menu_rows(menu) * CELL_HEIGHT + SHADOW;
+    *height = 2 * PAD + menu_rows(menu) * CELL_HEIGHT + SHADOW + (menu->count > PAGE ? ROW : 0);
+}
+
+int dk_menu_page(dk_menu* menu, int step)
+{
+    int next = menu->selected / PAGE + step;
+    if (!step || next < 0 || next * PAGE >= menu->count)
+    {
+        return 0;
+    }
+    menu->selected = next * PAGE;
+    return 1;
+}
+
+int dk_menu_pager(const dk_menu* menu, int x, int y)
+{
+    y -= PAD + menu_rows(menu) * CELL_HEIGHT;
+    x -= PAD;
+    if (menu->count <= PAGE || y < 0 || y >= ROW || x < 0 || x >= COLUMNS * CELL_WIDTH)
+    {
+        return 0;
+    }
+    return x < CELL_WIDTH ? -1 : x >= 2 * CELL_WIDTH ? 1 : 0;
 }
 
 int dk_menu_hit(const dk_menu* menu, int x, int y)
 {
     x -= PAD;
     y -= PAD;
-    if (x < 0 || y < 0 || x >= COLUMNS * CELL_WIDTH)
+    if (x < 0 || y < 0 || y >= menu_rows(menu) * CELL_HEIGHT || x >= COLUMNS * CELL_WIDTH)
     {
         return -1;
     }
-    int index = y / CELL_HEIGHT * COLUMNS + x / CELL_WIDTH;
+    int index = menu->selected / PAGE * PAGE + y / CELL_HEIGHT * COLUMNS + x / CELL_WIDTH;
     return index < menu->count ? index : -1;
 }
 
@@ -79,6 +103,10 @@ int dk_menu_key(dk_menu* menu, const gui_key* key)
         case GUI_KEY_DOWN:
             next += COLUMNS;
             break;
+        case GUI_KEY_PAGE_UP:
+        case GUI_KEY_PAGE_DOWN:
+            dk_menu_page(menu, key->sym == GUI_KEY_PAGE_UP ? -1 : 1);
+            return 0;
         case GUI_KEY_HOME:
             next = 0;
             break;
@@ -97,6 +125,36 @@ int dk_menu_key(dk_menu* menu, const gui_key* key)
     return 0;
 }
 
+static void picture(gui_canvas* canvas, const dk_entry* entry, int x, int y)
+{
+    unsigned side = entry->width > entry->height ? entry->width : entry->height;
+    int w = (int)((entry->width * TILE + side - 1) / side);
+    int h = (int)((entry->height * TILE + side - 1) / side);
+    x += (TILE - w) / 2;
+    y += (TILE - h) / 2;
+    for (int j = 0; j < h; ++j)
+    {
+        for (int i = 0; i < w; ++i)
+        {
+            int dx = x + i, dy = y + j;
+            if (dx < canvas->clip_x0 || dx >= canvas->clip_x1 || dy < canvas->clip_y0 || dy >= canvas->clip_y1)
+            {
+                continue;
+            }
+            uint32_t src = entry->pixels[(j * entry->height / h) * entry->width + i * entry->width / w];
+            uint32_t* dest = &canvas->pixels[dy * canvas->stride + dx];
+            unsigned alpha = 255 - (src >> 24);
+            uint32_t rgb = src & 0x00ffffffu;
+            for (int shift = 0; shift < 24; shift += 8)
+            {
+                rgb += (((*dest >> shift) & 255) * alpha / 255) << shift;
+            }
+            // That one colour means a hole.
+            *dest = rgb == GUI_TRANSPARENT ? rgb ^ 1 : rgb;
+        }
+    }
+}
+
 void dk_menu_draw(const dk_menu* menu, const dk_fonts* fonts, gui_canvas* canvas)
 {
     card(canvas, OK_THEME_PAPER, OK_THEME_INK);
@@ -113,11 +171,39 @@ void dk_menu_draw(const dk_menu* menu, const dk_fonts* fonts, gui_canvas* canvas
             OK_THEME_MUTED
         );
     }
-    for (int index = 0; index < menu->count; ++index)
+    int first = menu->selected / PAGE * PAGE;
+    if (menu->count > PAGE)
+    {
+        char page[32];
+        snprintf(page, sizeof(page), "%d / %d", first / PAGE + 1, (menu->count + PAGE - 1) / PAGE);
+        const char* labels[] = {gui_text("← Previous", "← 上一页"), page, gui_text("Next →", "下一页 →")};
+        int top = PAD + menu_rows(menu) * CELL_HEIGHT;
+        for (int i = 0; i < COLUMNS; ++i)
+        {
+            const char* label = labels[i];
+            int x = PAD + i * CELL_WIDTH;
+            int active = i == 0 ? first > 0 : i == 2 && first + PAGE < menu->count;
+            if (active)
+            {
+                gui_fill_round(canvas, x, top + 3, CELL_WIDTH, ROW - 6, OK_THEME_RADIUS_WINDOW, OK_THEME_AGED);
+            }
+            int inset = (CELL_WIDTH - gui_text_width(fonts->small, label, strlen(label))) / 2;
+            gui_draw_text(
+                canvas,
+                fonts->small,
+                x + inset,
+                middle(fonts->small, top, ROW),
+                label,
+                strlen(label),
+                active ? OK_THEME_INK : OK_THEME_MUTED
+            );
+        }
+    }
+    for (int index = first; index < menu->count && index < first + PAGE; ++index)
     {
         const dk_entry* entry = &menu->entries[index];
-        int x = PAD + index % COLUMNS * CELL_WIDTH, y = PAD + index / COLUMNS * CELL_HEIGHT;
-        const char* name = gui_display_name(entry->name_key, entry->id);
+        int x = PAD + index % COLUMNS * CELL_WIDTH, y = PAD + (index - first) / COLUMNS * CELL_HEIGHT;
+        const char* name = dk_entry_name(entry);
         if (index == menu->selected)
         {
             gui_box(
@@ -132,7 +218,15 @@ void dk_menu_draw(const dk_menu* menu, const dk_fonts* fonts, gui_canvas* canvas
                 OK_THEME_BORDER_FOCUS
             );
         }
-        gui_icon_tile(canvas, gui_icon_find(entry->icon), x + (CELL_WIDTH - TILE) / 2, y + 10, TILE);
+        int left = x + (CELL_WIDTH - TILE) / 2;
+        if (entry->pixels)
+        {
+            picture(canvas, entry, left, y + 10);
+        }
+        else
+        {
+            gui_icon_tile(canvas, gui_icon_find(entry->icon), left, y + 10, TILE);
+        }
         int width = gui_text_width(fonts->small, name, strlen(name));
         dk_draw_cut(
             canvas,
@@ -431,11 +525,35 @@ static int notice_lines(const dk_notice* notice, const dk_fonts* fonts)
     return lines;
 }
 
+enum dk_action dk_notice_hit(int x, int y)
+{
+    if (y < 64 || y >= 94)
+    {
+        return DK_NONE;
+    }
+    return x >= 52 && x < 152 ? DK_DISMISS : x >= 160 && x < 286 ? DK_REOPEN : DK_NONE;
+}
+
+static void action(gui_canvas* canvas, gui_fontset* font, int x, int width, const char* label, int pressed)
+{
+    int left = x + (width - gui_text_width(font, label, strlen(label))) / 2;
+    gui_fill_round(canvas, x, 64, width, 30, OK_THEME_RADIUS_CONTROL, pressed ? OK_THEME_GAMBOGE : OK_THEME_LINE_DARK);
+    gui_draw_text(
+        canvas,
+        font,
+        left,
+        middle(font, 64, 30),
+        label,
+        strlen(label),
+        pressed ? OK_THEME_INK : OK_THEME_PAPER
+    );
+}
+
 void dk_notice_size(const dk_notice* notice, const dk_fonts* fonts, int* width, int* height)
 {
     int lines = notice_lines(notice, fonts);
     *width = NOTICE_WIDTH + SHADOW;
-    *height = 12 + 24 + lines * LINE + 12 + SHADOW;
+    *height = (notice->fault ? 106 : 12 + 24 + lines * LINE + 12) + SHADOW;
 }
 
 void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* canvas)
@@ -444,15 +562,12 @@ void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* 
     card(canvas, OK_THEME_DAI, OK_THEME_LINE_DARK);
     gui_fill_round(canvas, 12, 12, seal, seal, 5, OK_THEME_CINNABAR);
     gui_seal(canvas, fonts->seal_large, 12, 12, seal, "哄", OK_THEME_PAPER);
-    gui_draw_text(
-        canvas,
-        fonts->bold,
-        52,
-        middle(fonts->bold, 12, 24),
-        notice->title,
-        strlen(notice->title),
-        OK_THEME_PAPER
-    );
+    dk_draw_cut(canvas, fonts->bold, 52, middle(fonts->bold, 12, 24), NOTICE_TEXT, notice->title, OK_THEME_PAPER);
+    if (notice->fault)
+    {
+        action(canvas, fonts->ui, 52, 100, gui_text("Close", "关闭"), notice->pressed == DK_DISMISS);
+        action(canvas, fonts->ui, 160, 126, gui_text("Open again", "重新打开"), notice->pressed == DK_REOPEN);
+    }
     const char* at = notice->body;
     for (int line = 0; *at && line < 4; ++line)
     {
@@ -468,4 +583,40 @@ void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* 
         );
         at += length;
     }
+}
+
+int dk_volume_hit(int x, int y)
+{
+    if (y >= 42 && y < 76 && x >= 12 && x <= 224)
+    {
+        return x <= 18 ? 0 : x >= 218 ? 100 : (x - 18) / 2;
+    }
+    if (y >= 8 && y < 40 && x >= 130 && x < 220)
+    {
+        return -2;
+    }
+    return -1;
+}
+
+void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* canvas)
+{
+    card(canvas, OK_THEME_PAPER, OK_THEME_INK);
+    char label[48];
+    snprintf(label, sizeof label, "%s  %d%%", gui_text("Volume", "音量"), volume);
+    gui_draw_text(canvas, fonts->bold, 16, middle(fonts->bold, 8, 32), label, strlen(label), OK_THEME_TEXT);
+    const char* action = muted ? gui_text("Unmute", "取消静音") : gui_text("Mute", "静音");
+    gui_fill_round(canvas, 130, 8, 90, 32, 4, OK_THEME_DAI);
+    gui_draw_text(
+        canvas,
+        fonts->ui,
+        175 - gui_text_width(fonts->ui, action, strlen(action)) / 2,
+        middle(fonts->ui, 8, 32),
+        action,
+        strlen(action),
+        OK_THEME_PAPER
+    );
+    gui_fill_round(canvas, 18, 56, 200, 6, 3, OK_THEME_AGED_LINE);
+    uint32_t color = muted ? OK_THEME_MUTED : OK_THEME_CINNABAR;
+    gui_fill(canvas, 18, 56, volume * 2, 6, color);
+    gui_fill_round(canvas, 10 + volume * 2, 51, 16, 16, 8, color);
 }

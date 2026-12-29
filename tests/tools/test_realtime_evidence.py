@@ -7,9 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from realtime_evidence import fixture_seconds, validate_realtime
 
 
-def serial(arch='arm32', fixture='2040-01-01T00:00:00'):
+def serial(arch='arm32', fixture='2040-01-01T00:00:00', positive=True):
     seconds = fixture_seconds(fixture)
-    positive = arch not in ('loongarch64', 'ppc')
     lines = []
     for personality, repeats in (('NATIVE', 1), ('MUSL', 2)):
         for _ in range(repeats):
@@ -19,11 +18,11 @@ def serial(arch='arm32', fixture='2040-01-01T00:00:00'):
                     lines.append(f'{prefix}_SAMPLE role={role} seconds={seconds + 1} nanoseconds=100 monotonic_seconds=1 monotonic_nanoseconds=100')
                     legacy = 'overflow' if seconds > 2147483647 else 'pass'
                     if personality == 'NATIVE':
-                        if arch not in ('arm32', 'rv32', 'i386', 'mips'):
+                        if arch not in ('arm32', 'rv32', 'i386', 'mips', 'ppc'):
                             legacy = 'pass'
                         claim = 'capability=available legacy=' + legacy
                     else:
-                        if arch not in ('arm32', 'i386', 'mips'):
+                        if arch not in ('arm32', 'i386', 'mips', 'ppc'):
                             legacy = 'not-declared'
                         claim = 'capability=available wrappers=pass legacy=' + legacy
                     claim += ' copies=pass sleep=pass'
@@ -75,10 +74,10 @@ class RealtimeEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'anchor changed'):
             validate_realtime(changed, 'arm32', '2040-01-01T00:00:00')
 
-    def test_unavailable_source_cannot_publish_samples(self):
-        sample = serial().splitlines(keepends=True)[0]
-        with self.assertRaises(ValueError):
-            validate_realtime(serial('ppc') + sample, 'ppc', '2040-01-01T00:00:00')
+    def test_board_clocks_are_required(self):
+        for arch in ('ppc', 'loongarch64'):
+            with self.subTest(arch=arch), self.assertRaises(ValueError):
+                validate_realtime(serial(arch, positive=False), arch, '2040-01-01T00:00:00')
 
     def test_malta_window_refuses_later_fixtures(self):
         fixture = '2070-01-01T00:00:00'

@@ -13,6 +13,13 @@ the proposed path to a user-space desktop, POSIX.1-2024, musl, modern/full-scope
 ext4, IPv4/IPv6 networking and supervised services on all ten profiles. It is a
 design and acceptance roadmap; the sections below describe current support.
 
+## Application SDK
+
+To build and package a static musl program outside this repository, use the
+[application SDK](docs/APP_SDK.md). The [examples](examples/app-sdk) build a
+command and a native desktop window from an exported SDK. OS maintainers
+produce it with `xmake app-sdk` for each architecture and build mode.
+
 ## Independent kernel SDK
 
 There is no kernel source checkout or submodule in this repository. Build and
@@ -38,7 +45,7 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI105, UAPI0.23.0, manifest schema1,
+The current consumer requires native module ABI106, UAPI0.23.0, manifest schema1,
 window interface version 3 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
@@ -128,8 +135,10 @@ test (`build/<arch>/<mode>/rootfs`) into the journalled ext4 image the kernel
 mounts with its durable writer, `rootfs-ext4-legacy` stages the same tree into
 the non-journalled format, `rootfs-simplefs` packs the okcrt-only rescue tree
 and `rootfs-release` omits the acceptance programs (non-journalled). With
-`--userland_build` the static musl BusyBox port is the default `/bin`
-(`ports/README.md`, decision 0004).
+`--userland_build` and `--vim_build` the musl images include BusyBox for
+the shell and utilities and Vim for console and Terminal editing on all ten
+architectures. See [ports](ports/README.md) for both manifest pins.
+Rescue and recovery retain the small native `notes` command.
 
 Outputs are isolated by architecture and mode under `build/<arch>/<mode>/`:
 
@@ -177,7 +186,7 @@ and starts an independent serial console login through `getty`. On the
 graphical side, `devd` prepares the devices before `seatd`, `sessiond` and
 the compositor start in order. `admind` runs commands as the administrator
 for [`admin`](docs/ADMIN.md). The greeter handles enrolment and login
-before the desktop session starts. BusyBox supplies the shell and utilities.
+before the desktop session starts. BusyBox supplies the shell and utilities. Vim is the system editor.
 The product omits startup acceptance programs.
 
 The libc shim includes scalar/vectored and positioned file I/O, truncate and
@@ -205,7 +214,7 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro loads its drivers from an embedded archive. The ABI 105 SDK
+The distro loads its drivers from an embedded archive. The ABI 106 SDK
 requires playback UAPI v1 alongside global UAPI 0.23.0. Sound hardware
 is optional. See [Virtio playback](docs/qualification/AUDIO_PLAYBACK.md)
 for maintenance image and capture checks.

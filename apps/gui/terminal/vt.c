@@ -979,7 +979,7 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                 escape(term, byte);
                 break;
             case ESCAPE_SKIP:
-                term->state = GROUND;
+                term->state = byte == 0x1b ? ESCAPE : GROUND;
                 break;
             case CSI:
                 csi_byte(term, byte);
@@ -1018,7 +1018,15 @@ void vt_write(vt* term, const uint8_t* data, size_t length)
                 }
                 break;
             case STRING_ESCAPE:
-                term->state = byte == '\\' ? GROUND : STRING;
+                /* reset must also recover a terminal left inside a control string. */
+                if (byte == 'c')
+                {
+                    full_reset(term);
+                }
+                else
+                {
+                    term->state = byte == '\\' ? GROUND : byte == 0x1b ? STRING_ESCAPE : STRING;
+                }
                 break;
         }
     }

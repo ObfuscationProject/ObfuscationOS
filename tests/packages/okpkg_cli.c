@@ -9,6 +9,9 @@
  *   okpkg_cli check-version V | check-path P | check-name N    "valid" or "invalid"
  *   okpkg_cli format                        a fixed formatter vector */
 #include <okpkg/okpkg.h>
+#ifdef OKPKG_HOST_ICONS
+#include "../../lib/image/image.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +92,41 @@ int main(int argc, char** argv)
         free(data);
         return 0;
     }
+#ifdef OKPKG_HOST_ICONS
+    if (!strcmp(command, "launcher") && argc == 3)
+    {
+        uint8_t* data = load(argv[2], &size);
+        const uint8_t* payload;
+        int status = okpkg_parse_package(data, size, &manifest, &payload, NULL, NULL, error, sizeof(error));
+        for (size_t i = 0; !status && i < manifest.count; ++i)
+        {
+            const struct okpkg_entry* file = &manifest.entries[i];
+            struct okpkg_launcher app;
+            if (!okpkg_launcher_file(file->path))
+            {
+                continue;
+            }
+            if (okpkg_parse_launcher(&manifest, file, payload + file->offset, &app))
+            {
+                snprintf(error, sizeof(error), "invalid launcher or export: %.160s", file->path);
+                status = -1;
+            }
+            else if (app.picture)
+            {
+                image icon = {0};
+                if (image_icon(&icon, payload + app.picture->offset, (size_t)app.picture->size, OKPKG_ICON_SIDE))
+                {
+                    snprintf(error, sizeof(error), "bad launcher icon: %.160s", app.icon);
+                    status = -1;
+                }
+                image_free(&icon);
+            }
+        }
+        free(data);
+        puts(status ? error : "ok launcher");
+        return 0;
+    }
+#endif
     if ((!strcmp(command, "package") || !strcmp(command, "manifest")) && argc == 3)
     {
         uint8_t* data = load(argv[2], &size);

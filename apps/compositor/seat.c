@@ -593,7 +593,13 @@ void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms
     int modifiers_changed = update_modifiers(seat);
     seat->keys_down[code / 8] = (uint8_t)(value ? seat->keys_down[code / 8] | bit : seat->keys_down[code / 8] & ~bit);
     struct comp_surface* focus = seat->keyboard_focus;
-    if (server->shown && server->shown->kind == COMP_SESSION_GREETER)
+    /* These clients can start a hidden line without telling the compositor.
+     * A release can arrive after the focus moved. */
+    const char* app = focus && focus->xdg ? focus->xdg->app_id : "";
+    const int hidden = (server->shown && server->shown->kind == COMP_SESSION_GREETER)
+                       || !strcmp(app, "org.obfuscationos.settings") || !strcmp(app, "org.obfuscationos.terminal");
+    uint8_t* held = &seat->keys_hidden[code / 8];
+    if (hidden || (!value && (*held & bit)))
     {
         comp_trace("OK_COMPOSITOR input=key code=hidden focus=%u\n", focus ? focus->id : 0);
     }
@@ -608,6 +614,7 @@ void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms
             seat->depressed
         );
     }
+    *held = (uint8_t)(value && hidden ? *held | bit : *held & ~bit);
     if (comp_input_method_key(server, time_ms, code, state, modifiers_changed))
     {
         return;

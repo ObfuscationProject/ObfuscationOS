@@ -24,8 +24,8 @@ save may require the new password on the next sign-in. Recovery authenticates
 a complete active staging record for the same account before publishing it.
 Partial, malformed or conflicting staging keeps login closed and is never
 automatically discarded. A failed save does not promise the old password is
-still selected. This bounded single-administrator flow adds no offline reset,
-multiuser policy or general shell `passwd` command.
+still selected. The desktop image also provides [Settings and the
+`passwd` command](ADMIN.md) through `admind`.
 
 ## Persistent console login profile
 
@@ -86,7 +86,7 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    0620) before the credentials drop, then checks the session again as that
    user. login executes `/bin/oksh` with SIGHUP at its default. It sets
    `HOME`, `USER` and `LOGNAME` from the authenticated account, adds
-   `PATH=/bin:/usr/pkg/bin`, `TERM=vt100`, `LANG=C.UTF-8` and the lease
+   `PATH=/bin:/usr/pkg/bin`, `TERM=vt100`, `LANG=C.UTF-8`, `EDITOR=vim`, `VISUAL=vim` and the lease
    epoch. Only the epoch stays behind when oksh runs a program. In images
    with the musl userland, run `sh -i` at the console for interactive ash.
 6. The session ends when login or the shell exits, when the slave's last
@@ -248,9 +248,10 @@ absolute shutdown budget still uses the current clock.
 
 An interrupt returns PID1 to collection. On poll pressure (`ENOMEM` or
 `EAGAIN`), PID1 uses `nanosleep` for at most 50 ms, capped by the time
-remaining until the earliest deadline, then collects again. A descriptor
-shortage backs off control accepts for 50 ms while existing clients remain
-eligible.
+remaining until the earliest deadline, then collects again. Temporary control
+accept failures, including interrupted calls, resource shortages and aborted
+connections, delay the next accept by 50 ms. Existing clients remain eligible.
+An empty queue returns to the normal poll wait.
 
 Debug and Release both default to production supervision. Configure
 `--native_init_acceptance=y` to run the retained native acceptance before the
@@ -347,7 +348,7 @@ nonblocking and CLOEXEC. Writes suppress SIGPIPE, and no received ancillary
 descriptors are admitted. A socket error expires just that client before
 the next receive.
 Fork children explicitly close all control descriptors before exec.
-A control setup/transport failure is logged and disables control while service
+A setup failure or a permanently invalid listener disables control while service
 supervision continues. Deadline exhaustion is reported as `EAGAIN` by the CLI.
 
 `python3 -B -m unittest discover -s tests/tools -p test_native_control.py` runs

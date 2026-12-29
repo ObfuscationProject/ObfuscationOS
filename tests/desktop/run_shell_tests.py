@@ -100,7 +100,9 @@ class Sessiond(threading.Thread):
     def start_greeter(self, lock: int = 0) -> None:
         reply = self.ask(f"GREETER uid={os.getuid()}")
         env = {"WAYLAND_DISPLAY": reply.split("display=")[1], "OK_GREETER_MODE": "lock" if lock else "login"}
+        env["OKGUI_SETTINGS"] = str(self.session.work / "system.conf")
         if lock:
+            env["OK_GREETER_LOOK"] = self.sessions[lock].get("look", "")
             env |= {"OK_SESSION_ID": str(lock), "OK_GREETER_USER": self.sessions[lock]["user"]}
         self.greeter = self.session.spawn("greeter", ["wlgreeter", "--sessiond", str(self.path)], env)
 
@@ -192,14 +194,19 @@ class Sessiond(threading.Thread):
                 self.sessions[number] = {"user": user}
                 self.start_leader(number)
                 reply, after = f"OKSESS1 CREATED id={number}", lambda: self.event(f"created id={number}")
+        elif verb == "APPEARANCE":
+            if re.fullmatch(r"[01][01][012]", fields["look"]):
+                self.sessions[int(fields["id"])]["look"] = fields["look"]
+                reply = "OKSESS1 OK"
         elif verb == "LOCK":
             number = int(fields["id"])
             self.ask(f"LOCK id={number}")
             reply = "OKSESS1 OK"
 
             def after() -> None:
-                self.event(f"locked id={number}")
-                if not self.persistent:
+                if self.persistent:
+                    self.event(f"locked id={number} look={self.sessions[number].get('look', '')}")
+                else:
                     self.stop_greeter()
                     self.start_greeter(number)
         elif verb == "LOGOUT":
@@ -237,6 +244,8 @@ class Session(shell.PanelDriver):
         self.settings = work / "home/.config/okgui/settings.conf"
         self.settings.parent.mkdir(parents=True)
         self.settings.write_text(f"locale = {locale}\n")
+        (work / "system.conf").write_text(f"locale = {locale}\n")
+        self.login_look = f"locale={int(locale == 'zh')} style=0 wallpaper=0"
         self.net.write_text("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n")
         fonts = f"--font-dir {args.fonts}"
         self.write_entry("terminal", f"{args.desktop}/stage/bin/wlterm {fonts} --cols 60 --rows 16", "terminal", 10)
@@ -263,6 +272,15 @@ class Session(shell.PanelDriver):
         self.until("compositor", r"OK_COMPOSITOR ready control=", "the compositor")
         self.sessiond = Sessiond(self, accounts, persistent, delay)
         self.pointer = None
+
+    def change_appearance(self, wallpaper: str, number: int) -> str:
+        locale = "en" if self.locale == "zh" else "zh"
+        language = int(locale == "zh")
+        self.settings.write_text(f"locale = {locale}\nnames = fun\nwallpaper = {wallpaper}\n")
+        look = f"locale={language} style=1 wallpaper={number}"
+        self.until("desktop", rf"surface=background .* {look}$", "the new desktop")
+        self.wait(lambda: self.sessiond.sessions[1].get("look") == f"{language}1{number}", "the settings at sessiond")
+        return look
 
     def write_entry(self, name: str, command: str, key: str, order: int) -> None:
         (self.entries / f"{name}.desktop").write_text(f"ID={name}\nEXEC={command}\nNAME_KEY={key}\nORDER={order}\n")
@@ -471,18 +489,18 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until("desktop", r"OK_TERM row=\d+ text=313432 ", "the terminal's output in the session")
     # Key repeat: a tap acts once although the compositor stands still past the
     # repeat delay before it reads the release; a held key repeats.
-    before = s.count("desktop", r"^OK_TERM key=45 ")
+    before = s.count("desktop", r"^OK_TERM key=sent$")
     s.send(f"key {ds.EVDEV['x']} 1")
-    s.until("desktop", r"^OK_TERM key=45 ", "the key", before + 1)
+    s.until("desktop", r"^OK_TERM key=sent$", "the key", before + 1)
     s.compositor.send_signal(signal.SIGSTOP)
     s.send(f"key {ds.EVDEV['x']} 0")
     time.sleep(1.5)
     s.compositor.send_signal(signal.SIGCONT)
     s.settle(1.0)
-    if s.count("desktop", r"^OK_TERM key=45 ") != before + 1:
+    if s.count("desktop", r"^OK_TERM key=sent$") != before + 1:
         raise AssertionError("a tap repeated while the compositor was late")
     s.send(f"key {ds.EVDEV['x']} 1")
-    s.until("desktop", r"^OK_TERM key=45 ", "the held key repeats", before + 5)
+    s.until("desktop", r"^OK_TERM key=sent$", "the held key repeats", before + 5)
     s.send(f"key {ds.EVDEV['x']} 0")
     s.settle()
     s.press_panel("menu")
@@ -504,7 +522,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until_tasks(lambda t: len(t) == 1, "the closed window gone")
     s.until("desktop", r"exit pid=\d+ id=files status=0", "the file manager's end")
 
-    # Programs that fail are notices; the desktop goes on.
+    # A failed launch gets a notice. An ordinary nonzero exit stays quiet.
     s.press_panel("menu")
     s.until("desktop", r"open=menu", "the launcher", 4)
     s.settle()
@@ -519,7 +537,9 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("end")
     s.tap("ret")
     s.until("desktop", r"exit pid=\d+ id=fails status=256", "the failing program")
-    s.until("desktop", r"frame=1 surface=notice", "its notice", 2)
+    s.settle()
+    if s.count("desktop", r"frame=1 surface=notice") != 1:
+        raise AssertionError("an ordinary exit produced a second notice")
 
     # The input method's slot.
     engine = socket.socket(socket.AF_UNIX)
@@ -554,13 +574,14 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("q", "ctrl")
     s.until_tasks(lambda t: len(t) == 1, "Settings gone")
 
-    # Lock and unlock.
+    # Lock and unlock after changing all three settings independently of login.
+    look = s.change_appearance("paper", 1)
     s.press_panel("power")
     s.until("desktop", r"frame=1 surface=power", "the power menu")
     s.screen("power", {"panel": (0, 0), "power": s.popup_at("power")}, [])
     s.tap("ret")
     s.until("desktop", r"request=lock result=ok", "the lock")
-    s.until("greeter", r"mode=lock message=none", "the lock screen")
+    s.until("greeter", rf"mode=lock message=none .* {look} ", "the lock screen")
     s.screen("lock", {"greeter": (0, 0)}, ["users -", "lock ann", "dots 0 0"])
     s.type(WRONG)
     s.tap("ret")
@@ -608,7 +629,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
             raise AssertionError(f"{name} outlived the session")
 
     # The same greeter logs in again, then shuts down.
-    s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen")
+    s.until("greeter", rf"mode=login message=none .*users=2 .* {s.login_look} ", "the login screen")
     s.screen("login", {"greeter": (0, 0)}, ["users root,ann", "dots 0 0"])
     s.type(PASSWORD)
     s.tap("ret")
@@ -651,7 +672,7 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     d.start_greeter()
     s.until("greeter", r"mode=starting message=no-service", "the missing service")
     hidden.rename(path)
-    s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen")
+    s.until("greeter", rf"mode=login message=none .*users=2 .* {s.login_look} ", "the login screen")
     if d.requests.count("USERS") != 1 or "STATE" in d.requests:
         raise AssertionError(f"expected one account snapshot: {d.requests}")
     s.type(PASSWORD)
@@ -666,11 +687,12 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     s.until("desktop", r"start=stubborn pid=(\d+) result=0", "the program that ignores SIGTERM")
     s.settle()
     # Lock starts another greeter; killing it leaves the session locked.
+    look = s.change_appearance("plain", 2)
     s.press_panel("power")
     s.until("desktop", r"open=power", "the power menu")
     s.settle()
     s.tap("ret")
-    s.until("greeter", r"mode=lock message=none", "the lock screen")
+    s.until("greeter", rf"mode=lock message=none .* {look} ", "the lock screen")
     d.greeter.kill()
     d.greeter.wait()
     s.settle()
@@ -680,7 +702,7 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     if s.count("compositor", r"unlocked id=1") or s.count("compositor", r"shown=user id=1") != 1:
         raise AssertionError("the session showed without its lock screen")
     d.start_greeter(1)
-    s.until("greeter", r"mode=lock message=none", "the lock screen again", 2)
+    s.until("greeter", rf"mode=lock message=none .* {look} ", "the lock screen again", 2)
     s.settle()
     s.type(PASSWORD)
     s.tap("ret")
@@ -695,7 +717,7 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
         raise AssertionError("a program that ignores SIGTERM outlived the session")
     took = time.monotonic() - started
     # The fourth greeter: login, two lock screens, login.
-    s.until("greeter", r"OK_GREETER ready(?:(?!OK_GREETER ready)[\s\S])*? mode=login message=none .*users=2 ",
+    s.until("greeter", rf"OK_GREETER ready(?:(?!OK_GREETER ready)[\s\S])*? mode=login message=none .*users=2 .* {s.login_look} ",
             "the login screen after the session", 2)
     return s.finish([PASSWORD]) | {"stop_seconds": round(took, 2)}
 

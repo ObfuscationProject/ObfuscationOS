@@ -57,8 +57,14 @@ local function task_configure_args(config, mode, arch)
     -- reconfiguring that same architecture and mode.
     if config.get("userland_build") and arch == task_normalize_arch(config.get("arch")) and
             mode == (config.get("mode") or "release") then
-        table.insert(args, "--userland_build=" .. path.absolute(config.get("userland_build")))
-        table.insert(args, "--userland_manifest_sha256=" .. (config.get("userland_manifest_sha256") or ""))
+        -- Functions of this file have neither assert nor raise. Without Vim the
+        -- staging refuses the userland and says so.
+        for _, name in ipairs({"userland", "vim"}) do
+            if config.get(name .. "_build") then
+                table.insert(args, "--" .. name .. "_build=" .. path.absolute(config.get(name .. "_build")))
+                table.insert(args, "--" .. name .. "_manifest_sha256=" .. (config.get(name .. "_manifest_sha256") or ""))
+            end
+        end
     end
     if config.get("shared_musl_build") and arch == task_normalize_arch(config.get("arch")) and
             mode == (config.get("mode") or "release") then
@@ -458,7 +464,7 @@ task("musl-shell-test")
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
         local mode = config.get("mode") or "release"
         if not config.get("userland_build") then
-            raise("musl-shell-test needs an image staged with --userland_build and --userland_manifest_sha256")
+            raise("musl-shell-test needs an image staged with BusyBox, Vim and their manifest pins")
         end
         if config.get("native_console_login") == true then
             raise("native_console_login=y makes getty the console service of every image; the gate needs the maintenance oksh console")
@@ -600,7 +606,7 @@ task("qemu-desktop")
         import("core.project.project")
         config.load()
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
-        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "systoolchain_dir"}) do
+        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "vim_build", "systoolchain_dir"}) do
             if not config.get(name) then
                 raise("this configuration has no desktop: --%s is not set (docs/RUNNING_THE_DESKTOP.md)", name)
             end

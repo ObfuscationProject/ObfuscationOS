@@ -2,8 +2,8 @@
 
 This is the optional package in step 6 of
 [NATIVE_WINDOWS](../../docs/plans/NATIVE_WINDOWS.md). It runs as a
-program on the native desktop. The existing desktop and images stay
-unchanged. The package does not start a native session or provide X11.
+program on the native desktop. The base desktop needs no Wayland
+libraries. The package does not start a native session or provide X11.
 
 ## Package
 
@@ -21,12 +21,55 @@ xmake wayland-bridge-build --arch="$ARCH" --mode=debug --musl-build="$MUSL" \
 
 Add the compositor build's --ppc-clang or --softfp-build and
 --softfp-manifest-sha256 as appropriate. BUILD must be new. The result
-is wayland-bridge-1.0.okpkg and its hash in manifest.json. Use the
+is wayland-bridge-1.0.okpkg and its hash in manifest.json. Keep the manifest
+private. Its `package.producer` record supplies the signing catalogue with
+all six port pins, musl, notice hashes and local build paths. Use the
 [repository signing and installation procedure](../../docs/PACKAGES.md)
 for the target architecture. Only bin/wayland-bridge is exported. Its
 keymap data lives under the package's cur/files/share/X11/xkb. The
 binary links the static server, pixman and xkbcommon. No additional
 client library or drawing daemon is installed.
+
+The store also holds `share/licenses` with the OS licence, musl copyright,
+the Wayland, pixman, libxkbcommon and keyboard data licences and notices,
+the copyrights of the four generated protocols and, on mips64, the
+soft-fp runtime licences. For a signed product seed, merge the build
+manifest's `package.producer` record under the file's name into the catalogue's `packages` object.
+After `admin pkg install wayland-bridge`, log out and back in. Package
+selection happens at login.
+
+## Guest gate
+
+For a full test image, build the disposable pkg repositories with the
+same profile as the bridge. Supply the profile's frontend and runtime
+options as above.
+
+```sh
+xmake packages-build --arch="$ARCH" --mode=debug --musl-build="$MUSL" \
+    --toolchain="$TC" --out="$PKG" --bridge-build="$BUILD" \
+    --bridge-manifest-sha256="$(sha256sum "$BUILD/manifest.json" | cut -d' ' -f1)"
+```
+
+Use that `--packages_build` and its `--packages_manifest_sha256` with
+the [native desktop image](../../docs/RUNNING_THE_DESKTOP.md). Build
+`xmake compositor-build` separately with the same arguments as
+`wayland-bridge-build` and a different output directory, WL, for the
+test client. Keep the window compositor in the native image.
+
+```sh
+python3 scripts/test_wayland_bridge.py --arch "$ARCH" --qemu "$QEMU" \
+    --kernel "$KERNEL" --rootfs "$IMAGE" --reference "$DESKTOP_HOST" \
+    --client "$WL/stage/bin/wlgrow" --out "$RESULTS"
+```
+
+Use `--seed` for a product disk with the package in its signed seed.
+The gate uses a disposable disk copy and the desktop workflow's host
+reference. It checks absence before installation, installs and verifies
+the package in the terminal, logs in again and runs unmodified wlgrow
+by name. It kills the active bridge as the user, checks the terminal's
+window ID and runs the client again after the crash and after idle exit.
+Space grows the client's pool. The gate checks the D, E and F pictures
+on the screen and waits for a clean shutdown.
 
 ## Pictures
 
@@ -65,8 +108,9 @@ xmake wayland-bridge-host-test --kernel-sdk "$SDK" --host "$TMPDIR/host" --out "
 ```
 
 The test validates the SDK, rejects the wrong profile, builds the
-entry point and checks a disposable host package and a missing keymap
-file. The negative clients deliberately provoke protocol errors.
+entry point and checks a disposable host package, including rejection
+of a missing keymap or licence. A silent client delays idle exit.
+The negative clients deliberately provoke protocol errors.
 The picture model applies only the submitted rectangles to a separate
 screen. It compares that screen and the full mapped buffer with an
 independent per-pixel calculation over 5,000 changes of content, order,
@@ -191,15 +235,16 @@ over the limit.
 
 ## Session and limits
 
-Run one process as the logged-in user with matching nonzero real and
-effective uid. OK_DESKTOP is a nonzero decimal desktop number and
-XDG_RUNTIME_DIR is the session's private absolute directory. Set clients'
-WAYLAND_DISPLAY to wayland-N, replacing N with the decimal desktop number.
-The standalone invocation binds that socket under the runtime directory.
-For on-demand startup the session launcher can listen there and exec
-`wayland-bridge --listen-fd FD` on the first connection. The launcher
-owns the pathname in this mode. Both modes hold the same per-desktop
-file lock. The launcher must not use that lock for its own socket.
+[Sessiond](../../docs/SEAT_SESSION.md#native-windows) listens on
+`$XDG_RUNTIME_DIR/wayland-N` for a non-root user with the package installed.
+N is the decimal value of `OK_DESKTOP`. The session's programs inherit
+`WAYLAND_DISPLAY=wayland-N`. On the first connection sessiond starts
+`wayland-bridge --listen-fd FD` as that user in the session job. The bridge
+alone accepts clients. Ten seconds with no peers ends the activated
+process. Sessiond keeps the socket open for the next connection even
+across a crash. Already connected clients must reconnect. The standalone
+invocation binds its own socket and waits indefinitely. Both modes hold
+the same per-desktop file lock.
 
 The service checks the desktop uid at CONNECT. Libwayland reads
 SO_PEERCRED and a different uid is disconnected before request dispatch.

@@ -1,5 +1,7 @@
-/* A settings change reaches the surfaces that are open, not only the panel. */
+/* Exercise the desktop callbacks with a model clock, launcher and layers. */
+#define _GNU_SOURCE
 #define main desktop_main
+#define gui_shell_set_timer test_timer
 #define gui_layer_redraw queue_redraw
 #define gui_layer_open test_open_layer
 #define gui_layer_close test_close_layer
@@ -8,19 +10,111 @@
 #define gui_shell_dismissed_press test_dismissed
 #define gui_shell_watch test_watch
 #define sc_start test_start
-#include "../../apps/gui/desktop/main.c"
-#undef main
-#include <sys/wait.h>
+#include "../../lib/netproto/include/netproto/netproto.h"
+#include "desktop.h"
 
 #include <assert.h>
+static uint64_t ms;
+static int clock_frames, reads;
+static void draw_panel(void);
+static time_t wall_offset = 1700000040;
+
+static time_t model_time(time_t* unused)
+{
+    return wall_offset + (time_t)(ms / 1000);
+}
+
+static uint64_t model_now(void)
+{
+    return ms;
+}
+
+static int model_read(const char* path, size_t limit, char** data, size_t* length)
+{
+    ++reads;
+    return gui_read_file(path, limit, data, length);
+}
+
+static void model_damage(gui_layer* layer, int x, int y, int width, int height)
+{
+    assert(width > 0 && height == OK_THEME_PANEL_HEIGHT);
+    draw_panel();
+}
+
+#define gui_layer_damage model_damage
+#define gui_read_file model_read
+#define gui_now_ms model_now
+#define time model_time
+#ifndef OK_GUI_NATIVE
+#define pg_start model_start
+#define pg_reap model_reap
+#endif
+#include "../../apps/gui/desktop/main.c"
+#undef main
 
 static struct desktop desktop;
+
+static void draw_panel(void)
+{
+    struct surface* s = &desktop.surfaces[SURFACE_PANEL];
+    static uint32_t pixels[1024 * OK_THEME_PANEL_HEIGHT];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 1024, OK_THEME_PANEL_HEIGHT, 1024);
+    draw(s, &canvas);
+    presented(s, ++clock_frames, 0);
+}
+
 static int redraws[SURFACES];
 static int closes, calls;
+static int reports, service;
+static int interval;
+#ifndef OK_GUI_NATIVE
+static int status_next, entry_next = -1, logged, launched;
+
+pg_child* model_start(pg_table* table, int entry, char** argv, const char* dir)
+{
+    static pg_child child;
+    assert(!entry && !argv[2]);
+    if (desktop.store_root)
+    {
+        assert(!strcmp(argv[0], "/usr/pkg/bin/draw") && !strcmp(argv[1], "-v2"));
+    }
+    else
+    {
+        assert(!strcmp(argv[0], "/bin/wledit") && !strcmp(argv[1], "notes.txt"));
+    }
+    ++launched;
+    return &child;
+}
+
+int model_reap(pg_table* table, pid_t* pid, int* entry, int* status, int* fd)
+{
+    if (entry_next < 0)
+    {
+        return 0;
+    }
+    *pid = 55;
+    *entry = entry_next;
+    *status = status_next;
+    *fd = -1;
+    entry_next = -1;
+    return 1;
+}
+#endif
+
+void test_timer(gui_shell* shell, int ms)
+{
+    interval = ms;
+}
 
 gui_layer* test_open_layer(gui_shell* shell, const gui_layer_options* options, const gui_layer_handlers* h, void* user)
 {
-    return (gui_layer*)user;
+    struct surface* s = user;
+    if (s->kind == SURFACE_NOTICE)
+    {
+        assert(options->layer == GUI_LAYER_OVERLAY && options->keyboard == GUI_KEYBOARD_NONE);
+    }
+    return (gui_layer*)((char*)&desktop + s->kind);
 }
 
 void test_close_layer(gui_layer* layer)
@@ -54,6 +148,25 @@ int test_start(
     size_t n
 )
 {
+    if (request == SC_APPEARANCE)
+    {
+        assert(id == 7 && !secret && !n);
+        assert(!strcmp(user, reports ? "111" : "000"));
+        int channel[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+        call->fd = channel[0];
+        service = channel[1];
+        ++reports;
+        return 0;
+    }
+#ifndef OK_GUI_NATIVE
+    if (request == SC_FAULT)
+    {
+        assert(!strcmp(user, "editor") && id == SIGSEGV && !secret && !n);
+        ++logged;
+        return ENOENT;
+    }
+#endif
     assert(request == SC_LOGOUT);
     call->fd = 10;
     call->request = request;
@@ -110,6 +223,18 @@ static void leave(struct desktop* d)
     start_program(d, 0);
     assert(read(control[1], &command, sizeof(command)) == sizeof(command));
     assert(command.action == NATIVE_RUN && !strcmp(command.exec, "/bin/wledit"));
+    assert(write(control[1], "+", 1) == 1);
+    ready(d, d->control, POLLIN);
+    strcpy(d->entries[0].exec, SHOT_PROGRAM);
+    struct surface menu = {.desktop = d, .kind = SURFACE_MENU, .layer = (gui_layer*)d};
+    gui_key print = {.code = 99, .pressed = 2};
+    surface_key(&menu, &print);
+    assert(!d->pending);
+    print.pressed = 1;
+    print.mods = GUI_MOD_SHIFT;
+    surface_key(&menu, &print);
+    assert(read(control[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_RUN && !strcmp(command.exec, SHOT_PROGRAM) && command.shot == SHOT_AREA);
     assert(write(control[1], "+", 1) == 1);
     ready(d, d->control, POLLIN);
     d->entry_count = 0;
@@ -213,6 +338,395 @@ static void start_channel(const char* reply, int expected)
     assert(!unsetenv("OK_DESKTOP_START_FD"));
 }
 
+static void net_file(const char* content)
+{
+    FILE* f = fopen("next", "w");
+    assert(f && fputs(content, f) >= 0 && !fclose(f) && !rename("next", "state"));
+}
+
+static void idle(struct desktop* d)
+{
+    memset(d->surfaces, 0, sizeof(d->surfaces));
+    memset(redraws, 0, sizeof(redraws));
+    d->net_path = "state";
+    net_file("address 192.0.2.1\n");
+    tick(d);
+    assert(reads == 1 && d->panel.net == DK_NET_UP);
+    d->panel.width = 1024;
+    d->surfaces[SURFACE_PANEL].desktop = d;
+    d->surfaces[SURFACE_PANEL].kind = SURFACE_PANEL;
+    d->surfaces[SURFACE_PANEL].layer = (gui_layer*)((char*)d + SURFACE_PANEL);
+    d->surfaces[SURFACE_BACKGROUND].layer = (gui_layer*)d;
+    d->surfaces[SURFACE_BACKGROUND].shown = 1;
+    unsigned wakes = 0;
+    while (ms < 600000)
+    {
+        assert(interval > 0 && interval <= 5000);
+        ms += interval;
+        tick(d);
+        assert(++wakes <= 120);
+    }
+    assert(wakes == 120 && clock_frames == 10 && reads == 1);
+    assert(!redraws[SURFACE_PANEL] && !redraws[SURFACE_BACKGROUND]);
+    /* An open Settings window is watched closely, and only then. */
+    toplevel(d, 90, 0, 0, "org.obfuscationos.settings", "Settings");
+    assert(interval == 1);
+    tick(d);
+    assert(interval == 1000);
+    toplevel_removed(d, 90);
+    ms += 1000;
+    tick(d);
+    assert(interval == 5000);
+    memset(redraws, 0, sizeof(redraws));
+    printf("idle seconds=600 wakes=%u clock=%d network_reads=%d background=0\n", wakes, clock_frames, reads - 1);
+    net_file("address 192.0.2.2\n");
+    ms += 5000;
+    tick(d);
+    assert(reads == 2 && !strcmp(d->net.address, "192.0.2.2") && !redraws[SURFACE_PANEL]);
+    net_file("interface eth0\n");
+    wall_offset += 48; /* a second to the next minute */
+    ms += 5000;
+    tick(d);
+    assert(d->panel.net == DK_NET_WAIT && redraws[SURFACE_PANEL] == 1 && interval == 1000);
+    ms += 1000;
+    tick(d);
+    assert(clock_frames == 11 && reads == 3 && interval == 4000);
+    notify(d, "Network", "test");
+    ms += 4000;
+    tick(d);
+    assert(interval == 2000 && d->surfaces[SURFACE_NOTICE].layer);
+    ms += 2000;
+    tick(d);
+    assert(!d->surfaces[SURFACE_NOTICE].layer);
+    assert(!unlink("state"));
+    ms += 5000;
+    tick(d);
+    assert(!d->net.address[0] && !d->net.interface[0]);
+    net_file("address 192.0.2.3\n");
+    ms += 5000;
+    tick(d);
+    assert(d->net.state == DK_NET_UP && !strcmp(d->net.address, "192.0.2.3"));
+    unlink("state");
+}
+
+static void faults(struct desktop* d)
+{
+    assert(program_fault(SIGBUS) == 7 && program_fault(SIGSEGV | 128) == 11);
+    assert(program_fault(SIGABRT) && program_fault(SIGILL) && program_fault(SIGTRAP) && program_fault(SIGFPE));
+    assert(!program_fault((SIGSEGV << 8) | 0x7f) && !program_fault(0xffff));
+    d->call.fd = -1;
+    d->entry_count = 2;
+    d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit", .exec = "/bin/wledit notes.txt"};
+    d->entries[1] = (dk_entry){.id = "files", .name_key = "files", .exec = "/bin/wlfiles"};
+    assert(!gui_names_parse("edit\tapp\t墨\tInk\t编辑器\tText Editor\n"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+#ifdef OK_GUI_NATIVE
+    int ctl[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ctl));
+    d->control = ctl[0];
+    d->pending = NATIVE_RUN;
+    d->entry = 1;
+    char event[34] = "!editor";
+    event[33] = '+';
+    assert(write(ctl[1], event, 4) == 4);
+    session_reply(d);
+    session_reply(d);
+    assert(!d->fault_count && d->pending);
+    assert(write(ctl[1], event + 4, 30) == 30);
+    session_reply(d);
+    assert(d->fault_count == 1 && d->pending);
+    session_reply(d);
+    assert(!d->pending);
+#else
+    const int quiet[] = {0, 256, 139 << 8, SIGHUP, SIGINT, SIGTERM, SIGKILL, SIGPIPE};
+    for (unsigned i = 0; i < sizeof(quiet) / sizeof(quiet[0]); ++i)
+    {
+        entry_next = 0;
+        status_next = quiet[i];
+        reap(d);
+        assert(!d->fault_count && !logged && !d->surfaces[SURFACE_NOTICE].layer);
+    }
+    entry_next = 0;
+    status_next = SIGSEGV;
+    reap(d);
+    assert(logged == 1);
+#endif
+    struct surface* s = &d->surfaces[SURFACE_NOTICE];
+    assert(s->layer && d->notice.fault && !d->notice_due && d->fault_count == 1);
+    queue_fault(d, 0);
+    queue_fault(d, 1);
+    queue_fault(d, 1);
+    assert(d->fault_count == 2);
+    static uint32_t pixels[320 * 120];
+    int width, height;
+    dk_notice_size(&d->notice, &d->fonts, &width, &height);
+    assert(width <= 320 && height <= 120);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, width, height, width);
+    draw(s, &canvas);
+    assert(!strcmp(d->notice.title, "Text Editor") && !strcmp(d->notice.body, "It closed unexpectedly."));
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
+    draw(s, &canvas);
+    assert(!strcmp(d->notice.title, "墨") && !strcmp(d->notice.body, "程序意外退出了。"));
+    presented(s, 1, 0);
+    surface_button(s, 210, 78, 0x110, 1);
+    surface_cancel(s);
+    surface_button(s, 210, 78, 0x110, 0);
+    surface_button(s, 210, 78, 0x110, 1);
+    surface_button(s, 80, 78, 0x110, 0);
+    assert(d->fault_count == 2);
+    surface_button(s, 210, 78, 0x110, 1);
+    surface_button(s, 210, 78, 0x110, 0);
+    assert(d->fault_count == 1 && d->faults[0] == 1 && !s->shown);
+#ifdef OK_GUI_NATIVE
+    struct native_command command;
+    assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
+    assert(
+        command.action == NATIVE_RUN && !strcmp(command.id, "editor") && !strcmp(command.exec, "/bin/wledit notes.txt")
+    );
+    assert(write(ctl[1], "+", 1) == 1);
+    session_reply(d);
+#else
+    assert(launched == 1);
+#endif
+    presented(s, 1, 0);
+    surface_button(s, 80, 78, 0x110, 1);
+    surface_button(s, 80, 78, 0x110, 0);
+    assert(!d->fault_count && !s->layer);
+#ifdef OK_GUI_NATIVE
+    assert(read(ctl[1], &command, sizeof(command)) < 0 && errno == EAGAIN);
+    close(ctl[0]);
+    close(ctl[1]);
+#else
+    assert(launched == 1);
+#endif
+    d->entry_count = 0;
+}
+
+static void fixture_file(FILE* info, const char* path, unsigned mode, const void* data, size_t size)
+{
+    char name[160], hex[65];
+    snprintf(name, sizeof(name), "files/%s", path);
+    FILE* file = fopen(name, "wb");
+    assert(file && fwrite(data, 1, size, file) == size && !fclose(file) && !chmod(name, mode));
+    struct np_sha256 hash;
+    uint8_t digest[32];
+    np_sha256_init(&hash);
+    np_sha256_update(&hash, data, size);
+    np_sha256_final(&hash, digest);
+    gui_hex(hex, digest, 32);
+    fprintf(info, "file %s %04o %zu %s\n", path, mode, size, hex);
+}
+
+static void generation(int version)
+{
+    static const unsigned char png[] = {137, 80, 78,  71, 13, 10,  26,  10, 0,  0,  0,  13,  73,  72, 68,  82, 0,   0,
+                                        0,   1,  0,   0,  0,  1,   8,   2,  0,  0,  0,  144, 119, 83, 222, 0,  0,   0,
+                                        12,  73, 68,  65, 84, 120, 156, 99, 16, 50, 9,  3,   0,   0,  248, 0,  157, 204,
+                                        106, 33, 120, 0,  0,  0,   0,   73, 69, 78, 68, 174, 66,  96, 130};
+    char name[12], entry[300];
+    snprintf(name, sizeof(name), "%d", version);
+    assert(!mkdir(name, 0755) && !chdir(name));
+    const char* dirs[] = {"files", "files/bin", "files/share", "files/share/applications", "files/share/icons"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
+    {
+        assert(!mkdir(dirs[i], 0755));
+    }
+    FILE* info = fopen("info", "w");
+    assert(info);
+    fprintf(info, "name paint\nversion %d\narch x86_64\nlayout store\ndir bin 0755\n", version);
+    if (version == 3)
+    {
+        fixture_file(info, "bin/chalk", 0755, "run", 3);
+    }
+    if (version == 1)
+    {
+        fixture_file(info, "bin/draw", 0755, "run", 3);
+    }
+    else
+    {
+        assert(!symlink("real", "files/bin/draw"));
+        fprintf(info, "symlink bin/draw real\n");
+        fixture_file(info, "bin/real", 0755, "run", 3);
+    }
+    fprintf(info, "dir share 0755\ndir share/applications 0755\n");
+    fixture_file(info, "share/applications/bad.desktop", 0644, "bad", 3);
+    if (version == 3)
+    {
+        const char* chalk = "ID=chalk\nNAME_EN=Chalk\nNAME_ZH=粉笔\nORDER=5\nEXEC=/usr/pkg/bin/chalk\n";
+        fixture_file(info, "share/applications/chalk.desktop", 0644, chalk, strlen(chalk));
+    }
+    snprintf(
+        entry,
+        sizeof(entry),
+        "ID=paint\nNAME_EN=Canvas %d\nNAME_ZH=画布\nORDER=%d\n"
+        "EXEC=/usr/pkg/bin/draw -v%d\nICON=%s\n",
+        version,
+        version == 1 ? 80 : 10,
+        version,
+        version == 2 ? "editor" : "share/icons/paint.png"
+    );
+    fixture_file(info, "share/applications/paint.desktop", 0644, entry, strlen(entry));
+    fprintf(info, "dir share/icons 0755\n");
+    fixture_file(info, "share/icons/paint.png", 0644, png, sizeof(png));
+    if (version == 3)
+    {
+        fprintf(info, "export bin/chalk\n");
+    }
+    fprintf(info, "export bin/draw\nend\n");
+    assert(!fclose(info) && !chdir(".."));
+}
+
+static void store_menu(struct desktop* d)
+{
+    char root[] = "store-XXXXXX";
+    assert(mkdtemp(root) && !chdir(root));
+    const char* dirs[] = {"var", "var/pkg", "var/pkg/store", "var/pkg/store/paint", "usr", "usr/pkg", "usr/pkg/bin"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
+    {
+        assert(!mkdir(dirs[i], 0755));
+    }
+    assert(!chdir("var/pkg/store/paint"));
+    generation(1);
+    generation(2);
+    generation(3);
+    assert(!chdir("../../../.."));
+    const char *cur = "var/pkg/store/paint/cur", *link = "usr/pkg/bin/draw";
+    const char* target = "../../../var/pkg/store/paint/cur/files/bin/draw";
+    d->session = 0;
+    d->store_root = ".";
+    d->entry_count = 1;
+    d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit", .order = 50, .icon = "editor"};
+    assert(!refresh_entries(d));
+    assert(!symlink("1", cur) && !symlink(target, link));
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && d->menu.count == 2 && !refresh_entries(d));
+    dk_entry* app = &d->entries[1];
+    assert(!strcmp(app->id, "paint") && !strcmp(app->exec, "/usr/pkg/bin/draw -v1"));
+    assert(app->pixels && app->width == 1 && app->height == 1);
+    assert(!gui_names_parse("paint\tapp\t墨\tInk\t编辑器\tText Editor\n"));
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
+    assert(!strcmp(dk_entry_name(app), "Canvas 1"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    assert(!strcmp(dk_entry_name(app), "画布"));
+    int width, height;
+    dk_menu_size(&d->menu, &width, &height);
+    static uint32_t pixels[640 * 480];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, width, height, width);
+    dk_menu_draw(&d->menu, &d->fonts, &canvas);
+    assert(pixels[56 * width + 184] == 0x123456);
+#ifdef OK_GUI_NATIVE
+    int ctl[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ctl));
+    d->control = ctl[0];
+    start_program(d, 1);
+    struct native_command command;
+    assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
+    assert(
+        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v1")
+    );
+    assert(write(ctl[1], "+", 1) == 1);
+    session_reply(d);
+    close(ctl[0]);
+    close(ctl[1]);
+#endif
+    d->menu.selected = 1;
+    d->faults[0] = 1;
+    d->fault_count = 1;
+    assert(!unlink(cur) && !symlink("2", cur) && !dk_entry_active(".", app));
+    d->surfaces[SURFACE_MENU].height = height;
+    ms += REFRESH_MS;
+    tick(d);
+    assert(d->entry_count == 2 && d->faults[0] == 0 && d->menu.selected == 0);
+    assert(!strcmp(d->entries[0].en, "Canvas 2") && !strcmp(d->entries[0].icon, "editor"));
+    assert(!unlink(cur) && !symlink("1", cur) && refresh_entries(d));
+    assert(d->menu.selected == 1 && d->faults[0] == 1 && app->pixels);
+    assert(!unlink(link) && !symlink("../../../var/pkg/store/paint/1/files/bin/draw", link));
+    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1 && !d->fault_count);
+    assert(!unlink(link) && !symlink(target, link) && refresh_entries(d));
+    const char* program = "var/pkg/store/paint/1/files/bin/draw";
+    assert(!rename(program, "saved") && !symlink("../../../2/files/bin/real", program));
+    assert(!access(link, X_OK) && !dk_entry_active(".", app));
+    assert(refresh_entries(d) && d->entry_count == 1);
+    assert(!unlink(program) && !rename("saved", program) && refresh_entries(d));
+    uint32_t* picture = app->pixels;
+    const char* icon = "var/pkg/store/paint/1/files/share/icons/paint.png";
+    assert(!rename(icon, "icon"));
+    assert(!refresh_entries(d) && app->pixels == picture);
+    close_popups(d);
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && app->pixels == picture && (picture[0] & 0xffffff) == 0x123456);
+    const char* info = "var/pkg/store/paint/1/info";
+    assert(!rename(info, "saved-info"));
+    FILE* damaged = fopen(info, "w");
+    assert(damaged && !fclose(damaged));
+    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1);
+    assert(!rename("saved-info", info) && !refresh_entries(d));
+    assert(!rename("icon", icon) && refresh_entries(d) && app->pixels);
+    close_popups(d);
+
+    struct surface* notice = &d->surfaces[SURFACE_NOTICE];
+    queue_fault(d, 1);
+    assert(notice->layer && d->notice.fault);
+    presented(notice, 1, 0);
+    assert(!unlink(cur) && !symlink("2", cur));
+#ifdef OK_GUI_NATIVE
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ctl));
+    d->control = ctl[0];
+#endif
+    surface_button(notice, 210, 78, 0x110, 1);
+    surface_button(notice, 210, 78, 0x110, 0);
+    assert(!notice->layer && !d->fault_count && !strcmp(d->entries[0].en, "Canvas 2"));
+#ifdef OK_GUI_NATIVE
+    assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
+    assert(
+        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v2")
+    );
+    assert(write(ctl[1], "+", 1) == 1);
+    session_reply(d);
+    close(ctl[0]);
+    close(ctl[1]);
+#else
+    assert(launched == 2);
+#endif
+    queue_fault(d, 0);
+    presented(notice, 1, 0);
+    /* Even the same ID from the image cannot take over a crash notice. */
+    strcpy(d->entries[1].id, "paint");
+    assert(!unlink(cur) && !symlink("1", cur));
+    surface_button(notice, 210, 78, 0x110, 1);
+    surface_button(notice, 210, 78, 0x110, 0);
+    assert(notice->layer && !d->notice.fault && !d->fault_count && d->entry_count == 1);
+    assert(!strcmp(d->notice.title, gui_text("Canvas 2", "画布")));
+    close_surface(d, SURFACE_NOTICE);
+    assert(!d->entries[0].owner[0] && !strcmp(d->entries[0].id, "paint"));
+    strcpy(d->entries[0].id, "editor");
+
+    assert(!unlink(cur) && !symlink("3", cur));
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && d->entries[0].pixels);
+    picture = d->entries[0].pixels;
+    assert(!symlink("../../../var/pkg/store/paint/cur/files/bin/chalk", "usr/pkg/bin/chalk"));
+    assert(refresh_entries(d) && d->entry_count == 3 && !strcmp(d->entries[0].id, "chalk"));
+    assert(d->entries[1].pixels == picture && !refresh_entries(d));
+    assert(!unlink("usr/pkg/bin/chalk") && refresh_entries(d) && d->entry_count == 2);
+    assert(d->entries[0].pixels == picture && (picture[0] & 0xffffff) == 0x123456);
+    assert(!unlink(cur) && refresh_entries(d) && d->entry_count == 1);
+    assert(!strcmp(d->entries[0].id, "editor"));
+    struct surface* menu = &d->surfaces[SURFACE_MENU];
+    d->menu.count = 128;
+    dk_menu_size(&d->menu, &width, &height);
+    surface_button(menu, width - 30, height - 30, 0x110, 0);
+    assert(d->menu.selected == 9);
+    surface_wheel(menu, 30, 30, -1);
+    assert(!d->menu.selected);
+    close_popups(d);
+    d->store_root = NULL;
+    d->entry_count = 0;
+    assert(!chdir(".."));
+}
+
 static void startup(void)
 {
     start_channel("G", 0);
@@ -269,6 +783,28 @@ int main(int argc, char** argv)
     assert(followed == gui_canvas_digest(&canvas));
     dk_confirm_close(&d->confirm);
     free(pixels);
+    d->session = 7;
+    d->appearance.fd = -1;
+    write_settings("locale = en\n");
+    read_settings(d);
+    report_appearance(d);
+    assert(reports == 1);
+    write_settings("locale = zh\nnames = fun\nwallpaper = paper\nunknown = private\n");
+    read_settings(d);
+    report_appearance(d);
+    assert(reports == 1);
+    assert(write(service, "OKSESS1 OK\n", 11) == 11 && !close(service));
+    report_appearance(d);
+    assert(reports == 2);
+    assert(!close(service));
+    report_appearance(d);
+    assert(reports == 3);
+    assert(write(service, "OKSESS1 OK\n", 11) == 11 && !close(service));
+    report_appearance(d);
+    assert(reports == 3 && d->appearance.fd < 0);
+    idle(d);
+    faults(d);
+    store_menu(d);
     panel_click(d);
     leave(d);
     dk_fonts_close(&d->fonts);

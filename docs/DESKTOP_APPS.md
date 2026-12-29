@@ -2,8 +2,9 @@
 
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
-decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
+decision 0006), the terminal `wlterm`, the editor `wledit`, the calculator `wlcalc`, the file manager
+`wlfiles`, the picture viewer `wlviewer`, the log viewer `wllogs`, the task manager `wltasks`,
+Screenshot `wlshot`, Package Manager `wlpkg`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -26,6 +27,8 @@ backend; select it with `--desktop_backend=wayland`.
    |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
+   +-- /bin/wlcalc
+   +-- /bin/wlpkg ---- /bin/pkg (read), admind (changes)
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
@@ -41,8 +44,9 @@ C11, one header (`gui.h`), no global state:
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with vi and ash on musl |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with ash on musl |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
+| `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
@@ -60,13 +64,14 @@ requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank. On pointer leave, windows and shell
 layers cancel presses and drags without invoking a release action.
 
-Editor, Files and Logs each allow one filesystem request at a time.
+Editor, Files, Picture Viewer and Logs each allow one filesystem request at a time.
 A musl thread works on a snapshot and closes a pipe when it finishes.
 Both window backends watch the pipe with `gui_window_watch`. Only the
 window thread installs a result or changes widgets. The first frame,
 input and close can proceed during a read, directory listing, copy or
 sync. If the pipe, watch or thread cannot be created, the window
 thread does the work immediately. It may block until the disk answers.
+Picture Viewer reports an error instead, because a decode takes longer.
 Both paths report the same completion. Closing can interrupt reads
 and listings. During a save or a Files change the window stays open
 and shows that it is waiting for disk. Repeating Close keeps waiting.
@@ -74,7 +79,8 @@ Esc cancels the close and leaves the work running. Once this wait was
 announced, Ctrl+Shift+Q forces termination for as long as work is
 outstanding, even after a refused key and without any memory left. It can
 lose the pending change and leave a temporary file. A failed write keeps
-the window open.
+the window open. In Files a refusal that began nothing (no permission, the
+name exists, a folder that is not empty) does not.
 
 Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
 including a queued save. While the display remains available, a failed
@@ -144,8 +150,12 @@ an undelivered error, and only the latest requester gets the result.
 On both backends a paste finishes at its original field before later
 input or Close can run. Wayland keeps polling the display and transfer
 descriptors while later input stays queued. The receive deadline is five
-seconds from the request, including a slow trickle of bytes. The last copy goes with
-its program. The native service keeps its own copy.
+seconds from the request, including a slow trickle of bytes. The native window service and the
+Wayland compositor keep the last item in the session after the copying
+window closes. The clipboard is hidden during lock and discarded at logout.
+There is no history. Wayland keeps a copy only if its pipe reaches EOF
+while the owner is still connected. Up to eight pastes from that copy can
+run independently.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
 past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
@@ -157,15 +167,16 @@ so a program that does not read cannot stop the window.
 
 A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
-in `zwp_text_input_v3`: the editor's text and its path entry and the file
-manager's name entry. The toolkit sends up to 256 bytes on each side of the
+in `zwp_text_input_v3`. These fields include the editor's text and path,
+the file manager's name entry and the search fields in Editor, Logs and
+Terminal. The toolkit sends up to 256 bytes on each side of the
 caret or the selection, at most 1024 bytes of it, cut at characters. It
 applies each `done` as one edit: delete, commit, preedit. The preedit is drawn
 inline, underlined, at the caret. It is no part of the document, undo or the
 selection, and goes with the focus. A selection is replaced by the commit,
 not while composing. If memory for a part of an edit is missing, none of it
 is applied and the editor reports refused input. A commit undoes as typing
-does. The terminal has a field on the native backend only, bound by the kernel to
+does. The PTY has an input method field only on the native backend, bound by the kernel to
 the program that reads ([native input method](NATIVE_IME.md#recipients-and-stream)).
 On Wayland nothing can protect a hidden line, so its keys stay direct. Passwords and open menus never supply a field.
 
@@ -209,6 +220,22 @@ the two font files once. The content, bold title and status faces share
 those bytes until the window closes. The terminal keeps its monospaced
 content face, and controls that need bold text still use the title face.
 
+## Finding text
+
+Editor, Logs and Terminal share a find bar. Type or paste a single line
+(up to 4096 bytes), or compose it with the input method. Only committed
+text changes the results. The counter shows the current match and total.
+Enter in Find or F3 goes forward, Shift+Enter or Shift+F3 goes back.
+The arrow buttons do the same. Navigation wraps at both ends.
+Use **Aa** or Alt+C to toggle case sensitivity. Esc or **×** closes the
+bar. Tab and Shift+Tab move between controls.
+
+Matches are literal and non-overlapping. The default folds ASCII letters
+only. Other characters, including Chinese, match exactly. A match must
+start and end on text cluster boundaries. An empty query has no matches.
+The matcher builds a prefix table for the query, scans the text in linear
+time and keeps byte offsets for subsequent steps.
+
 ## wlterm (apps/gui/terminal)
 
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
@@ -224,7 +251,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   checks for child exit with `waitpid(WNOHANG)`.
 - With a live child, Close or Ctrl+Shift+Q shows a warning. Only a new
   Ctrl+Shift+Q after the full instruction has been drawn and its frame
-  completed sends SIGHUP. Ctrl+Q alone goes to the program: it is the line
+  completed sends SIGHUP and hangs up. The window ends with the program, or
+  two seconds later if that ignores the signal. When the program ends by
+  itself its last output is read, and the window closes even if a background
+  job still holds the terminal. Ctrl+Q alone goes to the program: it is the line
   discipline's resume character after Ctrl+S. Escape cancels without sending a byte.
   On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
@@ -248,6 +278,13 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   selection. A paste sends line ends as Return and, when the program set
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
+- Ctrl+Shift+F or a right click in the grid opens Find. It starts with
+  the newest match in the retained history and current screen. Search
+  joins soft wraps using the same rules as Copy. It scrolls to and selects
+  the matching cells, including both halves of wide characters. New
+  output refreshes the results. Ctrl+Shift+C copies the selected match.
+  Find takes typing and paste while open. Close the bar to resume program
+  input. Ctrl+F still goes to the program with the bar closed.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
@@ -255,14 +292,102 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
 
+## wlpkg (apps/gui/packages)
+
+`wlpkg [--font-dir DIR]` runs as the desktop user. Both backends use
+the `pkg` name and ink parcel icon. The [user guide](RUNNING_THE_DESKTOP.md#package-manager)
+covers the controls. Only [pkg](PACKAGES.md#desktop-records) reads package
+state, orders versions, verifies downloads and runs transactions.
+
+The window reads a child through a nonblocking pipe and checks its exit
+with WNOHANG. It discards an incomplete listing even if it received valid
+rows. A confirmed change uses [admind](ADMIN.md) and a private PTY.
+A timer services the socket and output in bounded chunks. After EXIT the
+window drains pending records, checks the completed package count and
+rereads the catalogue. A lost command or service leaves the window usable.
+The client retains unsent RUN bytes across timer turns, including a full
+128-package review. It distinguishes a busy service, a rejected password
+and a command failure after authentication. Cancelling a review restores
+the catalogue warning. Close when done exits only after a successful exit
+and all expected completions. A failure leaves the result in the window.
+The Repair action uses the same review and password path to run
+`pkg --records recover`. Only that action counts recovery as completion.
+Search folds ASCII letters in all fields. The window preserves UTF-8 in
+descriptions and licence labels and substitutes `?` for invalid bytes
+and controls.
+
+The hosted `packages_tests` exercises both languages, review, password
+clearing, the protocol with a model peer, partial records and interrupted
+commands. Repaint tests drive both clients. The desktop workflow compares
+the opening list or error screen with the reference renderer. Only opening
+records and frames are replayed. The window never reports keys.
+
+## wlcalc (apps/gui/calc)
+
+`wlcalc [--size WxH] [--font-size PX] [--font-dir DIR]` runs as the desktop
+user. Both backends use the same keypad, expression line and history.
+The default content is 580 by 390 pixels, the minimum 480 by 360. Include
+the 32 px client title bar in the height on Wayland. The default font is
+14 px (12–17). The launcher and title follow the registry in [NAMING](NAMING.md).
+
+- Enter or = evaluates. The number pad works too. Type a number to
+  start again, an operator to
+  continue from the displayed result, or move the caret to edit. Ctrl+C
+  copies the result unless text is selected. Ctrl+V pastes an expression.
+  The display groups decimal thousands with commas. Input and copied
+  results use a dot and no grouping. Full-width ASCII, ideographic space,
+  minus (−), × and ÷ work in typed, pasted and committed text.
+- The last 24 successes stay in this window. Click a row or use Up and
+  Down in the entry to restore its expression, mode and result. An ellipsis
+  marks a shortened row. Recall restores the complete value. Enter
+  evaluates it again with the current `Ans`. Math and programmer modes
+  have separate last answers. Errors leave them alone. Closing with
+  unevaluated text asks first. After the warning appears, Ctrl+Q or
+  Discard confirms, Esc or Keep returns to the expression.
+- Tab and Shift+Tab move focus. Enter or Space activates a button.
+  Use the arrow keys on the mode selector. F2 alternates keypads,
+  F3 switches radians (initially) and degrees, F4 cycles the five modes.
+- Math accepts `+`, `-`, `*`, `/`, remainder `%` (sign of the dividend),
+  parentheses, unary signs and right-associative power `^` above unary
+  minus. `-2^2` gives −4. Use explicit multiplication. Constants are
+  `pi` and `e`. Names ignore case. The entry accepts 4096 UTF-8 bytes
+  and up to 64 nested parser calls.
+- The calculator uses 40 significant decimal digits internally and rounds
+  results and answers to 34, nearest with ties to even. The leading
+  digit's decimal exponent ranges from −999 to 999. Literals accept
+  exponent notation such as `1.2e-7`. Integer powers use decimal
+  multiplication and reciprocal, with exponents up to nine digits.
+  `sqrt` has the same precision. `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `ln` (natural), `log` (base ten) and fractional powers use double precision and
+  return up to 15 significant digits. These are approximations. Accuracy
+  drops near singularities and for large angles. Trigonometric inputs in
+  radians must have magnitude below 10^13. Tangent reports an error
+  within 10^−15 radians of a pole. Inverse trig returns
+  the selected angle unit. Out-of-range inputs and undefined results
+  produce a message.
+- BIN, OCT, DEC and HEX select unsigned 64-bit programmer arithmetic.
+  Changing base after evaluation converts the result. Arithmetic wraps
+  modulo 2^64 and division truncates. From low to high precedence use
+  `or` (`|`), `xor` (`^`), `and` (`&`), logical shifts `<<` and `>>`,
+  addition and subtraction, multiplication, division and remainder,
+  then unary signs and `not` (`~`). Shift counts run from 0 to 63 in
+  the selected base. Use spaces around words. Prefixes `0x` and `0o`
+  override the base. `0b` selects binary except in HEX where B is a digit.
+
+The hosted tests run `calc_tests`, compare 5,000 expressions with Python
+`decimal` and replay `OK_CALC` frames in both languages on Wayland.
+The native and Wayland repaint tests compare complete and incremental
+drawings. The desktop workflow launches the calculator, checks the sum
+of 0.1 and 0.2, replays its frames and compares the window pixels.
+
 ## wledit (apps/gui/editor)
 
 Documents up to and including 1 MiB can be saved and reopened. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
-`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
-15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
+`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide`, 560x400 at
+15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
 document shows a warning. Only a fresh Ctrl+Q after the warning frame
@@ -274,10 +399,39 @@ whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
+- Ctrl+N starts an untitled document. Repeat New to discard unsaved edits.
+  Ctrl+S on an untitled document and Ctrl+Shift+S on any document switch the
+  path field to Save As. It starts in the previous file's folder. Enter saves
+  and Esc cancels. If the name exists, confirm with another Enter after the
+  warning appears. The writer checks the same pinned destination, permissions
+  and link rules as Save. Only success changes the document's save path.
+  With the text focused in a named document, Ctrl+S cancels Save As and
+  saves to the current path. A refused Save As leaves the modified mark
+  and the saved undo position unchanged.
+- Help in the launcher runs `wledit --guide`. The build extracts the quick
+  guide from [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide)
+  and checks its Chinese translation in `apps/gui/editor/guide.zh.tsv`.
+  The editor opens the matching plain text in `/usr/share/desktop-apps`.
+- Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
+  match from the current selection or caret, wrapping if needed. Tab from
+  Find reaches the replacement. Enter there or **Replace** changes one
+  match. Ctrl+Enter in either field or **All** replaces every match.
+  An empty replacement deletes matches. Each action is one undo step.
+  Replace All builds the changed span once, without searching inserted
+  text. If it would exceed 1 MiB, the whole action is refused.
+- Ctrl+G opens Go to line. Enter a line number starting at 1 and press
+  Enter or click **Go**. The last empty line after a line break counts.
+- The status bar shows LF, CRLF or Mixed for the opened file. New files
+  use LF. A CRLF pair moves and deletes as one line break. Enter and
+  pasted line breaks use CRLF in a CRLF file. Mixed files retain existing
+  line endings and use LF for new ones. Both bytes of CRLF count toward
+  the size limit. The editor indexes line counts by KiB and shapes a
+  window of very long lines to keep distant matches visible.
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
-  its save path, selection and history. One 4 MiB queue orders document
+  its save path, selection and history. Even an empty untitled document
+  stays editable by mouse and keyboard. One 4 MiB queue orders document
   keys, selection, input method edits, clipboard commands, Save and Close
   during loading, writing and ordinary use. Each Save seals a typing run.
   Paste asks only after earlier commands and blocks later operations until
@@ -288,8 +442,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   saved message. Esc acknowledges the error and cancels a waiting close.
   One input method replacement either applies both the deletion and the
   insertion or leaves the text intact.
-  If the open fails, typed or pasted text remains available to copy and Save stays
-  unavailable until a document opens. Edits to the path field survive
+  If the open fails, typed or pasted text remains available to copy or save under another name. Edits to the path field survive
   completion without changing the document's save path.
   With unsaved changes, repeat Open
   or Reload for the same path to discard them. Editing cancels confirmation
@@ -318,8 +471,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   on redirection. A file created by someone else after opening a new
   document also causes a conflict. Reload to accept a changed destination.
   Settings and learned words refuse final symbolic links.
-  A failure invalidates the clean undo position until a successful save
-  or open. Publication may already have succeeded.
+  A failed Save to the current path invalidates the clean undo position
+  until a successful save or open. Publication may already have succeeded.
   Only the current, fully synced version gets a saved message.
   A write of zero bytes with data outstanding fails with `EIO` and
   leaves the destination intact.
@@ -334,7 +487,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   Later edits remain modified. A close during a save waits for success
   and keeps the window open if the document has changed.
 
-Not yet: search, line-ending conversion and autosave recovery.
+Explicit line-ending conversion and autosave recovery remain unimplemented.
 
 ## wlime (apps/gui/ime)
 
@@ -396,16 +549,17 @@ keys it does not use go back.
 - The input method names keys only with both `--trace` and the report
   marker. The learned file has its own policy.
 - An engine that hangs keeps the keys of the focused field until it is
-  killed; one that dies gives them back, and the desktop shows a notice.
+  killed. When it dies the field gets its keys back. The engine has no
+  launcher entry, so the shell offers no Open again action for it.
 
 ## wlfiles (apps/gui/files)
 
-`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]`,
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [--select NAME] [DIRECTORY]`,
 560x420: a path field with Up, the directory as a list (folders first, then
 names in byte order, file sizes), a name field and Open, Copy, Rename,
 Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
-navigates, a file starts `wledit FILE` as another client of the same
-compositor), Backspace goes to the parent, F5 copies the selection to the
+navigates, a picture starts `wlviewer FILE` and a text `wledit FILE` as
+another client of the same compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
@@ -425,7 +579,106 @@ started. A refresh keeps later edits to the name and path fields and
 follows a newly selected entry by name if it still exists. Delete still
 requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
-`files_io` carries the list, copy, rename, remove, mkdir and open calls.
+`files_io` carries the list, copy, rename, remove, mkdir, probe and open calls.
+
+Open looks at the content, never at the name's ending. The worker reads the
+file: a picture's signature selects the viewer, valid UTF-8 without control
+characters (tab, line ends and form feed are allowed) the editor. For
+anything else Files says that the file is neither text nor a supported
+picture. Text above the editor's 1 MiB reports an error.
+
+## wlviewer (apps/gui/viewer)
+
+`wlviewer [--size WxH] [--font-dir DIR] [PICTURE]`, 560x400: buttons for the
+previous and next picture, fit, actual size, zoom and rotation, the picture,
+and a status line with its size, the zoom and the name. Without an argument it
+shows the first picture of the current directory. The launcher opens the
+sample `/usr/share/desktop-apps/ridge.ppm`.
+
+| Action | Keys | Mouse |
+| --- | --- | --- |
+| Previous, next picture of the folder, by name and round the ends | Page Up, Page Down | Prev, Next |
+| Fit to window | F or 0 | Fit |
+| Actual size | 1 | 1:1 |
+| Zoom | + and - | the wheel, at the pointer; + and − |
+| Rotate a quarter turn, in the view only | R | Rotate |
+| Move | arrow keys | drag |
+| Close | Escape or Ctrl+Q | the frame |
+
+Formats, all recognized by content:
+
+- PNG: every colour type and depth, interlaced, transparency, `eXIf`.
+  Checksums must match.
+- JPEG: baseline and progressive Huffman coding with 8-bit samples; grey,
+  YCbCr, RGB, CMYK and YCCK; EXIF orientation. No arithmetic coding and no
+  embedded colour profiles.
+- GIF: 87a and 89a, interlaced, transparency, animation with its repeat count.
+  Delays below 20 ms become 100 ms, as browsers do. A single frame is never
+  repeated.
+- BMP: 1 to 32 bits per pixel, bit fields. No run-length encoding.
+- PGM and PPM: text and binary, up to 16 bits per sample.
+
+Limits: 16 MiB per file, 64 Mi pixels (67,108,864, for example 8192x8192) and
+16384 pixels per side. A larger picture is refused before any pixel memory is
+allocated. A picture above 2 Mi pixels is reduced by 2, 4 or 8 while it is
+decoded and marked *Preview* in the status line; 1:1 then enlarges the preview
+to the original size. Colours are averaged, but GIF frames take one sample per
+cell, so that frames that change only a part stay aligned. The reduced picture
+takes at most 8 MiB and the sums another 16 MiB while decoding. A GIF may keep
+a second and a third copy, for its frames and for "restore to previous". JPEG
+is decoded one block row at a time in all of its at most 64 scans, so a
+progressive picture needs no more memory than a baseline one.
+
+The decoders are this project's own, in `lib/image`: five formats in about
+1900 lines without a dependency, where libpng, zlib, a JPEG and a GIF library
+would be four ports on ten profiles that all want whole pictures in memory or
+a second reduction step. They read bytes only, so byte order and alignment do not
+matter, and allocate only after the dimensions were checked.
+
+Reading and decoding run on the worker. The window answers meanwhile; a second
+Previous or Next waits for the running decode. Closing does not wait: the
+worker only reads and ends with the process. A damaged file shows an error and
+Next goes on from it.
+
+`tests/desktop/image_tests.py` generates PNGs with its own filters and
+interlacing, JPEGs from Java ImageIO, GIF, BMP and PNM files with their
+expected pixels, truncates and mutates them (PNG also behind a corrected
+checksum) and feeds them to `tests/desktop/image_tests.c`.
+`tests/desktop/viewer_tests.c` drives the real `main.c` with its worker.
+
+## wlshot (apps/gui/screenshot)
+
+Screenshot (截图) runs as the signed-in user. Both builds have the chooser,
+names and launcher entry. Capture is native only. The Wayland compositor has
+a separate session and launch protocol with no private frame handoff.
+A standalone invocation can display the chooser but cannot obtain pixels.
+
+Choose the screen, the active window or a rectangle and either Now or In 3
+seconds. Tab moves between controls, arrows change the selection and Enter
+captures. The chooser minimises before the timer starts. The active window
+is the focused toplevel at capture time. Its visible bounds include its
+frame, clipped to the screen. If there is none the request fails.
+
+For a rectangle, drag on the frozen preview or move the selection with
+arrows. Shift changes the size and Ctrl steps ten pixels. Enter saves. A
+cancelled drag restores the old rectangle. Escape, Ctrl+Q or Close asks
+before discarding an unsaved picture. A failed save offers Retry. A close
+during a write waits for the worker, with Escape to stay and Ctrl+Shift+Q
+to force exit.
+
+The user process encodes RGB8 with the Sub filter and fixed Huffman DEFLATE
+in `lib/image/png_encode.c`. It creates `~/Pictures` privately if absent and uses
+`gui_private_create_at` to publish a synced mode 0600 file. Local time gives
+`YYYY-MM-DD_HH-MM-SS.png`, with `-1`, `-2` and so on before the extension on
+collision. The eight-second notice offers **Show in Files**, which opens
+Pictures with that name selected. Native clipboard SET accepts `image/png`
+up to 1 MiB and requires the newest press on the same connection. The
+program tries the chooser or Save press. If the shell received the key or
+the press expired, **Copy PNG** supplies a fresh press for a fitting image.
+
+See [capture authority](WINDOW_COMPOSITOR.md#screenshots) for the limits
+on Print. Hosted reference replay uses the chooser only. Frame reports
+contain neither captured pixels nor a digest of the preview.
 
 ## wllogs (apps/gui/logs)
 
@@ -440,8 +693,16 @@ nonblocking and check the open descriptor. Only the two kernel log paths
 admit streams. An idle FIFO or terminal cannot hold up a document load,
 a copy or the log viewer. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
-decoded to sequence, time, PID and payload. Follow mode (on by default,
-Ctrl+F) checks the source's size every interval (okgui's window timer) and
+decoded to sequence, time, PID and payload.
+
+Ctrl+F or **Find** opens Find and Filter together. Ctrl+L focuses Filter.
+Filter keeps only displayed lines containing its text. Find searches
+within those lines, including the decoded fields of system records.
+**Aa** applies to both. An empty filter shows all lines. Closing the bar
+restores the full tail. The next open remembers the field contents.
+Updates and source changes reapply the filter and refresh the match count.
+
+Follow mode (on by default, Ctrl+Shift+F or the Follow button) checks the source's size every interval (okgui's window timer) and
 rereads it when it changed, keeping the newest line in view. A source without
 a readable file shows an error in the status bar and logs it once. Follow
 mode sleeps between retries for one interval, two, four and so on up to
@@ -472,7 +733,7 @@ another process counts in both).
   The question's focus is on Cancel, so Enter alone, or a held key, ends
   nothing. The task gets SIGTERM. One that is still there after three
   seconds is offered "Force end" (SIGKILL), which Shift+Delete asks for at
-  once.
+  once. Neither action raises a [program fault notice](DESKTOP_SHELL.md#program-faults).
 - PID 1, an ended process, the kernel's own records and a process this user may not signal
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
   decides in the end. Before a signal the start time is read again, so a
@@ -512,8 +773,7 @@ the command line. Both replace the user's settings file durably
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which
-(`language=0|1`), for the replay. The terminal has no text of its own but its
-title. Text from the system (file names, log records) is never translated.
+(`language=0|1`), for the replay. The terminal reports the language of its search and close controls with the frame. Text from the system (file names, log records) is never translated.
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
@@ -532,6 +792,22 @@ The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
+
+**Sound** shows the native mixer's output format and active programs.
+Select Master or a program and use the five-point buttons or mute.
+When the selected program exits, the selection clears. Choose another
+row before adjusting the level or mute again.
+Mute preserves the level. Test sound respects master volume and mute
+even when notices are disabled. The controls refresh every half second
+and are disabled when playback is unavailable. The [mixer](qualification/DESKTOP_AUDIO.md)
+saves sound preferences separately for each user.
+
+**Password** opens three masked fields for the current password and the
+new password twice. Enter advances or submits. Escape goes back. Leaving
+the page, losing focus or submitting clears the fields. The window waits
+for [admind](ADMIN.md) through the event loop. Password keys are omitted
+from reports and the page reports `password-frame` without a digest.
+Terminal reports key delivery without key codes or modifiers.
 
 **Display** lists the sizes advertised by the compositor, with the current
 size and the host suggestion marked. Select with the pointer or arrow keys
@@ -576,7 +852,8 @@ even the input method's `--trace` requires the marker. Ordinary failures can
 still log an operation and an error without paths, program IDs or payloads.
 Treat test transcripts as private user data. Hex encoding preserves the original content.
 
-Editor, Files and Logs report `async` after `ready`. A worker result
+Editor, Files and Logs report `async` after `ready`. Picture Viewer reports
+one `tick` per picture or frame it installed, and the harness supplies the bytes. A worker result
 takes effect at the numbered `complete` event following its file records.
 Replay can therefore draw a pending operation and apply intervening input
 in order. Older reports apply file results synchronously.
@@ -599,6 +876,10 @@ report `unchanged=N drawn=M` when event N needs no redraw. A checkpoint
 still waits for the frame through M. Releases and modifiers stay in the
 replay stream. Terminal selection releases finish the selection without a
 frame and PTY output only sends a title when it changes.
+While Find is open, `OK_TERM find=` precedes each frame with the bar's
+language, focus, pressed button, case setting, entry selection and scroll,
+match index, composition and query. Replay searches the reported PTY
+stream and checks the selected cells before comparing the pixels.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.
@@ -610,6 +891,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
+`wlshot`, `wlcalc`, `wlviewer`, `wlpkg`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
@@ -634,7 +916,9 @@ no Wayland scanner or protocol generation. The [Wayland bridge](../apps/wayland-
 remains a separate optional package.
 
 The target stages the programs in `stage/bin` and fonts, licences, launchers,
-samples and the names registry in `stage/share`. Keep this build separate from the
+samples and the names registry in `stage/share`. The desktop build lists
+the launcher files explicitly. Rootfs staging checks each launcher against
+its recorded source digest before installing the programs. Keep this build separate from the
 Wayland image's `--desktop_build`. A native image takes it as `--desktop_build`
 with `--desktop_backend=native` and the [window compositor](WINDOW_COMPOSITOR.md)
 as `--compositor_build`; [sessiond](SEAT_SESSION.md#native-windows) then starts
@@ -650,7 +934,7 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The six application windows set minimum dimensions for their initial
+  The application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
@@ -703,10 +987,16 @@ Its popups use that connection and its poll loop.
   sessiond starts a replacement only after reaping the old engine.
   An inherited file lock covers any surviving learning snapshot.
 
+Run `python3 tests/tools/test_screenshot.py` with `OK_TEST_KERNEL_SDK` set
+to the validated debug SDK. The sanitizer models exercise the private
+stream, shortcut and rectangle handling, and collision-safe publication.
+Python checks PNG chunk CRCs, inflates the data, reverses the Sub filter
+and compares every RGB sample.
+
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request
 records, delayed releases, refused presents, resize, focus, clipboard and
-lost connections. `tests/desktop/repaint_native.c` runs all eight programs
+lost connections. `tests/desktop/repaint_native.c` runs the desktop programs
 from main through their actual native backend on a model of the node.
 It compares both each shared picture and the screen updated by the
 submitted damage with a complete draw. The models exercise neither kernel
@@ -717,12 +1007,14 @@ code nor scanout. Use `--sanitize` for ASan and UBSan.
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
                                                              # wayland, wayland-protocols, pixman, busybox,
-                                                             # unihan, jieba
+                                                             # unihan, jieba, vim, ncurses
+xmake port-build --name=vim --arch=A --mode=debug --archives=ARCHIVES --musl-build=MUSL --toolchain=TC --out=VIM
 xmake desktop-fonts --archives=ARCHIVES --out=FONTS
 xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
     [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
     --fonts=FONTS --fonts-manifest-sha256=$(sha256sum FONTS/manifest.json | cut -d' ' -f1) --out=DESKTOP
 xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
+    --vim_build=VIM --vim_manifest_sha256=HEX \
     --userland_build=BUSYBOX --userland_manifest_sha256=HEX \
     --compositor_build=COMPOSITOR --compositor_manifest_sha256=HEX \
     --desktop_build=DESKTOP --desktop_manifest_sha256=HEX
@@ -735,9 +1027,10 @@ python3 scripts/test_input_method_lock.py --package COMPOSITOR_BUILD/stage ...  
 xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
 ```
 
-`--desktop_build` stages `/bin/compositor`, `/bin/wlterm` and `/bin/wledit`
-(staging hashes private copies before `objcopy --strip-all` removes symbols
-and debug sections) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
+The desktop image stages the compositor and applications including
+`/bin/wlterm`, `/bin/wledit`, `/bin/wlcalc` and `/bin/wlpkg` (staging hashes private copies
+before `objcopy --strip-all` removes symbols and debug sections) and
+`/usr/share/{applications,fonts/okgui,licenses,desktop-apps,okgui}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
 them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan

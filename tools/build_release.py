@@ -21,7 +21,6 @@ import struct
 import subprocess
 import sys
 import tarfile
-import xml.etree.ElementTree as ET
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,14 +28,12 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import release_records as records  # noqa: E402
+import build_store  # noqa: E402
+from package_seed import NOTICES, PROTOCOLS, copyright_text  # noqa: E402
 from release_paths import check_paths  # noqa: E402
 from release_records import (ARCHES, EPOCH, PREFIX, SOFTFP, VERSION, checked, check_record, commit, digest,
                              encoded, pins, protocols, publishing, sha)
 
-NOTICES = ("busybox", "musl", "freetype", "harfbuzz", "pixman", "wayland", "libxkbcommon", "xkeyboard-config")
-PROTOCOLS = {"wayland": ("protocol/wayland.xml",),
-             "wayland-protocols": ("stable/xdg-shell/xdg-shell.xml", "unstable/text-input/text-input-unstable-v3.xml",
-                                   "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")}
 REPOSITORIES = {"kernel": "https://github.com/ObfuscationProject/ObfuscationKernel",
                 "os": "https://github.com/ObfuscationProject/ObfuscationOS"}
 NOTICE = re.compile(r"(COPYING|COPYRIGHT|LICENSE)[^/]*")
@@ -50,19 +47,23 @@ def pinned(archives: Path, pin: dict) -> bytes:
     return data
 
 
-def copyright_text(xml: bytes, name: str) -> bytes:
-    blocks = ET.fromstring(xml).findall("copyright")
-    if not blocks or any(not block.text for block in blocks):
-        raise SystemExit(f"missing protocol copyright: {name}")
-    return ("\n".join(block.text.strip() for block in blocks) + "\n").encode()
-
-
 def licences(archives: Path, records: dict) -> dict[str, bytes]:
     found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
+    upstream = {}
+    for package, recipe in build_store.RECIPES.items():
+        for key, source in recipe.notices.items():
+            port = key.split("/")[0]
+            if isinstance(source, Path):
+                if package in records or port in records:
+                    found[key] = build_store.notice_bytes(key, source.read_bytes())
+            else:
+                upstream.setdefault(port, {})[source] = key
     for name in protocols(records):
         found[f"wlroots/{name}.txt"] = copyright_text((ROOT / "protocols" / name).read_bytes(), name)
     for name, pin in records.items():
         data = pinned(archives, pin)
+        if name == "cacert":
+            continue  # The pinned PEM has a separate notice in the OS tree.
         if name in NOTICES:
             notice = (ROOT / "ports" / name / "NOTICES").read_bytes()
             if not notice.strip():
@@ -72,10 +73,23 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             found[f"{name}/LICENSE"] = (ROOT / "ports" / name / "LICENSE").read_bytes()
             continue
         required = set(PROTOCOLS.get(name, ()))
+        store = upstream.get(name, {})
+        required.update(store)
         if name == SOFTFP:
             required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
             required.update(SOFTFP_SOURCES)
             headers = {}
+        if name == "vim":
+            required.add("LICENSE")
+        if name == "ncurses":
+            required.add("COPYING")
+        if name == "python":
+            required.update(("LICENSE", "Doc/license.rst"))
+        if name == "pace":
+            required.update(("LICENSE", "src/crypto/vendor/bearssl/LICENSE.txt",
+                             "src/crypto/vendor/blake3/LICENSE-CC0", "src/gateway/content_hash.hpp"))
+        if name == "zlib":
+            required.add("LICENSE")
         if name == "freetype":
             required.add("docs/FTL.TXT")
         with tarfile.open(fileobj=io.BytesIO(data), mode="r|*") as archive:
@@ -88,7 +102,10 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
                     raise SystemExit(f"empty notice: {member.name}")
                 required.discard(relative)
                 key = f"{name}/{Path(relative).name}"
-                if name == SOFTFP and relative in SOFTFP_SOURCES:
+                if relative in store:
+                    key = store[relative]
+                    found[key] = build_store.notice_bytes(key, content)
+                elif name == SOFTFP and relative in SOFTFP_SOURCES:
                     header, end, _ = content.partition(b"*/")
                     if not header.startswith(b"/*") or not end or b"Copyright" not in header:
                         raise SystemExit(f"missing GCC notice: {relative}")
@@ -110,10 +127,11 @@ def sources_list(records: dict, runtime: dict) -> str:
     rows = ["Separate compiler runtime (source not included in the release source archive)",
             f"libgcc from GCC {runtime['version']} ({runtime['license']})", f"  Source: {runtime['url']}", "",
             "Third-party inputs in the source archive (see ports/ for patches and build recipes).",
-            "The MIPS64 binary128 supplement uses libgcc/soft-fp and include/longlong.h under",
-            "LGPL-2.1-or-later with additional permission to link and distribute the combined executable.",
-            "libgcc/config/mips/sfp-machine.h uses GPL-3.0-or-later WITH GCC-exception-3.1.",
-            f"See LICENSES/{SOFTFP}/NOTICES, COPYING.LIB, COPYING3 and COPYING.RUNTIME.",
+            *(["The MIPS64 binary128 supplement uses libgcc/soft-fp and include/longlong.h under",
+               "LGPL-2.1-or-later with additional permission to link and distribute the combined executable.",
+               "libgcc/config/mips/sfp-machine.h uses GPL-3.0-or-later WITH GCC-exception-3.1.",
+               f"See LICENSES/{SOFTFP}/NOTICES, LICENSES/{SOFTFP}/COPYING.LIB, "
+               f"LICENSES/{SOFTFP}/COPYING3 and LICENSES/{SOFTFP}/COPYING.RUNTIME"] if SOFTFP in records else []),
             *(["The keyboard subset omits the BSD-labelled Programmer Dvorak and hexadecimal/ATM keypad",
                "layouts. See the full upstream source and LICENSES/xkeyboard-config/NOTICES for their notices."]
               if "xkeyboard-config" in records else []),
@@ -123,8 +141,9 @@ def sources_list(records: dict, runtime: dict) -> str:
                  f"  sha256 {record['sha256']}"]
     for name, record in protocols(records).items():
         rows += [f"wlroots 0.18.2 {name} ({record['license']})", f"  {record['url']}", f"  sha256 {record['sha256']}"]
-    for name, files in PROTOCOLS.items() if "wayland" in records else ():
-        rows.extend(f"{name} {file} (see LICENSES/{name}/{Path(file).name}.txt)" for file in files)
+    for name, files in PROTOCOLS.items():
+        if name in records:
+            rows.extend(f"{name} {file} (see LICENSES/{name}/{Path(file).name}.txt)" for file in files)
     return "\n".join(rows) + "\n"
 
 
@@ -139,6 +158,13 @@ def machine(arch: str, network: bool) -> list[str]:
 # QEMU before 9.1 starts a LoongArch kernel without the EFI system table that holds the
 # memory map; the ppc machine needs what 10.2 fixed.
 QEMU_NEEDED = {"loongarch64": ("9", "1"), "ppc": ("10", "2")}
+
+
+def check_qemu_version(arch: str, version: str) -> None:
+    minimum = QEMU_NEEDED.get(arch, ("8", "2"))
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)?", version) if isinstance(version, str) else None
+    if not match or tuple(map(int, match.groups())) < tuple(map(int, minimum)):
+        raise SystemExit(f"{arch} requires a qualified QEMU version of {'.'.join(minimum)} or newer")
 
 
 def render(name: str, arch: str, **values: str) -> str:
@@ -185,17 +211,32 @@ def git_archive(repository: Path, revision: str, prefix: str = "") -> bytes:
                                     f"--prefix={prefix}", commit(revision)])
 
 
+def package_notices(catalogue: dict, notices: dict) -> dict:
+    result = {}
+    for filename, item in catalogue["packages"].items():
+        parts = []
+        for name, expected in sorted(item["notices"].items()):
+            data = notices.get(name, b"")
+            if not data.strip() or sha(data) != expected:
+                raise SystemExit(f"missing or changed package notice for {filename}: {name}")
+            parts.append(data)
+        result[f"packages/{filename}.txt"] = b"\n".join(parts)
+    return result
+
+
 def package_files(record: dict, notices: dict) -> dict:
     arch = record["arch"]
-    if not isinstance(record.get("qemu_version"), str) or not record["qemu_version"].strip():
-        raise SystemExit("missing qualified QEMU version")
+    check_qemu_version(arch, record.get("qemu_version"))
     catalogue = record["seed"]["sources"]["catalogue"]
     listing = sources_list(record["pins"], record["compiler_runtime"])
     listing += f"\nStore packages for {catalogue['track']}, minimum ABI {catalogue['minimum_abi']}\n"
-    notices = dict(notices)
+    notices = notices | package_notices(catalogue, notices)
     for filename, item in sorted(catalogue["packages"].items()):
         listing += f"{filename} ({item['license']}) sha256 {item['sha256']} recipe {item['recipe']}\n"
-        notices[f"packages/{filename}.txt"] = (ROOT / item["notice"]).read_bytes()
+        listing += f"  See LICENSES/packages/{filename}.txt\n"
+    for reference in re.findall(r"LICENSES/([A-Za-z0-9._+/-]+)", listing):
+        if not notices.get(reference, b"").strip():
+            raise SystemExit(f"missing licence reference: LICENSES/{reference}")
     return {"BUILD.json": encoded(record),
             "README.txt": readme(arch, record["commits"], record["qemu_version"]).encode(),
             "start.sh": start_sh(arch).encode(), "start.cmd": start_cmd(arch).encode(),
@@ -280,6 +321,7 @@ def sources(args) -> Path:
     del images
     top = f"{PREFIX}-sources"
     out = args.out / f"{top}.tar"
+    package_notices(record["seed"]["sources"]["catalogue"], licences(args.archives, record["pins"]))
     members = source_files(record["commits"], args.kernel_repo, args.archives, record["pins"])
     with publishing(out) as temporary:
         with tarfile.open(temporary, "x", format=tarfile.PAX_FORMAT) as archive:

@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=calc
+EXEC=/bin/wlcalc
+NAME_KEY=calc
+ORDER=70

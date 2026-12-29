@@ -175,7 +175,8 @@ must also wait for its focus. Options:
 (seconds, 60) and `--trace`. Input, frame and content tracing requires
 both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
 Without the marker the compositor hides client titles and application IDs.
-It never traces keys typed into the greeter.
+It hides key codes, symbols and modifiers for the greeter, Settings and
+Terminal, including releases after focus moves.
 
 - `session.c`: a session is one socket and everything its clients own:
   windows, layers, the focus, the task list, the clipboard. The peer's
@@ -511,14 +512,19 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
   `wl_keyboard.enter`, and when it changes. An offer dies when its source is
   replaced or gone, or its client loses the focus; receiving from a dead
   offer, or a type the source did not offer, gives end of file.
-- `receive` passes the client's descriptor to the source and closes the
-  compositor's copy. The compositor never reads or writes the data, so a
-  source that stalls or dies delays only the client waiting for it; clients
-  need their own deadline (okgui: 5 s without data).
+- While the owner lives, `receive` passes the client's descriptor to it.
+  The compositor also requests the first supported plain text or PNG type
+  on copy. It keeps up to 1 MiB for the session and offers that type again
+  when the owner exits. The compositor accepts EOF only while the owner's
+  Wayland connection is open, so a disconnect during copying discards the
+  partial item. Empty, timed-out and oversized copies also have no fallback.
+  Up to eight pastes share the saved bytes. Each has its own offset and
+  a further request at the limit receives EOF. The snapshot and each paste
+  use nonblocking pipes with independent five-second deadlines. Replacing
+  or clearing the selection ends all transfers and drops the old bytes.
 - `comp_selection_withhold()` hides it while the session is locked: existing
   offers die, none is made, and a client cannot set a new one.
 - `start_drag` cancels its source at once: an aborted drag for the client.
-- Not kept after its owner exits: there is no clipboard manager yet.
 
 An input region change updates focus under a stationary pointer. An
 ungrabbed press checks focus again. A transparent interior passes through

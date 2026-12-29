@@ -88,6 +88,7 @@ struct bridge_peer* bridge_add(struct bridge* bridge, int socket, int fd);
 uint32_t bridge_number(const char* value);
 int bridge_monitor(int fd, uint32_t mask, void* data);
 int bridge_main(int argc, char** argv);
+int bridge_run(struct bridge* bridge, unsigned idle_ms);
 int bridge_read(int fd, uint32_t mask, void* data);
 int bridge_dispatch(struct bridge* bridge, int timeout);
 void bridge_dismiss_pending(struct bridge_peer* peer);

@@ -10,6 +10,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
+import unittest
 
 sys.dont_write_bytecode = True
 
@@ -54,6 +56,8 @@ class ModelChecks:
         path.write_text(result.stdout + result.stderr)
         self.commands.append({'argv': argv, 'returncode': result.returncode,
                               'log': path.name, 'log_sha256': sha(path)})
+        if result.returncode:
+            print(path.read_text(), file=sys.stderr)
         self.check(result.returncode == 0)
         return result.stdout
 
@@ -160,13 +164,19 @@ class ModelChecks:
         self.check(source_hashes == {path: sha(path) for path in source_hashes})
 
 
-def main():
+class OracleTests(unittest.TestCase):
+    def test_raw_images_and_synthetic_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main(['--output', str(Path(directory) / 'oracle')])
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2],
                         help='OS repository root; defaults to the root containing tests/tools')
     parser.add_argument('--output', type=Path, required=True,
                         help='New directory for disposable roots, images, command logs and result.json')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     repository = args.repo.resolve()
     output = args.output.resolve()
     tools = repository / 'tools'

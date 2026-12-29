@@ -16,8 +16,16 @@ static int fail(void)
 
 int main(int argc, char** argv, char** environment)
 {
-    static const char* fixed[] =
-        {"HOME=/root", "PATH=/bin:/usr/pkg/bin", "USER=qual_admin", "LOGNAME=qual_admin", "TERM=vt100", "LANG=C.UTF-8"};
+    static const char* fixed[] = {
+        "HOME=/root",
+        "PATH=/bin:/usr/pkg/bin",
+        "USER=qual_admin",
+        "LOGNAME=qual_admin",
+        "TERM=vt100",
+        "LANG=C.UTF-8",
+        "EDITOR=vim",
+        "VISUAL=vim"
+    };
     char cwd[16];
     uid_t real_uid, effective_uid, saved_uid;
     gid_t real_gid, effective_gid, saved_gid;
@@ -29,18 +37,18 @@ int main(int argc, char** argv, char** environment)
     {
         return fail();
     }
-    for (size_t i = 0; i < 6; ++i)
+    for (size_t i = 0; i < 8; ++i)
     {
         if (!environment[i] || strcmp(environment[i], fixed[i]))
         {
             return fail();
         }
     }
-    if (!environment[6] || environment[7] || strncmp(environment[6], "OK_CONSOLE_EPOCH=", 17))
+    if (!environment[8] || environment[9] || strncmp(environment[8], "OK_CONSOLE_EPOCH=", 17))
     {
         return fail();
     }
-    const char* digits = environment[6] + 17;
+    const char* digits = environment[8] + 17;
     if (*digits < '1' || *digits > '9')
     {
         return fail();

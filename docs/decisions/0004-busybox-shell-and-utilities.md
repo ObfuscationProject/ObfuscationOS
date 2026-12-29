@@ -47,9 +47,11 @@ ELF per profile instead of two.
   `$HOME/.ash_history` unless the user sets `HISTFILE`. A persistent sibling
   `.lock` file serializes appends and trimming. Use a private,
   persistent home. Both login paths set `LANG=C.UTF-8` for musl cell widths.
+- `stty` controls the terminal settings and `reset` restores the screen.
+  Both are BusyBox applets on all ten profiles.
 - `wlterm` runs `/bin/sh`. On the serial pts, enter `sh -i` at the
   `oksh>` prompt. Keep the native login shell until ash signal delivery,
   job control and logout have been qualified in guests. Rescue stays native.
-- `/bin/vi` is the same multicall binary, with colon commands, search,
-  undo, read-only mode, signals and resize handling. Its 8-bit option alone
-  does not make byte-oriented cursor operations Unicode-aware.
+- The system editor is now Vim on all ten musl profiles. `/bin/vi`,
+  `/bin/view` and `/bin/vimdiff` link to Vim. BusyBox omits its vi applet.
+  See [the port recipe](../../ports/README.md#system-vim).

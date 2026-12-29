@@ -1,0 +1,375 @@
+Map socket operations to the ObfuscationOS queue and keep its backend names local.
+Temporary epoll cannot assume ready list rotation or fail on brief memory pressure.
+
+--- a/include/pace/runtime/requirements.hpp
++++ b/include/pace/runtime/requirements.hpp
+@@ -1,4 +1,8 @@
+ #pragma once
++
++#if defined(__OBFUSCATIONOS__) && defined(__linux__)
++#error "Select only one PACE platform"
++#endif
+ 
+ // Compiler and language requirements, checked wherever PACE is included so that an unsupported toolchain fails with
+ // a clear message instead of an obscure error deep in a coroutine or a concept. The minimums are the oldest versions
+--- a/include/pace/runtime/io_backend.hpp
++++ b/include/pace/runtime/io_backend.hpp
+@@ -15,7 +15,11 @@
+     kqueue,    ///< macOS and FreeBSD default.
+     wsapoll,   ///< Windows fallback; always used by 32-bit builds.
+     io_uring,  ///< Linux, with the uring build option (package `uring = true`); explicit choice only.
+-    iocp       ///< 64-bit Windows build 20348+; Windows default when available.
++    iocp,      ///< 64-bit Windows build 20348+; Windows default when available.
++#ifdef __OBFUSCATIONOS__
++    obfuscation,    ///< ObfuscationOS event queue.
++    temporary_epoll ///< ObfuscationOS bring-up only.
++#endif
+ };
+ 
+ /// The lower-case name of `value`, as accepted by PACE_IO_BACKEND. Found by argument-dependent lookup.
+@@ -33,6 +37,12 @@
+             return "io_uring";
+         case io_backend::iocp:
+             return "iocp";
++#ifdef __OBFUSCATIONOS__
++        case io_backend::obfuscation:
++            return "obfuscation";
++        case io_backend::temporary_epoll:
++            return "temporary_epoll";
++#endif
+         default:
+             return "automatic";
+     }
+--- a/src/runtime/poller.hpp
++++ b/src/runtime/poller.hpp
+@@ -36,7 +36,7 @@
+ class poller
+ {
+ public:
+-#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
++#if defined(__OBFUSCATIONOS__) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+     static constexpr bool supports_persistent = true;
+ #else
+     static constexpr bool supports_persistent = false;
+--- a/src/runtime/poller.cpp
++++ b/src/runtime/poller.cpp
+@@ -26,6 +26,10 @@
+                   io_backend::kqueue,
+                   io_backend::wsapoll,
+                   io_backend::io_uring,
++#ifdef __OBFUSCATIONOS__
++                  io_backend::obfuscation,
++                  io_backend::temporary_epoll,
++#endif
+                   io_backend::iocp})
+             {
+                 if (name == to_string(candidate))
+@@ -81,16 +85,21 @@
+     }
+     const auto native = io_backend::wsapoll;
+     persistent = false;
++#elif defined(__OBFUSCATIONOS__)
++    impl_->backend = make_obfuscation_poller(persistent, selected);
++    return;
+ #elif defined(__linux__)
+     const auto native = io_backend::epoll;
+ #else
+     const auto native = io_backend::kqueue;
+ #endif
++#ifndef __OBFUSCATIONOS__
+     if (selected != io_backend::automatic && selected != native)
+     {
+         throw std::system_error(std::make_error_code(std::errc::not_supported), "requested I/O backend");
+     }
+     impl_->backend = make_native_poller(persistent);
++#endif
+ }
+ 
+ poller::~poller() = default;
+--- a/src/runtime/poller_backend.hpp
++++ b/src/runtime/poller_backend.hpp
+@@ -60,6 +60,9 @@
+     virtual io_backend backend() const noexcept = 0;
+ };
+ 
++#ifdef __OBFUSCATIONOS__
++std::unique_ptr<poller_backend> make_obfuscation_poller(bool persistent, io_backend selected);
++#endif
+ std::unique_ptr<poller_backend> make_native_poller(bool persistent);
+ std::unique_ptr<poller_backend> make_uring_poller();
+ std::unique_ptr<poller_backend> make_iocp_poller();
+--- /dev/null
++++ b/src/runtime/poller_obfuscation.cpp
+@@ -0,0 +1,174 @@
++#ifdef __OBFUSCATIONOS__
++#include "runtime/poller_backend.hpp"
++#include "runtime/socket_io.hpp"
++
++#include <unordered_map>
++
++#include <sys/socket.h>
++
++namespace pace
++{
++// Queue owns /dev/events. Only terminal completions retire borrowed coroutine storage.
++template <class Queue>
++class obfuscation_poller final : public poller_backend
++{
++    Queue queue;
++    std::unordered_map<std::uint64_t, socket_io*> pending;
++
++    bool start(socket_io& op)
++    {
++        switch (op.opcode)
++        {
++            case socket_opcode::accept:
++                return queue.accept(op.native_id, op.fd, SOCK_CLOEXEC | SOCK_NONBLOCK);
++            case socket_opcode::connect:
++                return queue.connect(op.native_id, op.fd, op.address, op.address_size);
++            case socket_opcode::send:
++                return queue.send(op.native_id, op.fd, op.data, op.size, op.flags | MSG_NOSIGNAL);
++            case socket_opcode::receive:
++                return queue.receive(op.native_id, op.fd, op.data, op.size, op.flags);
++            case socket_opcode::send_message:
++            case socket_opcode::receive_message:
++            {
++                auto& msg = *static_cast<msghdr*>(op.data);
++                if (msg.msg_controllen)
++                {
++                    return false; // V1 cannot carry ancillary data.
++                }
++                if (!msg.msg_name && op.opcode == socket_opcode::send_message)
++                {
++                    return queue
++                        .sendv(op.native_id, op.fd, std::span(msg.msg_iov, msg.msg_iovlen), op.flags | MSG_NOSIGNAL);
++                }
++                if (op.opcode == socket_opcode::receive_message)
++                {
++                    return queue.receive_from(op.native_id, op.fd, msg);
++                }
++                return queue.send_to(op.native_id, op.fd, msg, op.flags);
++            }
++        }
++        return false;
++    }
++
++public:
++    obfuscation_poller() = default;
++
++    io_backend backend() const noexcept override
++    {
++        return io_backend::obfuscation;
++    }
++
++    bool persistent() const noexcept override
++    {
++        return false; // WATCH disarms both directions.
++    }
++
++    bool completion_io() const noexcept override
++    {
++        return true;
++    }
++
++    void check_process() const override
++    {
++        queue.check_process();
++    }
++
++    void update(int fd, bool read, bool write, std::uint64_t token) override
++    {
++        if (token == UINT64_MAX)
++        {
++            throw std::invalid_argument("poller token UINT64_MAX is reserved");
++        }
++        check_process();
++        if (!read && !write)
++        {
++            remove(fd);
++            return;
++        }
++        queue.watch(fd, read, write, token);
++    }
++
++    void remove(int fd) noexcept override
++    {
++        queue.unwatch(fd);
++    }
++
++    void wake() noexcept override
++    {
++        queue.wake();
++    }
++
++    void start_drain() noexcept override
++    {
++        queue.drain();
++    }
++
++    bool submit(socket_io& op) override
++    {
++        // Use the same increasing id source as readiness watches. Allocate before admission.
++        op.native_id = queue.next_id();
++        if (!op.native_id || !pending.emplace(op.native_id, &op).second)
++        {
++            throw std::overflow_error("event queue id exhausted");
++        }
++        try
++        {
++            if (start(op))
++            {
++                return true;
++            }
++        }
++        catch (...)
++        {
++            pending.erase(op.native_id);
++            throw;
++        }
++        pending.erase(op.native_id);
++        return false;
++    }
++
++    void cancel(socket_io& op) noexcept override
++    {
++        queue.cancel(op.native_id);
++    }
++
++    std::size_t wait(std::span<poll_event> events, int timeout_ms) override
++    {
++        return queue.wait(
++            events,
++            timeout_ms,
++            [this](std::uint64_t id, std::int64_t result)
++            {
++                auto entry = pending.extract(id);
++                if (!entry)
++                {
++                    throw std::logic_error("unexpected event queue completion");
++                }
++                socket_io& op = *entry.mapped();
++                const int error = result < 0 ? queue.local_errno(-result) : 0;
++                if (error)
++                {
++                    op.complete({.error = std::error_code(error, std::generic_category())});
++                }
++                else
++                {
++                    op.complete({.value = static_cast<int>(result)});
++                }
++            }
++        );
++    }
++};
++
++#if defined(PACE_TEMPORARY_EPOLL)
++// Replace this factory with obfuscation_poller<event_queue> when the SDK publishes the queue.
++std::unique_ptr<poller_backend> make_obfuscation_poller(bool persistent, io_backend selected)
++{
++    if (selected != io_backend::automatic && selected != io_backend::temporary_epoll)
++    {
++        throw std::system_error(std::make_error_code(std::errc::not_supported), "requested I/O backend");
++    }
++    return make_native_poller(persistent);
++}
++#endif
++} // namespace pace
++#endif
+--- a/src/runtime/poller_native.cpp
++++ b/src/runtime/poller_native.cpp
+@@ -7,7 +7,16 @@
+ #include <limits>
+ #include <stdexcept>
+ 
+-#if defined(__linux__)
++#ifdef PACE_TEMPORARY_EPOLL
++#include <chrono>
++#include <thread>
++#endif
++
++#if defined(__linux__) || defined(PACE_TEMPORARY_EPOLL)
++#define PACE_EPOLL
++#endif
++
++#if defined(PACE_EPOLL)
+ #include "runtime/process_owner.hpp"
+ 
+ #include <sys/epoll.h>
+@@ -42,7 +51,7 @@
+     ~native_poller() override;
+     void update(native_socket_type, bool, bool, std::uint64_t) override;
+     void remove(native_socket_type) noexcept override;
+-#if defined(__linux__)
++#if defined(PACE_EPOLL)
+     void update_known(native_socket_type, bool, bool, std::uint64_t, poll_registration) override;
+     void remove_known(native_socket_type, poll_registration) noexcept override;
+ #endif
+@@ -59,8 +68,12 @@
+ 
+     io_backend backend() const noexcept override
+     {
+-#if defined(__linux__)
++#if defined(PACE_EPOLL)
++#ifdef PACE_TEMPORARY_EPOLL
++        return io_backend::temporary_epoll;
++#else
+         return io_backend::epoll;
++#endif
+ #elif defined(_WIN32)
+         return io_backend::wsapoll;
+ #else
+@@ -82,7 +95,7 @@
+ }
+ } // namespace
+ 
+-#if defined(__linux__)
++#if defined(PACE_EPOLL)
+ 
+ struct native_poller::implementation
+ {
+@@ -91,6 +104,9 @@
+     // Registrations the reactor counts on, used to size a batch. The kernel drops one without notice when its
+     // descriptor is closed; the reactor's record of the descriptor (poll_registration) keeps this in step.
+     std::size_t subscriptions = 0;
++#ifdef PACE_TEMPORARY_EPOLL
++    unsigned memory_failures = 0;
++#endif
+     process_owner owner;
+ 
+     implementation()
+@@ -220,12 +236,14 @@
+     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): epoll_wait fills the entries it returns
+     std::array<epoll_event, max_batch> events;
+     auto capacity = std::min(output.size(), events.size());
++#ifndef PACE_TEMPORARY_EPOLL
+     if (persistent_)
+     {
+         // Level-triggered descriptors still ready at delivery go back on the kernel ready list.
+         // Returning part of the list rotates pending peers ahead of the sockets this turn services.
+         capacity = std::min(capacity, std::max<std::size_t>(1, impl_->subscriptions / 2));
+     }
++#endif
+     const int count = ::epoll_wait(impl_->queue, events.data(), static_cast<int>(capacity), timeout_ms);
+     if (count < 0)
+     {
+@@ -233,8 +251,20 @@
+         {
+             return 0;
+         }
++#ifdef PACE_TEMPORARY_EPOLL
++        if (errno == ENOMEM && impl_->memory_failures < 3)
++        {
++            // Give the kernel time to recover and let the reactor check timers between attempts.
++            ++impl_->memory_failures;
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            return 0;
++        }
++#endif
+         fail("epoll_wait");
+     }
++#ifdef PACE_TEMPORARY_EPOLL
++    impl_->memory_failures = 0;
++#endif
+     std::size_t size = 0;
+     for (int i = 0; i < count; ++i)
+     {

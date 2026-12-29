@@ -15,6 +15,7 @@
 #include "controls.hpp"
 #include "pictures.hpp"
 #include "scene.hpp"
+#include "screenshot.hpp"
 #include "titles.hpp"
 
 #include <algorithm>
@@ -177,6 +178,7 @@ public:
 
     void stop()
     {
+        shot_.stop();
         controls_.stop();
     }
 
@@ -190,7 +192,7 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[3 + DisplayControls::watch_count] =
+            pollfd sources[5 + DisplayControls::watch_count] =
                 {{display_, POLLIN, 0}, {windows_, 0, 0}, {broker_.descriptor(), POLLIN, 0}};
             int timeout = -1;
             if (!presenting_ && !unmapped_ && scene_retry_.due)
@@ -205,7 +207,12 @@ public:
                 timeout = title_retry_.timeout(now, pictures_.timeout(now));
             }
             const int work_timeout = timeout;
-            if (check_at_)
+            bool watching = false;
+            for (const auto& peer : controls_.clients)
+            {
+                watching |= peer.fd >= 0;
+            }
+            if (check_at_ && watching)
             {
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
@@ -216,7 +223,12 @@ public:
                 const int wait = display_wait(&trial, milliseconds());
                 timeout = timeout < 0 ? wait : std::min(timeout, wait);
             }
-            const int ready = poll(sources, 3 + count, timeout);
+            shot_.watch(sources + 3 + count);
+            if (shot_.deadline)
+            {
+                timeout = Retry{shot_.deadline}.timeout(milliseconds(), timeout);
+            }
+            const int ready = poll(sources, 5 + count, timeout);
             if (ready < 0)
             {
                 if (errno == EINTR)
@@ -237,7 +249,8 @@ public:
             {
                 return;
             }
-            if (check_at_ && milliseconds() >= check_at_)
+            // Refresh a stale hint before the first Settings snapshot.
+            if (check_at_ && (watching || (count && sources[3].revents & POLLIN)) && milliseconds() >= check_at_)
             {
                 check_at_ = milliseconds() + 1000;
                 if (!refresh(true))
@@ -251,6 +264,8 @@ public:
                 if (count)
                 {
                     repaint_ |= controls_.dispatch(sources + 3, options_.users, shown_, now);
+                    shot_.shown(options_.users, shown_, controls_.manager >= 0 ? controls_.manager_pid : 0);
+                    repaint_ |= shot_.dispatch(sources + 3 + count, options_.users, now);
                 }
                 if (trial.phase != display_idle
                     && (display_left(&trial, now) <= 0 || (controls_.owner && controls_.owner->fd < 0)))
@@ -590,6 +605,7 @@ private:
     {
         auto& control = controls_;
         shown_ = desktop;
+        shot_.shown(options_.users, desktop, control.manager >= 0 ? control.manager_pid : 0);
         if (control.owner && (desktop != control.desktop || display_left(&control.trial, milliseconds()) <= 0))
         {
             restore();
@@ -804,6 +820,7 @@ private:
         }
         scene_retry_ = {};
         activation_ = {};
+        shot_.capture(now, visible, canvas_, options_.users, milliseconds());
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
@@ -936,6 +953,7 @@ private:
     scanout frame_{};
     std::uint64_t check_at_{};
     DisplayControls controls_{};
+    Screenshot shot_{};
     std::uint32_t shown_{};
     bool lost_{};
     bool repaint_{};

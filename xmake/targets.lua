@@ -141,6 +141,7 @@ local function define_app(name, login)
         if name == "sessiond" then
             -- The greeter's password checks use the console login's stores.
             add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
+                      path.join(project, "apps", "logging", "protocol.c"),
                       path.join(project, "apps", "sessiond", "accounts.c"),
                       path.join(project, "apps", "sessiond", "process.c"),
                       path.join(project, "apps", "sessiond", "runtime.c"),
@@ -148,7 +149,8 @@ local function define_app(name, login)
                       path.join(project, "apps", "init", "native_control_client.c"))
             if desktop_native then
                 add_defines("SESSIOND_NATIVE=1")
-                add_files(path.join(project, "apps", "sessiond", "desktop.c"))
+                add_files(path.join(project, "apps", "sessiond", "desktop.c"),
+                          path.join(project, "apps", "sessiond", "audio.c"))
             end
             for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))
@@ -162,10 +164,11 @@ local function define_app(name, login)
         if name == "admind" then
             add_files(path.join(project, "apps", "admind", "protocol.c"),
                       path.join(project, "apps", "admind", "command.c"),
+                      path.join(project, "apps", "admind", "change.c"),
                       path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"),
                       path.join(project, "apps", "login", "password.c"))
-            for _, source in ipairs({"accounts", "lock", "store"}) do
+            for _, source in ipairs({"accounts", "lock", "store", "users", "users_store", "system_users"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))
             end
         end
@@ -647,7 +650,16 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     if (userland ~= nil) ~= (userland_pin ~= nil) then
         raise("userland_build and userland_manifest_sha256 must be supplied together")
     end
+    local vim = get_config("vim_build")
+    local vim_pin = get_config("vim_manifest_sha256")
+    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil) ~= (userland ~= nil) then
+        raise("the musl userland requires vim_build and vim_manifest_sha256 together")
+    end
     if userland and profile ~= "rescue" then
+        table.insert(args, "--vim-build")
+        table.insert(args, path.absolute(vim))
+        table.insert(args, "--vim-manifest-sha256")
+        table.insert(args, vim_pin)
         table.insert(args, "--userland-build")
         table.insert(args, path.absolute(userland))
         table.insert(args, "--userland-manifest-sha256")
@@ -843,7 +855,7 @@ if product then
             assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "compositor", "desktop", "net_services", "packages"}
+            local inputs = {"userland", "vim", "compositor", "desktop", "net_services", "packages"}
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))

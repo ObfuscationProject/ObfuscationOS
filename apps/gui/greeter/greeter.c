@@ -65,14 +65,33 @@ static void check(gr_app* app, enum sc_request request)
     layout(app, 0);
 }
 
-void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
+static void appearance(gr_app* app, const char* look)
+{
+    if (ss_look_valid(look))
+    {
+        gui_names_configure((gui_name_style)(look[1] - '0'), (gui_locale)(look[0] - '0'));
+        app->wallpaper = look[2] - '0';
+    }
+    else
+    {
+        gui_names_configure(app->system_style, app->system_locale);
+        app->wallpaper = app->system_wallpaper;
+    }
+}
+
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const char* look)
 {
     app->loading = app->editing = app->retry_users = 0;
     app->enrollment_error = GR_NOTHING;
+    if (app->session && !(lock && session))
+    {
+        appearance(app, NULL);
+    }
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
     if (lock && session)
     {
+        appearance(app, look);
         enter(app, GR_LOCK, GR_NOTHING);
         return;
     }
@@ -128,9 +147,9 @@ static void failed(gr_app* app, enum gr_message message)
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
-    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
+    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN && message != GR_DENIED)
     {
-        gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
+        gr_begin(app, 0, 0, NULL, NULL); /* The account may already be durable. */
         app->enrollment_error = message;
         return;
     }
@@ -323,6 +342,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         {
             app->lock_user[0] = 0; /* a session this greeter did not open */
         }
+        appearance(app, event->look);
         app->session = event->id;
         app->wanted = -1;
         enter(app, GR_LOCK, GR_NOTHING);
@@ -335,7 +355,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         !strcmp(event->text, "ended") && (app->mode == GR_OPENING || app->mode == GR_LOCK) && event->id == app->session
     )
     {
-        gr_begin(app, 0, 0, NULL);
+        gr_begin(app, 0, 0, NULL, NULL);
     }
     else
     {
@@ -429,6 +449,13 @@ static void next_field(gui_widget* widget, int index, void* user)
     (void)index;
     gr_app* app = user;
     gui_focus(&app->ui, widget == app->name_entry ? app->secret_field : app->again_field);
+}
+
+static void switch_enrollment(gui_widget* widget, int index, void* user)
+{
+    (void)widget, (void)index;
+    gr_app* app = user;
+    enter(app, app->mode == GR_LOGIN ? GR_ENROLL : GR_LOGIN, GR_NOTHING);
 }
 
 static void choose_user(gui_widget* widget, int index, void* user)
@@ -662,6 +689,16 @@ static int build_form(gr_app* app, int preserve)
         {
             return -1;
         }
+        if (app->mode != GR_LOCK && app->user_count == 1 && !strcmp(app->users[0], "root"))
+        {
+            go->width = (width - 12) / 2;
+            const char* other =
+                app->mode == GR_LOGIN ? gui_text("Create account", "创建账户") : gui_text("Back to login", "返回登录");
+            if (!gui_button(ui, x + width - go->width, y, go->width, FIELD, other, switch_enrollment, app))
+            {
+                return -1;
+            }
+        }
         go->primary = 1;
         first = app->mode == GR_ENROLL && (!app->name[0] || app->message == GR_NAME_TAKEN) ? app->name_entry
                                                                                            : app->secret_field;
@@ -811,7 +848,9 @@ int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int 
 {
     memset(app, 0, sizeof(*app));
     app->data = fonts;
-    app->wallpaper = wallpaper;
+    app->system_style = gui_names_style();
+    app->system_locale = gui_names_locale();
+    app->system_wallpaper = app->wallpaper = wallpaper;
     app->wanted = -1;
     app->ui_fonts = gui_font_data_open(fonts, GUI_FACE_UI, 15);
     app->bold = gui_font_data_open(fonts, GUI_FACE_BOLD, 15);
@@ -1063,6 +1102,10 @@ static const char* subtitle_text(const gr_app* app)
     switch (app->mode)
     {
         case GR_ENROLL:
+            if (app->user_count)
+            {
+                return gui_text("Enter the current root password.", "请输入 root 当前的口令。");
+            }
             return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
         case GR_LOCK:
             return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
@@ -1322,10 +1365,11 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
                 canvas,
                 app->small,
                 last->y + FIELD + 7,
-                gui_text(
-                    "root, the administrator, starts with the same password.",
-                    "管理员账户 root 的初始口令与此相同。"
-                ),
+                app->user_count ? gui_text("The new account will share root’s password.", "新账户将使用 root 的口令。")
+                                : gui_text(
+                                      "root, the administrator, starts with the same password.",
+                                      "管理员账户 root 的初始口令与此相同。"
+                                  ),
                 OK_THEME_MUTED
             );
         }

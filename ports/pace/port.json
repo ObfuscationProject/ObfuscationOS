@@ -1,0 +1,32 @@
+{
+  "name": "pace",
+  "version": "1.3.11",
+  "archive": "pace-1.3.11.tar.gz",
+  "url": "https://github.com/TabNahida/PACE/archive/refs/tags/v1.3.11.tar.gz",
+  "sha256": "fbc738b4c51326af98248eafe018873362a056768ac2af0ed4e6ddd4f70389cd",
+  "license": "MIT",
+  "depends": [
+    "libstdcxx",
+    "openssl",
+    "zlib",
+    "tomlplusplus",
+    "doctest"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_pace.py",
+    "patches": [
+      "patches/0001-musl.patch",
+      "patches/0002-sockets.patch",
+      "patches/0002b-peer-credentials.patch",
+      "patches/0003-event-queue.patch",
+      "patches/0004-trust.patch",
+      "patches/0005-stream-credit.patch",
+      "patches/0006-http-get.patch",
+      "patches/0007-multicall.patch"
+    ]
+  },
+  "source_name": "PACE"
+}

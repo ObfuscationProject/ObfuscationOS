@@ -21,6 +21,8 @@ task("packages-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "Optional MIPS64 binary128 runtime build"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "bridge-build", "kv", nil, "Optional wayland-bridge-build for the guest fixture"},
+            {nil, "bridge-manifest-sha256", "kv", nil, "Exact bridge manifest hash"},
             {nil, "seed", "kv", nil, "Signed store repository directory"},
             {nil, "catalogue", "kv", nil, "Package source inventory JSON"},
             {nil, "public-key", "kv", nil, "Public trust anchor for this release track"},
@@ -34,10 +36,11 @@ task("packages-build")
             assert(option.get(name), "packages-build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "softfp-manifest-sha256", "seed", "catalogue", "public-key", "next-public-key", "out"}) do
+                               "softfp-manifest-sha256", "bridge-build", "bridge-manifest-sha256", "seed", "catalogue",
+                               "public-key", "next-public-key", "out"}) do
             local value = option.get(name)
             if value then
-                if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" then
+                if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" and name ~= "bridge-manifest-sha256" then
                     value = path.absolute(value)
                 end
                 table.insert(args, "--" .. name)
@@ -71,6 +74,7 @@ target("recovery-archive")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
+    add_ok_user_toolchain()
     add_deps("rootfs-rescue-stage", {inherit = false})
     on_buildcmd(function (target, batchcmds)
         local build = get_config("packages_build")
@@ -78,7 +82,8 @@ target("recovery-archive")
         assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
         local args = {"--arch", recovery_arch, "--mode", recovery_mode, "--packages-build", path.absolute(build),
             "--packages-manifest-sha256", pin,
-            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree}
+            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree,
+            "--objcopy", path.join(path.directory((target:tool("cxx"))), recovery_spec.triple .. "-objcopy")}
         -- The guest e2fsprogs port lets the installer format a blank disk.
         local e2fs = get_config("guest_e2fsprogs_build")
         local e2fs_pin = get_config("guest_e2fsprogs_manifest_sha256")

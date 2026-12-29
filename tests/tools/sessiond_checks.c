@@ -21,6 +21,80 @@ static int run_worker(enum ss_kind kind, const char* name, const char* password)
     return result.verdict;
 }
 
+static void expect_line(int fd, const char* line)
+{
+    char buffer[SS_LINE];
+    assert(read(fd, buffer, sizeof(buffer)) == (ssize_t)strlen(line) && !memcmp(buffer, line, strlen(line)));
+    close(fd);
+}
+
+static void report_look(unsigned uid, int pid, const char* line, const char* reply)
+{
+    int pair[2];
+    assert(!pipe(pair));
+    struct client c = {.fd = pair[1]};
+    struct ss_message m;
+    assert(!ss_parse(line, strlen(line), &m));
+    request(&c, &m, &(struct ok_ucred){.uid = uid, .pid = pid});
+    expect_line(pair[0], reply);
+}
+
+static void check_appearance(const char* scenario)
+{
+    extern int host_pipe_transport;
+    host_pipe_transport = 1;
+    int display[2], watcher[2], owner[2];
+    assert(!pipe(display) && !pipe(watcher) && !pipe(owner));
+    control.fd = display[1];
+    struct ss_session* s = ss_create_graphical(&table, 7, 1000, 1000, 41, "bob");
+    assert(s);
+    const char* update = "OKSESS1 APPEARANCE id=7 look=111\n";
+    const char* denied = "OKSESS1 ERROR code=permission\n";
+    report_look(1000, 42, update, denied);
+    report_look(1001, 41, update, denied);
+    report_look(1000, 41, "OKSESS1 APPEARANCE id=8 look=111\n", denied);
+    if (!strcmp(scenario, "invalid"))
+    {
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        struct client c = {.fd = pair[1], .deadline = UINT64_MAX};
+        const char bad[] = "OKSESS1 APPEARANCE id=7 look=11x\n";
+        assert(write(pair[0], bad, sizeof(bad) - 1) == sizeof(bad) - 1);
+        client_readable(&c);
+        expect_line(pair[0], "OKSESS1 ERROR code=invalid\n");
+    }
+    else if (strcmp(scenario, "missing"))
+    {
+        report_look(1000, 41, "OKSESS1 APPEARANCE id=7 look=000\n", "OKSESS1 OK\n");
+        report_look(1000, 41, update, "OKSESS1 OK\n");
+    }
+    if (!strcmp(scenario, "login"))
+    {
+        ss_remove(&table, s);
+    }
+    else
+    {
+        clients[0] = (struct client){.fd = watcher[1], .uid = OK_SYSTEM_GREETER_UID, .state = WATCHING};
+        clients[1] = (struct client){.fd = owner[1], .uid = 1000, .state = WATCHING};
+        compositor_line(&(struct cp_message){.kind = CP_IDLE, .seconds = IDLE_LOCK_S});
+        assert(s->phase == SS_LOCKING);
+        report_look(1000, 41, "OKSESS1 APPEARANCE id=7 look=002\n", "OKSESS1 ERROR code=busy\n");
+        compositor_line(&(struct cp_message){.kind = CP_OK});
+        assert(s->phase == SS_LOCKED);
+        expect_line(
+            watcher[0],
+            !strcmp(scenario, "valid") ? "OKSESS1 EVENT locked id=7 look=111\n" : "OKSESS1 EVENT locked id=7\n"
+        );
+        expect_line(owner[0], "OKSESS1 EVENT locked id=7\n");
+    }
+    start_greeter("/run/wayland/greeter");
+    int status;
+    assert(
+        greeter.pid > 0 && waitpid(greeter.pid, &status, 0) == greeter.pid && WIFEXITED(status)
+        && WEXITSTATUS(status) == 3
+    );
+}
+
 static void check_launch(const char* scenario)
 {
     int shutdown = !strcmp(scenario, "shutdown");
@@ -114,7 +188,10 @@ static void check_launch(const char* scenario)
             compositor_line(&status);
             if (unmapped)
             {
-                assert(s->phase == SS_ENDING && control.count == 1 && control.queue[0].request == CP_END);
+                assert(s->phase == SS_RUNNING && !control.count && login.phase == LAUNCH_RUNNING);
+                assert(login.deadline > now + 30000);
+                compositor_line(&(struct cp_message){.kind = CP_READY, .id = s->id});
+                assert(login.phase == LAUNCH_SHOWING);
             }
             else
             {
@@ -174,6 +251,11 @@ int main(int argc, char** argv, char** env)
         struct ac_result snapshot = {.verdict = AC_GRANTED, .count = 2, .users = {{0, "ada"}, {1000, "bob"}}};
         worker_done(&query, &snapshot);
         assert(clients[0].fd == -1 && host_sends == 1);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "appearance"))
+    {
+        check_appearance(argv[2]);
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "launch"))

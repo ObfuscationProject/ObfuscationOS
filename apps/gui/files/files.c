@@ -16,6 +16,8 @@
 
 static int set_message(files_app* app, const char* message)
 {
+    /* Any other text takes the question off the screen, and its answer with it. */
+    app->confirm_delete = -1;
     if (app->quit_after_write)
     {
         message = gui_text(
@@ -35,6 +37,33 @@ int files_join(char* out, size_t capacity, const char* directory, const char* na
     return used < 0 || (size_t)used >= capacity ? -1 : 0;
 }
 
+/* Resolve "." and ".." by name, like Up does. */
+static void clean_path(char* path)
+{
+    char *out = path, *in = path;
+    while (*in)
+    {
+        size_t length = strcspn(in + 1, "/") + 1;
+        if (length == 3 && !memcmp(in, "/..", 3))
+        {
+            while (out > path && *--out != '/')
+            {
+            }
+        }
+        else if (length > 1 && !(length == 2 && in[1] == '.'))
+        {
+            memmove(out, in, length);
+            out += length;
+        }
+        in += length;
+    }
+    if (out == path)
+    {
+        *out++ = '/';
+    }
+    *out = 0;
+}
+
 static int compare(const void* left, const void* right)
 {
     const files_entry *a = left, *b = right;
@@ -43,6 +72,29 @@ static int compare(const void* left, const void* right)
         return b->directory - a->directory;
     }
     return strcmp(a->name, b->name);
+}
+
+/* Nothing was begun and nothing is left to retry: no reason to keep the window. */
+static int refused_cleanly(int error)
+{
+    switch (error)
+    {
+        case EACCES:
+        case EBUSY:
+        case EEXIST:
+        case EINVAL:
+        case EISDIR:
+        case ENAMETOOLONG:
+        case ENOENT:
+        case ENOTDIR:
+        case ENOTEMPTY:
+        case EOPNOTSUPP:
+        case EPERM:
+        case EROFS:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 static files_entry* selected(files_app* app)
@@ -75,6 +127,9 @@ static void run_files(void* context)
     files_request* r = &app->request;
     switch (r->operation)
     {
+        case FILES_OPEN:
+            r->error = io->probe ? io->probe(r->from) : 0;
+            break;
         case FILES_COPY:
             r->error = io->copy(io->context, r->from, r->to);
             break;
@@ -312,9 +367,25 @@ static void start(files_app* app, enum files_operation operation, const char* di
 
 void files_chdir(files_app* app, const char* path)
 {
+    files_reveal(app, path, NULL);
+}
+
+void files_reveal(files_app* app, const char* path, const char* name)
+{
     if (!app->pending)
     {
         app->request = (files_request){0};
+        if (name && strlen(name) < sizeof(app->request.name))
+        {
+            strcpy(app->request.name, name);
+        }
+        char clean[FILES_PATH_MAX];
+        if (path && *path == '/' && strlen(path) < sizeof(clean))
+        {
+            strcpy(clean, path);
+            clean_path(clean);
+            path = clean;
+        }
         start(app, FILES_LIST, path && *path ? path : "/");
     }
 }
@@ -339,6 +410,31 @@ static void go_up(files_app* app)
     files_chdir(app, parent);
 }
 
+static void opened(void* context, int start_error)
+{
+    files_app* app = context;
+    files_request* r = &app->request;
+    app->pending = 0;
+    int result = start_error ? start_error : app->io.open(app->io.context, r->from);
+    char message[FILES_NAME_MAX + 64];
+    if (result == ENOTSUP)
+    {
+        set_message(app, gui_text("Neither text nor a supported picture", "不是文本或支持的图片"));
+        return;
+    }
+    if (result > 0)
+    {
+        snprintf(message, sizeof(message), gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"), result);
+    }
+    else
+    {
+        const char* format = result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
+                                                     : gui_text("Opened %s in the editor", "已在编辑器中打开 %s");
+        snprintf(message, sizeof(message), format, r->name);
+    }
+    set_message(app, message);
+}
+
 static void open_selected(files_app* app)
 {
     if (app->pending)
@@ -346,7 +442,7 @@ static void open_selected(files_app* app)
         return;
     }
     files_entry* entry = selected(app);
-    char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 48];
+    char path[FILES_PATH_MAX];
     if (!entry)
     {
         set_message(app, gui_text("Nothing selected", "没有选中任何项"));
@@ -362,21 +458,11 @@ static void open_selected(files_app* app)
         files_chdir(app, path);
         return;
     }
-    int error = app->io.open(app->io.context, path);
-    if (error)
-    {
-        snprintf(
-            message,
-            sizeof(message),
-            gui_text("Cannot open the editor (errno %d)", "无法打开编辑器（错误 %d）"),
-            error
-        );
-    }
-    else
-    {
-        snprintf(message, sizeof(message), gui_text("Opened %s in the editor", "已在编辑器中打开 %s"), entry->name);
-    }
-    set_message(app, message);
+    app->request = (files_request){.operation = FILES_OPEN};
+    strcpy(app->request.from, path);
+    strcpy(app->request.name, entry->name);
+    app->pending = 1;
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, opened, app});
 }
 
 /* Copy, rename or make a folder to the name field's text. */
@@ -468,7 +554,20 @@ static void list_action(gui_widget* widget, int index, void* user)
 static void path_action(gui_widget* widget, int index, void* user)
 {
     (void)index;
-    files_chdir(user, widget->text);
+    files_app* app = user;
+    char path[FILES_PATH_MAX];
+    if (!*widget->text || widget->text[0] == '/')
+    {
+        files_chdir(app, widget->text);
+    }
+    else if (files_join(path, sizeof(path), app->cwd, widget->text))
+    {
+        set_message(app, gui_text("Path too long", "路径太长"));
+    }
+    else
+    {
+        files_chdir(app, path);
+    }
 }
 
 static void up_action(gui_widget* widget, int index, void* user)
@@ -558,7 +657,7 @@ void files_free(files_app* app)
 
 int files_writing(const files_app* app)
 {
-    return app->pending && app->request.operation != FILES_LIST;
+    return app->pending && app->request.operation != FILES_LIST && app->request.operation != FILES_OPEN;
 }
 
 void files_request_quit(files_app* app)
@@ -569,7 +668,7 @@ void files_request_quit(files_app* app)
         set_message(app, "");
         return;
     }
-    if (app->write_error)
+    if (app->write_error && !refused_cleanly(app->write_error))
     {
         set_message(
             app,
@@ -637,6 +736,10 @@ void files_key(files_app* app, const gui_key* key)
                 app->quit_after_write = 0;
                 set_message(app, gui_text("Working...", "正在处理…"));
                 return;
+            }
+            if (app->confirm_delete >= 0)
+            {
+                set_message(app, "");
             }
             gui_focus(&app->ui, app->list);
             return;

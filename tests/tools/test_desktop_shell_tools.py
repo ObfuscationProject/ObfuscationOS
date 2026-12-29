@@ -19,7 +19,8 @@ import build_desktop  # noqa: E402
 import desktop_shell as shell  # noqa: E402
 
 ENTRIES = ROOT / "apps/gui/entries"
-SHELL_SOURCES = [path for name in ("greeter", "desktop", "settings") for path in sorted((ROOT / "apps/gui" / name).glob("*.c"))]
+SHELL_SOURCES = [path for name in ("greeter", "desktop", "settings", "packages")
+                 for path in sorted((ROOT / "apps/gui" / name).glob("*.c"))]
 
 
 class EntryTests(unittest.TestCase):
@@ -54,12 +55,19 @@ class EntryTests(unittest.TestCase):
     def test_every_program_has_an_entry(self):
         # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS} - {"/bin/wlgreeter", "/bin/wldesktop", "/bin/desktop-settings", "/bin/admin",
-                                                                         "/bin/wlime"}
+        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
+        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
         self.assertLessEqual(built, launched)
 
 
 class SourceTests(unittest.TestCase):
+    def test_native_ci_runs_standalone_gate(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        native = workflow.split("\n  desktop-native:")[1].split("\n  desktop-guest:")[0]
+        self.assertIn("python3 -B scripts/test_desktop_shell.py", native)
+        self.assertIn("--out build/desktop/gate-shell", native)
+        self.assertIn("build/desktop/gate-shell", native.split("actions/upload-artifact")[-1])
+
     def test_icons_are_generated(self):
         done = subprocess.run([sys.executable, "-B", str(ROOT / "tools/desktop/icons.py"), "--check"],
                               capture_output=True, text=True)
@@ -68,7 +76,8 @@ class SourceTests(unittest.TestCase):
     def test_chinese_text_has_glyphs(self):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
-        for path in sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c")):
+        sources = sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c"))
+        for path in sources + sorted((ROOT / "apps/passwd").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}
             self.assertEqual(missing, set(), path)

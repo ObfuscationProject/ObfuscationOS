@@ -254,7 +254,7 @@ static int kernel_runs(const struct outcome* result)
 /* Applies an outcome: the interface up, its address and prefix (the kernel
  * flushes the IPv4 routes when either changes, as Linux does), then the
  * default route. Returns 0 when the kernel runs the address. */
-static int apply(const struct config* config, struct outcome* result)
+static int apply(const struct config* config, struct outcome* result, const struct outcome* previous)
 {
     static const uint8_t any[4];
     const char* step = "SIOCSIFFLAGS";
@@ -274,6 +274,16 @@ static int apply(const struct config* config, struct outcome* result)
     if (!kernel_runs(result) && netcfg_set_address(config->interface, result->address, result->prefix, &step) < 0)
     {
         goto failed;
+    }
+    /* Changing only the router leaves the old default route in place. */
+    if (previous && previous->have_gateway && kernel_runs(previous) && kernel_runs(result)
+        && (!result->have_gateway || memcmp(previous->gateway, result->gateway, 4)))
+    {
+        step = "SIOCDELRT";
+        if (netcfg_route(0, any, 0, previous->gateway, 0, NULL) < 0 && errno != ESRCH)
+        {
+            goto failed;
+        }
     }
     step = "SIOCADDRT";
     if (result->have_gateway && netcfg_route(1, any, 0, result->gateway, 0, NULL) < 0 && errno != EEXIST)
@@ -434,6 +444,40 @@ static int wait_dhcp(int fd, const struct np_dhcp_client* client)
     return client != NULL;
 }
 
+static void use_lease(const struct np_dhcp_lease* lease, struct outcome* result)
+{
+    struct np_text text;
+    memset(result, 0, sizeof(*result));
+    np_text_init(&text, result->dhcp, sizeof(result->dhcp));
+    np_text_str(&text, "bound server ");
+    np_text_ipv4(&text, lease->server);
+    np_text_str(&text, " lease ");
+    np_text_u64(&text, lease->lease_s);
+    result->method = "dhcp";
+    memcpy(result->address, lease->address, 4);
+    result->prefix = lease->prefix;
+    result->have_gateway = lease->router_count > 0;
+    if (result->have_gateway)
+    {
+        memcpy(result->gateway, lease->routers[0], 4);
+    }
+    for (size_t i = 0; i < lease->dns_count && i < NP_NAMESERVERS_MAX; ++i)
+    {
+        result->nameservers[i].family = 4;
+        memcpy(result->nameservers[i].bytes, lease->dns[i], 4);
+        result->nameserver_count = i + 1;
+    }
+    for (size_t i = 0; i < lease->ntp_count; ++i)
+    {
+        result->ntp[i].family = 4;
+        memcpy(result->ntp[i].bytes, lease->ntp[i], 4);
+        result->ntp_count = i + 1;
+    }
+    memcpy(result->domain, lease->domain, sizeof(result->domain));
+    result->lease_s = lease->lease_s;
+    memcpy(result->server, lease->server, 4);
+}
+
 /* Runs the client until BOUND, FAILED or the transport fails. */
 static int run_dhcp(
     const struct config* config,
@@ -499,36 +543,7 @@ static int run_dhcp(
         }
         if (event == NP_DHCP_EVENT_BOUND)
         {
-            const struct np_dhcp_lease* lease = &client->lease;
-            np_text_str(&text, "bound server ");
-            np_text_ipv4(&text, lease->server);
-            np_text_str(&text, " lease ");
-            np_text_u64(&text, lease->lease_s);
-            result->method = "dhcp";
-            memcpy(result->address, lease->address, 4);
-            result->prefix = lease->prefix;
-            result->have_gateway = lease->router_count > 0;
-            if (result->have_gateway)
-            {
-                memcpy(result->gateway, lease->routers[0], 4);
-            }
-            result->nameserver_count = 0;
-            for (size_t i = 0; i < lease->dns_count && i < NP_NAMESERVERS_MAX; ++i)
-            {
-                result->nameservers[i].family = 4;
-                memcpy(result->nameservers[i].bytes, lease->dns[i], 4);
-                result->nameserver_count = i + 1;
-            }
-            result->ntp_count = 0;
-            for (size_t i = 0; i < lease->ntp_count; ++i)
-            {
-                result->ntp[i].family = 4;
-                memcpy(result->ntp[i].bytes, lease->ntp[i], 4);
-                result->ntp_count = i + 1;
-            }
-            memcpy(result->domain, lease->domain, sizeof(result->domain));
-            result->lease_s = lease->lease_s;
-            memcpy(result->server, lease->server, 4);
+            use_lease(&client->lease, result);
             return 0;
         }
     }
@@ -706,9 +721,9 @@ static void usage(void)
 }
 
 /* Applies, publishes and reports one outcome. */
-static void settle(const struct config* config, struct outcome* result)
+static void settle(const struct config* config, struct outcome* result, const struct outcome* previous)
 {
-    apply(config, result);
+    apply(config, result, previous);
     publish(config, result);
     report(config, result);
 }
@@ -757,7 +772,9 @@ int main(int argc, char** argv)
     unsigned retry_s = RETRY_FIRST_S;
     if (!bound && !fallback)
     {
-        report(&config, &(struct outcome){.method = "none", .dhcp = {0}});
+        result.method = "none";
+        publish(&config, &result);
+        report(&config, &result);
         fail_line("no lease and no static fallback: ", result.dhcp);
         if (once)
         {
@@ -773,7 +790,7 @@ int main(int argc, char** argv)
     }
     if (bound || fallback)
     {
-        settle(&config, &result);
+        settle(&config, &result, NULL);
     }
     if (once)
     {
@@ -823,16 +840,10 @@ int main(int argc, char** argv)
                         if (event == NP_DHCP_EVENT_BOUND)
                         {
                             net_print(1, program, "dhcp: lease renewed");
-                            /* The server may move the lease; settle re-applies it. */
-                            struct outcome renewed = result;
-                            memcpy(renewed.address, client.lease.address, 4);
-                            renewed.prefix = client.lease.prefix;
-                            renewed.lease_s = client.lease.lease_s;
-                            if (memcmp(renewed.address, result.address, 4) || renewed.prefix != result.prefix)
-                            {
-                                result = renewed;
-                                settle(&config, &result);
-                            }
+                            struct outcome renewed;
+                            use_lease(&client.lease, &renewed);
+                            settle(&config, &renewed, &result);
+                            result = renewed;
                             if (renewals_left && !--renewals_left)
                             {
                                 close(transport.fd);
@@ -853,12 +864,15 @@ int main(int argc, char** argv)
             }
             /* Stop using a lost lease before switching to the fallback. */
             deconfigure(&config);
+            result = (struct outcome){.method = "none", .dhcp = "lease-ended"};
             if (fallback)
             {
-                memset(&result, 0, sizeof(result));
                 use_static(&config, &result);
-                memcpy(result.dhcp, "lease-ended", sizeof("lease-ended"));
-                settle(&config, &result);
+                settle(&config, &result, NULL);
+            }
+            else
+            {
+                publish(&config, &result);
             }
         }
         if (transport.fd >= 0)
@@ -886,8 +900,8 @@ int main(int argc, char** argv)
         {
             retry_s = RETRY_FIRST_S;
             bound = 1;
+            settle(&config, &next, &result);
             result = next;
-            settle(&config, &result);
         }
     }
 }

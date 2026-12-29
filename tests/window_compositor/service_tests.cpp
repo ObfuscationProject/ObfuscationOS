@@ -4,6 +4,7 @@
 #include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
 
+#define SHOT_SOCKET "screenshot.sock"
 #define GUI_DISPLAY_SOCKET "display.sock"
 #include "../../lib/gui/display_client.h"
 #define DISPLAY_PREFERENCE "size"
@@ -91,6 +92,11 @@ int device_request(int, unsigned long number, unsigned long arg)
 
 int device_open(const char* path, int)
 {
+    if (!std::strcmp(path, "/dev/virtio-gpu-size"))
+    {
+        errno = ENOENT;
+        return -1;
+    }
     return std::strcmp(path, "/dev/windows") == 0 ? windows : display;
 }
 
@@ -165,6 +171,10 @@ int device_request(int, unsigned long number, void* record)
         case OK_DISPLAY_IOC_GET_INFO:
         {
             auto& info = *static_cast<ok_display_info*>(record);
+            if (trials)
+            {
+                strcpy(info.name, "virtio-gpu0");
+            }
             info.version = OK_DISPLAY_UAPI_VERSION;
             info.mode_count = 3;
             info.modes[2].width = width;
@@ -460,6 +470,12 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         }
         if (registration < 6)
         {
+            if (!registration)
+            {
+                // A quiet minute with only the manager and the listeners.
+                assert(timeout == -1 && frames == 1);
+                elapsed += 60000;
+            }
             assert(count > 2);
             register_user();
             int ready = poll(sources + 2, count - 2, 0);
@@ -468,11 +484,18 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         }
         if (phase == 3)
         {
-            gui_display failed{};
-            assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_BUSY);
-            assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 10000);
+            static unsigned seconds;
+            if (!seconds)
+            {
+                gui_display failed{};
+                assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_BUSY);
+            }
+            assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 1000);
             elapsed += timeout;
-            ++phase;
+            if (++seconds == 10)
+            {
+                ++phase;
+            }
             return 0;
         }
         if (phase >= 14)
@@ -530,7 +553,7 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
             switch (phase)
             {
                 case 1:
-                    assert(output.status == GUI_DISPLAY_IDLE && !mode);
+                    assert(output.status == GUI_DISPLAY_IDLE && !mode && timeout == 1000);
                     output.try_mode(output.context, 1);
                     break;
                 case 2:

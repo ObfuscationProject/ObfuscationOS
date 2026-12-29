@@ -62,20 +62,30 @@ APPS = (
 ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient")
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
-# musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-# display and greeter are the system users of apps/login/system_users.h: no
-# password, no home, no shell.
-PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
-          "display:x:71:71:display server:/:/bin/false\n"
-          "greeter:x:72:72:login screen:/:/bin/false\n")
-GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
+
+
+def fixed_accounts() -> tuple[str, str]:
+    """Stage the fixed names that login keeps when it publishes ordinary users."""
+    source = Path(__file__).resolve().parents[1] / "apps/login/system_users.def"
+    passwd, group = [], []
+    for row in source.read_text().splitlines():
+        match = re.fullmatch(r'OK_FIXED_USER\([A-Z_0-9]+, "([a-z_][a-z_0-9-]*)", (\d+), "([^"]+)"\)', row)
+        if not match:
+            raise ValueError(f"invalid fixed account in {source}: {row}")
+        name, uid, fields = match.groups()
+        passwd.append(f"{name}:x:{uid}:{uid}:{fields}\n")
+        group.append(f"{name}:x:{uid}:\n")
+    return "".join(passwd), "".join(group)
+
+
+PASSWD, GROUP = fixed_accounts()
 # The graphical session's programs, and the gate's stand-in for them.
 SESSION_PROGRAMS = ("compositor", "wlgreeter", "wldesktop")
 SESSION_STAND_IN = "session-stand-in"
 # The native desktop is composed by another program under the same service.
 COMPOSITORS = {"wayland": "compositor", "native": "window-compositor"}
 USERLAND_TESTS = "usr/share/userland-tests"
-USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
+USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh", "vim-check.sh")
 
 # The version of the images and of the packages tools/build_release.py makes.
 VERSION = "0.1.0-alpha.1"
@@ -140,9 +150,29 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
         target.chmod(0o644)
 
 
+def stage_vim(out: Path, build: Path, manifest: dict) -> None:
+    from build_vim import LINKS
+    for name in sorted(manifest["files"]):
+        target = out / name.removeprefix("stage/")
+        for parent in reversed(target.relative_to(out).parents):
+            if not (out / parent).exists():
+                (out / parent).mkdir()
+                (out / parent).chmod(0o755)
+        copy_admitted(build, manifest, name, target, 0o755 if name == "stage/bin/vim" else 0o644)
+    for name in LINKS:
+        (out / "bin" / name).symlink_to("vim")
+
+
 def stage_desktop(out: Path, args, builds: dict) -> None:
     """Strip the remaining symbols from the verified desktop programs and
     stage their data under /usr/share (docs/DESKTOP_APPS.md)."""
+    desktop = builds["desktop"]
+    if desktop:
+        for source, digest in desktop["sources"].items():
+            if source.startswith("apps/gui/entries/") and source.endswith(".desktop"):
+                entry = "stage/share/applications/" + Path(source).name
+                if desktop["files"].get(entry) != digest:
+                    raise SystemExit(f"missing or changed desktop launcher: {entry}")
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):
@@ -211,7 +241,7 @@ def console_service_config(config: bytes, network: bool) -> bytes:
 
 
 def desktop_service_config(config: bytes, network: bool, backend: str = "wayland") -> bytes:
-    """services-desktop.conf, without netd in an image that has no netd, with the backend's compositor."""
+    """Select the compositor, native mixer and optional network service."""
     line = b"\nservice compositor notify /bin/compositor sessiond 71 71\n"
     if config.count(line) != 1:
         raise SystemExit("the desktop service configuration names no compositor")
@@ -220,11 +250,33 @@ def desktop_service_config(config: bytes, network: bool, backend: str = "wayland
     kept = [line for line in lines if network or not line.startswith(b"service netd ")]
     if len(lines) - len(kept) != (0 if network else 1):
         raise SystemExit("the desktop service configuration names no netd service")
+    mixer = b"service audiod simple /bin/audiod sessiond 73 73"
+    if kept.count(mixer) != 1:
+        raise SystemExit("the desktop service configuration lacks the session mixer")
+    if backend != "native":
+        kept.remove(mixer)
     return b"\n".join(kept)
+
+
+def seed_licenses(root: Path, seed: dict) -> bytes:
+    """Bind each public licence to the manifest that pkg also saves at installation."""
+    labels = []
+    for name, item in sorted(seed["sources"]["catalogue"]["packages"].items()):
+        with (root / "var/pkg/repo" / name).open("rb") as archive:
+            archive.readline()
+            size = int(archive.readline().split()[1])
+            digest = hashlib.sha256(archive.read(size)).hexdigest()
+        labels.append(f"{digest} {item['license']}\n")
+    return "".join(labels).encode("ascii")
 
 
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """Stage public keys and the signed seed, or full-profile gate fixtures."""
+    if manifest["key"]["source"] == "public":
+        from package_seed import product_keys
+        product_keys(manifest["key"]["trusted"])
+    elif not fixtures:
+        raise SystemExit("release images require public-only package inputs")
     copy_admitted(build, manifest, "stage/bin/pkg", out / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (out / relative).mkdir()
@@ -236,13 +288,14 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
         for name in manifest["files"]:
             if name != "stage/bin/pkg":
                 copy_admitted(build, manifest, name, out / name.removeprefix("stage/"), 0o644)
+        licenses = out / "etc/pkg/licenses"
+        licenses.write_bytes(seed_licenses(out, manifest["seed"]))
+        licenses.chmod(0o644)
         (out / "var/pkg/serial").write_text(f"{manifest['seed']['serial']}\n")
         (out / "var/pkg/serial").chmod(0o644)
         return
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
     copy_admitted(build, manifest, f"stage/{key}", out / key, 0o644)
-    if not fixtures:
-        return
     (out / "srv").mkdir()
     (out / "srv").chmod(0o755)
     for repository in manifest["repositories"]:
@@ -267,6 +320,8 @@ def main() -> int:
                         help="full: every program and test; rescue: okcrt only (SimpleFS); release: no acceptance programs")
     parser.add_argument("--userland-build", type=Path, help="Explicit static musl userland port build (ports/busybox)")
     parser.add_argument("--userland-manifest-sha256")
+    parser.add_argument("--vim-build", type=Path)
+    parser.add_argument("--vim-manifest-sha256")
     parser.add_argument("--net-services-build", type=Path,
                         help="Explicit static musl network programs build (tools/build_net_services.py)")
     parser.add_argument("--net-services-manifest-sha256")
@@ -321,7 +376,7 @@ def main() -> int:
             shutil.copyfile(module, target)
             target.chmod(0o644)
         return 0
-    if args.profile == "rescue" and args.userland_build:
+    if args.profile == "rescue" and (args.userland_build or args.vim_build):
         raise SystemExit("the rescue profile carries okcrt programs only")
     if bool(args.net_services_build) != bool(args.net_services_manifest_sha256):
         raise SystemExit("net-services build and exact manifest hash must be supplied together")
@@ -388,13 +443,21 @@ def main() -> int:
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
     mode = "release" if args.profile == "release" else None
+    if bool(args.vim_build) != bool(args.vim_manifest_sha256) or bool(args.vim_build) != bool(args.userland_build):
+        raise SystemExit("supply the musl userland, Vim build and manifest pins together")
     userland = None
     if args.userland_build:
+        import build_vim
         from ports import admit as admit_port
         if not args.arch:
             raise SystemExit("userland requires an explicit architecture")
         try:
             userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
+            vim = build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch, userland["mode"])
+            if vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
+                raise ValueError("Vim and BusyBox require the same musl build")
+            if set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
+                raise ValueError("userland applets would displace Vim")
         except ValueError as error:
             raise SystemExit(str(error)) from error
         reserved = sorted(set(userland["applets"]) & set(OKCRT_RESERVED))
@@ -562,6 +625,7 @@ def main() -> int:
         dst.chmod(0o755)
     if userland:
         stage_userland(out, args.userland_build.resolve(), userland, tests=args.profile == "full", project=project)
+        stage_vim(out, args.vim_build.resolve(), vim)
 
     if net_services:
         build = args.net_services_build.resolve()

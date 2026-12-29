@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -172,10 +174,20 @@ int __wrap_kill(pid_t process, int signal)
     return -1;
 }
 
-/* A child has ended when its parent goes on, so that a seed repeats. */
+/* A child has ended when its parent goes on, so that a seed repeats. The
+ * terminal lives as long as its shell: that one sleeps until the run is over. */
 pid_t __wrap_fork(void)
 {
     const pid_t child = __real_fork();
+    if (!strcmp(setting("REPAINT_WORLD"), "shell"))
+    {
+        while (!child)
+        {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            pause();
+        }
+        return child;
+    }
     siginfo_t ended;
     while (child > 0 && waitid(P_PID, (id_t)child, &ended, WEXITED | WNOWAIT) && errno == EINTR)
     {
@@ -186,6 +198,17 @@ pid_t __wrap_fork(void)
 /* Every other program starts, and ends at once. */
 int __wrap_execv(const char* path, char* const* arguments)
 {
+    if (!strcmp(path, "/bin/pkg"))
+    {
+        assert(!strcmp(arguments[1], "--records") && !strcmp(arguments[2], "catalog"));
+        static const char catalog[] =
+            "OK_PKG_ITEM kind=system name=base version=1 token=- size=500 download=0 entries=3 summary=- license=-\n"
+            "OK_PKG_ITEM kind=current name=demo version=1 token=- size=100 download=0 entries=2 summary=4869 "
+            "license=4d4954\n"
+            "OK_PKG_ADD command=example\nOK_PKG_END state=complete\n";
+        assert(__real_write(1, catalog, sizeof(catalog) - 1) == sizeof(catalog) - 1);
+        _exit(0);
+    }
     if (repaint_below(2))
     {
         _exit(0);
@@ -454,9 +477,15 @@ void repaint_world(void)
     change_world();
 }
 
-void repaint_terminal(int fd)
+int repaint_terminal(int fd)
 {
+    char name[64];
+    if (ptsname_r(fd, name, sizeof(name)))
+    {
+        return 0;
+    }
     terminal_fd = fd;
+    return 1;
 }
 #else
 /* Watched descriptors */
@@ -634,8 +663,9 @@ static const char* const texts[] = {
 static void random_key(struct gui_window* window)
 {
     static const unsigned codes[] = {
-        14, 28, 103, 105, 106, 108, 102, 107, 104, 109, 111, 15, 57, 30, 46, 47, 45, 44, 21, 31, 24, 16, 17,
-        18, 19, 20,  22,  23,  25,  2,   3,   4,   12,  13,  26, 27, 39, 40, 51, 52, 53, 1,  59, 42, 58, 110,
+        14, 28, 103, 105, 106, 108, 102, 107, 104, 109, 111, 15,  57, 30, 46, 47, 45,
+        44, 21, 31,  24,  16,  17,  18,  19,  20,  22,  23,  25,  2,  3,  4,  12, 13,
+        26, 27, 39,  40,  51,  52,  53,  1,   59,  42,  58,  110, 33, 34, 35, 38, 61,
     };
     static const unsigned modifiers[] = {
         GUI_MOD_SHIFT,

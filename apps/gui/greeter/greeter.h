@@ -23,7 +23,7 @@
 enum gr_mode
 {
     GR_STARTING, /* waiting for sessiond */
-    GR_ENROLL,   /* no account yet: create the first one */
+    GR_ENROLL,   /* create the first ordinary account */
     GR_LOGIN,
     GR_LOCK,
     GR_OPENING, /* accepted: the session is about to show */
@@ -64,6 +64,9 @@ typedef struct gr_app
     gui_fontset *ui_fonts, *bold, *small, *heading, *clock, *date, *seal;
     uint32_t* backdrop; /* the drawn wallpaper */
     int backdrop_wallpaper, wallpaper;
+    int system_wallpaper;
+    gui_locale system_locale;
+    gui_name_style system_style;
 
     enum gr_mode mode;
     enum gr_message message, enrollment_error;
@@ -96,7 +99,7 @@ void gr_free(gr_app* app);
 int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
  * USERS decides between the first account and login. */
-void gr_begin(gr_app* app, int lock, unsigned session, const char* user);
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const char* look);
 /* The request to send now: 1 and *call. */
 int gr_take(gr_app* app, gr_call* call);
 /* It was sent (error 0) or could not be (an errno value). */

@@ -133,7 +133,8 @@ class HostedShell(unittest.TestCase):
 class ShellTests(HostedShell):
     def test_children_get_only_login_fields_and_fixed_search_path(self):
         for user in ('alice', 'bob'):
-            login = dict(HOME='/home/' + user, USER=user, LOGNAME=user, TERM='vt100', LANG='C.UTF-8')
+            login = dict(HOME='/home/' + user, USER=user, LOGNAME=user, TERM='vt100', LANG='C.UTF-8',
+                         EDITOR='vim', VISUAL='vim')
             env = dict(login, PATH='/untrusted', HISTFILE='/shared', ENV='/hook', OK_CONSOLE_EPOCH='37')
             for command in ('env', '/bin/env', 'env | cat'):
                 with self.subTest(user=user, command=command):

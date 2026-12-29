@@ -316,7 +316,7 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
         }
         else
         {
-            if (link)
+            if (link || !data)
             {
                 int pin = -1;
                 error = writable(parent, doc->leaf, &doc->identity, &pin);
@@ -325,7 +325,7 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
                     close(pin);
                 }
             }
-            if (!error)
+            if (!error && data)
             {
                 error = read_fd(doc->pin, limit, data, length, 0, 0);
             }
@@ -343,6 +343,11 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
 int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length)
 {
     return document_open(out, path, limit, data, length, 0);
+}
+
+int gui_document_prepare(gui_document** out, const char* path)
+{
+    return document_open(out, path, 0, NULL, NULL, 0);
 }
 
 int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length)
@@ -614,6 +619,29 @@ static int write_file(
     if (pin >= 0)
     {
         close(pin);
+    }
+    close(parent);
+    return error;
+}
+
+int gui_private_create_at(int directory, const char* leaf, const void* data, size_t length)
+{
+    if (!*leaf || strchr(leaf, '/') || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
+    {
+        return EINVAL;
+    }
+    int parent = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (parent < 0)
+    {
+        return errno;
+    }
+    struct stat status;
+    int published;
+    int error = !fstatat(parent, leaf, &status, AT_SYMLINK_NOFOLLOW) ? EEXIST : errno;
+    if (error == ENOENT)
+    {
+        /* A null original makes publish use linkat, even if a name arrived meanwhile. */
+        error = write_at(parent, leaf, NULL, data, length, &published, NULL, NULL, PRIVATE_REPLACE);
     }
     close(parent);
     return error;

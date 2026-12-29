@@ -1,4 +1,5 @@
 /* The service routes physical keys. The program owns translation and repeat. */
+#include "../../audio/audio.h"
 #include "window.h"
 
 #include <stdlib.h>
@@ -52,7 +53,7 @@ static void cursor(gui_window* window, int x, int y)
     {
         return;
     }
-    uint32_t shape = OK_WINDOW_CURSOR_ARROW;
+    uint32_t shape = window->handlers.text_cursor ? OK_WINDOW_CURSOR_TEXT : OK_WINDOW_CURSOR_ARROW;
     for (int i = ui->count - 1; i >= 0; --i)
     {
         gui_widget* widget = &ui->widgets[i];
@@ -137,7 +138,7 @@ static void button(gui_window* window, const struct ok_window_event* event)
 
 void native_key(gui_window* window, const gui_key* key)
 {
-    if (window->handlers.key)
+    if (!audio_key(key->code, key->pressed) && window->handlers.key)
     {
         window->handlers.key(window->user, key);
     }

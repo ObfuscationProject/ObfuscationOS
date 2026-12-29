@@ -120,7 +120,12 @@ int ti_return(int fd, uint64_t id, uint32_t number, uint32_t action)
 static int state(void* user, gui_text_state* out)
 {
     gui_widget* w = gui_focused(user);
-    assert(w && w->kind == GUI_ENTRY && field);
+    if (!w)
+    {
+        *out = (gui_text_state){.terminal = 1, .field = 99, .x = x, .height = 100000};
+        return 1;
+    }
+    assert(w->kind == GUI_ENTRY && field);
     ++measured;
     *out = (gui_text_state){
         .field = ui.text_field,
@@ -443,6 +448,52 @@ static void random_model(void)
     puts("native IME random model passed (16 seeds, 32000 steps)");
 }
 
+static int pty_started, pty_cancelled;
+
+static uint64_t begin_pty(void* context, int fd, uint32_t window)
+{
+    assert(context == &ui && !gui_focused(&ui));
+    ++pty_started;
+    return ti_begin(fd, window);
+}
+
+static int reserve_pty(void* context, const gui_text_edit* change)
+{
+    (void)context, (void)change;
+    abort();
+}
+
+static void cancel_pty(void* context)
+{
+    assert(context == &ui);
+    ++pty_cancelled;
+}
+
+static void switch_fields(void)
+{
+    static const gui_text_recipient pty = {begin_pty, reserve_pty, cancel_pty};
+    gui_text_input_recipient(input, &pty);
+    gui_focus(&ui, NULL);
+    focus(1);
+    start();
+    assert(pty_started == 1);
+    gui_focus(&ui, entry);
+    gui_text_input_dispatched(input);
+    assert(!field && pty_cancelled == 1);
+    gui_set_text(entry, "");
+    start();
+    press(49, 0);
+    press(23, 0);
+    press(57, 0);
+    assert(!strcmp(entry->text, "你"));
+    gui_focus(&ui, NULL);
+    gui_text_input_dispatched(input);
+    assert(!field && pty_cancelled == 1);
+    start();
+    assert(pty_started == 2);
+    reset();
+}
+
 int main(void)
 {
     ime_learn learn;
@@ -519,6 +570,7 @@ int main(void)
     assert(entry->marked && !strcmp(entry->text, full) && !strcmp(ui.preedit.text, "ni") && learn.clock == learned);
     reset();
     random_model();
+    switch_fields();
     gui_text_input_free(input);
     close(engine);
     gui_ui_free(&ui);

@@ -100,10 +100,14 @@ admission requires ABI 84 and refuses 83 and 85.
 - Reconfiguration and open sockets: a socket bound to the wildcard follows
   the new address; one bound or connected to the old address stops
   receiving and its sends are EINVAL; a TCP connection on the old address
-  times out by retransmission (kernel NET_CORE). netd re-applies a lease
-  only when the server moved it.
-- An expired or refused lease is removed (`SIOCSIFADDR 0.0.0.0`) and the
-  static configuration applied until DHCP succeeds again.
+  times out by retransmission (kernel NET_CORE). Every renewal refreshes
+  the lease details, gateway, DNS, search domain and NTP servers, even at
+  the same address. If the address and prefix stay put, netd removes a
+  changed or withdrawn default gateway with `SIOCDELRT` before applying
+  the new route.
+- On lease loss netd clears the address (`SIOCSIFADDR 0.0.0.0`) and
+  publishes the static fallback. Without one it publishes `method none`,
+  clears dynamic resolver entries and retries DHCP.
 
 ## Scripted peer
 

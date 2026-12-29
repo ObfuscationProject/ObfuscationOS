@@ -1,0 +1,18 @@
+{
+  "name": "libuv",
+  "version": "1.53.0",
+  "archive": "libuv-v1.53.0.tar.gz",
+  "url": "https://github.com/libuv/libuv/archive/v1.53.0.tar.gz",
+  "sha256": "279f3f67a24bb9921fe999ca6cd5e332fade8d515873ef9ba054b70e70a31d9e",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

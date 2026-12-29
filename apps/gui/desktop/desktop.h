@@ -17,7 +17,7 @@
 #include <time.h>
 
 #define DK_MAX_TASKS 256
-#define DK_MAX_ENTRIES 32
+#define DK_MAX_ENTRIES 512
 #define DK_ENTRIES_DIR "/usr/share/applications"
 #define DK_LINE 24576 /* a described frame: every task's strings in hex */
 
@@ -27,6 +27,12 @@ typedef struct dk_entry
 {
     char id[32], exec[256], name_key[32], app_id[64], icon[24];
     int order;
+    char owner[25], version[24], command[25], en[96], zh[96];
+    uint64_t device, inode;
+    uint64_t info_device, info_inode;
+    int complete; /* all launchers of this generation were considered */
+    unsigned width, height;
+    uint32_t* pixels;
 } dk_entry;
 
 /* One file's text; `stem` is its name without .desktop. 0, or -1 when the
@@ -41,6 +47,19 @@ int dk_entries_load(
     int* skipped,
     void (*report)(const char* file)
 );
+const char* dk_entry_name(const dk_entry* entry);
+int dk_entry_active(const char* root, const dk_entry* entry);
+/* Matching entries borrow their pictures from the previous list. */
+int dk_store_load(
+    const char* root,
+    dk_entry* entries,
+    int count,
+    int capacity,
+    const dk_entry* previous,
+    int previous_count
+);
+void dk_entries_free(dk_entry* entries, int count);
+int dk_entry_order(const void* a, const void* b);
 /* EXEC split at its spaces into argv (in `buffer`), NULL-terminated. */
 int dk_entry_argv(const dk_entry* entry, char* buffer, size_t size, char** argv, int capacity);
 
@@ -101,7 +120,8 @@ enum dk_hit
     DK_HIT_IM,
     DK_HIT_NET,
     DK_HIT_CLOCK,
-    DK_HIT_POWER
+    DK_HIT_POWER,
+    DK_HIT_SOUND
 };
 
 typedef struct dk_panel
@@ -111,15 +131,16 @@ typedef struct dk_panel
     int task_count, first; /* the first task shown when they do not all fit */
     struct tm now;
     int net;
+    int sound, volume, muted;
     char im[16]; /* the input method's label, "": none */
-    int open;    /* DK_HIT_MENU or DK_HIT_POWER while its popup is shown */
+    int open;    /* The panel hit whose popup is shown */
 } dk_panel;
 
 struct dk_layout
 {
     int width, menu_width;
     int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
-    int im_x, net_x, clock_x, clock_width, power_x;
+    int im_x, sound_x, net_x, clock_x, clock_width, power_x;
 };
 
 struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts);
@@ -151,6 +172,8 @@ typedef struct dk_menu
 } dk_menu;
 
 void dk_menu_size(const dk_menu* menu, int* width, int* height);
+int dk_menu_page(dk_menu* menu, int step);
+int dk_menu_pager(const dk_menu* menu, int x, int y);
 int dk_menu_hit(const dk_menu* menu, int x, int y); /* an entry or -1 */
 /* Moves the selection; 1: open the selected entry, -1: close, 0: neither. */
 int dk_menu_key(dk_menu* menu, const gui_key* key);
@@ -164,6 +187,9 @@ enum dk_power
     DK_SHUTDOWN,
     DK_POWERS
 };
+
+void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* canvas);
+int dk_volume_hit(int x, int y);
 
 typedef struct dk_powermenu
 {
@@ -201,8 +227,16 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
 typedef struct dk_notice
 {
     char title[96], body[160];
+    int fault, pressed;
 } dk_notice;
 
+enum dk_action
+{
+    DK_NONE,
+    DK_DISMISS,
+    DK_REOPEN
+};
+enum dk_action dk_notice_hit(int x, int y);
 void dk_notice_size(const dk_notice* notice, const dk_fonts* fonts, int* width, int* height);
 void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* canvas);
 

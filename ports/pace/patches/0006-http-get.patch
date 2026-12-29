@@ -1,0 +1,59 @@
+Let the tutorial client fetch a URL and keep its original local round trip with no arguments.
+Flush before reporting success so buffered output errors reach the caller.
+
+--- a/examples/tutorial_http_client.cpp
++++ b/examples/tutorial_http_client.cpp
+@@ -15,29 +15,47 @@
+     co_return result;
+ }
+ 
+-pace::task<void> use_http(pace::io_context& io, pace::tcp::endpoint endpoint)
++pace::task<void> use_http(pace::io_context& io, std::string url, bool self_test)
+ {
+     // The unified client reads the origin from the URL and keeps the connection for its next request there.
+     pace::http::client client(io);
+-    const auto url = "http://" + endpoint.address + ":" + std::to_string(endpoint.port) + "/PACE";
+     const auto response = co_await client.get(url);
+-    if (response.status != 200 || response.body != "Hello from /PACE\n" || response.trailers.size() != 1)
++    if (response.status != 200)
++    {
++        throw std::runtime_error("HTTP status " + std::to_string(response.status));
++    }
++    if (self_test && (response.body != "Hello from /PACE\n" || response.trailers.size() != 1))
+     {
+         throw std::runtime_error("HTTP client response mismatch");
+     }
+-    std::cout << response.body;
++    std::cout << response.body << std::flush;
++    if (!std::cout)
++    {
++        throw std::runtime_error("failed to write response body");
++    }
+     client.close();
+     io.stop();
+ }
+ 
+-int main()
++int main(int argc, char** argv)
+ {
+     try
+     {
+         pace::io_context io;
++        if (argc == 2)
++        {
++            io.spawn(use_http(io, argv[1], false));
++            io.run();
++            return 0;
++        }
++        if (argc != 1)
++        {
++            throw std::invalid_argument("usage: pace-get [URL]");
++        }
+         pace::tcp::listener listener(io, {"127.0.0.1", 0});
+         io.spawn(pace::http1::serve(listener, hello));
+-        io.spawn(use_http(io, listener.local_endpoint()));
++        const auto endpoint = listener.local_endpoint();
++        io.spawn(use_http(io, "http://" + endpoint.address + ":" + std::to_string(endpoint.port) + "/PACE", true));
+         io.run();
+         return 0;
+     }

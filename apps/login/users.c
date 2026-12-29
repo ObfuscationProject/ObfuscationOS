@@ -1,5 +1,7 @@
 #include "users.h"
 
+#include "system_users.h"
+
 #include <string.h>
 
 _Static_assert(OK_PASSWORD_ROUNDS == 600000U, "version 1 users work factor");
@@ -259,6 +261,55 @@ static void decimal(unsigned char** cursor, uint32_t number)
         number /= 10U;
     }
     *cursor += size;
+}
+
+static void append_text(unsigned char** cursor, const char* text)
+{
+    size_t size = strlen(text);
+    memcpy(*cursor, text, size);
+    *cursor += size;
+}
+
+/* Only public fields. Keep the fixed identities from stage_rootfs even on older disks. */
+size_t ok_users_names(const struct ok_users* users, unsigned char output[OK_USERS_FILE_MAX], int group)
+{
+#define OK_FIXED_USER(id, name, uid, fields) name ":x:" #uid ":" #uid ":" fields "\n"
+    static const char passwd[] =
+#include "system_users.def"
+        ;
+#undef OK_FIXED_USER
+#define OK_FIXED_USER(id, name, uid, fields) name ":x:" #uid ":\n"
+    static const char groups[] =
+#include "system_users.def"
+        ;
+#undef OK_FIXED_USER
+    _Static_assert(
+        sizeof(passwd) + OK_USERS_MAX * (2 * OK_ACCOUNT_NAME_MAX + 48) <= OK_USERS_FILE_MAX,
+        "two names, two decimal IDs and separators per user"
+    );
+    unsigned char* cursor = output;
+    append_text(&cursor, group ? groups : passwd);
+    for (uint32_t i = 0; i < users->count; ++i)
+    {
+        const struct ok_user* user = &users->entries[i];
+        if (!strcmp(user->name, "root") || !ok_account_name_available(user->name))
+        {
+            continue;
+        }
+        append_text(&cursor, user->name);
+        append_text(&cursor, ":x:");
+        decimal(&cursor, user->uid);
+        *cursor++ = ':';
+        if (!group)
+        {
+            decimal(&cursor, user->gid);
+            append_text(&cursor, "::/home/");
+            append_text(&cursor, user->name);
+            append_text(&cursor, ":/bin/sh");
+        }
+        *cursor++ = '\n';
+    }
+    return (size_t)(cursor - output);
 }
 
 static void encode_hex(unsigned char** cursor, const unsigned char* input, size_t size)

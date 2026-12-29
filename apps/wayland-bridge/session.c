@@ -154,7 +154,6 @@ static int listener(struct sockaddr_un* address)
     {
         return -1;
     }
-    unlink(address->sun_path);
     if (bind(fd, (struct sockaddr*)address, sizeof(*address)))
     {
         close(fd);
@@ -167,6 +166,39 @@ static int listener(struct sockaddr_un* address)
         return -1;
     }
     return fd;
+}
+
+int bridge_run(struct bridge* bridge, unsigned idle_ms)
+{
+    int delay = -1, empty = 0;
+    uint32_t since = 0;
+    while (!bridge->globals.quit)
+    {
+        if (idle_ms && wl_list_empty(&bridge->peers))
+        {
+            uint32_t now = comp_now_ms();
+            if (!empty)
+            {
+                since = now;
+                empty = 1;
+            }
+            if (now - since >= idle_ms)
+            {
+                return 0;
+            }
+            delay = (int)(idle_ms - (now - since));
+        }
+        else
+        {
+            empty = 0;
+        }
+        delay = bridge_dispatch(bridge, delay);
+        if (delay < -1)
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int bridge_main(int argc, char** argv)
@@ -203,6 +235,17 @@ int bridge_main(int argc, char** argv)
     {
         return 1;
     }
+    /* Sessiond owns the activation socket even between bridge processes. */
+    struct stat node;
+    if (!inherited && !lstat(address.sun_path, &node))
+    {
+        if (!S_ISSOCK(node.st_mode) || node.st_uid != geteuid())
+        {
+            close(lock);
+            return 2;
+        }
+        unlink(address.sun_path);
+    }
     int monitor = program(session.desktop);
     if (monitor < 0 || bridge_init(&session.bridge, "/var/pkg/store/wayland-bridge/cur/files/share/X11/xkb"))
     {
@@ -225,12 +268,7 @@ int bridge_main(int argc, char** argv)
     int result = 1;
     if (end && stop && listen_source && session.reserve >= 0)
     {
-        int delay = -1;
-        while (!server->quit && delay >= -1)
-        {
-            delay = bridge_dispatch(&session.bridge, delay);
-        }
-        result = server->quit ? 0 : 1;
+        result = bridge_run(&session.bridge, inherited ? 10000 : 0);
     }
     if (listen_source)
     {

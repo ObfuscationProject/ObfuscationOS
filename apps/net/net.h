@@ -15,7 +15,8 @@
 int net_download(
     const char* url,
     unsigned family,
-    uint64_t timeout_s,
+    uint64_t idle_s,
+    uint64_t total_s,
     const char* output,
     const uint8_t* expected,
     uint64_t limit,
@@ -105,6 +106,14 @@ struct net_resolution
 /* family 0 asks for IPv4 then IPv6, 4 or 6 for one family. `server`
  * overrides the configured name servers when non-NULL. */
 int net_resolve(const char* name, unsigned family, const struct np_address* server, struct net_resolution* out);
+/* The same, but no question is asked or waited for after the deadline. */
+int net_resolve_until(
+    const char* name,
+    unsigned family,
+    const struct np_address* server,
+    uint64_t deadline_ms,
+    struct net_resolution* out
+);
 const char* net_dns_status_name(enum np_dns_status status);
 
 #endif

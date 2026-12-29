@@ -54,9 +54,9 @@ was not the busiest program; it now looks again for up to a minute. That and
 later commits change gates, documents and a check in `xmake qemu-desktop`, not
 what is in an image.
 
-ppc and loongarch64 have no clock the kernel can read there
-(the kernel's `docs/qualification/QUALIFIED_REALTIME.md`):
-the time comes from the network, and the clock step compares the panel with that.
+Those ppc and loongarch64 runs checked only network time. The current
+workflow requires the initial offset clock on all ten profiles and checks
+ppc and loongarch64 again after `admin sntp`.
 Seconds are wall-clock seconds of a loaded host and say nothing about speed.
 
 The same gate also passed on x86_64 at 1024x768 (381 frames shown, 268 compared)
@@ -153,5 +153,7 @@ With address and undefined-behaviour sanitizers, from the same sources:
   kernel lock. It was so before this branch.
 - On these emulated machines PID1 uses 6 to 10 % of the CPU, and logd, timed and
   resolved 2 to 3 % each, while nothing is asked of them (x86_64, aarch64, ppc).
-- Ordinary accounts are not in `/etc/passwd`: `id -un` prints 1000.
+- On this build ordinary accounts were absent from `/etc/passwd` and
+  `id -un` printed 1000. See [ordinary account names](../native-users.md)
+  for the subsequent change.
 - The first account is uid 0, so its desktop runs as root.

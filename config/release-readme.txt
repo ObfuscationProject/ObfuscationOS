@@ -43,11 +43,25 @@ Use
 ---
 
 - "Desktop" at the left of the panel opens the programs: Terminal, Files, Text
-  Editor, Settings, Task Manager and Logs.
+  Editor, Settings, Task Manager, Logs and Picture Viewer.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
   Shut down there: closing the window is like pulling the plug.
+
+Changing passwords
+------------------
+
+Open Settings, choose Password, or run passwd in Terminal. Enter your
+current password, then the new one twice. Use 1 to 128 printable ASCII
+characters. Your next unlock or login uses the new password. If saving
+was interrupted, try the new password at login.
+
+The administrator (root) starts with the same password as the first user.
+Changing yours leaves root's password alone. Run admin passwd root to
+change it, or admin passwd NAME to reset another account. Enter the
+administrator's password, then the new password twice. Never put a
+password in the command itself.
 
 Installing programs
 -------------------

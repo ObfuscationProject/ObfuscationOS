@@ -1,0 +1,15 @@
+Clamp a QUIC write before narrowing 62-bit credit. On ILP32, 4 GiB otherwise becomes zero.
+
+--- a/src/quic/core/streams.cpp
++++ b/src/quic/core/streams.cpp
+@@ -768,7 +768,9 @@
+         throw std::logic_error("invalid QUIC stream write");
+     }
+     const auto room = std::min<std::uint64_t>(
+-        {s.send_limit - s.total,
++        // One write returns size_t even when both peers grant more than 4 GiB.
++        {std::numeric_limits<std::size_t>::max(),
++         s.send_limit - s.total,
+          c.remote.max_data - c.total_sent,
+          c.owner->config->connection_window - c.buffered_send,
+          c.owner->config->stream_window - (s.total - s.acknowledged)}

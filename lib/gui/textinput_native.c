@@ -55,7 +55,7 @@ void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t w
 
 void gui_text_input_recipient(struct gui_text_input* input, const gui_text_recipient* recipient)
 {
-    if (!input->ui && recipient && recipient->begin && recipient->reserve && recipient->cancel)
+    if (recipient && recipient->begin && recipient->reserve && recipient->cancel)
     {
         input->recipient = recipient;
     }
@@ -69,7 +69,8 @@ int gui_text_input_fd(const struct gui_text_input* input)
 static const void* target(struct gui_text_input* input)
 {
     gui_ui* ui = input->ui;
-    if (input->focused && input->recipient && input->state && input->edit)
+    /* A focused widget takes the place of the terminal's PTY field. */
+    if (input->focused && input->recipient && (!ui || !gui_focused(ui)) && input->state && input->edit)
     {
         gui_text_state state = {0};
         if (!input->state(input->user, &state) || !state.terminal)
@@ -101,7 +102,8 @@ static const void* target(struct gui_text_input* input)
 
 static int same(struct gui_text_input* input)
 {
-    return input->owner && target(input) == input->owner && (!input->ui || input->ui->text_field == input->local);
+    return input->owner && target(input) == input->owner
+           && (input->owner == input->recipient || input->ui->text_field == input->local);
 }
 
 static int current(struct gui_text_input* input)
@@ -147,13 +149,13 @@ static void disconnect(struct gui_text_input* input)
 
 static void cancel(struct gui_text_input* input)
 {
-    if (input->ui)
-    {
-        gui_ui_text_cancel(input->ui);
-    }
-    else if (input->recipient)
+    if (input->recipient && input->owner == input->recipient)
     {
         input->recipient->cancel(input->user);
+    }
+    else if (input->ui)
+    {
+        gui_ui_text_cancel(input->ui);
     }
 }
 
@@ -172,7 +174,7 @@ static void retire(struct gui_text_input* input)
     {
         apply(input);
     }
-    else if (input->composing && input->ui && input->ui->text_field == input->local)
+    else if (input->composing && input->owner != input->recipient && input->ui && input->ui->text_field == input->local)
     {
         gui_ui_text_reset(input->ui);
     }
@@ -245,7 +247,7 @@ static void start(struct gui_text_input* input, const void* owner)
     {
         input->socket = ti_socket(0);
         input->owner = owner;
-        if (input->ui)
+        if (owner != input->recipient)
         {
             input->local = input->ui->text_field;
         }
@@ -263,8 +265,8 @@ static void start(struct gui_text_input* input, const void* owner)
             .version = TI_VERSION,
             .window = input->window,
             .size = sizeof(struct ti_request),
-            .field = input->recipient ? input->recipient->begin(input->user, input->windows, input->window)
-                                      : ti_begin(input->windows, input->window)
+            .field = owner == input->recipient ? input->recipient->begin(input->user, input->windows, input->window)
+                                               : ti_begin(input->windows, input->window)
         };
         if (input->tag.field)
         {
@@ -316,8 +318,8 @@ static int receive(struct gui_text_input* input)
         return 0;
     }
     gui_text_edit edit = edit_of(r);
-    input->rejected =
-        input->recipient ? !input->recipient->reserve(input->user, &edit) : !gui_ui_text_reserve(input->ui, &edit);
+    input->rejected = input->owner == input->recipient ? !input->recipient->reserve(input->user, &edit)
+                                                       : !gui_ui_text_reserve(input->ui, &edit);
     if (r->tag.kind == TI_POINTER)
     {
         if (!current(input))

@@ -3,7 +3,7 @@
 The shared pipe ledger validates every descriptor, retained description, object,
 generation, origin and terminal. This layer adds guest identity and causality.
 """
-from native_signal_delivery_x86_64_evidence import IMAGE
+from native_signal_delivery_x86_64_evidence import IMAGE, index_records
 
 
 def only(rows, label):
@@ -22,10 +22,11 @@ def validate_owned_waits(raw, arch, guest, events):
                   incidental_gate_requests=0, simultaneous_two_waits=0,
                   console_group_terminations=0, exec_images=0)
     image_positions = [i for i, line in enumerate(raw.splitlines()) if IMAGE.fullmatch(line)]
+    guest_rows, event_rows = index_records(guest), index_records(events)
     for begin, parent in zip(begins, parents):
         low, high = begin['position'], parent['position']
-        part = [r for r in guest if low < r['position'] < high]
-        native = [r for r in events if low < r['position'] < high]
+        part = guest_rows(low + 1, high - 1)
+        native = event_rows(low + 1, high - 1)
         assigned.update(r['position'] for r in native)
         case, pid = begin['case'], begin['pid']
         threads = {r['actor']: r['tid'] for r in part if r['tag'] == 'THREAD'}

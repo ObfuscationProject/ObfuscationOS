@@ -2,8 +2,8 @@
 
 This page takes a checkout to a desktop in a QEMU window. Every architecture
 works the same way; `x86_64` is the example. The first build takes some
-minutes, most of it for BusyBox and the graphics libraries; later ones only
-rebuild what changed.
+minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
+unchanged inputs.
 
 You need xmake, Python 3, a C compiler for the host, bison, the expat headers
 (`libexpat1-dev`), `mke2fs`, `debugfs` and `e2fsck` (e2fsprogs), and two checkouts side by side: `ObfuscationKernel` and
@@ -31,13 +31,15 @@ D=$PWD/build/desktop
 A=$D/archives
 pin() { sha256sum $D/$1/manifest.json | cut -d' ' -f1; }
 mkdir -p $A
-for name in musl busybox freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
+for name in musl busybox vim ncurses freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
   python3 tools/ports.py fetch --name $name --dir $A
 done
 xmake port-build --name=musl --arch=x86_64 --mode=debug --archive=$A/musl-1.2.5.tar.gz \
   --toolchain=$TOOLCHAIN --out=$D/musl
 xmake port-build --name=busybox --arch=x86_64 --mode=debug --archive=$A/busybox-1.37.0.tar.bz2 \
   --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/busybox
+xmake port-build --name=vim --arch=x86_64 --mode=debug --archives=$A \
+  --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/vim
 xmake desktop-fonts --archives=$A --out=$D/fonts
 xmake window-compositor-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
   --kernel-sdk=$SDK --archives=$A --fonts=$D/fonts --out=$D/compositor
@@ -54,12 +56,13 @@ Rebuild the compositor and desktop when their recorded inputs change.
 A new manifest pin alone cannot admit stale inputs. The graphical image
 also checks the session protocols against the native sessiond and seatd.
 
-Last, tell the image about them. A build that is missing here is not an error:
-the image is then one without a desktop, which boots to a login on the serial
-console and says so.
+Configure the image with the build directories and manifest hashes.
+Supply BusyBox and Vim together. Omit the compositor and desktop builds
+for a serial login with the same shell tools and editor.
 
 ```sh
 xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
+  --vim_build=$D/vim --vim_manifest_sha256=$(pin vim) \
   --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
   --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
   --desktop_build=$D/desktop --desktop_manifest_sha256=$(pin desktop) \
@@ -119,9 +122,12 @@ host backend or `--sound-wav=FILE` to capture stereo at 48 kHz. Use
 and the requested backend enabled. The RV32 and RV64 desktop requires
 `--no-network` with sound. Its eight MMIO slots otherwise fill before the
 sound device can attach. The default desktop retains networking and both
-rescue input devices. Playback currently needs the
-[direct acceptance probe](qualification/AUDIO_PLAYBACK.md) on a maintenance
-image. There is no desktop mixer yet.
+rescue input devices. On the native desktop, open **Settings → Sound** or
+click the panel speaker. From the graphical Terminal, play a signed 16-bit
+PCM WAV with `wavplay FILE.wav`. Use `audioctl` to list levels,
+`audioctl 60 wavplay` to set the player's level and `audioctl notices off`
+to silence notices. See the [desktop playback check](qualification/DESKTOP_AUDIO.md#guest-gate)
+and the separate [maintenance probe](qualification/AUDIO_PLAYBACK.md).
 
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the
@@ -138,8 +144,11 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
-   choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
+   Picture Viewer, Package Manager and Help. Click Previous or Next, scroll
+   or use Page Up and Page Down to change pages. Click an entry or choose
+   one with the arrow keys and Enter. Every window has
+   a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
    power button, which locks, logs out, restarts or shuts down. Log out, restart
@@ -149,15 +158,130 @@ console switches to the login prompt automatically.
    turn the page with Page Up and Page Down. The engine learns what is chosen.
 5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
    Ctrl+Shift+V. Double-click selects a word.
-6. **A program that hangs**: open Task Manager, choose it, press Delete. It is
+6. **Pictures**: open one in Files. PNG, JPEG, GIF, BMP, PGM and PPM files open
+   in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
+   The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
+   the folder's other pictures, R rotates the view, F fits, 1 is actual size.
+7. **A program that hangs**: open Task Manager, choose it, press Delete. It is
    asked to end first; if it does not, the same button ends it by force.
-7. **Shut down from the panel.** The machine writes everything to its disk and
+8. **Shut down from the panel.** The machine writes everything to its disk and
    the window closes. Closing the window is like pulling the plug: the file system
    recovers, but what was not saved is lost.
 
 Language, wallpaper and the style of the programs' names are in Settings and
-hold for your account. The login and lock screens use the system's: change its
-language with `admin desktop-settings locale zh` (or `en`).
+hold for your account. The lock screen follows those choices. The login
+screen uses the system settings. Change its language with
+`admin desktop-settings locale zh` (or `en`).
+
+## Edit a file in Terminal or at the console
+
+Type `vim hello.txt` and press Enter. Press **i** to insert text, then
+type a few words. Press **Esc**, type **`:wq`** and press Enter to save
+and quit. Run `vim hello.txt` again to read it. **Esc** followed by
+`:q!` and Enter discards unsaved changes.
+
+Inside Vim, try `:help`, `:Tutor` for English or `:Tutor zh/vim-01-beginner`
+for Chinese. Use `view hello.txt` for read-only mode and `vimdiff a b`
+to compare files. The login shell and Terminal default both `EDITOR` and
+`VISUAL` to `vim`. Terminal handles copy and paste with its usual shortcuts.
+
+## Quick guide
+
+Open **Help** in the launcher to read this page in your desktop language.
+
+<!-- guide -->
+Desktop quick guide
+
+Open Desktop to start a program. Click its panel button to minimise or restore it.
+
+In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.
+
+In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
+
+Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
+
+Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.
+
+Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
+
+Press Ctrl+Q to close this guide.
+<!-- /guide -->
+
+## Change your password
+
+Open **Settings → Password** or type `passwd` in Terminal. Enter your current
+password, then type the new one twice. Use 1–128 printable ASCII characters
+on the US keyboard. In Settings, Enter advances through the fields and
+submits the last one. Escape clears the form and goes back. Switching away
+clears the fields too. In Terminal, Ctrl+C cancels a prompt.
+
+The next unlock or login needs the new password. Changing yours leaves
+the administrator's password unchanged. If a save was interrupted, try
+the new password at login to finish it.
+
+### Screenshots
+
+On the native desktop, open **Screenshot** (截图) from the launcher. Choose
+Whole screen, Active window or Rectangle and optionally In 3 seconds.
+Click Capture or press Enter. With the launcher or chooser focused, Print
+takes the screen immediately, Alt+Print takes the active window and
+Shift+Print starts a rectangle. These keys cannot reach the shell while an
+ordinary application has focus. Capture is unavailable at login, on the
+lock screen and in the Wayland build.
+
+Drag on the preview or use arrows to move and Shift+arrows to resize.
+Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.
+The message names the PNG in `~/Pictures`. Choose **Show in Files** to
+locate it. When automatic copy needs a new press, choose **Copy PNG**.
+The clipboard holds images up to 1 MiB.
+
+### Package Manager
+
+Open **Package Manager** (软件包管理器) or run `wlpkg`. Choose Available,
+Installed or Updates. Search filters names, descriptions, commands and
+notice paths, ignoring case for ASCII letters. Select a row for details. Tab moves between controls,
+Left and Right change tabs, Down moves from search to the list and
+Enter on a row focuses the scrollable details. Ctrl+F returns to search.
+
+Reload (F5) reads the local list. To choose an online repository for the
+first time, run `admin pkg -r http://HOST/PATH update` in Terminal with
+your repository address. After Reload, Check online can refresh that
+list. It fetches the index and its signature. Download-only packages
+may lack a description, licence and commands until their archive is local.
+
+Choose Install or Update, or Remove on the Installed tab. Update all
+includes every pending update, even those hidden by search. Review the
+names, versions and extra space. Each package shows whether it is local
+or how many bytes it needs to download. Continue asks for the
+administrator’s password. Esc cancels. Stop safely can wait for a transfer
+or the current transaction. Completed changes stay in place.
+Ctrl+Q during a change offers to close after success. If it fails, the
+window stays open with the result. If an interrupted change prevents
+loading the list, choose Repair and confirm with the administrator’s
+password to finish or undo that change.
+
+Run installed commands by name in Terminal. Packages that declare launcher
+entries also appear in the menu. Reopen the menu to see changes immediately.
+
+### Calculator
+
+Open **Calculator** (计算器) from the panel or run `wlcalc`. Type
+`0.1+0.2` and press Enter to get `0.3`. Try `Ans*10000`. The display
+shows `3,000` and Ctrl+C copies `3000`. Ctrl+V pastes an expression.
+Click a history row or use Up and Down to bring it back.
+
+Choose **Fn** for scientific functions. F3 switches between radians and
+degrees. In degrees, `sin(30)` gives `0.5`. Choose **HEX**, type
+`FF and F` and press Enter. Choosing **DEC** now shows `15`. **Bits**
+opens the bitwise keypad. F2 changes keypad and F4 cycles modes.
+[Calculator details](DESKTOP_APPS.md#wlcalc-appsguicalc) cover precision
+and limits.
+
+### Recover a terminal
+
+Run `stty -a` to inspect the terminal and `stty sane` to restore line
+editing and echo. Type `reset` and press Enter to reset the full screen
+and leave alternate-screen mode. If Enter does nothing, try Ctrl+J.
 
 ## The administrator
 
@@ -170,8 +294,10 @@ admin sntp pool.ntp.org
 admin
 ```
 
-The last line opens a shell as the administrator; `exit` leaves it. `:passwd` at the
-console's login prompt gives either account another password. See [ADMIN](ADMIN.md).
+The last line opens a shell as the administrator. Type `exit` to leave it.
+Use `admin passwd NAME` to reset another account, or `admin passwd root`
+to change the administrator's password. Give the administrator's password
+and the new password twice. See [ADMIN](ADMIN.md).
 
 ## More accounts
 
@@ -179,8 +305,8 @@ On the serial console (`exit` first if you are logged in there) answer `Login:`
 with `:useradd`, then the administrator's name, `root`, and password, and the new
 account's. It is an ordinary account: its files are in `/home/NAME`, it cannot read
 another's or end another user's programs. The login screen lists it.
-`:passwd` at the same prompt changes a password. The desktop has no page for
-accounts yet.
+At that same prompt, `:passwd` still changes a password after you enter the
+account name and its current password.
 
 ## Known limits
 
@@ -196,5 +322,11 @@ accounts yet.
 
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
 [DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
-`scripts/test_desktop_workflow.py` does everything on this page by itself, on
-all ten architectures ([results](qualification/DESKTOP_SESSION.md)).
+`scripts/test_desktop_workflow.py` exercises the desktop on all ten
+architectures. Its Package Manager step opens the window from the launcher,
+compares the local list or error message with the reference and closes it
+without changing the store. Test changes with a signed seed and an
+administrator account separately. The Screenshot step compares the chooser against the
+reference. On native windows it also checks a whole-screen save, Show in
+Files and the PNG on disk after shutdown. Check the shortcuts, window
+crop, delay, lock and rectangle controls separately.

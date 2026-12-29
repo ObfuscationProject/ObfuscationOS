@@ -239,7 +239,7 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
  * and the one the user works with. */
 static const char administrator_name[] = "root";
 
-/* With the administrator just published under this lock. A failure before the
+/* With the administrator published or confirmed under this lock. A failure before the
  * addition is staged leaves root alone. After it the next login of root completes
  * the addition; on a full disk that cannot be done either, until the console's
  * `:canceladd` takes the addition back (docs/native-users.md). */
@@ -252,7 +252,7 @@ static int first_user(const char* name, const struct ok_account* administrator, 
      * its verifier until one of them is changed. */
     memcpy(user.salt, administrator->salt, sizeof(user.salt));
     memcpy(user.verifier, administrator->verifier, sizeof(user.verifier));
-    if (ok_users_store_open(&users, administrator->name) == 0 && !users.recovering && !users.users.count
+    if (!users.recovering && !users.observed_present && !users.users.count
         && ok_login_user_next_uid(&users.users, &user.uid) == 0)
     {
         user.gid = user.uid;
@@ -317,6 +317,53 @@ static void first_language(const char* locale)
     }
 }
 
+/* Only the gap before the first ADD is ours to fill. A staged change
+ * belongs to the normal login recovery path. */
+static int root_alone(void)
+{
+    return store.account.state == OK_ACCOUNT_ACTIVE && !store.recovering
+           && !strcmp(store.account.name, administrator_name) && !users.recovering && !users.observed_present
+           && !users.users.count;
+}
+
+static int resume_enrollment(const char* name, const unsigned char* secret, size_t size, struct ac_result* login)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    struct ok_account checked;
+    if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0)
+    {
+        return AC_FAILED;
+    }
+    int verdict = open_stores() < 0 ? AC_FAILED : root_alone() ? AC_GRANTED : AC_CONFIGURED;
+    checked = store.account;
+    close_stores();
+    ok_account_unlock(&lock);
+    if (verdict == AC_GRANTED)
+    {
+        int verified = ok_password_verify(secret, size, checked.salt, checked.verifier);
+        verdict = verified == 0 ? AC_DENIED : AC_FAILED;
+        if (verified == 1 && ok_account_lock(&lock, WORKER_LOCK_MS) == 0 && open_stores() == 0)
+        {
+            if (!root_alone())
+            {
+                verdict = AC_CONFIGURED;
+            }
+            else if (
+                !memcmp(checked.salt, store.account.salt, sizeof(checked.salt))
+                && !memcmp(checked.verifier, store.account.verifier, sizeof(checked.verifier)) && may_commit()
+                && ok_account_store_confirm(&store) == 0
+            )
+            {
+                verdict = first_user(name, &store.account, login);
+            }
+        }
+        close_stores();
+        ok_account_unlock(&lock);
+    }
+    ok_password_clear(&checked, sizeof(checked));
+    return verdict;
+}
+
 static int enroll(
     const char* name,
     const unsigned char* secret,
@@ -338,7 +385,7 @@ static int enroll(
     int state = ac_state(0, 0);
     if (state == 1)
     {
-        return AC_CONFIGURED;
+        return login ? resume_enrollment(name, secret, size, login) : AC_CONFIGURED;
     }
     memcpy(next.name, administrator_name, sizeof(administrator_name));
     while (used < sizeof(next.salt))
@@ -363,7 +410,7 @@ static int enroll(
         }
         else if (may_commit() && ok_account_store_commit(&store, &next) == 0)
         {
-            verdict = first_user(name, &next, login);
+            verdict = ok_users_store_open(&users, next.name) == 0 ? first_user(name, &next, login) : AC_CONFIGURED;
             if (*locale)
             {
                 first_language(locale); /* last: the accounts need the space more */

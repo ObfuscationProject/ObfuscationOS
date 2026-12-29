@@ -1,4 +1,5 @@
 """Coherent full-wrapper descriptor mutations, including operations without waits."""
+from functools import lru_cache
 from pathlib import Path
 import re,sys,unittest
 ROOT=Path(__file__).resolve().parents[2];sys.path[:0]=[str(ROOT/'tools'),str(ROOT/'tests/tools')]
@@ -24,11 +25,17 @@ def change_role(raw,prefix,case,field,value,direction=None):
  changed=b''.join(lines);assert changed!=raw;return changed
 
 
+@lru_cache(maxsize=1)
+def template(kind,arch):
+ # Share only immutable bytes. Each mutation owns its command list.
+ return tuple(scalar.fixture(arch) if kind=='write' else vector.transcript(arch))
+
+
 class InheritedDescriptorBoundsTests(unittest.TestCase):
  def check_role(self,kind,arch,case,field,direction=None):
-  module=scalar if kind=='write' else vector;make=module.fixture if kind=='write' else module.transcript;prefix=b'PIPE_WRITE_' if kind=='write' else b'PIPE_VECTOR_'
+  module=scalar if kind=='write' else vector;prefix=b'PIPE_WRITE_' if kind=='write' else b'PIPE_VECTOR_'
   for value in (31,32,2147483647):
-   parts=make(arch);parts[2]=change_role(parts[2],prefix,case,field,value,direction)
+   parts=list(template(kind,arch));parts[2]=change_role(parts[2],prefix,case,field,value,direction)
    with self.subTest(kind=kind,arch=arch,case=case,field=field,direction=direction,value=value):
     if value==31:self.assertEqual(module.validate(parts,arch)['runs'],2)
     else:

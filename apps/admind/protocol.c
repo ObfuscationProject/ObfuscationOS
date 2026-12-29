@@ -9,6 +9,8 @@ static const struct form
     const char* word;
     enum ad_kind kind;
 } forms[] = {
+    {"PASSWD current=", AD_PASSWD},
+    {"RESET name=", AD_RESET},
     {"AUTH secret=", AD_AUTH},
     {"RUN tty=", AD_RUN},
     {"OK", AD_OK},
@@ -40,7 +42,7 @@ static int hexadecimal(char c)
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
-static int secret(const char* text, size_t size, struct ad_message* m)
+static int secret(const char* text, size_t size, unsigned char* bytes, size_t* length)
 {
     if (!size || size % 2 || size / 2 > AD_SECRET)
     {
@@ -53,10 +55,48 @@ static int secret(const char* text, size_t size, struct ad_message* m)
         {
             return -1;
         }
-        m->secret[i / 2] = (unsigned char)(high << 4 | low);
+        bytes[i / 2] = (unsigned char)(high << 4 | low);
     }
-    m->secret_size = size / 2;
+    *length = size / 2;
     return 0;
+}
+
+static int change(const char* text, size_t size, struct ad_message* m, enum ad_kind kind)
+{
+    static const char next[] = " new=";
+    size_t n = 0;
+    while (n < size && text[n] != ' ')
+    {
+        ++n;
+    }
+    if (!n || size - n < sizeof(next) || memcmp(text + n, next, sizeof(next) - 1))
+    {
+        return -1;
+    }
+    if (kind == AD_PASSWD)
+    {
+        if (secret(text, n, m->current, &m->current_size))
+        {
+            return -1;
+        }
+    }
+    else
+    {
+        if (n >= AD_NAME)
+        {
+            return -1;
+        }
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (text[i] < '!' || text[i] > '~')
+            {
+                return -1;
+            }
+        }
+        memcpy(m->name, text, n);
+    }
+    n += sizeof(next) - 1;
+    return secret(text + n, size - n, m->secret, &m->secret_size);
 }
 
 static int code(const char* text, size_t size, struct ad_message* m)
@@ -108,11 +148,12 @@ int ad_parse(const char* line, size_t size, struct ad_message* m)
         const char* rest = text + word;
         const size_t left = length - word;
         const enum ad_kind kind = forms[f].kind;
-        const int bad = kind == AD_AUTH    ? secret(rest, left, m)
-                        : kind == AD_RUN   ? run(rest, left, m)
-                        : kind == AD_ERROR ? code(rest, left, m)
-                        : kind == AD_EXIT  ? !left || number(rest, left, 255, &m->value) != left
-                                           : left != 0;
+        const int bad = kind == AD_AUTH                         ? secret(rest, left, m->secret, &m->secret_size)
+                        : kind == AD_PASSWD || kind == AD_RESET ? change(rest, left, m, kind)
+                        : kind == AD_RUN                        ? run(rest, left, m)
+                        : kind == AD_ERROR                      ? code(rest, left, m)
+                        : kind == AD_EXIT                       ? !left || number(rest, left, 255, &m->value) != left
+                                                                : left != 0;
         if (bad)
         {
             break;
@@ -147,9 +188,19 @@ static size_t put_number(char* out, size_t at, uint32_t value)
     return at;
 }
 
-size_t ad_encode(const struct ad_message* m, char* out)
+static size_t put_secret(char* out, size_t at, const unsigned char* bytes, size_t length)
 {
     static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < length; ++i)
+    {
+        out[at++] = digits[bytes[i] >> 4];
+        out[at++] = digits[bytes[i] & 15];
+    }
+    return at;
+}
+
+size_t ad_encode(const struct ad_message* m, char* out)
+{
     size_t at = put(out, 0, prefix), word = at;
     for (size_t f = 0; f < sizeof(forms) / sizeof(forms[0]); ++f)
     {
@@ -158,18 +209,44 @@ size_t ad_encode(const struct ad_message* m, char* out)
             at = put(out, at, forms[f].word);
         }
     }
-    if (at == word || (m->kind == AD_AUTH && (!m->secret_size || m->secret_size > AD_SECRET))
-        || (m->kind == AD_ERROR && m->code[AD_CODE - 1]))
+    if (at == word || (m->kind == AD_ERROR && m->code[AD_CODE - 1]))
     {
         return 0;
     }
-    if (m->kind == AD_AUTH)
+    if (m->kind == AD_AUTH || m->kind == AD_PASSWD || m->kind == AD_RESET)
     {
-        for (size_t i = 0; i < m->secret_size; ++i)
+        if (!m->secret_size || m->secret_size > AD_SECRET)
         {
-            out[at++] = digits[m->secret[i] >> 4];
-            out[at++] = digits[m->secret[i] & 15];
+            return 0;
         }
+        if (m->kind == AD_PASSWD)
+        {
+            if (!m->current_size || m->current_size > AD_SECRET)
+            {
+                return 0;
+            }
+            at = put_secret(out, at, m->current, m->current_size);
+        }
+        if (m->kind == AD_RESET)
+        {
+            if (!m->name[0] || m->name[AD_NAME - 1])
+            {
+                return 0;
+            }
+            for (const char* p = m->name; *p; ++p)
+            {
+                if (*p < '!' || *p > '~')
+                {
+                    return 0;
+                }
+            }
+            at = put(out, at, m->name);
+        }
+        if (m->kind != AD_AUTH)
+        {
+            at = put(out, at, " new=");
+        }
+        at = put_secret(out, at, m->secret, m->secret_size);
     }
     else if (m->kind == AD_RUN)
     {

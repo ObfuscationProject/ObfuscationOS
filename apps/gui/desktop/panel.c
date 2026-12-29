@@ -172,7 +172,8 @@ struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts)
     p.clock_width = gui_text_width(fonts->ui, clock, strlen(clock)) + 20;
     p.clock_x = p.power_x - p.clock_width;
     p.net_x = p.clock_x - SLOT;
-    p.im_x = panel->im[0] ? p.net_x - SLOT : p.net_x;
+    p.sound_x = p.net_x - SLOT;
+    p.im_x = panel->im[0] ? p.sound_x - SLOT : p.sound_x;
     p.tasks_x = p.menu_width + 8;
     int room = p.im_x - 10 - p.tasks_x;
     p.more_x = -1;
@@ -247,6 +248,10 @@ enum dk_hit dk_layout_hit(struct dk_layout p, int x, int y, int* task)
     {
         return DK_HIT_NET;
     }
+    if (x >= p.sound_x)
+    {
+        return DK_HIT_SOUND;
+    }
     if (x >= p.im_x)
     {
         return DK_HIT_IM;
@@ -294,14 +299,19 @@ static int middle(gui_fontset* fonts, int y, int height)
 
 static int entry_icon(const dk_entry* entries, int count, const char* app_id)
 {
-    for (int index = 0; index < count; ++index)
+    int icon = -1;
+    for (int index = 0; *app_id && index < count; ++index)
     {
         if (!strcmp(entries[index].app_id, app_id))
         {
-            return gui_icon_find(entries[index].icon);
+            if (!entries[index].owner[0])
+            {
+                return gui_icon_find(entries[index].icon);
+            }
+            icon = gui_icon_find(entries[index].icon);
         }
     }
-    return -1;
+    return icon;
 }
 
 void dk_draw_cut(gui_canvas* canvas, gui_fontset* fonts, int x, int baseline, int width, const char* text, uint32_t rgb)
@@ -449,6 +459,29 @@ void dk_panel_draw(
             OK_THEME_PAPER
         );
     }
+    int sx = p.sound_x + 6, sy = HEIGHT / 2;
+    uint32_t ink = panel->sound ? OK_THEME_PAPER : OK_THEME_SMOKE;
+    if (panel->open == DK_HIT_SOUND)
+    {
+        gui_fill(canvas, p.sound_x, 0, SLOT, HEIGHT - 1, OK_THEME_INK);
+    }
+    gui_fill(canvas, sx, sy - 3, 5, 7, ink);
+    for (int i = 0; i < 5; i++)
+    {
+        gui_fill(canvas, sx + 4 + i, sy - 3 - i, 1, 7 + i * 2, ink);
+    }
+    if (!panel->sound || panel->muted)
+    {
+        gui_line(canvas, sx + 11, sy - 3, sx + 17, sy + 3, 2, ink);
+        gui_line(canvas, sx + 11, sy + 3, sx + 17, sy - 3, 2, ink);
+    }
+    else
+    {
+        for (int i = 0; i < 3 && panel->volume > i * 33; i++)
+        {
+            gui_fill(canvas, sx + 11 + i * 3, sy - 2 - i * 2, 2, 5 + i * 4, OK_THEME_GAMBOGE);
+        }
+    }
     int net = panel->net >= 0 && panel->net <= DK_NET_UP ? panel->net : DK_NET_OFF;
     gui_icon_draw(
         canvas,
@@ -481,7 +514,7 @@ void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity)
     size_t used = (size_t)snprintf(
         out,
         capacity,
-        "time=%d-%d-%d-%d-%d net=%d im=%s open=%d first=%d tasks=%d",
+        "time=%d-%d-%d-%d-%d net=%d im=%s sound=%d,%d,%d open=%d first=%d tasks=%d",
         panel->now.tm_mon,
         panel->now.tm_mday,
         panel->now.tm_wday,
@@ -489,6 +522,9 @@ void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity)
         panel->now.tm_min,
         panel->net,
         im[0] ? im : "-",
+        panel->sound,
+        panel->volume,
+        panel->muted,
         panel->open,
         panel->first,
         panel->task_count
@@ -541,7 +577,7 @@ int dk_panel_restore(dk_panel* panel, const char* line)
     memset(&panel->now, 0, sizeof(panel->now));
     if (sscanf(
             line,
-            "time=%d-%d-%d-%d-%d net=%d im=%39s open=%d first=%d tasks=%d%n",
+            "time=%d-%d-%d-%d-%d net=%d im=%39s sound=%d,%d,%d open=%d first=%d tasks=%d%n",
             &panel->now.tm_mon,
             &panel->now.tm_mday,
             &panel->now.tm_wday,
@@ -549,12 +585,16 @@ int dk_panel_restore(dk_panel* panel, const char* line)
             &panel->now.tm_min,
             &panel->net,
             im,
+            &panel->sound,
+            &panel->volume,
+            &panel->muted,
             &panel->open,
             &panel->first,
             &count,
             &consumed
-        ) != 10
-        || count < 0 || count > DK_MAX_TASKS || from_hex(im, strlen(im), panel->im, sizeof(panel->im)))
+        ) != 13
+        || panel->volume < 0 || panel->volume > 100 || count < 0 || count > DK_MAX_TASKS
+        || from_hex(im, strlen(im), panel->im, sizeof(panel->im)))
     {
         return -1;
     }

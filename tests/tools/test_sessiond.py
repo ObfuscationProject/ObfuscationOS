@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SDK = os.environ.get('OK_TEST_KERNEL_SDK')
 
 SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/sessiond/runtime.c',
-           'apps/session/session.c',
+           'apps/session/session.c', 'apps/logging/protocol.c',
            'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
            'apps/login/system_users.c')
 
@@ -131,22 +131,19 @@ class SessiondTests(unittest.TestCase):
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', *(str(ROOT / source) for source in SOURCES),
-                        str(out / 'host.o'), '-o', str(cls.program)], check=True)
-
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_wait_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
-                        '-o', str(cls.wait_model)], check=True)
-
+        # The process model supplies its own accounts and process seams.
+        common = ['cc', *flags, '-include', f'{host}.h']
+        sources = [ROOT / source for source in SOURCES[1:]]
+        subprocess.run([*common, '-c', *sources], cwd=out, check=True)
+        objects = [out / source.with_suffix('.o').name for source in sources]
         cls.process_model = out / 'process-model'
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_process_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[3:]), str(out / 'host.o'),
-                        '-o', str(cls.process_model)], check=True)
-
         cls.dispatch_model = out / 'dispatch-model'
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_dispatch_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
-                        '-o', str(cls.dispatch_model)], check=True)
+        for target, main, dependencies in (
+                (cls.program, SOURCES[0], objects),
+                (cls.wait_model, 'tests/sessiond_wait_tests.c', objects),
+                (cls.process_model, 'tests/sessiond_process_tests.c', objects[2:]),
+                (cls.dispatch_model, 'tests/sessiond_dispatch_tests.c', objects)):
+            subprocess.run([*common, ROOT / main, *dependencies, out / 'host.o', '-o', target], check=True)
 
     def test_dispatch_model(self):
         subprocess.run([str(self.dispatch_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
@@ -198,7 +195,8 @@ class SessiondTests(unittest.TestCase):
         self.assertNotIn('runtime error', output)
         self.assertNotIn('AddressSanitizer', output)
         for secret in ('6869', '796f', 'secret'):
-            self.assertNotIn(secret, output)
+            # Not within a longer number: a process may be called 126869.
+            self.assertNotRegex(output, rf'(?<!\d){secret}(?!\d)')
 
     # Helpers
 
@@ -347,6 +345,23 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask('ENROLL user=bob secret=6869 locale=zh', 72), ['OKSESS1 OK'])
         self.assertEqual(settings.read_text(), 'names = fun\n')
 
+    def test_resume_first_user_requires_current_root_password(self):
+        self.start(administrator=False)
+        self.greeter()
+        fault = self.base / 'fail-add'
+        fault.touch()
+        request = 'ENROLL_LOGIN user=bob secret=6869'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
+        fault.unlink()
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=root', 'END'])
+        root = (self.base / 'account').read_bytes()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertFalse((self.base / 'users').exists())
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        self.assertEqual((self.base / 'account').read_bytes(), root)
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=root', 'USER uid=1000 name=bob', 'END'])
+        self.assertEqual(self.until(lambda: self.log('wldesktop'), 'session leader')[0]['uid'], 1000)
+
     def test_an_unfinished_first_user_is_the_administrators_to_complete(self):
         self.start(administrator=False)
         self.greeter()
@@ -381,6 +396,16 @@ class SessiondTests(unittest.TestCase):
                                         env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
                 expected = errno.EPIPE if count < 0 else errno.EIO
                 self.assertIn(f'request=users reason=send errno={expected} '.encode(), result.stdout)
+
+    def test_lock_appearance(self):
+        (self.base / 'wlgreeter-exits').touch()
+        for count, (case, expected) in enumerate((('valid', '111'), ('missing', None), ('invalid', None), ('login', None)), 1):
+            with self.subTest(case=case):
+                subprocess.run([self.program, 'appearance', case], check=True, timeout=10,
+                               env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+                entry = self.greeter(count, 'login' if case == 'login' else 'lock')
+                self.assertEqual(entry['env'].get('OK_GREETER_LOOK'), expected)
+                self.assertEqual((entry['uid'], entry['env']['HOME']), (72, '/'))
 
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
@@ -449,8 +474,7 @@ class SessiondTests(unittest.TestCase):
         connection = self.connect('ENROLL_LOGIN user=bob secret=6869', 72)
         self.until(lambda: (self.base / 'derivations').exists(), 'worker')
         connection.close()
-        self.until(lambda: 'event=enroll-login result=ok' in self.output(), 'enrollment')
-        self.assertEqual(self.ask('ENROLL_LOGIN user=bob secret=6869', 72), ['OKSESS1 ERROR code=configured'])
+        self.until(lambda: self.ask('ENROLL user=bob secret=6869', 72) == ['OKSESS1 OK'], 'new enrollment')
         self.assertFalse(any(line.startswith('START ') for line in self.commands()))
 
     def test_first_account_then_login_logout_and_a_second_user(self):
@@ -543,6 +567,7 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask(f'UNLOCK id={session} secret=6869', 72), ['OKSESS1 ERROR code=not-locked'])
         self.assertEqual(self.ask(f'LOCK id={session}', 1000), ['OKSESS1 OK'])
         lock = self.greeter(2, 'lock')
+        self.assertNotIn('OK_GREETER_LOOK', lock['env'])
         self.assertEqual((lock['env']['OK_SESSION_ID'], lock['env']['OK_GREETER_USER']), (str(session), 'bob'))
         for uid in (0, 1000, 1001):
             self.assertEqual(self.ask(f'UNLOCK id={session} secret=6869', uid), ['OKSESS1 ERROR code=permission'])

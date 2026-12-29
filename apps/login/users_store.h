@@ -48,7 +48,7 @@ int ok_users_store_recover(struct ok_users_store* store);
 int ok_users_store_confirm(struct ok_users_store* store);
 /* Caller authenticates the administrator before adding exactly one prepared
  * record whose home is already prepared and persisted, or the current selected
- * user before rotating that same principal.
+ * user before rotating that same principal. A reset requires a UID 0 peer.
  * Salt/verification use the existing password API and trusted caller entropy.
  * Neither operation erases, reorders or modifies unrelated identities. */
 int ok_users_store_add(struct ok_users_store* store, const struct ok_user* user);

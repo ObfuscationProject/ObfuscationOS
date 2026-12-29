@@ -8,6 +8,12 @@ malformed input is always an error, never ignored.
 
 ## Processes and identities
 
+This contract describes the Wayland desktop. On the default
+[native desktop](../SEAT_SESSION.md#native-windows), sessiond starts
+applications in the user's job. It supplies `OK_DESKTOP` and, only with
+the optional bridge listening, a relative `WAYLAND_DISPLAY` under
+`XDG_RUNTIME_DIR`. Native programs keep using the window service.
+
 | Process | Personality | User | Started by |
 | --- | --- | --- | --- |
 | `seatd`, `sessiond` | native | root | PID1 |
@@ -87,11 +93,13 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
 | `ENROLL user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `OK` |
-| `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
+| `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, while unconfigured or completing root-only setup | `CREATED id=N` after account publication and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
+| `APPEARANCE id=N look=LSW` | running graphical leader with matching uid and pid | `OK` |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the graphical session leader or root | `OK` |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` on submission to logd, or an error |
 | `SHUTDOWN`, `REBOOT` | root, the greeter without a graphical session, or the graphical session leader | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
 
@@ -102,9 +110,11 @@ the complete `CREATED` line. EOF alone or a late reply fails the launch, and a
 desktop that reads EOF instead of `G` exits. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
 The server must send the complete `CREATED` line before publishing the session.
-When the requester is gone, no session starts. For `ENROLL_LOGIN` the accounts
-stay in place: the administrator `root` and the ordinary user NAME, made
-with one password.
+Losing the requester cancels password work before write permission and
+prevents launch. Committed accounts remain. If setup stopped after publishing
+`root` and before staging the first ordinary user, `ENROLL_LOGIN` requires
+the current root password and creates only the ordinary account. Both
+accounts start with the same password.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error
@@ -117,15 +127,20 @@ granted nothing.
 One graphical session exists at a time. `sessiond` runs one greeter: in login
 mode while there is no session, in lock mode while one is locked. It ends the
 greeter with SIGTERM once the first surface is shown or the session is
-unlocked. After 30 s without a first surface, sessiond checks `STATUS`.
-A desktop still unmapped, or unconfirmed after the control deadline, is
-ended and the login greeter returns. If the compositor fails to confirm
+unlocked. After five minutes without a first surface, sessiond checks
+`STATUS`. A matching active session with `ready=0` gets another five minutes.
+A missing session or no reply within 30 s ends the launch and restores the
+login greeter. If the compositor fails to confirm
 removal within 30 s, sessiond kills it and PID1 restarts it. Reconnecting
 does not extend the launch, confirmation or removal deadlines.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
-`OK_GREETER_USER=NAME`, the account that locked it.
+`OK_GREETER_USER=NAME`, the account that locked it. Only the lock greeter
+receives the session's optional `OK_GREETER_LOOK=LSW`, also sent as
+`look=LSW` on the greeter's `locked` event. The three digits encode language,
+name style and wallpaper [as defined by OKSESS1](../SEAT_SESSION.md).
+Login and locks without a valid triple use the system settings.
 Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
 `LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
 `XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process
@@ -227,8 +242,10 @@ path, optionally followed by arguments separated by single spaces; no shell,
 no quoting), `NAME_KEY=` (display-name registry key), `ORDER=` (0 to 999), and
 the optional `ICON=` (an icon of `lib/gui/icons.c`; the key by default) and
 `APP_ID=` (the toplevel's xdg app_id; `org.obfuscationos.NAME_KEY` by
-default). The launcher shows registry names, so plain and fun names follow the
-setting. A file with a missing or malformed key is skipped and reported.
+default). Image entries follow the registry's plain and fun names. The shell
+skips and reports a missing or malformed key in an image entry.
+[Store entries](../PACKAGES.md#store-launcher-entries) supply their own
+English and Chinese labels and start an active export of their package.
 `wldesktop` starts a program in the home directory with the session's
 environment, inside the session's process group.
 

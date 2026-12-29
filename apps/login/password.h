@@ -9,6 +9,24 @@
 #define OK_PASSWORD_VERIFIER_BYTES 32U
 #define OK_PASSWORD_ROUNDS 600000U
 
+/* The graphical login has a US keyboard: another password would keep its owner
+ * out of the locked desktop. Existing ones work here as before. */
+static inline int ok_password_typable(const unsigned char* password, size_t size)
+{
+    if (!size || size > OK_PASSWORD_MAX)
+    {
+        return 0;
+    }
+    for (size_t i = 0; i < size; ++i)
+    {
+        if (password[i] < 0x20 || password[i] > 0x7e)
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Internal distribution primitives; none acquire entropy or store passwords. */
 int ok_pbkdf2_sha256(
     const void* password,

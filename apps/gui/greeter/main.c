@@ -375,6 +375,11 @@ int main(int argc, char** argv)
             return 2;
         }
     }
+    /* Never look for settings under HOME, even when launched by hand. */
+    if (setenv("OKGUI_SETTINGS", GUI_SETTINGS, 0))
+    {
+        return fail("settings");
+    }
     if (pipe2(signal_pipe, O_CLOEXEC | O_NONBLOCK))
     {
         return fail("pipe");
@@ -412,7 +417,8 @@ int main(int argc, char** argv)
         &g.app,
         mode && !strcmp(mode, "lock"),
         session ? (unsigned)strtoul(session, NULL, 10) : 0,
-        getenv("OK_GREETER_USER")
+        getenv("OK_GREETER_USER"),
+        getenv("OK_GREETER_LOOK")
     );
     if (g.app.layout_failed)
     {

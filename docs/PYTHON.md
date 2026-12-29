@@ -15,8 +15,9 @@ and `inspect`) and byte code. Installed it takes about 16 MB.
 ## What is not in it
 
 - `ssl`, `sqlite3`, `ctypes`, `curses`, `readline`, `bz2`, `lzma`, `zstd`,
-  `dbm` and `tkinter`: their C libraries are not ported. `decimal` works, with
-  the slower implementation in Python. Without `ssl` there is no `https`.
+  `dbm` and `tkinter` are omitted from this build. `decimal` uses the slower
+  implementation in Python. Installing the [standalone tools](STORE.md)
+  does not enable these modules or HTTPS in Python.
 - `pip` and `venv`: `pip` needs `ssl`. A package's pure Python files work
   from `~/.local/lib/python3.15/site-packages` or `PYTHONPATH`.
 - Extension modules as files: the system has no loader for shared objects.
@@ -36,7 +37,9 @@ python3 -B tools/build_python.py package --arch x86_64 --mode release --archives
 ```
 
 `OUT/packages/python-3.15.3.okpkg` goes into a repository like every other
-package ([PACKAGES](PACKAGES.md)). ppc also needs `--ppc-clang` and mips64 the
+package. Keep `OUT/manifest.json` private and use `package.producer` in the
+[signing catalogue](PACKAGES.md#product-seed). It records the Python, zlib
+and musl inputs, notice hashes and producer paths. ppc also needs `--ppc-clang` and mips64 the
 soft-float runtime, as for the other ports.
 
 mips, ppc and rv32 have no 64-bit atomic operation and their bare-metal

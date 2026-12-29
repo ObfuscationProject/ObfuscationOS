@@ -23,14 +23,46 @@ def package_test(host, out, arch, cc, sources, libs):
         program.parent.mkdir(parents=True)
         subprocess.run([*cc, *sources, "-Wl,--gc-sections", *libs, "-lm", "-o", program], check=True)
         assert subprocess.run([program], env={**os.environ, "OK_DESKTOP": "0"}).returncode == 2
+        occupied = scratch / "wayland-5"
+        occupied.touch()
+        env = dict(os.environ, OK_DESKTOP="5", XDG_RUNTIME_DIR="/proc/self/cwd")
+        assert subprocess.run([program.resolve()], env=env, cwd=scratch).returncode == 2 and occupied.is_file()
         for name in wl.STAGED_XKB:
             relative = Path("share/X11/xkb") / name
             dest = stage / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes((host / "stage" / relative).read_bytes())
+        trees = {name: host / "work/src" / p["build"].get("source_dir", f"{name}-{p['version']}")
+                 for name, p in wl.port_descriptors().items()}
+        copyright = scratch / "sysroot/usr/share/licenses/musl/COPYRIGHT"
+        copyright.parent.mkdir(parents=True)
+        copyright.write_text("host fixture\n")
+        softfp = None
+        if arch == "mips64":
+            softfp = scratch
+            for name in wl.SOFTFP_LICENCES:
+                path = scratch / "sysroot/usr/share/licenses/gcc-soft-fp" / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("host fixture\n")
+        licences = wl.bridge_licences(stage, trees, scratch, softfp)
         package = okpkg.parse(wl.bridge_package(scratch, arch).read_bytes())
         assert package["exports"] == ["bin/wayland-bridge"] and package["arch"] == arch
-        assert sum(e["kind"] == "file" for e in package["entries"]) == 1 + len(wl.STAGED_XKB)
+        files = {e["path"]: e["data"] for e in package["entries"] if e["kind"] == "file"}
+        assert len(files) == 1 + len(wl.STAGED_XKB) + len(licences)
+        assert files["share/licenses/ObfuscationOS/LICENSE"] == (ROOT / "LICENSE").read_bytes()
+        for port in ("musl", "wayland", "pixman", "libxkbcommon", "xkeyboard-config"):
+            assert files[f"share/licenses/{port}/NOTICES"] == (ROOT / "ports" / port / "NOTICES").read_bytes()
+        for protocol in ("wayland", *wl.BRIDGE_PROTOCOLS):
+            assert (protocol + ".xml").encode() in files["share/licenses/wayland-protocols/NOTICES"]
+        notice = stage / "share/licenses/wayland/COPYING"
+        notice.unlink()
+        try:
+            wl.bridge_package(scratch, arch)
+        except ValueError as exc:
+            assert "incomplete" in str(exc)
+        else:
+            raise AssertionError("packaged without a licence")
+        notice.write_bytes(files["share/licenses/wayland/COPYING"])
         dest.unlink()
         try:
             wl.bridge_package(scratch, arch)
@@ -70,7 +102,7 @@ def main():
         cc += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie"]
     libs = [host / "lib" / name for name in ("libwayland-server.a", "libpixman-1.a")]
     binary = args.out / "picture-test"
-    subprocess.run([*cc, HERE / "picture.c", ROOT / "lib/gui/canvas.c", HERE / "picture_test.c",
+    subprocess.run([*cc, "-D_POSIX_C_SOURCE=200809L", HERE / "picture.c", ROOT / "lib/gui/canvas.c", HERE / "picture_test.c",
                     "-Wl,--wrap=ioctl", *libs, "-lm", "-o", binary], check=True)
     subprocess.run([binary], check=True)
     cc.extend(wl.BRIDGE_FLAGS)

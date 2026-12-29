@@ -8,6 +8,7 @@
  * SCRIPT (scripts/test_desktop_apps.py writes it from the guest's markers):
  *   terminal COLS ROWS FONT_SIZE TITLE_HEX then
  *   pty HEX                               every chunk the guest read, in order
+ *   find LOCALE FOCUS PRESSED EXACT CARET MARK MARKED SCROLL HIT BEGIN END PREEDIT QUERY
  *   preedit HEX|- BEGIN END                what the following frames show at the cursor
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
@@ -20,11 +21,17 @@
  *   text PREEDIT_HEX|- BEGIN END COMMIT_HEX|- BEFORE AFTER     an input method's edit
  *   frame N EVENTS DIGEST
  * or
+ *   viewer WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, sample HEX (fixture), events and frames
+ * or
  *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, list RESULT DATA_HEX|-,
  *   op RESULT (copy, rename, remove, mkdir, open), events and frames as above
  * or
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
+ * or
+ *   packages WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, sample HEX per record, select STATUS and frames
+ * or
+ *   calc WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, input, clipboard results and frames
  * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
@@ -38,13 +45,18 @@
  * window. Exit status 1 when a frame differs.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "../../apps/gui/packages/packages.h"
+#include "../../apps/gui/screenshot/shot.h"
+#include "calc.h"
 #include "editor.h"
 #include "files.h"
 #include "gui.h"
 #include "logs.h"
 #include "prefs.h"
+#include "search.h"
 #include "tasks.h"
 #include "view.h"
+#include "viewer.h"
 #include "vt.h"
 
 #include <errno.h>
@@ -176,6 +188,105 @@ static void write_ppm(const gui_canvas* canvas)
     fclose(stream);
 }
 
+/* Recompute the hits from the PTY stream. Only the bar's input and focus
+ * are supplied by the frame, as for the terminal's selection. */
+static int draw_find(
+    const char* line,
+    const term_view* view,
+    const vt* term,
+    gui_canvas* canvas,
+    int scroll,
+    term_select selection
+)
+{
+    int locale, focus, pressed, exact, marked, shift, begin, end, at = 0;
+    size_t caret, mark, current;
+    if (sscanf(
+            line,
+            "%d %d %d %d %zu %zu %d %d %zu %d %d %n",
+            &locale,
+            &focus,
+            &pressed,
+            &exact,
+            &caret,
+            &mark,
+            &marked,
+            &shift,
+            &current,
+            &begin,
+            &end,
+            &at
+        ) != 11
+        || !at)
+    {
+        return -1;
+    }
+    gui_names_configure(GUI_NAMES_PLAIN, locale ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+    term_select expected = selection;
+    int back = scroll;
+    term_search search;
+    if (term_search_init(&search, view, term, &selection, &back))
+    {
+        return -1;
+    }
+    gui_find* bar = &search.bar;
+    gui_ui* ui = &search.ui;
+    gui_find_show(bar, GUI_FIND);
+    gui_widget* q = bar->query;
+    const char* query = strchr(line + at, ' ');
+    if (!query)
+    {
+        return -1;
+    }
+    unsigned char* bytes;
+    size_t length;
+    if (unhex(query + 1, &bytes, &length) || length > GUI_ENTRY_LIMIT || caret > length || (marked && mark > length))
+    {
+        return -1;
+    }
+    gui_set_text(q, (const char*)bytes);
+    free(bytes);
+    char* preedit = strndup(line + at, (size_t)(query - (line + at)));
+    if (!preedit || unhex(preedit, &bytes, &length))
+    {
+        return -1;
+    }
+    free(preedit);
+    gui_text_edit edit = {.preedit = (const char*)bytes, .preedit_length = length, .begin = begin, .end = end};
+    gui_preedit_set(&ui->preedit, &edit);
+    free(bytes);
+    if (focus < 0 || focus >= ui->count || pressed >= ui->count)
+    {
+        return -1;
+    }
+    ui->focus = focus;
+    if (pressed >= 0)
+    {
+        ui->widgets[pressed].pressed = 1;
+    }
+    q->caret = caret;
+    q->mark = mark;
+    q->marked = marked;
+    q->scroll_x = shift;
+    bar->match_case->primary = exact;
+    gui_find_sync(bar);
+    if (current && current >= bar->count)
+    {
+        return -1;
+    }
+    bar->current = current;
+    term_search_select(&search);
+    if (expected.from.line != selection.from.line || expected.from.col != selection.from.col
+        || expected.to.line != selection.to.line || expected.to.col != selection.to.col)
+    {
+        return -1;
+    }
+    back = scroll;
+    term_search_draw(&search, view, canvas);
+    term_search_free(&search);
+    return 0;
+}
+
 static int run_terminal(const struct line_list* script, const char* font_dir)
 {
     int cols, rows, size, title_at = 0;
@@ -230,6 +341,7 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
     uint32_t* pixels = calloc((size_t)view.width * (size_t)view.height, sizeof(uint32_t));
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
+    const char* find = NULL;
     unsigned long long fed = 0;
     int failures = 0, frames = 0;
     gui_preedit preedit = {0};
@@ -239,6 +351,11 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         unsigned frame;
         unsigned long long consumed;
         int scroll, focused = 1;
+        if (!strncmp(script->lines[index], "find ", 5))
+        {
+            find = script->lines[index] + 5;
+            continue;
+        }
         if (!strncmp(script->lines[index], "preedit ", 8))
         {
             gui_text_edit edit;
@@ -287,6 +404,14 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         char reply[128];
         vt_take_response(&term, reply, sizeof(reply));
         term_view_draw(&view, &term, scroll, &select, &canvas, term.title[0] ? term.title : NULL);
+        if (find)
+        {
+            if (draw_find(find, &view, &term, &canvas, scroll, select))
+            {
+                return 2;
+            }
+            find = NULL;
+        }
         const char* warning = strstr(script->lines[index], " warning=");
         if (warning && atoi(warning + 9))
         {
@@ -549,8 +674,10 @@ struct target
 {
     void* state;
     gui_ui* ui;
+    calculator* calc;
     editor* ed;
     files_app* files;
+    viewer* picture;
     struct replay* replay;
     void (*key)(void* state, const gui_key* key);
     void (*button)(void* state, int x, int y, unsigned button, int pressed);
@@ -673,12 +800,24 @@ static int replay_events(
             }
             else if (!strcmp(line, "cancel"))
             {
-                gui_ui_pointer_cancel(target->ui);
+                if (target->picture)
+                {
+                    viewer_cancel(target->picture);
+                }
+                else
+                {
+                    gui_ui_pointer_cancel(target->ui);
+                }
                 ++events;
             }
             else if (target->ed && !strcmp(line, "blur"))
             {
                 editor_focus(target->ed, 0);
+                ++events;
+            }
+            else if (target->calc && !strcmp(line, "close"))
+            {
+                calc_close(target->calc);
                 ++events;
             }
             else if (target->files && !strcmp(line, "close"))
@@ -760,6 +899,10 @@ static int replay_events(
             continue;
         }
         target->draw(target->state, &canvas);
+        if (target->calc)
+        {
+            target->calc->shown = target->calc->warning;
+        }
         if (target->ed)
         {
             target->ed->quit_shown = target->ed->quit_warning;
@@ -784,6 +927,89 @@ static int replay_events(
 }
 
 static char description[128];
+
+static void picture_key(void* state, const gui_key* key)
+{
+    viewer_key(state, key);
+}
+
+static void picture_button(void* state, int x, int y, unsigned b, int pressed)
+{
+    viewer_button(state, x, y, b, pressed);
+}
+
+static void picture_wheel(void* state, int x, int y, int steps)
+{
+    viewer_wheel(state, x, y, steps);
+}
+
+static void picture_motion(void* state, int x, int y)
+{
+    viewer_motion(state, x, y);
+}
+
+static void picture_draw(void* state, gui_canvas* canvas)
+{
+    viewer_draw(state, canvas);
+}
+
+static void picture_open(void* state, const char* path)
+{
+    viewer* v = state;
+    snprintf(v->path, sizeof(v->path), "%s", path);
+    v->message = gui_text("Loading…", "正在加载…");
+}
+
+static const char* picture_description(void* state)
+{
+    viewer* v = state;
+    snprintf(description, sizeof(description), "turns=%d zoom=%d", v->turns, v->zoom);
+    return description;
+}
+
+static void picture_sample(void* state, const char* data, size_t length)
+{
+    viewer* v = state;
+    image_free(&v->picture);
+    if (!image_decode(&v->picture, data, length))
+    {
+        v->message = NULL;
+        v->turns = 0;
+        viewer_command(v, FIT);
+    }
+}
+
+static int run_viewer(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    static gui_chrome chrome;
+    static viewer v;
+    if (open_app(script->lines[0], "viewer", font_dir, &width, &height, &fonts, &chrome)
+        || viewer_init(&v, &chrome, width, height))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &v,
+        .ui = &v.ui,
+        .picture = &v,
+        .key = picture_key,
+        .button = picture_button,
+        .motion = picture_motion,
+        .wheel = picture_wheel,
+        .open = picture_open,
+        .draw = picture_draw,
+        .describe = picture_description,
+        .sample = picture_sample,
+        .chrome = &chrome
+    };
+    int failures = replay_events(script, &target, width, height, "viewer");
+    image_free(&v.picture);
+    gui_ui_free(&v.ui);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
 
 static void ed_key(void* s, const gui_key* k)
 {
@@ -817,6 +1043,81 @@ static int replay_clipboard_copy(void* context, const char* text, size_t length)
 static void replay_ask(void* context)
 {
     (void)context;
+}
+
+static const char* package_description(void* state)
+{
+    struct packages* p = state;
+    return p->page == READING ? "reading" : "browse";
+}
+
+static int run_packages(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    gui_chrome chrome;
+    struct packages p;
+    if (open_app(script->lines[0], "packages", font_dir, &width, &height, &fonts, &chrome)
+        || packages_init(&p, &chrome))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &p,
+        .ui = &p.ui,
+        .chrome = &chrome,
+        .draw = packages_draw,
+        .key = packages_key,
+        .button = packages_button,
+        .wheel = packages_wheel,
+        .sample = packages_record,
+        .select = packages_finish,
+        .describe = package_description
+    };
+    int failures = replay_events(script, &target, width, height, "packages");
+    packages_free(&p);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
+
+static const char* calc_description(void* state)
+{
+    calculator* calc = state;
+    return calc->plain;
+}
+
+static int run_calc(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    static gui_chrome chrome;
+    static calculator calc;
+    if (open_app(script->lines[0], "calc", font_dir, &width, &height, &fonts, &chrome)
+        || calc_init(&calc, fonts, &chrome, width, height))
+    {
+        return 2;
+    }
+    struct replay replay = {.script = script};
+    struct target target = {
+        .state = &calc,
+        .calc = &calc,
+        .ui = &calc.ui,
+        .key = calc_key,
+        .button = calc_button,
+        .wheel = calc_wheel,
+        .draw = calc_draw,
+        .describe = calc_description,
+        .chrome = &chrome,
+        .motion = calc_motion,
+        .paste = calc_paste,
+        .paste_failed = calc_paste_failed,
+        .text = calc_text
+    };
+    calc.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
+    int failures = replay_events(script, &target, width, height, "calc");
+    gui_ui_free(&calc.ui);
+    gui_chrome_close(&chrome);
+    return failures || replay.failed ? 1 : 0;
 }
 
 static void ed_paste(void* s, const char* text, size_t length)
@@ -1031,6 +1332,21 @@ static const char* lg_describe(void* s)
     return description;
 }
 
+static void log_motion(void* s, int x, int y)
+{
+    gui_ui_pointer_motion(&((logs_app*)s)->ui, x, y);
+}
+
+static void log_edit(void* s, const gui_text_edit* edit)
+{
+    logs_text_edit(s, edit);
+}
+
+static void log_paste(void* s, const char* text, size_t length)
+{
+    logs_paste(s, text, length);
+}
+
 static int run_logs(const struct line_list* script, const char* font_dir)
 {
     int width, height;
@@ -1062,6 +1378,10 @@ static int run_logs(const struct line_list* script, const char* font_dir)
         .describe = lg_describe,
         .chrome = &chrome
     };
+    target.motion = log_motion;
+    target.text = log_edit;
+    target.paste = log_paste;
+    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
     int failures = replay_events(script, &target, width, height, "logs");
     printf("logs io_failed=%d\n", replay.failed);
     logs_free(&app);
@@ -1255,6 +1575,40 @@ static int run_tasks(const struct line_list* script, const char* font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
+/* Replay only the chooser. The session picture never goes in a report. */
+static const char* shot_description(void* state)
+{
+    struct shot_view* v = state;
+    snprintf(description, sizeof(description), "mode=%d delay=%d", v->mode->selected, v->delay->selected);
+    return description;
+}
+
+static int run_shot(const struct line_list* script, const char* fonts)
+{
+    static struct shot_view view;
+    gui_chrome chrome;
+    gui_fontset* face;
+    int width, height;
+    if (open_app(script->lines[0], "screenshot", fonts, &width, &height, &face, &chrome) || shot_init(&view, &chrome))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &view,
+        .ui = &view.ui,
+        .key = shot_key,
+        .button = shot_button,
+        .motion = shot_motion,
+        .draw = shot_draw,
+        .describe = shot_description,
+        .chrome = &chrome
+    };
+    int failures = replay_events(script, &target, width, height, "screenshot");
+    gui_ui_free(&view.ui);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 3 && argc != 4)
@@ -1274,13 +1628,17 @@ int main(int argc, char** argv)
     for (size_t index = 1; index < script.count && sscanf(script.lines[index], "language %d", &language) != 1; ++index)
         ;
     gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
-    int status = !strncmp(script.lines[0], "terminal ", 9)   ? run_terminal(&script, argv[2])
-                 : !strncmp(script.lines[0], "editor ", 7)   ? run_editor(&script, argv[2])
-                 : !strncmp(script.lines[0], "files ", 6)    ? run_files(&script, argv[2])
-                 : !strncmp(script.lines[0], "logs ", 5)     ? run_logs(&script, argv[2])
-                 : !strncmp(script.lines[0], "tasks ", 6)    ? run_tasks(&script, argv[2])
-                 : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2])
-                                                             : 2;
+    int status = !strncmp(script.lines[0], "terminal ", 9)      ? run_terminal(&script, argv[2])
+                 : !strncmp(script.lines[0], "editor ", 7)      ? run_editor(&script, argv[2])
+                 : !strncmp(script.lines[0], "viewer ", 7)      ? run_viewer(&script, argv[2])
+                 : !strncmp(script.lines[0], "files ", 6)       ? run_files(&script, argv[2])
+                 : !strncmp(script.lines[0], "packages ", 9)    ? run_packages(&script, argv[2])
+                 : !strncmp(script.lines[0], "calc ", 5)        ? run_calc(&script, argv[2])
+                 : !strncmp(script.lines[0], "logs ", 5)        ? run_logs(&script, argv[2])
+                 : !strncmp(script.lines[0], "screenshot ", 11) ? run_shot(&script, argv[2])
+                 : !strncmp(script.lines[0], "tasks ", 6)       ? run_tasks(&script, argv[2])
+                 : !strncmp(script.lines[0], "settings ", 9)    ? run_settings(&script, argv[2])
+                                                                : 2;
     for (size_t index = 0; index < script.count; ++index)
     {
         free(script.lines[index]);

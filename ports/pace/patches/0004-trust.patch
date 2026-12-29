@@ -1,0 +1,25 @@
+Read only the distribution bundle on ObfuscationOS. An absent or empty store must fail closed.
+
+--- a/src/crypto/certificates.cpp
++++ b/src/crypto/certificates.cpp
+@@ -519,6 +519,8 @@
+     {
+         keep_root(roots, item->pbCertEncoded, item->cbCertEncoded);
+     }
++#elif defined(__OBFUSCATIONOS__)
++    keep_pem_file(roots, PACE_CA_BUNDLE);
+ #else
+     // A packaged OpenSSL's built-in directory is its install prefix, which holds no roots, so look where
+     // distributions put them. SSL_CERT_FILE and SSL_CERT_DIR override the search, as for OpenSSL.
+@@ -585,7 +587,11 @@
+     {
+         throw std::system_error(
+             std::make_error_code(std::errc::no_such_file_or_directory),
++#ifdef __OBFUSCATIONOS__
++            "no system trust roots in " PACE_CA_BUNDLE
++#else
+             "no system trust roots found; install CA certificates or set SSL_CERT_FILE"
++#endif
+         );
+     }
+     return roots;

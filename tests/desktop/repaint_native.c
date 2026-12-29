@@ -754,9 +754,8 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     int ready = 1;
     for (nfds_t i = 1; i < count; ++i)
     {
-        if (terminal)
+        if (terminal && repaint_terminal(fds[i].fd))
         {
-            repaint_terminal(fds[i].fd);
             fds[i].revents = repaint_below(3) ? fds[i].events : 0;
         }
         else

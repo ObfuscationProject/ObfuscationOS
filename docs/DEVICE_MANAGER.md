@@ -40,10 +40,14 @@ After a successful policy change it verifies the owner, group, mode and inode
 before publishing the updated entry. The next scan therefore sees no change
 from devd's own work. A failed verification lookup, a partial correction
 or an inode or attribute mismatch discards the scan even after readiness.
-Devd compares only the final snapshot with the last published one, so a
-successful retry and unrelated changes appear in the same generation.
+Devd compares each verified scan with the last published inventory.
+Readiness depends on device policy. If publication fails, readers keep the
+last complete list, or see no file until the first success. Devd reports
+the first failure and retries the latest inventory at each complete scan,
+even without new changes. A successful publication resets the warning.
+Generation zero at readiness means the first publication is still pending.
 
-The generation increases whenever a scan differs from the previous one, and
+The generation increases when a changed inventory is published, and
 each difference is reported on the console:
 `OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
 The kernel has no device event channel to user space, so hot changes are
@@ -77,8 +81,9 @@ and defer readiness until a later scan succeeds. Absent devices and refusals
 on unrelated nodes do not hold up startup. Policy attempts are recorded as
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
 The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,
-`/dev/input/event*`), which it creates `root:root` 0600; other device nodes
-are fixed and a rule for one is recorded as refused. The graphical image's
+`/dev/input/event*`) and assign the optional playback node `/dev/audio0`
+to `audio` (73). These nodes start as `root:root` 0600. The mixer keeps
+mode 0600. A missing output does not delay the graphical session. The graphical image's
 policy is `config/devd-desktop.conf` ([SEAT_SESSION](SEAT_SESSION.md)). `load` lines call the kernel
 loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail errno=E`.
 
@@ -102,7 +107,7 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
   module/device enumeration call (`OK_SYS_MODULE_INFO(slot, out)` in the
   style of `OK_SYS_MOUNT_INFO`), so devd need not poll and can see driver
   modules and devices that have no node.
-- chmod/chown on device nodes other than the seat's (`DeviceFileSystem` nodes
+- chmod/chown on device nodes other than seat and playback nodes (`DeviceFileSystem` nodes
   return "device nodes are fixed"), and on the nodes a module adds, which keep
   the mode the module chose.
 - The device number in the native stat record (`ok_stat_v2`, st_rdev).

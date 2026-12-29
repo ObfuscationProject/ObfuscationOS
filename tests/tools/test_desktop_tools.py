@@ -27,6 +27,7 @@ import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 import desktop_session as ds  # noqa: E402
 import ports  # noqa: E402
+import stage_rootfs  # noqa: E402
 
 
 class PinTests(unittest.TestCase):
@@ -57,6 +58,19 @@ class PinTests(unittest.TestCase):
 
 
 class FontSetTests(unittest.TestCase):
+    def test_guide_pages(self):
+        pages = build_desktop.guide_pages()
+        self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
+        self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
+        for native in (True, False):
+            sources = build_desktop.source_hashes(native)
+            for path in (build_desktop.GUIDE, build_desktop.GUIDE_ZH):
+                self.assertIn(str(path.relative_to(ROOT)), sources)
+        glyphs = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
+        for page in pages.values():
+            self.assertFalse({ord(c) for c in page if c != "\n"} - glyphs)
+
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
         latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
@@ -164,15 +178,29 @@ class ConfigTests(unittest.TestCase):
 
 
 class BackendTests(unittest.TestCase):
+    def test_password_clients_share_the_protocol_on_both_backends(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], False, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            self.assertIn("passwd", build_desktop.NATIVE_PROGRAMS if sdk else build_desktop.PROGRAMS)
+            self.assertIn(ROOT / "apps/passwd/main.c", links["passwd"])
+            for name in ("wlsettings", "passwd"):
+                self.assertIn(ROOT / "apps/passwd/client.c", links[name])
+                self.assertIn(ROOT / "apps/admind/protocol.c", links[name])
+
     def test_native_has_no_wayland_inputs(self):
         builder = Mock()
         builder.objects.side_effect = lambda group, sources, flags: sources
         builder.archive.side_effect = lambda name, objects: name
         trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
         result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
-        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin"})
+        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin", "audiod", "audioctl", "wavplay"})
         self.assertEqual(set(result["libraries"]),
-                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
+                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a", "libokaudio.a"})
         objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
         sources, flags = objects["okgui-window"]
         self.assertEqual(sources, build_desktop.GUI_NATIVE)
@@ -193,11 +221,26 @@ class BackendTests(unittest.TestCase):
         self.assertIn("greeter", objects)
         self.assertIn("tasks", objects)
         for call in builder.link.call_args_list:
-            if call.args[0] == "admin":  # has no window
-                self.assertEqual(call.args[2], [])
+            if call.args[0] in ("admin", "audiod", "audioctl", "wavplay"):  # has no window
+                self.assertEqual(call.args[2], [] if call.args[0] in ("admin", "audiod") else ["libokaudio.a"])
                 continue
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
+
+    def test_package_manager_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlpkg", programs)
+            sources = build_desktop.source_hashes(native)
+            for source in (*build_desktop.PKG_CORE, build_desktop.PKG_MAIN, build_desktop.PKG_CLIENT,
+                           build_desktop.PKG_MAIN.with_name("packages.h"), build_desktop.ENTRIES / "pkg.desktop"):
+                self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
+    def test_calculator_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlcalc", programs)
+            sources = build_desktop.source_hashes(native)
+            for source in (*build_desktop.CALC_CORE, build_desktop.CALC_MAIN, build_desktop.ENTRIES / "calc.desktop"):
+                self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
 
     def test_wayland_default(self):
         builder = Mock()
@@ -248,7 +291,7 @@ class BackendTests(unittest.TestCase):
             scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
         self.assertIsNone(scanner)
         self.assertEqual(sdk, fixture.sdk.resolve())
-        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (105, 3))
+        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (106, 3))
         self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
         with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
             build_desktop.backend_inputs(args, compiler)
@@ -262,7 +305,7 @@ class BackendTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
-    def build(self, directory: Path, **changes) -> tuple[Path, str]:
+    def build(self, directory: Path, *, launchers=False, **changes) -> tuple[Path, str]:
         stage = directory / "stage/bin"
         stage.mkdir(parents=True)
         files = {}
@@ -270,6 +313,13 @@ class AdmissionTests(unittest.TestCase):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
+        if launchers:
+            entries = stage.parent / "share/applications"
+            entries.mkdir(parents=True)
+            for launcher in build_desktop.launcher_files():
+                target = entries / launcher.name
+                target.write_bytes(launcher.read_bytes())
+                files[target.relative_to(directory).as_posix()] = build_desktop.wl.digest(target)
         if changes.get("backend") == "native":
             dictionary = stage.parent / "share/okgui/pinyin.dat"
             dictionary.parent.mkdir(parents=True)
@@ -277,13 +327,55 @@ class AdmissionTests(unittest.TestCase):
             files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
             changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
             changes.setdefault("window_header_sha256", "e" * 64)
-            changes.setdefault("kernel_sdk_abi", 105)
+            changes.setdefault("kernel_sdk_abi", 106)
             changes.setdefault("window_version", 3)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+
+    def test_screenshot_and_package_staging(self):
+        for backend, programs in (("native", build_desktop.NATIVE_PROGRAMS), ("wayland", build_desktop.PROGRAMS)):
+            self.assertIn("wlshot", programs)
+            self.assertIn("wlpkg", programs)
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmp:
+                build = Path(tmp)
+                args = SimpleNamespace(desktop_build=build, compositor_build=build, desktop_backend=backend, objcopy="strip-test")
+                out = build / "out"
+                (out / "bin").mkdir(parents=True)
+                files = {}
+                names = ["wlshot", "wlpkg", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                entry = build_desktop.ENTRIES / "screenshot.desktop"
+                sources = {f"apps/gui/entries/{name}.desktop": build_desktop.wl.digest(build_desktop.ENTRIES / f"{name}.desktop")
+                           for name in ("pkg", "screenshot")}
+                builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
+                with self.assertRaisesRegex(SystemExit, "launcher: .*pkg.desktop"):
+                    stage_rootfs.stage_desktop(out, args, builds)
+                for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/bin/wlpkg", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/share/applications/pkg.desktop", (build_desktop.ENTRIES / "pkg.desktop").read_bytes()),
+                                   ("stage/share/applications/screenshot.desktop",
+                                    entry.read_bytes())):
+                    target = build / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(data)
+                    files[name] = hashlib.sha256(data).hexdigest()
+                for name in names[2:]:
+                    relative = "stage/bin/" + name
+                    (build / relative).write_bytes((build / "stage/bin/wlshot").read_bytes())
+                    files[relative] = files["stage/bin/wlshot"]
+                compositor = "stage/bin/" + stage_rootfs.COMPOSITORS[backend]
+                (build / compositor).write_bytes((build / "stage/bin/wlshot").read_bytes())
+                builds["compositor"] = {"files": {compositor: files["stage/bin/wlshot"]}}
+                with patch.object(stage_rootfs.subprocess, "run",
+                                  side_effect=lambda cmd, check: shutil.copyfile(cmd[-2], cmd[-1])):
+                    stage_rootfs.stage_desktop(out, args, builds)
+                self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
+                self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
+                self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
+                for name in names:
+                    self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
 
     def test_input_inventory_is_exact(self):
         for edit in ("missing", "extra", "stale"):
@@ -343,8 +435,33 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
 
+    def test_calculator_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, digest = self.build(root / "desktop", launchers=True)
+            manifest = build_desktop.admit(build, digest, "x86_64")
+            self.assertIn("wlcalc", manifest["programs"])
+            self.assertIn("wlpkg", manifest["programs"])
+            out = root / "image"
+            (out / "bin").mkdir(parents=True)
+            args = SimpleNamespace(desktop_build=build, desktop_backend="wayland", objcopy="objcopy")
+
+            def strip(command, check):
+                self.assertEqual(command[:2], ["objcopy", "--strip-all"])
+                Path(command[3]).write_bytes(Path(command[2]).read_bytes())
+
+            with patch.object(stage_rootfs.subprocess, "run", side_effect=strip):
+                stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
+            del manifest["files"]["stage/share/applications/calc.desktop"]
+            with self.assertRaisesRegex(SystemExit, "calc.desktop"):
+                stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            self.assertEqual((out / "bin/wlcalc").stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wlcalc", (out / "usr/share/applications/calc.desktop").read_text())
+
     def test_stale_session_programs(self):
-        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c"):
+        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c", "apps/session/appearance.h"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 sources = build_desktop.source_hashes()
                 self.assertIn(name, sources)
@@ -458,7 +575,8 @@ class ReadTests(unittest.TestCase):
 
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
-                       "apps/gui/terminal/view.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
+                       "apps/gui/terminal/view.c", "apps/gui/terminal/search.c", "lib/gui/find.c", "lib/gui/widget.c",
+                       "lib/gui/names.c", "lib/gui/icons.c", "lib/gui/fileio.c", "lib/gui/preedit.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
 
 
 class MarkerTests(unittest.TestCase):
@@ -479,6 +597,12 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(row, {"text": "# 中A", "wide": [2]})
         self.assertEqual(ds.column_of(row, "A"), 4)
         self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
+
+    def test_terminal_find_frame(self):
+        bar = "1 1 -1 0 3 0 0 0 1 0 0 - e4b8ad"
+        text = TERMINAL.replace("OK_TERM frame=1", f"OK_TERM find={bar}\nOK_TERM frame=1")
+        script, _ = ds.terminal_script(text)
+        self.assertEqual(script[2:4], [f"find {bar}", "frame 1 2 0 0000abcd 1 -"])
 
     def test_terminal_warning(self):
         script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))
@@ -551,6 +675,24 @@ class MarkerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ds.app_script(ready + broken, "OK_TASKS")
 
+    def test_package_script(self):
+        text = ("OK_PACKAGES ready window=620x408 font=14 catalog=1 language=0 title=6162\n"
+                "OK_PACKAGES ev=1 sample=616263\nOK_PACKAGES ev=2 select=0\n"
+                "OK_PACKAGES frame=1 events=2 browse=1 focus=1 digest=0x00000011\n")
+        script, _ = ds.app_script(text, "OK_PACKAGES")
+        self.assertEqual(script, ["packages 620 408 14 6162", "language 0", "sample 616263", "select 0",
+                                  "frame 1 2 00000011 1"])
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
+    def test_calc_script(self):
+        text = ("OK_CALC ready window=580x390 font=14 mode=math language=1 title=6162\n"
+                "OK_CALC ev=1 key=28 mods=0 pressed=1\n"
+                "OK_CALC frame=1 events=1 result=0.3 error=0 base=0 history=1 focus=1 digest=0x00000011\n")
+        script, summary = ds.app_script(text, "OK_CALC")
+        self.assertEqual(script, ["calc 580 390 14 6162", "language 1", "key 28 0 1", "frame 1 1 00000011 1"])
+        self.assertEqual(summary["frames"][0]["state"], "result=0.3 error=0 base=0 history=1")
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
     def test_tasks_script(self):
         text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
                 "OK_TASKS ev=1 sample=54203120\n"
@@ -601,8 +743,12 @@ class RegistryTests(unittest.TestCase):
         ids = [entry[0] for entry in entries]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
+                         "screenshot",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
+                         "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
+        self.assertEqual(next(e for e in entries if e[0] == "pkg")[4:], ["软件包管理器", "Package Manager"])
+        self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
         # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0010);
@@ -670,6 +816,16 @@ class RegistryTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8", errors="replace")
                 found += [f"{path.relative_to(ROOT)}: {word}" for word in REMOVED_NAMES if word in text]
         self.assertEqual(found, [])
+
+    def test_screenshot_script(self):
+        text = ("OK_SHOT ready window=472x244 font=15 chooser=1 language=1 title=e688aae59bbe\n"
+                "OK_SHOT ev=1 key=106 mods=0 pressed=1\n"
+                "OK_SHOT frame=1 events=1 mode=1 delay=0 focus=1 digest=0x12345678\n"
+                "OK_SHOT saved=picture.png width=1920 height=1080 copied=0\n")
+        script, summary = ds.app_script(text, "OK_SHOT")
+        self.assertEqual(script, ["screenshot 472 244 15 e688aae59bbe", "language 1",
+                                  "key 106 0 1", "frame 1 1 12345678 1"])
+        self.assertEqual(summary["frames"][0]["state"], "mode=1 delay=0")
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"

@@ -34,14 +34,25 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libxkbcommon",
-                                          "musl", "noto-sans", "noto-sans-mono-cjk", "pixman", "python", "unihan", "wayland",
-                                          "wayland-protocols", "xkeyboard-config", "zlib"])
+        self.assertEqual(sorted(loaded), [
+            "busybox", "cacert", "doctest", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libuv",
+            "libxkbcommon", "lua", "lua-compat-5.3", "lua51", "luv", "mbedtls", "musl", "nano", "ncurses", "neovim",
+            "noto-sans", "noto-sans-mono-cjk", "openssl", "pace", "pixman", "python", "sqlite", "tomlplusplus",
+            "tree-sitter", "tree-sitter-c", "tree-sitter-diff", "tree-sitter-lua", "tree-sitter-markdown",
+            "tree-sitter-query", "tree-sitter-vim", "tree-sitter-vimdoc", "unihan", "utf8proc", "vim", "wayland",
+            "wayland-protocols", "xkeyboard-config", "zlib"])
         self.assertEqual(ports.validate(loaded), [])
+        self.assertEqual(ports.order(loaded, ["vim"]), ["musl", "ncurses", "vim"])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
         self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])
         self.assertEqual(ports.order(loaded, ["wayland", "pixman"]), ["musl", "wayland", "pixman"])
         self.assertEqual(ports.order(loaded, ["harfbuzz", "noto-sans"]), ["musl", "harfbuzz", "noto-sans"])
+
+    def test_system_vim_source(self):
+        vim = ports.load()["vim"]
+        self.assertEqual(vim["url"], "https://github.com/vim/vim/archive/refs/tags/v9.2.1617.tar.gz")
+        self.assertEqual(vim["archive"], "vim-9.2.1617.tar.gz")
+        self.assertEqual(vim["sha256"], "71f506d3685afd81a5a91438d5779e9ae1925655e274ffe5516d00a65e13daab")
 
     def test_e2fsprogs_descriptor_is_the_ledger_pin_and_planned(self):
         import json
@@ -84,12 +95,13 @@ class PortsFrameworkTests(unittest.TestCase):
         requested = ports.config_lines(fragment.read_text())
         self.assertIn("CONFIG_FEATURE_EDITING_HISTORY=128", requested)
         self.assertIn("CONFIG_LAST_SUPPORTED_WCHAR=0", requested)
-        for symbol in ("BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
+        for symbol in ("STTY", "RESET", "BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
                        "FEATURE_EDITING_WINCH", "FEATURE_EDITING_FANCY_PROMPT", "FEATURE_TAB_COMPLETION",
                        "UNICODE_SUPPORT", "UNICODE_USING_LOCALE", "UNICODE_WIDE_WCHARS",
-                       "UNICODE_COMBINING_WCHARS", "VI", "FEATURE_VI_COLON", "FEATURE_VI_SEARCH",
-                       "FEATURE_VI_UNDO", "FEATURE_VI_WIN_RESIZE", "FEATURE_VI_USE_SIGNALS", "FEATURE_VI_READONLY"):
+                       "UNICODE_COMBINING_WCHARS"):
             self.assertIn(f"CONFIG_{symbol}=y", requested)
+
+        self.assertFalse(any(line.startswith(("CONFIG_VI=", "CONFIG_FEATURE_VI_")) for line in requested))
 
     def test_cli_validate(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/ports.py"), "validate"],

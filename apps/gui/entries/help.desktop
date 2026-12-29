@@ -1,0 +1,5 @@
+ID=help
+EXEC=/bin/wledit --guide
+NAME_KEY=help
+ICON=editor
+ORDER=90

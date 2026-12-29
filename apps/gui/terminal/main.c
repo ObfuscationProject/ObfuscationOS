@@ -8,7 +8,7 @@
  * terminal and the window's size in TIOCSWINSZ, feeds the master's output
  * through the VT model (vt.c) and draws the grid (view.c). Keys go to the
  * master in xterm encoding; Shift+PageUp/PageDown and the wheel scroll the
- * scrollback. The mouse selects text (double click: a word, triple: a
+ * scrollback. Ctrl+Shift+F or right click searches it. The mouse selects text (double click: a word, triple: a
  * line), Ctrl+Shift+C copies it and Ctrl+Shift+V pastes, bracketed when the
  * program asked for that (Ctrl+Insert and Shift+Insert do the same).
  * The terminal exits with status 0 when the program's side of the PTY
@@ -18,21 +18,23 @@
  * tests/desktop/reference.c, replay them):
  *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
+ *   OK_TERM find=...                     the search controls in the following frame
  *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F select=L,C-L,C|- digest=0x...
  *                                         a presented frame, the bytes and the selection it shows
  *   OK_TERM preedit=HEX|- caret=B,E     what an input method composes at the cursor, before the
  *                                         first frame that shows it
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
- *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
+ *   OK_TERM key=sent                     a key sent to the master
  *   OK_TERM commit bytes=N                an input method's text accepted for the program
  *   OK_TERM private=0|1                   Ctrl+Shift+P: keys never go to an input method
  *   OK_TERM copy bytes=N fnv=0x... result=E
- *   OK_TERM paste bytes=N fnv=0x... sent=N bracketed=B | paste error=E
+ *   OK_TERM paste bytes=N sent=N bracketed=B | paste error=E
  *   OK_TERM child=exited status=S
  *   OK_TERM fail=STEP errno=E
  */
 #define _GNU_SOURCE
 #include "gui.h"
+#include "search.h"
 #include "select.h"
 #include "view.h"
 #include "vt.h"
@@ -65,10 +67,14 @@ struct terminal
     gui_fontset* mono;
     vt term;
     term_view view;
+    term_search search;
+    char drawn_find[2 * GUI_ENTRY_LIMIT + 2 * sizeof(gui_preedit) + 256];
     term_picture picture;
     unsigned long long requested_bytes;
     int master;
-    pid_t child;
+    pid_t child; /* 0 before it starts, -1 once it has been reaped */
+    int child_status, finished;
+    int leaving; /* the user confirmed closing: polls left for the program to end */
     /* The kernel ends a field when its program hides the line or gives the
      * terminal away. Converted text goes to that field or nowhere. */
     int windows;
@@ -98,6 +104,13 @@ struct terminal
     size_t row_report_length;
     int failed;
 };
+
+/* The timer that waits for a program runs every 50 ms. */
+#define LEAVE_POLLS 40
+/* Reads of the output a program left behind, 2 KiB each. */
+#define LAST_READS 256
+
+static int child_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
@@ -147,6 +160,7 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    term_search_draw(&terminal->search, &terminal->view, canvas);
     terminal->drawn_warning = 0;
     terminal->drawn_language = 0;
     if (terminal->asking)
@@ -164,6 +178,42 @@ static void draw(void* user, gui_canvas* canvas)
     if (!gui_reporting())
     {
         return;
+    }
+    terminal->drawn_find[0] = 0;
+    if (terminal->search.bar.mode)
+    {
+        const gui_ui* ui = &terminal->search.ui;
+        const gui_find* bar = &terminal->search.bar;
+        const gui_widget* q = bar->query;
+        char query[2 * GUI_ENTRY_LIMIT + 1], preedit[2 * sizeof(gui_preedit) + 1];
+        gui_hex(query, q->text, q->length);
+        gui_hex(preedit, ui->preedit.text, ui->preedit.length);
+        int pressed = -1;
+        for (int i = 0; i < ui->count; ++i)
+        {
+            if (ui->widgets[i].pressed)
+            {
+                pressed = i;
+            }
+        }
+        snprintf(
+            terminal->drawn_find,
+            sizeof(terminal->drawn_find),
+            "%d %d %d %d %lu %lu %d %d %lu %d %d %s %s",
+            gui_names_locale(),
+            ui->focus,
+            pressed,
+            bar->pattern.exact,
+            (unsigned long)q->caret,
+            (unsigned long)q->mark,
+            q->marked,
+            q->scroll_x,
+            (unsigned long)bar->current,
+            ui->preedit.begin,
+            ui->preedit.end,
+            *preedit ? preedit : "-",
+            *query ? query : "-"
+        );
     }
     terminal->drawn_select = terminal->select;
     terminal->drawn_preedit = terminal->preedit;
@@ -226,6 +276,10 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         gui_hex(hex, preedit->text, preedit->length);
         gui_report("OK_TERM preedit=%s caret=%d,%d\n", preedit->length ? hex : "-", preedit->begin, preedit->end);
         terminal->reported_preedit = *preedit;
+    }
+    if (terminal->drawn_find[0])
+    {
+        gui_report("OK_TERM find=%s\n", terminal->drawn_find);
     }
     gui_report(
         "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d\n",
@@ -457,6 +511,10 @@ static void scroll_view(struct terminal* terminal, int view)
     if (view != terminal->scrollback)
     {
         reset_field(terminal);
+        if (terminal->search.bar.mode)
+        {
+            terminal->picture.valid = 0;
+        }
         terminal->scrollback = view;
         refresh(terminal);
     }
@@ -476,9 +534,43 @@ static void copy_selection(struct terminal* terminal)
     free(text);
 }
 
+static void search_changed(struct terminal* t)
+{
+    gui_find_sync(&t->search.bar);
+    if (t->search.ui.dirty)
+    {
+        t->picture.valid = 0;
+        gui_window_redraw(t->window);
+    }
+}
+
+static void open_search(struct terminal* t)
+{
+    if (t->search.ui.reserved)
+    {
+        return;
+    }
+    reset_field(t);
+    gui_find_show(&t->search.bar, GUI_FIND);
+    search_changed(t);
+}
+
 static void paste(void* user, const char* text, size_t length, int error)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        if (error)
+        {
+            terminal->search.ui.paste_target = -1;
+        }
+        else
+        {
+            gui_ui_paste(&terminal->search.ui, text, length);
+        }
+        search_changed(terminal);
+        return;
+    }
     if (error)
     {
         gui_message("OK_TERM paste error=%d\n", error);
@@ -495,9 +587,8 @@ static void paste(void* user, const char* text, size_t length, int error)
     else
     {
         gui_report(
-            "OK_TERM paste bytes=%lu fnv=0x%08x sent=%lu bracketed=%d\n",
+            "OK_TERM paste bytes=%lu sent=%lu bracketed=%d\n",
             (unsigned long)length,
-            gui_fnv1a(text, length),
             (unsigned long)sent,
             bracketed
         );
@@ -511,6 +602,11 @@ static int text_state(void* user, gui_text_state* out)
 {
     struct terminal* terminal = user;
     const term_view* view = &terminal->view;
+    if (terminal->search.bar.mode)
+    {
+        *out = (gui_text_state){0};
+        return gui_ui_text_state(&terminal->search.ui, out);
+    }
     if (!accepts_text(terminal))
     {
         return 0;
@@ -582,6 +678,12 @@ static const gui_text_recipient field = {begin_field, reserve_commit, cancel_com
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* t = user;
+    if (t->search.bar.mode)
+    {
+        gui_ui_text_edit(&t->search.ui, edit);
+        search_changed(t);
+        return;
+    }
     if (edit->commit_length)
     {
         if (!edit->prepared || t->reserved != edit->commit_length || t->pending_length)
@@ -669,6 +771,23 @@ static void close_request(void* user)
     }
 }
 
+static void hangup(struct terminal* terminal);
+
+/* Background programs may keep the terminal's other side open, and a program
+ * may ignore the signal: neither keeps the window. */
+static void leave(struct terminal* terminal)
+{
+    if (terminal->child > 0)
+    {
+        kill(terminal->child, SIGHUP);
+    }
+    terminal->leaving = LEAVE_POLLS;
+    if (terminal->master >= 0)
+    {
+        hangup(terminal);
+    }
+}
+
 static int confirm_close(struct terminal* terminal, const gui_key* key)
 {
     const unsigned mods = key->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL | GUI_MOD_ALT);
@@ -692,10 +811,7 @@ static int confirm_close(struct terminal* terminal, const gui_key* key)
         {
             return 1;
         }
-        if (terminal->child > 0)
-        {
-            kill(terminal->child, SIGHUP);
-        }
+        leave(terminal);
     }
     terminal->asking = 0;
     gui_window_redraw(terminal->window);
@@ -707,6 +823,38 @@ static void key(void* user, const gui_key* key_event)
     struct terminal* terminal = user;
     if (!key_event->pressed || confirm_close(terminal, key_event))
     {
+        return;
+    }
+    if (key_event->sym == GUI_KEY_CHAR
+        && (key_event->mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT | GUI_MOD_ALT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT)
+        && (key_event->utf8[0] == 'f' || key_event->utf8[0] == 'F'))
+    {
+        if (key_event->pressed == 1)
+        {
+            open_search(terminal);
+        }
+        return;
+    }
+    if (terminal->search.bar.mode)
+    {
+        gui_key edit = *key_event;
+        if ((edit.mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT) && edit.sym == GUI_KEY_CHAR)
+        {
+            if (edit.utf8[0] == 'C' || edit.utf8[0] == 'c')
+            {
+                copy_selection(terminal);
+                return;
+            }
+            if (edit.utf8[0] == 'V' || edit.utf8[0] == 'v')
+            {
+                edit.mods &= ~GUI_MOD_SHIFT;
+            }
+        }
+        if (!gui_find_key(&terminal->search.bar, &edit))
+        {
+            gui_ui_key(&terminal->search.ui, &edit);
+        }
+        search_changed(terminal);
         return;
     }
     if ((key_event->mods & GUI_MOD_SHIFT) && (key_event->sym == GUI_KEY_PAGE_UP || key_event->sym == GUI_KEY_PAGE_DOWN))
@@ -726,33 +874,52 @@ static void key(void* user, const gui_key* key_event)
         return;
     }
     scroll_view(terminal, 0);
-    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    /* A key code and modifiers would give away a hidden line. */
+    gui_report("OK_TERM key=sent\n");
     if (send_bytes(terminal, bytes, length))
     {
         gui_message("OK_TERM key write error=%d\n", EAGAIN);
     }
 }
 
+/* Whether the program has ended; its status is kept. */
+static int collect_child(struct terminal* terminal)
+{
+    if (terminal->child > 0)
+    {
+        int status = 0;
+        pid_t done = waitpid(terminal->child, &status, WNOHANG);
+        if (!done || (done < 0 && errno == EINTR))
+        {
+            return 0;
+        }
+        terminal->child = -1;
+        terminal->child_status = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+    return terminal->child < 0;
+}
+
 static void reap_child(void* user)
 {
     struct terminal* terminal = user;
-    if (terminal->master >= 0 || terminal->child <= 0)
+    if (terminal->master >= 0 || !terminal->child || terminal->finished)
     {
         return;
     }
-    int status = 0;
-    pid_t done = waitpid(terminal->child, &status, WNOHANG);
-    if (!done || (done < 0 && errno == EINTR))
+    if (!collect_child(terminal))
     {
-        return;
+        if (!terminal->leaving || --terminal->leaving)
+        {
+            return;
+        }
+        gui_message("OK_TERM child=left pid=%d\n", (int)terminal->child);
     }
-    terminal->child = -1;
+    else if (terminal->child_status || gui_reporting())
+    {
+        gui_message("OK_TERM child=exited status=%d\n", terminal->child_status);
+    }
+    terminal->finished = 1;
     gui_window_set_timer(terminal->window, 0);
-    int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    if (code || gui_reporting())
-    {
-        gui_message("OK_TERM child=exited status=%d\n", code);
-    }
     gui_window_quit(terminal->window, 0);
 }
 
@@ -782,9 +949,51 @@ static void timer(void* user)
     }
 }
 
+static void ready(void* user, int fd, short revents);
+
+static void child_signal(int number)
+{
+    (void)number;
+    int saved = errno;
+    (void)!write(child_pipe[1], "", 1);
+    errno = saved;
+}
+
+/* The shell ended. Its last output is read; a background program that still
+ * holds the terminal would otherwise keep the window for good. */
+static void child_ended(struct terminal* terminal)
+{
+    char bytes[16];
+    while (read(child_pipe[0], bytes, sizeof(bytes)) > 0)
+    {
+    }
+    if (!collect_child(terminal))
+    {
+        return;
+    }
+    for (int turn = 0; turn < LAST_READS && terminal->master >= 0; ++turn)
+    {
+        struct pollfd output = {.fd = terminal->master, .events = POLLIN};
+        if (poll(&output, 1, 0) <= 0)
+        {
+            break;
+        }
+        ready(terminal, terminal->master, output.revents);
+    }
+    if (terminal->master >= 0)
+    {
+        hangup(terminal);
+    }
+}
+
 static void ready(void* user, int fd, short revents)
 {
     struct terminal* terminal = user;
+    if (fd == child_pipe[0])
+    {
+        child_ended(terminal);
+        return;
+    }
     if (fd != terminal->master)
     {
         return;
@@ -835,6 +1044,11 @@ static void ready(void* user, int fd, short revents)
             {
                 name_window(terminal);
             }
+            if (terminal->search.bar.mode && terminal->search.bar.pattern.length)
+            {
+                term_search_refresh(&terminal->search);
+                search_changed(terminal);
+            }
             if (terminal->hidden)
             {
                 /* The program went on: its line may be a visible one now. */
@@ -883,6 +1097,11 @@ static void selection_changed(struct terminal* terminal, term_select before)
 static void end_drag(void* user)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        gui_ui_pointer_cancel(&terminal->search.ui);
+        search_changed(terminal);
+    }
     if (terminal->select.dragging)
     {
         term_select_release(&terminal->select, &terminal->term);
@@ -894,8 +1113,19 @@ static void end_drag(void* user)
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct terminal* terminal = user;
+    if (button == 0x111u && pressed && y >= TERM_HEADER)
+    {
+        open_search(terminal);
+        return;
+    }
     if (button != 0x110u)
     {
+        return;
+    }
+    if (terminal->search.bar.mode && (!pressed || y >= TERM_HEADER))
+    {
+        gui_ui_pointer_button(&terminal->search.ui, x, y, button, pressed);
+        search_changed(terminal);
         return;
     }
     if (!pressed)
@@ -926,6 +1156,15 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
 static void pointer_motion(void* user, int x, int y)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        if (terminal->search.ui.drag >= 0)
+        {
+            gui_ui_pointer_motion(&terminal->search.ui, x, y);
+            search_changed(terminal);
+        }
+        return;
+    }
     if (!terminal->select.dragging)
     {
         return;
@@ -957,6 +1196,8 @@ static void shell_defaults(void)
 {
     /* Ash excludes bracketed escapes from the prompt width. */
     setenv("LANG", "C.UTF-8", 0);
+    setenv("EDITOR", "vim", 0);
+    setenv("VISUAL", "vim", 0);
     setenv("PS1", geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]", 0);
 }
 
@@ -985,6 +1226,11 @@ static pid_t spawn(struct terminal* terminal, char** program)
     if (ioctl(terminal->master, TIOCSWINSZ, &size))
     {
         return fail("TIOCSWINSZ"), -1;
+    }
+    struct sigaction ended = {.sa_handler = child_signal, .sa_flags = SA_RESTART | SA_NOCLDSTOP};
+    if (pipe2(child_pipe, O_CLOEXEC | O_NONBLOCK) || sigaction(SIGCHLD, &ended, NULL))
+    {
+        return fail("SIGCHLD"), -1;
     }
     pid_t child = fork();
     if (child < 0)
@@ -1101,6 +1347,10 @@ int main(int argc, char** argv)
     }
     term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
     terminal.view.preedit = &terminal.preedit;
+    if (term_search_init(&terminal.search, &terminal.view, &terminal.term, &terminal.select, &terminal.scrollback))
+    {
+        return fail("search");
+    }
     terminal.picture.cells = calloc((size_t)rows * (size_t)cols, sizeof(vt_cell));
     if (gui_reporting())
     {
@@ -1114,6 +1364,7 @@ int main(int argc, char** argv)
     term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
     gui_window_handlers handlers = {
         .text_cursor = 1,
+        .widgets = &terminal.search.ui,
         .draw = draw,
         .key = key,
         .ready = ready,
@@ -1146,13 +1397,15 @@ int main(int argc, char** argv)
         return fail("window");
     }
     terminal.chrome.window = terminal.window;
+    terminal.search.ui.clipboard = gui_window_clipboard(terminal.window);
     name_window(&terminal);
     terminal.child = spawn(&terminal, program);
     if (terminal.child < 0)
     {
         return 1;
     }
-    if (gui_window_watch(terminal.window, terminal.master, POLLIN))
+    if (gui_window_watch(terminal.window, terminal.master, POLLIN)
+        || gui_window_watch(terminal.window, child_pipe[0], POLLIN))
     {
         return fail("watch");
     }
@@ -1167,6 +1420,7 @@ int main(int argc, char** argv)
     {
         close(terminal.master);
     }
+    term_search_free(&terminal.search);
     vt_free(&terminal.term);
     gui_chrome_close(&terminal.chrome);
     free(terminal.picture.cells);

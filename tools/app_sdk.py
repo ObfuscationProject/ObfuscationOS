@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Standalone ObfuscationOS application SDK consumer. See docs/APP_SDK.md."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+INTERFACE = 1
+TRIPLES = {
+    "i386": "i386-elf", "x86_64": "x86_64-elf", "aarch64": "aarch64-elf",
+    "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
+    "loongarch64": "loongarch64-elf", "mips": "mips-elf", "mips64": "mips64-elf", "ppc": "powerpc-eabi",
+}
+# Admission runs without the producer's musl and desktop recipes.
+ABI_FLAGS = {
+    "i386": ["-m32", "-march=i686"], "x86_64": ["-m64", "-mno-red-zone"],
+    "aarch64": ["-march=armv8-a"], "arm32": ["-march=armv7-a", "-marm", "-mfloat-abi=soft", "-fno-short-enums"],
+    "rv64": ["-march=rv64gc", "-mabi=lp64d"], "rv32": ["-march=rv32gc", "-mabi=ilp32d"],
+    "loongarch64": ["-march=loongarch64", "-mabi=lp64d", "-msimd=none", "-mno-explicit-relocs"],
+    "mips": ["-march=mips32r2", "-mabi=32", "-EB", "-mhard-float", "-mabicalls", "-G0"],
+    "mips64": ["-march=mips64r2", "-mabi=64", "-EB", "-mhard-float", "-mabicalls", "-G0"],
+    "ppc": ["-mcpu=8548", "-msoft-float", "-mlong-double-64", "-msdata=none"],
+}
+LDFLAGS = {"arm32": ["-Wl,--no-enum-size-warning"], "mips64": ["-Wl,--oformat=elf64-bigmips"]}
+DEFINES = ["-D__linux__=1", "-D__linux=1", "-D__unix__=1", "-D__unix=1", "-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]
+PPC_FLAGS = ["--target=powerpc-linux-musl", "-mcpu=8548", "-msoft-float", "-mlong-double-64", "-ftls-model=local-exec"]
+TOOLS = ("gcc", "as", "ld", "ar", "ranlib", "strip")
+HOST_FILES = (
+    "tools/app_sdk.py", "tools/app_build.py", "tools/musl_cc.py", "tools/static_elf.py",
+    "tools/okpkg.py", "tools/release_paths.py", "xmake/app.lua", "tests/packages/okpkg_cli.c",
+    "lib/okpkg/include/okpkg/okpkg.h", "lib/okpkg/src/crypto.c", "lib/okpkg/src/format.c",
+    "lib/okpkg/src/text.c", "lib/netproto/include/netproto/netproto.h", "lib/netproto/src/sha256.c",
+    "examples/app-sdk/xmake.lua", "examples/app-sdk/hello.c", "examples/app-sdk/button.c",
+)
+HEADERS = ("gui/gui.h", "gui/theme.h", "gui/find.h", "image/png_encode.h", "ok/uapi/window.h", "ok/uapi/input.h")
+GUI_LIBS = ("libokgui.a", "libharfbuzz.a", "libfreetype.a")
+SOFTFP = "libobfuscation-mips64-softfp.a"
+USR = "sysroot/usr/"
+FONTS = ("NotoSans-Regular-subset.ttf", "NotoSansMonoCJKsc-subset.otf")
+
+
+def digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def encoded(record: dict) -> bytes:
+    return (json.dumps(record, sort_keys=True, indent=2) + "\n").encode()
+
+
+def inventory(root: Path) -> dict[str, str]:
+    def raise_error(error):
+        raise error
+
+    result = {}
+    for directory, dirs, files in os.walk(root, onerror=raise_error):
+        for name in dirs + files:
+            path = Path(directory) / name
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise ValueError(f"invalid SDK entry: {path}")
+        if not dirs and not files:
+            raise ValueError(f"empty SDK directory: {directory}")
+        for name in files:
+            path = Path(directory) / name
+            relative = path.relative_to(root).as_posix()
+            if relative != "manifest.json":
+                result[relative] = digest(path)
+    return result
+
+
+def supplements(arch: str) -> list[str]:
+    if arch == "mips64":
+        return ["libokgui-runtime.a", SOFTFP]
+    if arch in ("mips", "ppc", "rv32"):
+        return ["libapp-atomic.a"]
+    return []
+
+
+def required_files(arch: str, cxx: dict | None) -> set[str]:
+    libs = ["crt1.o", "crti.o", "crtn.o", "libc.a", "libgcc.a", "libimage.a", *GUI_LIBS, *supplements(arch)]
+    headers = ["unistd.h", "errno.h", "time.h", "stdint.h", "stdio.h", *HEADERS]
+    if cxx is not None:
+        libs += ["libstdc++.a", "libsupc++.a", "crtbegin.o", "crtend.o", *cxx["runtimes"]]
+        prefix = f'c++/{cxx["version"]}/'
+        headers += [prefix + "vector", prefix + cxx["host"] + "/bits/c++config.h"]
+    return {*HOST_FILES, "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
+            USR + "share/licenses/musl/COPYRIGHT", USR + "share/licenses/musl/NOTICES",
+            USR + "share/licenses/freetype/FTL.TXT", USR + "share/licenses/harfbuzz/COPYING",
+            USR + "share/licenses/noto-sans/LICENSE", USR + "share/licenses/noto-sans-mono-cjk/LICENSE",
+            *(USR + "include/" + name for name in headers), *(USR + "lib/" + name for name in libs),
+            *(USR + "share/fonts/okgui/" + name for name in FONTS)}
+
+
+def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
+          kernel_sha256: str | None = None) -> dict:
+    """Use a caller-held pin. Never import or run a payload during admission."""
+    path = root / "manifest.json"
+    if root.is_symlink() or path.is_symlink() or not path.is_file():
+        raise ValueError("expected an SDK directory and regular manifest")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise ValueError("application SDK manifest SHA-256 mismatch")
+    data = json.loads(raw)
+    if not isinstance(data, dict) or raw != encoded(data):
+        raise ValueError("non-canonical application SDK manifest")
+    expected = {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": INTERFACE,
+                "arch": arch, "mode": mode, "backend": "native", "package_format": 1}
+    if arch not in TRIPLES or mode not in ("debug", "release") or type(interface) is not int or interface != INTERFACE:
+        raise ValueError("unsupported application SDK profile or interface")
+    for name, value in expected.items():
+        if type(data.get(name)) is not type(value) or data[name] != value:
+            raise ValueError(f"application SDK {name} mismatch")
+    try:
+        kernel, tools, driver = data["kernel_sdk"], data["toolchain"], data["driver"]
+        if (not re.fullmatch("[0-9a-f]{64}", kernel["sha256"]) or
+                (kernel_sha256 is not None and kernel["sha256"] != kernel_sha256) or
+                type(kernel["abi"]) is not int or kernel["abi"] < 1 or not kernel["version"] or
+                type(kernel["window_version"]) is not int or kernel["window_version"] != 3):
+            raise ValueError("kernel SDK identity mismatch")
+        if (tools["triple"] != TRIPLES[arch] or not isinstance(tools["version"], str) or not tools["version"] or
+                any(not re.fullmatch("[0-9a-f]{64}", tools["sha256"][tool]) for tool in TOOLS) or
+                driver["abi_flags"] != ABI_FLAGS[arch] or driver["defines"] != DEFINES or
+                driver["ldflags"] != LDFLAGS.get(arch, []) or
+                type(driver["elf_abi_version"]) is not int or
+                driver["elf_abi_version"] != int(arch in ("mips", "mips64")) or
+                driver["user_base"] != ("0x10000000" if arch in ("aarch64", "arm32") else "0x40000000") or
+                (driver["frontend"] is not None) != (arch == "ppc")):
+            raise ValueError("application SDK compiler profile mismatch")
+        if arch == "ppc":
+            frontend = driver["frontend"]
+            if (frontend["target"] != "powerpc-unknown-linux-musl" or frontend["flags"] != PPC_FLAGS or
+                    not frontend["version"] or not re.fullmatch("[0-9a-f]{64}", frontend["sha256"])):
+                raise ValueError("invalid ppc frontend")
+        required = required_files(arch, data["cxx"])
+        if not required.issubset(data["files"]):
+            raise ValueError("application SDK missing required files")
+        components = ["ObfuscationOS", "musl", "libgcc", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk"]
+        if arch == "mips64":
+            components.append("gcc-soft-fp")
+        if data["cxx"] is not None:
+            components.append("libstdcxx")
+        for name in components:
+            component = data["components"][name]
+            if (not isinstance(component["version"], str) or not component["version"] or
+                    not isinstance(component["license"], str) or not component["license"]):
+                raise ValueError(f"incomplete SDK component: {name}")
+            if name not in ("ObfuscationOS", "libgcc") and not re.fullmatch("[0-9a-f]{64}", component["sha256"]):
+                raise ValueError(f"invalid SDK component source SHA-256: {name}")
+        if data["components"]["libgcc"]["version"] != tools["version"]:
+            raise ValueError("libgcc version mismatch")
+        if data["cxx"] is not None and data["components"]["libstdcxx"]["version"] != data["cxx"]["version"]:
+            raise ValueError("libstdc++ version mismatch")
+    except (KeyError, TypeError) as error:
+        raise ValueError("incomplete SDK manifest") from error
+    actual = inventory(root)
+    if actual != data["files"]:
+        raise ValueError("application SDK inventory or file SHA-256 mismatch")
+    return data
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("sdk", "sha256", "arch", "mode"):
+        default = os.getenv("OK_APP_" + name.upper())
+        parser.add_argument("--" + name, default=default, required=not default)
+    parser.add_argument("--interface", type=int, required=True)
+    parser.add_argument("--kernel-sha256", default=os.getenv("OK_APP_KERNEL_SHA256"))
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("verify")
+    sub.add_parser("check").add_argument("program", type=Path)
+    sub.add_parser("pkg").add_argument("args", nargs=argparse.REMAINDER)
+    for name in ("configure", "build"):
+        p = sub.add_parser(name)
+        p.add_argument("--toolchain", type=Path, default=os.getenv("OK_APP_TOOLCHAIN"))
+        p.add_argument("--ppc-clang", type=Path, default=os.getenv("OK_APP_PPC_CLANG"))
+        p.add_argument("--out", type=Path, required=True)
+        if name == "build":
+            p.add_argument("--name", required=True)
+            p.add_argument("--version", required=True)
+            p.add_argument("--gui", action="store_true")
+            p.add_argument("sources", type=Path, nargs="+")
+    args = parser.parse_args()
+    root = Path(args.sdk)
+    sdk = admit(root, args.sha256, args.arch, args.mode, args.interface, args.kernel_sha256)
+    if args.command == "verify":
+        print(f"Admitted application interface {INTERFACE} for {args.arch}/{args.mode}")
+        return 0
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(root.resolve() / "tools"))
+    if args.command == "pkg":
+        import okpkg
+        sys.argv = ["okpkg.py", *args.args]
+        return okpkg.main()
+    import app_build
+    if args.command == "check":
+        print(json.dumps(app_build.check(args.program, args.arch), sort_keys=True))
+    else:
+        if not args.toolchain:
+            parser.error("--toolchain or OK_APP_TOOLCHAIN is required")
+        app_build.run(root.resolve(), sdk, args)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"app_sdk: {error}")

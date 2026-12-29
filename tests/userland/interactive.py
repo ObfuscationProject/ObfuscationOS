@@ -5,9 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import random
-import resource
 import select
-import signal
 import subprocess
 import sys
 import tempfile
@@ -16,11 +14,12 @@ import time
 import unittest
 
 BUSYBOX = Path(sys.argv.pop(1)).resolve()
+VIM = Path(sys.argv.pop(1)).resolve()
 PROMPT = b"\033[33m$ \033[0m"
 
 
 class Session:
-    def __init__(self, case, home, *argv, graphical=False, file_limit=None, cols=20, memory_limit=None):
+    def __init__(self, case, home, *argv, graphical=False, cols=20):
         master, slave = os.openpty()
         self.master = master
         self.original_mode = termios.tcgetattr(slave)
@@ -31,17 +30,18 @@ class Session:
         if graphical:
             env.update(TERM="xterm", PS1="\\[\033[33m\\]$ \\[\033[0m\\]")
 
+        share = VIM.parent.parent / "usr/share"
+        env.update(VIM=str(share / "vim"), VIMRUNTIME=str(share / "vim"), TERMINFO=str(share / "terminfo"))
+        command = [BUSYBOX, *argv]
+        if argv[0] in ("vi", "vim", "view", "vimdiff"):
+            command = [case.bin / argv[0], *argv[1:]]
+
         def acquire():
-            if file_limit is not None:
-                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-                resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
-            if memory_limit is not None:
-                resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
         try:
-            self.child = subprocess.Popen([BUSYBOX, *argv], stdin=slave, stdout=slave, stderr=slave,
+            self.child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave,
                                           env=env, cwd=home, preexec_fn=acquire)
         finally:
             os.close(slave)
@@ -72,6 +72,17 @@ class Session:
         prefix, _, self.output = self.output.partition(token)
         return prefix
 
+    def repeat(self, keys, token):
+        """Asks again until the answer is there."""
+        for _ in range(10):
+            self.send(keys)
+            deadline = time.monotonic() + 0.5
+            while select.select([self.master], [], [], max(0, deadline - time.monotonic()))[0]:
+                self.output += os.read(self.master, 4096)
+                if token in self.output:
+                    return self.expect(token)
+        self.fail(token)
+
     def fail(self, token):
         raise AssertionError(f"missing {token!r} in {self.output[-512:]!r}")
 
@@ -90,6 +101,8 @@ class Interactive(unittest.TestCase):
         self.home = Path(scratch.name)
         self.bin = self.home / "bin"
         self.bin.mkdir()
+        for name in ("vi", "vim", "view", "vimdiff"):
+            (self.bin / name).symlink_to(VIM)
         for name in ("cat", "sleep"):
             (self.bin / name).symlink_to(BUSYBOX)
 
@@ -219,19 +232,15 @@ class Interactive(unittest.TestCase):
     def vi_edit(self, line, keys, expected):
         path = self.home / "note"
         path.write_bytes((line + "\n").encode(errors="surrogateescape"))
-        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi = Session(self, self.home, "vi", "-i", "NONE", "note", cols=80)
         vi.expect(b"note")
-        if keys.endswith("\033"):
-            vi.send(keys)
-            vi.expect(b"- note [Modified]")
-            keys = ""
         vi.exit(keys + ":wq\r")
         self.assertEqual(path.read_bytes(), (expected + "\n").encode(errors="surrogateescape"), (line, keys))
 
     def test_vi_random_edits(self):
         rng = random.Random(20261227)
-        # Each entry is one motion, including an invalid byte in the file.
-        alphabet = ["a", "é", "界", "e\u0301", "𠀀", "a\u0301\u0302", "\udcff", "\udc80"]
+        # Each entry is one Vim motion.
+        alphabet = ["a", "é", "界", "e\u0301", "𠀀", "a\u0301\u0302"]
         for trial in range(12):
             cells = alphabet * 3
             rng.shuffle(cells)
@@ -285,12 +294,6 @@ class Interactive(unittest.TestCase):
         sh.send("\033[D\033[DX\r")
         sh.expect("\r\n\U0001f972\u2de0X\U00030000\U000e0100z\r\n".encode())
         sh.exit("exit\r")
-        (self.home / "note").write_text(text + "z\n")
-        vi = Session(self, self.home, "vi", "note")
-        vi.expect((text + "z").encode())
-        vi.send("$")
-        vi.expect(b"\033[1;4H")
-        vi.exit(":q\r")
 
     def test_vi_word_class(self):
         self.vi_edit("café bar", "dw", "bar")
@@ -299,32 +302,6 @@ class Interactive(unittest.TestCase):
         self.vi_edit("été bar", "ceZ\033", "Z bar")
         self.vi_edit("界文 abc", "de", " abc")
         self.vi_edit("café abc", "wbx", "afé abc")
-
-    def test_vi_leading_mark(self):
-        path = self.home / "note"
-        path.write_text("\ufeffa\u0301bc\n")
-        vi = Session(self, self.home, "vi", "note")
-        vi.expect("?a\u0301bc".encode())
-        vi.send("$")
-        vi.expect(b"\033[1;4H")
-        vi.exit("x:wq\r")
-        self.assertEqual(path.read_text(), "\ufeffa\u0301b\n")
-
-    def test_vi_replace_suffix(self):
-        self.vi_edit("ABC", "Re\u0301\033", "e\u0301BC")
-        self.vi_edit("ABC", "R界\u0301\u0302Z\033", "界\u0301\u0302ZC")
-        note = self.home / "note"
-        note.write_text("ABC\n")
-        vi = Session(self, self.home, "vi", "note", cols=80)
-        vi.expect(b"note")
-        vi.send("Re\u0301\033")
-        vi.expect(b"- note [Modified]")
-        vi.exit("u:wq\r")
-        self.assertEqual(note.read_text(), "ABC\n")
-
-    def test_vi_insert_before_mark(self):
-        self.vi_edit("\ufeffZ", "iAB\033", "AB\ufeffZ")
-        self.vi_edit("\u0301Z", "i文A\033", "文A\u0301Z")
 
     def test_vi_replace_control(self):
         self.vi_edit("ab界", "lr\r", "a\n界")
@@ -403,76 +380,136 @@ class Interactive(unittest.TestCase):
         self.vi_edit("aèéèb", "2fè,x", "aéèb")
         self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
 
-    def test_vi_out_of_memory(self):
-        with (self.home / "big").open("wb") as file:
-            file.truncate(32 * 1024 * 1024)
-        vi = Session(self, self.home, "vi", "big", memory_limit=20 * 1024 * 1024)
-        vi.expect(b"out of memory")
-        self.assertGreater(vi.child.wait(timeout=5), 0)
-        self.assertEqual(termios.tcgetattr(vi.master), vi.original_mode)
+    def test_vim_features(self):
+        self.assertNotIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
+        version = subprocess.check_output([VIM, "--version"], text=True)
+        for feature in ("+multi_byte", "+syntax", "+terminfo", "+termguicolors", "+diff", "-clipboard", "-clipboard_provider",
+                        "-X11", "-wayland", "-netbeans_intg", "-job", "-channel", "-terminal", "-lua",
+                        "-perl", "-python", "-python3", "-socketserver"):
+            self.assertIn(feature, version.split())
+        self.assertIn("Modified by ObfuscationOS", version)
+        self.assertIn("/usr/share/vim", version)
 
-    def test_vi_unicode(self):
-        path = self.home / "note"
-        path.write_text("a界é𠀀z\n")
-        vi = Session(self, self.home, "vi", "note")
-        vi.expect("a界é𠀀z".encode())
-        vi.send("l")
-        vi.expect(b"\033[1;2H")
-        vi.send("l")
-        vi.expect(b"\033[1;4H")
-        vi.send("x")
-        vi.expect(b"- note [Modified]")
-        vi.send("i你\177好\033")
-        vi.expect(b"- note [Modified]")
-        vi.exit("lx:wq\r")
-        self.assertEqual(path.read_text(), "a界好z\n")
-
-    def test_vi_margin(self):
-        path = self.home / "note"
-        path.write_text("a" * 19 + "語文\n")
-        vi = Session(self, self.home, "vi", "note")
-        vi.expect(b"a" * 19)
-        vi.send("$")
-        vi.expect("語文".encode())
-        vi.expect(b"\033[1;19H")
-        vi.exit("hx:wq\r")
-        self.assertEqual(path.read_text(), "a" * 19 + "文\n")
-
-    def test_vi_short_write(self):
+    def test_vim_private_state(self):
         path = self.home / "note"
         path.write_text("original\n")
-        vi = Session(self, self.home, "vi", "note", file_limit=4, cols=80)
-        vi.expect(b"original")
-        vi.send("A!\033")
-        vi.expect(b"- note [Modified]")
-        vi.send(":wq\r")
-        vi.expect(b"File too large")
-        self.assertEqual(path.read_text(), "original\n")
-        vi.send(":q\r")
-        vi.expect(b"No write")
-        vi.exit(":q!\r")
+        path.chmod(0o644)
+        info = self.home / ".viminfo"
+        info.touch()
+        info.chmod(0o644)
+        for graphical in (False, True):
+            vi = Session(self, self.home, "vim", "note", graphical=graphical, cols=80)
+            vi.expect(b"original")
+            vi.send("A中文\033:preserve\r")
+            vi.expect(b"preserv")
+            swaps = list((self.home / ".vim/swap").glob("*.swp"))
+            self.assertEqual(len(swaps), 1)
+            self.assertEqual(swaps[0].stat().st_mode & 0o777, 0o600)
+            termios.tcsetwinsize(vi.master, (18, 60))
+            # Vim takes the new size when its input is idle: keys already there are read first.
+            vi.repeat(":echo &lines * &columns\r", b"1080")
+            vi.exit(":wq\r")
+            self.assertEqual(info.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(swaps[0].exists())
+            self.assertFalse((self.home / "note~").exists())
+        self.assertEqual(path.read_text(), "original中文中文\n")
+
+    def test_vim_runtime(self):
+        vi = Session(self, self.home, "vim", "sample.py", graphical=True, cols=80)
+        vi.expect(b"sample.py")
+        vi.send(":echo &filetype &syntax &encoding &background\r")
+        vi.expect(b"python python utf-8 dark")
+        vi.send(":help :wq\r")
+        vi.expect(b"editing.txt")
+        vi.send(":Tutor\r")
+        vi.expect(b"Welcome")
+        vi.send(":Tutor zh/vim-01-beginner\r")
+        vi.expect("编辑器".encode())
+        vi.exit(":qa!\r")
+
+    def test_vi_failed_write_keeps_changes(self):
+        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi.expect(b"note")
+        vi.send("i中文\033:w missing/note\r")
+        vi.expect(b"E212")
+        vi.send("\r:q\r")
+        vi.expect(b"E37")
+        vi.exit("\r:wq\r")
+        self.assertEqual((self.home / "note").read_text(), "中文\n")
+
+    def test_vim_filetypes(self):
+        # Source the transitive includes, e.g. Markdown -> HTML -> XML -> DTD.
+        (self.home / "check.vim").write_text("""
+set nomore
+filetype plugin indent on
+syntax on
+for ft in split("c cpp cmake conf css diff git gitcommit gitconfig gitignore gitrebase go html javascript json lua make markdown python rust sh toml vim yaml")
+  enew!
+  execute 'set ft=' .. ft
+  call setline(1, ['x', '  y'])
+  normal! gg=G
+  if !exists('b:current_syntax') || !exists('b:did_ftplugin')
+    cquit
+  endif
+endfor
+if !empty(v:errmsg)
+  cquit
+endif
+qa!
+""")
+        vi = Session(self, self.home, "vim", "-n", "-i", "NONE", "-S", "check.vim", graphical=True, cols=80)
+        vi.exit("")
+
+    def test_vim_large_job(self):
+        path = self.home / "large.txt"
+        line = (b"0123456789abcdef" * 4)[:-1] + b"\n"
+        path.write_bytes(line * 163840)
+        sh = Session(self, self.home, "sh", "-i", cols=80)
+        sh.expect(b"$ ")
+        sh.send("vim large.txt\r")
+        sh.expect(b"0123456789abcdef")
+        sh.send(":while 1 | endwhile\r")
+        sh.expect(b"endwhile")
+        # Vim discards pending input on interrupt.
+        time.sleep(.1)
+        sh.send("\003")
+        time.sleep(.1)
+        sh.send("\r:echo 123 * 1002\r")
+        sh.expect(b"123246")
+        sh.send("\032")
+        sh.expect(b"$ ")
+        sh.send("jobs\r")
+        sh.expect(b"Stopped")
+        sh.expect(b"$ ")
+        sh.send("fg\r")
+        sh.expect(b"0123456789abcdef")
+        sh.send("G$rX:wq\r")
+        sh.expect(b"$ ")
+        sh.exit("exit\r")
+        self.assertEqual(path.stat().st_size, 10 * 1024 * 1024)
+        with path.open("rb") as data:
+            data.seek(-2, os.SEEK_END)
+            self.assertEqual(data.read(), b"X\n")
 
     def test_vi(self):
         path = self.home / "note"
         path.write_text("first\nsecond\n")
-        vi = Session(self, self.home, "vi", "note")
-        vi.expect(b"first")
-        vi.send("/second\r")
-        vi.expect(b"/second")
-        vi.send("ix\033")
-        vi.expect(b"- note [Modified]")
-        vi.send("uA!\033")
-        vi.expect(b"- note [Modified]")
-        vi.exit(":wq\r")
+        vi = Session(self, self.home, "vi", "-c", "2", "note", cols=80)
+        vi.expect(b"second")
+        vi.exit("A!\033:wq\r")
         self.assertEqual(path.read_text(), "first\nsecond!\n")
-        vi = Session(self, self.home, "vi", "-R", "note")
-        vi.expect(b"second!")
-        vi.send("ioops\033")
-        vi.expect(b"- note [Readonly] [M")
-        vi.send(":w\r")
-        vi.expect(b"read only")
-        vi.exit(":q!\r")
-        self.assertEqual(path.read_text(), "first\nsecond!\n")
+        for program in (("vi", "-R"), ("view",)):
+            vi = Session(self, self.home, *program, "note", cols=80)
+            vi.expect(b"second!")
+            vi.send(":echo 'ro=' . &readonly\r")
+            vi.expect(b"ro=1")
+            vi.exit(":q!\r")
+        (self.home / "other").write_text("third\n")
+        vi = Session(self, self.home, "vimdiff", "note", "other", cols=80)
+        vi.expect(b"third")
+        vi.send(":echo 'diff=' . &diff\r")
+        vi.expect(b"diff=1")
+        vi.exit(":qa!\r")
 
 
 if __name__ == "__main__":

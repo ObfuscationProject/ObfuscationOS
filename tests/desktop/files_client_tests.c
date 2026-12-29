@@ -90,9 +90,37 @@ int __wrap_gui_list_add(gui_widget* widget, const char* text)
     return __real_gui_list_add(widget, text);
 }
 
+static int kind(const char* bytes, size_t length)
+{
+    assert(!gui_durable_create("probed.txt", bytes, length));
+    int result = probe_file("probed.txt");
+    assert(!unlink("probed.txt"));
+    return result;
+}
+
+/* Open goes by the content, whatever the name says. */
+static void test_probe(void)
+{
+    static char text[(1 << 20) + 1];
+    memset(text, 'x', sizeof(text));
+    assert(!kind("", 0) && !kind("a\tb\r\n", 5) && !kind("P3 notes", 8));
+    assert(kind("P3 1 1 1 0 0 0", 14) == FILES_PICTURE && kind("GIF89a", 6) == FILES_PICTURE);
+    assert(kind("a\0b", 3) == ENOTSUP && kind("\xc0\x80", 2) == ENOTSUP && kind("\xe4\xb8", 2) == ENOTSUP);
+    /* A character split by the 4 KiB reads. */
+    memcpy(text + 4095, "\xe4\xb8\xad", 3);
+    assert(!kind(text, 1 << 20) && kind(text, sizeof(text)) == EFBIG);
+    text[4096] = 'x';
+    assert(kind(text, 8192) == ENOTSUP);
+    assert(probe_file(".") == ENOTSUP && probe_file("missing") == ENOENT);
+    /* A link opens what it names, as in the editor. */
+    assert(!gui_durable_create("named.txt", "text\n", 5) && !symlink("named.txt", "link.txt"));
+    assert(!probe_file("link.txt") && !unlink("named.txt") && probe_file("link.txt") == ENOENT && !unlink("link.txt"));
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    test_probe();
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static files_app app;
     files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename};

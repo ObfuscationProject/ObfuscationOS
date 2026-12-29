@@ -17,3 +17,4 @@ changed only by a later record that supersedes it.
 | [0009](0009-plain-names-by-default.md) | Plain app names by default, fun names opt-in; proper names only for platform technology (画皮, 纯血, 混血层; 马良 reserved) (amended by 0010) |
 | [0010](0010-root-names.md) | Root names after HarmonyOS (葫芦 / LArk for Ark, the 哄蒙 prefix); no HarmonyOS counterpart, no name; the desktop is just 桌面 |
 | [0011](0011-native-window-protocol.md) | The system's own window protocol with a window service in the kernel; composition in user space; Wayland and X11 for foreign programs only |
+| [0012](0012-application-sdk.md) | Export a pinned static application SDK for each architecture and mode with one application interface number |

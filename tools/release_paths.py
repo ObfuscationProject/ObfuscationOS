@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Account paths and the native notes command in the guest.
 IMAGE_STRINGS = {
     "kernel.bin": (b"/home/user\0",),
-    "disk.img": (b"/home/\0", b"/home/notes.txt\0", b"/home/notes.txt (persistent when booted with ext4)\0"),
+    "disk.img": (b"/home/\0", b"/home/notes.txt\0", b"/home/notes.txt (persistent when booted with ext4)\0",
+                 b"/home/wiki/Configuration#%E5%8C%85%E5%90%AB\n"),
 }
 
 
@@ -40,6 +41,12 @@ def check_paths(name: str, data: bytes, paths=(), *, source=False) -> None:
         if pos < 0 or not data[pos:pos + 1].isalpha():
             continue
         if pos and data[pos - 1] not in b"""\0 \t\r\n'"=([:""" and data[pos - 2:pos] not in (b"-I", b"-L"):
+            continue
+        # Literal examples in Vim help and patterns in syntax/vim.vim.
+        if name == "disk.img" and data.startswith((
+                b"c:\\TMP, c:\\TEMP\n", b"c:\\TEMP\nFor MS-Windows", br"c:\\\\temp  file" + b"\n",
+                b"C:/bar\n<", b"C:/bar directory,", br"c:\\tmp" + b"\t(for Win32)", br"g:\)\=\h\w*",
+                br"g:\)\=\%(\h\w*#"), pos):
             continue
         tail = data[pos + 3:pos + 259].decode("utf-8", "replace")
         if re.match(r"""[^:\ufffd\x00-\x1f]+(?:[\0 \t\r\n"']|$)""", tail):

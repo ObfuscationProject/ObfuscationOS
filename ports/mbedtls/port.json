@@ -1,0 +1,16 @@
+{
+  "name": "mbedtls",
+  "version": "3.6.8",
+  "archive": "mbedtls-3.6.8.tar.bz2",
+  "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+  "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+  "license": "Apache-2.0",
+  "depends": ["musl", "cacert"],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Select Apache-2.0 from the dual licence. Verify release tarball and contents before qualification. SHA-256 from https://github.com/Mbed-TLS/mbedtls/releases/tag/mbedtls-3.6.8."
+}

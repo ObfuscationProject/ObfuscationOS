@@ -65,11 +65,11 @@ def _validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_en
             raise ValueError('missing unique ordered vector/exec/image completion')
         if any(IMAGE.fullmatch(lines[index])[1]!=source for index in images):
             raise ValueError('wrong vector pipe image source')
-        pipe_events(span,arch,allow_signal=True)
+        ledger = pipe_events(span,arch,allow_signal=True)
         futex_events(span,arch,allow_signal=False)
         poll_events(span,arch,allow_signal=False)
         child_events(span,arch,baseline=child_baseline)
-        observations.append(validate_cases(span,arch))
+        observations.append(guest_cases(span,arch,native=ledger))
         extra = tuple(line for line in lines if any(p.fullmatch(line) for p in PATTERNS+FUTEX_PATTERNS+POLL_PATTERNS+CHILD_PATTERNS+LIFECYCLE_PATTERNS))
         validate_command(span,command,marker,extra)
     pipe_events(boot,arch,allow_signal=False)
