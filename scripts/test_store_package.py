@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Install one signed store package, exercise it across a reboot and remove it (scope=hardware)."""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
+
+import okpkg  # noqa: E402
+from test_durable_ext4 import debugfs, fsck  # noqa: E402
+from test_packages import Guest, PROMPT  # noqa: E402
+from test_python_package import DISK_BYTES, add_files  # noqa: E402
+
+
+def verify_record(output, name, version):
+    prefix = re.escape(f"OK_PKG_VERIFY name={name} version={version} ")
+    if not re.search(rf"^{prefix}checked=[1-9][0-9]* result=ok\r?$", output, re.M):
+        raise RuntimeError(f"package verification failed: {output}")
+
+
+def result_lines(g, command, *expected):
+    output = g.run(command, refused=["Error", "traceback"])
+    if any(line not in output.splitlines() for line in expected):
+        raise RuntimeError(f"missing result for {command!r}: {output}")
+
+
+def sqlite(g: Guest, reboot: bool):
+    if not reboot:
+        result_lines(g, "sqlite3 /var/store.db 'create table t(n); begin; insert into t values(7); commit; "
+                     "begin; insert into t values(9); rollback; select sum(n)*6 from t;'", "42")
+    else:
+        result_lines(g, "sqlite3 /var/store.db 'pragma integrity_check; select sum(n)*8 from t;'", "ok", "56")
+
+
+def lua(g: Guest, reboot: bool):
+    if not reboot:
+        g.run("""lua -e 'local f=assert(io.open("/var/store.lua","w")) f:write("print(6*7)") f:close() print(_VERSION)'""",
+              ["Lua 5.4"], ["error", "traceback"])
+        g.run("luac -o /var/store.luac /var/store.lua", refused=["luac:"])
+    else:
+        result_lines(g, "lua /var/store.luac", "42")
+        result_lines(g, """lua -e 'print(utf8.len("test")*math.max(3,7))'""", "28")
+
+
+def nano(g: Guest, reboot: bool):
+    if reboot:
+        g.run("cat /var/store.txt", ["saved-by-nano"])
+        g.run("nano --version", ["GNU nano"])
+        return
+
+    def send(keys, marker):
+        start = len(g.serial)
+        g.process.stdin.write(keys)
+        g.process.stdin.flush()
+        g.wait_for(lambda: marker in g.serial[start:])
+
+    send(b"nano -I -t /var/store.txt\n", b"GNU nano")
+    send(b"saved-by-nano\x18", PROMPT)
+    g.run("cat /var/store.txt", ["saved-by-nano"])
+
+
+def mbedtls(g: Guest, reboot: bool):
+    g.run("https-fetch --check", ["TLS and CA bundle ready"])
+    if not reboot:
+        g.run("https-fetch http://example.org/ /var/downgrade", ["usage: https-fetch"], ["download complete"])
+
+
+CHECKS = {"mbedtls": (mbedtls, ["bin/https-fetch"]),
+          "nano": (nano, ["bin/nano"]), "sqlite": (sqlite, ["bin/sqlite3"]),
+          "lua": (lua, ["bin/lua", "bin/luac"])}
+
+
+def admit(path, arch):
+    info = okpkg.parse(path.read_bytes())
+    name = info["name"]
+    if (info["arch"] != arch or info["layout"] != "store" or name not in CHECKS
+            or info["exports"] != CHECKS[name][1] or path.name != okpkg.package_filename(name, info["version"])):
+        raise ValueError("wrong store package, architecture, exports or filename")
+    return info
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    for option in ("qemu", "kernel", "rootfs", "packages-build", "package", "out"):
+        parser.add_argument("--" + option, type=Path, required=True)
+    parser.add_argument("--timeout", type=float, default=600)
+    args = parser.parse_args()
+    info = admit(args.package, args.arch)
+    name, version = info["name"], info["version"]
+    args.out.mkdir(parents=True, exist_ok=False)
+    summary = {"scope": "hardware", "platform": "qemu", "arch": args.arch, "package": name,
+               "version": version, "result": "fail"}
+    with tempfile.TemporaryDirectory(prefix="ok-store-") as directory:
+        disk, repo = Path(directory) / "disk.img", Path(directory) / "repo"
+        shutil.copy2(args.rootfs, disk)
+        with disk.open("r+b") as image:
+            image.truncate(max(args.rootfs.stat().st_size, DISK_BYTES))
+        subprocess.run(["resize2fs", str(disk)], check=True, capture_output=True)
+        repo.mkdir()
+        shutil.copyfile(args.package, repo / args.package.name)
+        okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
+        add_files(disk, {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())})
+        try:
+            for phase in ("install", "reboot"):
+                g = Guest(args, disk, args.out / f"{phase}.log")
+                try:
+                    g.boot()
+                    if phase == "install":
+                        g.run(f"pkg --records -r /srv/store install {name}",
+                              [f"OK_PKG op=install name={name} version={version}"])
+                    CHECKS[name][0](g, phase == "reboot")
+                    if phase == "reboot":
+                        verify_record(g.run("pkg --records verify"), name, version)
+                        g.run(f"pkg --records remove {name}", [f"OK_PKG op=remove name={name} version={version}"])
+                        g.run("pkg --records list", refused=[f"OK_PKG_LIST name={name} "])
+                    g.run("sync", ["Filesystem synchronized"])
+                finally:
+                    g.kill()
+                fsck(disk, phase)
+            for export in info["exports"]:
+                if "Inode:" in debugfs(disk, f"stat /usr/pkg/{export}"):
+                    raise RuntimeError(f"export survived removal: {export}")
+            summary["result"] = "pass"
+        finally:
+            (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"PASS scope=hardware arch={args.arch} {name}={version} install,reboot,verify,remove")
+
+
+if __name__ == "__main__":
+    main()

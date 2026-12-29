@@ -1,0 +1,4 @@
+Mozilla CA certificate store, converted to PEM by curl.
+This unmodified file is distributed under the Mozilla Public License 2.0.
+The license is available at https://www.mozilla.org/MPL/2.0/
+Source and conversion notes are at https://curl.se/docs/caextract.html
