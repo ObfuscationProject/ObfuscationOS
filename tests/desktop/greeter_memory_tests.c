@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int fail_empty;
 void* __real_realloc(void*, size_t);
@@ -48,9 +49,23 @@ int main(void)
     assert(gr_resize(&app, 640, 480) == -1);
     assert(!fail_empty && app.width == 800 && app.secret_field && gui_focused(&app.ui) == app.secret_field);
     gr_begin(&app, 0, 0, NULL, NULL);
+    gr_call call;
+    assert(gr_take(&app, &call) && call.request == SC_USERS);
+    gr_reply(&app, &(struct sc_reply){.kind = SC_USER, .uid = 0, .text = "root"});
+    gr_reply(&app, &(struct sc_reply){.kind = SC_END});
+    assert(app.mode == GR_LOGIN);
+    for (int i = 0; i < app.ui.count; ++i)
+    {
+        gui_widget* w = &app.ui.widgets[i];
+        if (w->kind == GUI_BUTTON && !strcmp(w->text, "Create account"))
+        {
+            w->action(w, 0, w->user);
+            break;
+        }
+    }
+    assert(app.mode == GR_ENROLL && app.name_entry && app.secret_field);
     fail_empty = 1;
     gr_begin(&app, 1, 7, "ann", NULL);
-    gr_call call;
     assert(!fail_empty && app.layout_failed && !app.ui.count && !gr_take(&app, &call));
     gr_free(&app);
     return 0;

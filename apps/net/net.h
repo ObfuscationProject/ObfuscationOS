@@ -15,7 +15,8 @@
 int net_download(
     const char* url,
     unsigned family,
-    uint64_t timeout_s,
+    uint64_t idle_s,
+    uint64_t total_s,
     const char* output,
     const uint8_t* expected,
     uint64_t limit,

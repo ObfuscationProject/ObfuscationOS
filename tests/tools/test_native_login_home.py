@@ -90,7 +90,8 @@ int home_fstatat(int fd,const char *name,struct stat *out,int flags)
  return 0;
 }
 int home_fchmod(int fd,mode_t mode)
-{ check(fd==HOMES&&live[1]&&mode==0755);if(step('M'))return -1;if(chmod_effect)nodes[1].st_mode=S_IFDIR|mode;return 0; }
+{ check((fd==HOMES&&live[1]&&mode==0755)||(fd==CHILD&&live[2]&&!gid_done&&mode==0700));
+ if(step('M'))return -1;if(chmod_effect)nodes[slot(fd)].st_mode=S_IFDIR|mode;return 0; }
 int home_fchown(int fd,uid_t uid,gid_t gid)
 { check(fd==CHILD&&live[2]&&uid==1000&&gid==1000);if(step('O'))return -1;if(chown_effect){nodes[2].st_uid=uid;nodes[2].st_gid=gid;}return 0; }
 int home_sync(int fd)
@@ -263,8 +264,23 @@ class NativeLoginHomeTests(unittest.TestCase):
             self.assertEqual(self.enter(),-1,(failure,self.events()));self.clean()
             if failure<=self.events().find('G')+1:self.assertNotIn('J',self.events())
 
-    def test_enter_rejects_wrong_owner_mode_type_or_named_inode(self):
-        for mode,uid,gid in ((0o40755,1000,1000),(0o100700,1000,1000),(0o40700,0,0),(0o40700,1000,1001)):
+    def test_enter_preserves_safe_modes_and_repairs_writable_home_before_drop(self):
+        for mode in (0o755, 0o750, 0o2711, 0o775, 0o702, 0o777):
+            self.lib.home_reset()
+            self.lib.home_node(2, 0o40000 | mode, 1000, 1000, 1)
+            self.assertEqual(self.enter(), 0, oct(mode))
+            self.assertEqual(self.lib.home_mode(2) & 0o7777, 0o700 if mode & 0o022 else mode)
+            self.assertEqual('M' in self.events(), bool(mode & 0o022))
+            self.clean()
+        self.lib.home_reset()
+        self.lib.home_node(2, 0o40777, 1000, 1000, 1)
+        self.lib.home_effects(0, 1, 0, 0)
+        self.assertEqual(self.enter(), -1)
+        self.assertNotIn('G', self.events())
+        self.clean()
+
+    def test_enter_rejects_wrong_owner_type_or_named_inode(self):
+        for mode,uid,gid in ((0o40777,1001,1000),(0o120777,1000,1000),(0o100700,1000,1000),(0o40700,0,0),(0o40700,1000,1001)):
             self.lib.home_reset();self.lib.home_node(2,mode,uid,gid,1)
             self.assertEqual(self.enter(),-1);self.assertNotIn('G',self.events());self.clean()
         self.lib.home_reset();self.exact_child();self.lib.home_effects(1,1,1,0)

@@ -676,11 +676,17 @@ static void server_transport(void)
     graph = graph_ready();
     nc_reset(&control);
     assert(!nc_open(&control));
-    accept_error = EMFILE;
-    assert(!nc_step(&control, &graph, 900) && accept_calls == 1 && control.retry_ms == 950);
-    accept_error = 0;
-    assert(!nc_step(&control, &graph, 949) && accept_calls == 1);
-    assert(!nc_step(&control, &graph, 950) && accept_calls == 2);
+    const int temporary[] = {ENOMEM, ECONNABORTED, ENFILE, EINTR, EIO, EMFILE};
+    for (unsigned i = 0; i < sizeof(temporary) / sizeof(*temporary); ++i)
+    {
+        accept_error = temporary[i];
+        assert(!nc_step(&control, &graph, 900) && accept_calls == 1 && control.retry_ms == 950);
+        accept_error = 0;
+        assert(!nc_step(&control, &graph, 949) && accept_calls == 1);
+        assert(!nc_step(&control, &graph, 950) && accept_calls == 2);
+        accept_calls = 0;
+        control.retry_ms = 0;
+    }
     control.clients[1].fd = 7;
     control.clients[1].deadline = 1900;
     ends[7].recv_again = 1;

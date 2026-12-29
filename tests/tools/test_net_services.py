@@ -75,6 +75,14 @@ class NetprotoHosted(unittest.TestCase):
         result = subprocess.run([str(self.cli), *map(str, args)], input=data, capture_output=True, check=True)
         return result.stdout.decode().strip()
 
+    def test_netd_lease_changes(self):
+        binary = Path(self.temp.name) / "netd-lease"
+        config = Path(self.temp.name) / "no-fallback.conf"
+        config.write_text("dhcp yes\nfallback none\n")
+        subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_lease_tests.c"),
+                        "-o", str(binary)], check=True)
+        subprocess.run([binary, "-c", config], check=True, timeout=8)
+
     def test_netd_waits(self):
         binary = Path(self.temp.name) / "netd-waits"
         subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",

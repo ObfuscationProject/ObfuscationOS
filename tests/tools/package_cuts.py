@@ -29,6 +29,9 @@ def restore(root, state):
 def trace(case, args, repo, submit, *, contend=False, shared=False, exhaust=False, fail=False, **extra):
     """An overlap has just two observable orders. Either process can win the lock.
     Probe both lock classes at every step and real contenders at acquisition."""
+    # Reserve the lock files before exploring the transaction's allocation cuts.
+    if not any(case.root.iterdir()):
+        case.run_pkg("recover")
     start = image(case.root) if exhaust else None
     allocations = []
     denied = False
@@ -39,7 +42,7 @@ def trace(case, args, repo, submit, *, contend=False, shared=False, exhaust=Fals
     command.extend(args)
     env = dict(os.environ, PKG_EVENTS=str(writer), PKG_MODEL_FAST="1", **extra)
     flushes = 0
-    fd = os.open(case.root, os.O_RDONLY)
+    fd = os.open(case.root / "var/pkg/.lock", os.O_RDONLY)
     with os.fdopen(reader, "rb") as events, subprocess.Popen(
             command, env=env, pass_fds=(writer,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE) as child:
@@ -58,7 +61,7 @@ def trace(case, args, repo, submit, *, contend=False, shared=False, exhaust=Fals
                         allowed = shared and other[0] in ("list", "verify")
                         result = case.run_pkg(*other, repo=repo, ok=allowed)
                         if not allowed:
-                            case.assertIn("lock root", result.stderr)
+                            case.assertIn("lock package", result.stderr)
                 if event == b"F":
                     flushes += 1
                 if event in (b"I", b"B"):
@@ -334,7 +337,7 @@ def explore_entries(case):
 
     # docs/PACKAGES.md: the serial, the slot, the links and the directories leading to them and to the commands.
     store = P("var/pkg/store/greet")
-    vital = {P("var/pkg/serial"), P("var/pkg/txn"), P("usr/pkg/bin"), *P("usr/pkg/bin").parents, store,
+    vital = {P("var/pkg/.lock"), P("var/pkg/.readers"), P("var/pkg/serial"), P("var/pkg/txn"), P("usr/pkg/bin"), *P("usr/pkg/bin").parents, store,
              *store.parents, *(store / n for n in ("cur", "prev", "prev.tmp", "1.0", "2.0", "3.0"))}
     for name, state in sorted(witnesses.items()):
         def recover():

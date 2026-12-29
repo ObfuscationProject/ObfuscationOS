@@ -167,6 +167,9 @@ Results are sentences. With `--records` each is one `OK_PKG...` line of
 Update fetches only bounded INDEX and INDEX.sig. It checks the installed
 track key, architecture, store layout and serial. Search uses local metadata.
 Install and upgrade fetch missing archives on demand from the saved origin.
+A transfer times out after 60 seconds without network progress. Its total
+budget is ten minutes plus one second per KiB of indexed size, or of the
+size limit for metadata. Both clocks start after name resolution.
 An explicit `-r "$URL" install NAME` checks the archive before accepting
 the new snapshot. Even for the current version, the selected archive must
 match the installed manifest byte for byte. The manager verifies the tree,
@@ -241,10 +244,14 @@ getty fallback. Only images without both directories can skip a missing manager.
 Repair the state from the console, then reboot. The maintenance fixture
 keeps explicit recovery for the fault tests.
 
-All managers take a nonblocking flock on the root directory before reading
-state, including bootstrap and recovery. Readers share it and refuse pending
-transactions. Writers hold it exclusively through final sync. Retry a busy
-root after the other manager exits.
+Writers, including bootstrap and recovery, hold an exclusive nonblocking
+flock on `/var/pkg/.lock` (0600) through final sync. Bootstrap first checks
+the fresh target and claims its `var` directory. Privileged readers take a
+shared lock. Ordinary readers use a shared lock on `/var/pkg/.readers`
+(0644) and check its identity before printing results. Writers lock that
+file exclusively or replace it with an already locked inode if someone
+holds it. A reader overtaken by a change discards its output. Readers also
+refuse pending transactions. Retry a busy or interrupted read.
 
 Barriers check fsync on the target volume. Only unsupported directory fsync
 uses a checked marker file reserved before any transaction or download

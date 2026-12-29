@@ -188,7 +188,10 @@ static void check_launch(const char* scenario)
             compositor_line(&status);
             if (unmapped)
             {
-                assert(s->phase == SS_ENDING && control.count == 1 && control.queue[0].request == CP_END);
+                assert(s->phase == SS_RUNNING && !control.count && login.phase == LAUNCH_RUNNING);
+                assert(login.deadline > now + 30000);
+                compositor_line(&(struct cp_message){.kind = CP_READY, .id = s->id});
+                assert(login.phase == LAUNCH_SHOWING);
             }
             else
             {

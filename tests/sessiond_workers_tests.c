@@ -18,6 +18,7 @@ int worker_clock(uint64_t* milliseconds)
 }
 
 static char replies[1024];
+static int client_closed;
 static const char* seat_reply;
 
 /* The broker's answer arrives in two pieces, cut inside a line. */
@@ -30,6 +31,10 @@ ssize_t __wrap_st_receive(int fd, void* bytes, size_t size)
     size_t length = 0;
     if (fd == 101)
     {
+        if (client_closed)
+        {
+            return 0;
+        }
         errno = EAGAIN; /* the client waits in silence */
         return -1;
     }
@@ -310,10 +315,11 @@ void pr_cancel_start(enum pr_session session, uint64_t time)
     abort();
 }
 
-static void ask(enum ss_kind kind)
+static void ask_password(enum ss_kind kind, const char* password)
 {
     replies[0] = 0;
-    struct ss_message message = {.kind = kind, .text = "ada", .secret = "hi", .secret_size = 2};
+    struct ss_message message = {.kind = kind, .text = "ada", .secret_size = strlen(password)};
+    memcpy(message.secret, password, message.secret_size);
     if (kind == SS_AUTHENTICATE)
     {
         strcpy(message.text, "root");
@@ -321,6 +327,11 @@ static void ask(enum ss_kind kind)
     struct ok_ucred peer = {.uid = OK_SYSTEM_GREETER_UID};
     clients[0].fd = 101;
     request(&clients[0], &message, &peer);
+}
+
+static void ask(enum ss_kind kind)
+{
+    ask_password(kind, "hi");
 }
 
 /* Both accounts of the first start, and nothing half done. */
@@ -387,6 +398,8 @@ int main(void)
     verdict(&query);
     assert(strstr(replies, "accounts=unconfigured"));
     ask(SS_ENROLL);
+    now += 1350000;
+    assert(!expire_worker(&worker) && worker.deadline > now);
     verdict(&worker);
     assert(strstr(replies, "OKSESS1 OK"));
     ask(SS_USERS);
@@ -403,6 +416,38 @@ int main(void)
     assert(strstr(replies, "code=user-store") && !strstr(replies, "USER "));
     unlink("bad-users");
     control.fd = 100;
+    ask(SS_ENROLL_LOGIN);
+    verdict(&worker);
+    assert(strstr(replies, "code=configured"));
+
+    /* Root was committed but the first ADD never reached staging. */
+    forget();
+    close(creat("fail-add", 0600));
+    ask(SS_ENROLL_LOGIN);
+    verdict(&worker);
+    assert(strstr(replies, "code=configured") && !access("account", F_OK) && access("users", F_OK));
+    assert(!unlink("fail-add"));
+    ask_password(SS_ENROLL_LOGIN, "wrong");
+    verdict(&worker);
+    assert(strstr(replies, "code=denied") && access("users", F_OK));
+    ask(SS_ENROLL_LOGIN);
+    pid_t disconnected = worker.pid;
+    client_closed = 1;
+    client_readable(clients);
+    client_closed = 0;
+    assert(worker.fd < 0 && !replies[0]);
+    collect(disconnected);
+    assert(access("users", F_OK));
+    ask(SS_ENROLL_LOGIN);
+    assert(clients[0].state == WAIT_WORKER);
+    response(&worker);
+    assert(worker.committing);
+    response(&worker);
+    assert(login.uid == 1000 && !strcmp(login.name, "ada") && strstr(replies, "START"));
+    published();
+    clear_launch();
+    control.count = 0;
+    clients[0].fd = -1;
     close(creat("change", 0600));
     ask(SS_AUTHENTICATE);
     verdict(&worker);
