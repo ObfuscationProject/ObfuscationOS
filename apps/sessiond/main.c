@@ -43,6 +43,7 @@
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
+#include "../setupd/media.h"
 #include "sessiond.h"
 #ifndef SESSIOND_NATIVE
 #include "fault.h"
@@ -867,6 +868,8 @@ static void launch_step(void)
     finish_start(exited == 0 && !st_clock(&now) && now < login.deadline ? 0 : "failed");
 }
 
+static char login_display[CP_DISPLAY];
+
 /* START was answered with the session's socket. */
 static void start_session(const char* display)
 {
@@ -910,6 +913,7 @@ static void start_session(const char* display)
             .session = login.id,
             .channel = START_CHANNEL
         };
+        memcpy(login_display, display, strlen(display) + 1);
         record_session(login.id, login.uid, login.gid, 0, "graphical");
         login.phase = LAUNCH_STARTING;
         login.pid = pr_start(PR_DESKTOP, &launch, &login.exec_fd);
@@ -1104,6 +1108,25 @@ static void mapped(uint32_t id)
 #endif
         login.deadline = 0;
         event_id("ready", id);
+        // Start once the desktop can take keyboard focus, even without a pointer.
+        struct stat marker;
+        if (s->uid == 1000 && !strcmp(s->name, "live") && !lstat(SETUP_SESSION, &marker) && !marker.st_uid
+            && S_ISREG(marker.st_mode))
+        {
+            struct pr_launch launch = {
+                .program = "/bin/wlinstall",
+                .name = s->name,
+                .home = "/home/live",
+                .display = login_display,
+                .uid = s->uid,
+                .gid = s->gid,
+                .session = id
+            };
+            if (pr_add(PR_DESKTOP, &launch, NULL) < 0)
+            {
+                perror("sessiond: installer");
+            }
+        }
     }
 }
 

@@ -81,8 +81,8 @@ static int become(uint32_t uid, uint32_t gid)
 
 struct environment
 {
-    char text[14][160];
-    char* list[15];
+    char text[18][160];
+    char* list[19];
     unsigned count;
 };
 
@@ -216,6 +216,22 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "PATH", "/bin:/usr/pkg/bin");
     set(&e, "SHELL", "/bin/sh");
     set(&e, "LANG", "C.UTF-8");
+    int settings = open("/etc/okgui/settings.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (settings >= 0)
+    {
+        char line[15];
+        if (read(settings, line, sizeof(line)) == sizeof(line) && !memcmp(line, "# setup ", 8) && line[14] == '\n'
+            && line[11] >= '0' && line[11] <= '3')
+        {
+            static const char* const zones[] = {"UTC0", "CST-8", "JST-9", "GMT0BST,M3.5.0/1,M10.5.0/2"};
+            set(&e, "TZ", zones[line[11] - '0']);
+            if (line[10] == '1')
+            {
+                set(&e, "OK_KEYBOARD", "gb");
+            }
+        }
+        close(settings);
+    }
     set(&e, "XDG_RUNTIME_DIR", runtime);
 #ifdef SESSIOND_NATIVE
     set(&e, "OK_DESKTOP", l->display);

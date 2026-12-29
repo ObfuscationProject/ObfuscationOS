@@ -135,7 +135,7 @@ struct DirectoryListing
         } name;
 
         Metadata metadata{};
-    } entries[1]{};
+    } entries[32]{};
 
     usize count{};
 };
@@ -267,6 +267,16 @@ public:
 
     Status create(const ResolveContext&, std::string_view, NodeType, unsigned, unsigned, unsigned)
     {
+        return {};
+    }
+
+    std::string_view files_path{};
+    std::vector<std::byte> files_data{};
+
+    Status write_file(std::string_view path, std::span<const std::byte> data)
+    {
+        files_path = path;
+        files_data.assign(data.begin(), data.end());
         return {};
     }
 

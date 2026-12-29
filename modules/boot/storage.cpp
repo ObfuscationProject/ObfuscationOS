@@ -8,8 +8,13 @@
 #include <ok/fs/fat_fs.hpp>
 #include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
+#include "../../apps/setupd/media.h"
 #include "distribution.hpp"
 #include "driver_modules.hpp"
+#include "partitions.hpp"
+#ifdef OS_SETUP_TARGET
+#include "setup.hpp"
+#endif
 
 #include <new>
 #include <optional>
@@ -21,12 +26,181 @@ extern "C" void ok_platform_console_write_char(char);
 
 namespace
 {
-void report(const char* text)
+using os::boot::disks;
+using Super = std::array<std::byte, 1024>;
+alignas(os::boot::Partition) std::byte partition_storage[sizeof(os::boot::Partition)];
+ok::u32 partition_number{};
+#ifdef OS_RECOVERY_TARGET
+bool raw_candidates[disks.entries.size()]{};
+constinit os::boot::RawDiskFileSystem more_raw[31];
+#endif
+
+void report(std::string_view value)
 {
-    while (*text)
+    for (char c : value)
     {
-        ok_platform_console_write_char(*text++);
+        ok_platform_console_write_char(c);
     }
+}
+
+void report_source()
+{
+    report("OK_STORAGE scope=hardware source=");
+    report(disks.entries[disks.selected].source);
+}
+
+ok::Status select_root(Super& super, bool& fat)
+{
+#ifdef OS_SETUP_TARGET
+    fat = false;
+    return os::boot::setup::select(super);
+#endif
+    const auto ext4 = [&] { return super[56] == std::byte{0x53} && super[57] == std::byte{0xef}; };
+    ok::usize fallback = disks.count;
+    fat = false;
+    partition_number = 0;
+#ifdef OS_RECOVERY_TARGET
+    for (auto& eligible : raw_candidates)
+    {
+        eligible = false;
+    }
+#endif
+    auto failure = ok::Status::not_found("no readable disk");
+    for (ok::usize i = 0; i < disks.count; ++i)
+    {
+        const auto& disk = disks.entries[i];
+        if (!disk.device->geometry().writable)
+        {
+            continue;
+        }
+        std::array<std::byte, 512> boot{};
+        if (auto status = disk.device->read_blocks(0, boot); !status)
+        {
+            failure = status;
+            continue;
+        }
+        if (!__builtin_memcmp(boot.data(), SETUP_PENDING, sizeof(SETUP_PENDING)))
+        {
+            report("OK_SETUP unfinished disk=");
+            report(disk.name);
+            report("\n");
+            continue;
+        }
+        if (auto status = disk.device->read_blocks(2, super); !status)
+        {
+            failure = status;
+            continue;
+        }
+        if (ext4())
+        {
+            disks.selected = i;
+            disks.root = disk.device;
+            return {};
+        }
+        os::boot::Partitions table;
+        if (auto status = table.read(disk, boot); status)
+        {
+            os::boot::Extent selected{};
+            bool installed = false;
+            ok::u64 newest = 0;
+            for (ok::usize j = 0; j < table.count; ++j)
+            {
+                const auto& extent = table.entries[j];
+                if (!extent.usable || extent.sectors < 4)
+                {
+                    continue;
+                }
+                if (!disk.device->read_blocks(extent.first, boot)
+                    || !__builtin_memcmp(boot.data(), SETUP_PENDING, sizeof(SETUP_PENDING)))
+                {
+                    continue;
+                }
+                if (auto read = disk.device->read_blocks(extent.first + 2, super); !read)
+                {
+                    failure = read;
+                    continue;
+                }
+                if (ext4())
+                {
+                    if (!__builtin_memcmp(boot.data(), SETUP_SYSTEM, sizeof(SETUP_SYSTEM)))
+                    {
+                        ok::u64 order = 0;
+                        if (disk.device->read_blocks(extent.first + 1, boot)
+                            && !__builtin_memcmp(boot.data(), SETUP_ORDER, 8))
+                        {
+                            order = disk_le64(reinterpret_cast<const uint8_t*>(boot.data()) + 8);
+                        }
+                        if (!installed || order > newest)
+                        {
+                            selected = extent;
+                            newest = order;
+                            installed = true;
+                        }
+                        continue;
+                    }
+                    if (!selected.number)
+                    {
+                        selected = extent;
+                    }
+                }
+            }
+            if (selected.number)
+            {
+                auto* partition = new (partition_storage) os::boot::Partition{};
+                partition->bind(*disk.device, selected);
+                disks.selected = i;
+                disks.root = partition;
+                partition_number = selected.number;
+                return partition->read_blocks(2, super);
+            }
+            if (table.count && !disk.device->read_blocks(0, boot))
+            {
+                continue;
+            }
+        }
+        else
+        {
+            failure = status;
+        }
+        ok::fs::FatVolume candidate;
+        const auto probe = candidate.mount(*disk.device);
+        if (!probe && probe.code() == ok::StatusCode::io_error)
+        {
+            failure = probe;
+            continue;
+        }
+        if (probe || !__builtin_memcmp(boot.data() + 3, "EXFAT   ", 8)
+            || !__builtin_memcmp(boot.data() + 82, "FAT32   ", 8))
+        {
+            if (!fat)
+            {
+                fallback = i;
+                fat = true;
+            }
+        }
+        else if (!table.partitioned)
+        {
+#ifdef OS_RECOVERY_TARGET
+            raw_candidates[i] = os::boot::raw::fits<ok::usize>(disk.device->geometry().block_count);
+            if (!raw_candidates[i])
+            {
+                continue;
+            }
+#endif
+            if (fallback == disks.count)
+            {
+                fallback = i;
+            }
+        }
+    }
+    if (fallback == disks.count)
+    {
+        return failure;
+    }
+    disks.selected = fallback;
+    disks.root = disks.entries[fallback].device;
+    super = {};
+    return {};
 }
 
 void report_unsigned(ok::usize value)
@@ -70,8 +244,7 @@ ok::driver::BlockDevice* durable_device{};
 ok::driver::BlockGeometry durable_geometry{};
 bool durable_boot_complete{};
 #ifdef OS_RECOVERY_TARGET
-// The recovery image's blank disk, published as /disk/vda for the guest
-// mke2fs; halt flushes it and stops the driver.
+// Only recovery may expose raw files. Halt drains every dirty target.
 constinit os::boot::RawDiskFileSystem raw_disk;
 ok::fs::VirtualFileSystem* raw_disk_vfs{};
 bool raw_disk_published{};
@@ -95,7 +268,7 @@ JournalRoot& original_journal_root()
     return *std::launder(reinterpret_cast<JournalRoot*>(journal_storage.data()));
 }
 
-// The published Virtio disk driver, when it owns exactly this device.
+// The retained storage inventory, when it owns exactly this device.
 os::drivers::BlockDriver* driver_for(const ok::driver::BlockDevice* device)
 {
     auto* driver = os::boot::block_driver();
@@ -158,6 +331,15 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
     {
         return ok::Status::unsupported("durable root block device is not the published module device");
     }
+#ifdef OS_SETUP_TARGET
+    if (final)
+    {
+        if (auto status = os::boot::setup::drain(storage_shutdown_phase != StorageShutdownPhase::idle); !status)
+        {
+            return status;
+        }
+    }
+#endif
     return final ? driver->preflight_shutdown() : driver->shutdown_capability();
 }
 
@@ -207,18 +389,20 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
         {
             return ok::Status::unsupported("raw recovery disk is not the published module device");
         }
-        const auto geometry = raw_disk.device()->geometry();
-        if (!qualified_geometry(geometry) || geometry.block_count != raw_disk.sectors())
+        for (auto* volume = &raw_disk; volume; volume = volume->next)
         {
-            return ok::Status::unsupported("raw recovery disk geometry changed");
-        }
-        // Only the drained preflight may flush: the seal runs where a flush
-        // cannot wait for its completion, and must detect later writes.
-        if (storage_shutdown_phase == StorageShutdownPhase::idle)
-        {
-            if (auto status = raw_disk.flush(true); !status)
+            const auto geometry = volume->device()->geometry();
+            if (!qualified_geometry(geometry) || geometry.block_count != volume->sectors())
             {
-                return status;
+                return ok::Status::unsupported("raw recovery disk geometry changed");
+            }
+            // Only the drained preflight can wait for a flush.
+            if (storage_shutdown_phase == StorageShutdownPhase::idle)
+            {
+                if (auto status = volume->flush(true); !status)
+                {
+                    return status;
+                }
             }
         }
         return driver->preflight_shutdown();
@@ -332,6 +516,55 @@ ok::Status ensure_runtime_mountpoint(
     return validate(created.result.value(), true);
 }
 
+ok::Status publish_inventory(ok::fs::VirtualFileSystem& vfs, const ok::fs::ResolveContext& context)
+{
+    // /run is fresh RAM. Publish metadata only, never an alias of the writer.
+    if (!disks.count)
+    {
+        return {};
+    }
+    std::array<char, 2048> text{};
+    ok::usize used = 0;
+    const auto number = [&](ok::u64 value)
+    {
+        char digits[20];
+        ok::usize count = 0;
+        do
+        {
+            digits[count++] = static_cast<char>('0' + value % 10);
+            value /= 10;
+        } while (value);
+        text[used++] = ' ';
+        while (count)
+        {
+            text[used++] = digits[--count];
+        }
+    };
+    for (ok::usize i = 0; i < disks.count; ++i)
+    {
+        const auto& disk = disks.entries[i];
+        if (used + disk.name.size() + 34 > text.size())
+        {
+            return ok::Status::no_space("disk inventory");
+        }
+        for (char c : disk.name)
+        {
+            text[used++] = c;
+        }
+        number(disk.logical_bytes);
+        number(disk.device->geometry().block_count);
+        number(i == disks.selected);
+        number(i == disks.selected ? partition_number : 0);
+        text[used++] = '\n';
+    }
+    constexpr auto path = "/run/disks";
+    if (auto status = vfs.create(context, path, ok::fs::NodeType::regular, 0644, 0, 0); !status)
+    {
+        return status;
+    }
+    return vfs.write_file(path, std::as_bytes(std::span(text).first(used)));
+}
+
 ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
 {
     if (run_attachment.valid())
@@ -349,6 +582,16 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         return attached.status();
     }
     run_attachment = attached.value();
+#ifdef OS_SETUP_TARGET
+    if (auto status = os::boot::setup::publish(vfs, context); !status)
+    {
+        return status;
+    }
+#endif
+    if (auto status = publish_inventory(vfs, context); !status)
+    {
+        return status;
+    }
     if (auto status = vfs.create(context, "/run/user", ok::fs::NodeType::directory, 0755, 0, 0); !status)
     {
         return status;
@@ -499,7 +742,8 @@ bool realtime_for_root(ok::u32 last_write_seconds)
     journal_registration = key.value();
     vfs.set_mode(ok::fs::FileSystemMode::ext4_journaled);
     static_cast<void>(realtime_for_root(last_write_seconds));
-    report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered-data\n");
+    report_source();
+    report(" filesystem=ext4 mode=rw journal=ordered-data\n");
     auto runtime = mount_runtime_directory(vfs);
     if (runtime)
     {
@@ -510,13 +754,46 @@ bool realtime_for_root(ok::u32 last_write_seconds)
 } // namespace
 
 #ifdef OS_RECOVERY_TARGET
-// A disk without a filesystem on the recovery image becomes /disk/vda, the
-// guest mke2fs target; the next boot mounts the new volume at /target.
+// Publish unpartitioned recovery targets under their boot names.
 static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::BlockDevice& device)
 {
-    if (auto status = raw_disk.attach(device); !status)
+    auto* tail = &raw_disk;
+    ok::usize additional = 0;
+    const auto attach = [&](ok::driver::BlockDevice& target, std::string_view name) -> ok::Status
+    {
+        if (tail->device())
+        {
+            if (additional == std::size(more_raw))
+            {
+                return ok::Status::no_space("too many recovery disks");
+            }
+            tail->next = &more_raw[additional++];
+            tail = tail->next;
+        }
+        if (auto status = tail->attach(target, name, additional + 2); !status)
+        {
+            return status;
+        }
+        report("OK_RECOVERY target=raw device=/disk/");
+        report(name);
+        report(" sectors=");
+        report_unsigned(static_cast<ok::usize>(tail->sectors()));
+        report("\n");
+        return {};
+    };
+    if (auto status = attach(device, disks.count ? disks.entries[disks.selected].name : "vda"); !status)
     {
         return status;
+    }
+    for (ok::usize i = 0; i < disks.count; ++i)
+    {
+        if (i != disks.selected && raw_candidates[i])
+        {
+            if (auto status = attach(*disks.entries[i].device, disks.entries[i].name); !status)
+            {
+                return status;
+            }
+        }
     }
     if (auto status =
             ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true}, "/disk");
@@ -530,9 +807,6 @@ static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::B
     }
     raw_disk_vfs = &vfs;
     raw_disk_published = true;
-    report("OK_RECOVERY target=raw device=/disk/vda sectors=");
-    report_unsigned(static_cast<ok::usize>(raw_disk.sectors()));
-    report("\n");
     return {};
 }
 #endif
@@ -546,59 +820,40 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
     {
         return status;
     }
-    // The Virtio disk driver is the native module /lib/modules/virtio-blk.okmod.
     auto driver = os::boot::acquire_block_driver();
-    auto disk = driver ? ok::Result<ok::driver::BlockDevice*>(&driver.value()->device())
-                       : ok::Result<ok::driver::BlockDevice*>(driver.status());
-    if (!disk)
+    if (!driver)
     {
-        if (disk.status().code() != ok::StatusCode::not_found && disk.status().code() != ok::StatusCode::unsupported)
+        if (driver.status().code() != ok::StatusCode::not_found
+            && driver.status().code() != ok::StatusCode::unsupported)
         {
-            return disk.status();
+            return driver.status();
         }
-#ifdef OS_PRODUCT_ROOT
-        return disk.status();
+#if defined(OS_PRODUCT_ROOT) || defined(OS_SETUP_TARGET)
+        return driver.status();
 #endif
         report("OK_STORAGE source=archive reason=no-supported-device\n");
         return mount_runtime_directory(vfs);
     }
-    std::array<std::byte, 1024> super{};
-    if (auto status = disk.value()->read_blocks(2, super); !status.ok())
+    Super super{};
+    bool fat{};
+    if (auto status = select_root(super, fat); !status.ok())
     {
         return status;
     }
+    auto* disk = &driver.value()->device();
+    report("OK_BOOT_DISK name=");
+    report(disks.entries[disks.selected].name);
+    report(" partition=");
+    report_unsigned(partition_number);
+    report("\n");
     if (super[56] != std::byte{0x53} || super[57] != std::byte{0xef})
     {
 #ifdef OS_PRODUCT_ROOT
         return ok::Status::unsupported("product requires an ext4 root disk");
 #endif
-        std::array<std::byte, 512> boot{};
-        if (auto status = disk.value()->read_blocks(0, boot); !status)
+        if (fat)
         {
-            return status;
-        }
-        const auto signature = [&](ok::usize offset, std::string_view value)
-        {
-            for (ok::usize i = 0; i < value.size(); ++i)
-            {
-                if (boot[offset + i] != static_cast<std::byte>(value[i]))
-                {
-                    return false;
-                }
-            }
-            return true;
-        };
-        // The FAT32 type string is informational; admit valid unlabelled BPBs
-        // through the checked kernel parser, then validate the entire provider.
-        ok::fs::FatVolume candidate;
-        const auto fat_probe = candidate.mount(*disk.value());
-        if (!fat_probe && fat_probe.code() == ok::StatusCode::io_error)
-        {
-            return fat_probe;
-        }
-        if (fat_probe || signature(3, "EXFAT   ") || signature(82, "FAT32   "))
-        {
-            if (auto status = media_filesystem.mount(*disk.value(), true); !status)
+            if (auto status = media_filesystem.mount(*disk, true); !status)
             {
                 return status;
             }
@@ -622,17 +877,18 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
             {
                 return status;
             }
+            report_source();
             report(
                 media_filesystem.info().variant == ok::fs::FatVariant::fat32
-                    ? "OK_STORAGE scope=hardware source=virtio filesystem=fat32 mode=rw mount=/media\n"
-                    : "OK_STORAGE scope=hardware source=virtio filesystem=exfat mode=rw mount=/media\n"
+                    ? " filesystem=fat32 mode=rw mount=/media\n"
+                    : " filesystem=exfat mode=rw mount=/media\n"
             );
         }
         else
         {
             report("OK_STORAGE source=archive reason=unrecognized-media\n");
 #ifdef OS_RECOVERY_TARGET
-            if (auto status = publish_raw_disk(vfs, *disk.value()); !status)
+            if (auto status = publish_raw_disk(vfs, *disk); !status)
             {
                 return status;
             }
@@ -649,7 +905,7 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
     // bounded mounted-metadata provider.
     if (journalled)
     {
-        return mount_journalled_root(*disk.value(), vfs, last_write_seconds);
+        return mount_journalled_root(*disk, vfs, last_write_seconds);
     }
 #endif
     // The kernel selects its writer from the volume: a journal selects the
@@ -678,7 +934,7 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
     // A journalled root caches file pages in kernel frames (write-back) and
     // batches operations; sync, fsync, size and age commit them.
     options.page_memory = ok::fs::storage_page_memory();
-    if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok())
+    if (auto status = root_filesystem.mount(*disk, options); !status.ok())
     {
         return status;
     }
@@ -715,14 +971,15 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
         // An idle batch commits by age from the kernel's housekeeping pass.
         ok::fs::set_storage_housekeeping([](void*, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
         durable_vfs = &vfs;
-        durable_device = disk.value();
-        durable_geometry = disk.value()->geometry();
+        durable_device = disk;
+        durable_geometry = disk->geometry();
     }
     vfs.set_mode(ok::fs::FileSystemMode::ext4_read_write);
     const auto durable = root_filesystem.durable_report();
     if (durable.profile == ok::fs::Ext4WriterProfile::durable)
     {
-        report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable");
+        report_source();
+        report(" filesystem=ext4 mode=rw journal=ordered writer=durable");
         report(durable.metadata_csum ? " csum=1" : " csum=0");
         report(durable.dir_index ? " htree=1" : " htree=0");
         report(" replayed=");
@@ -738,7 +995,8 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
         {
             return ok::Status::fault("journalled ext4 root did not select the durable writer");
         }
-        report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n");
+        report_source();
+        report(" filesystem=ext4 mode=rw journal=none\n");
     }
 #ifdef OK_MAINTAINED_ROOT
     report(
@@ -928,11 +1186,14 @@ static ok::Status storage_seal(ok::fs::VirtualFileSystem& vfs, const ok::Shutdow
         // flushed by fsync or the preflight; then stop the driver. /disk
         // stays mounted; its writes now fail.
         storage_shutdown_phase = StorageShutdownPhase::freezing;
-        if (raw_disk.dirty())
+        for (auto* volume = &raw_disk; volume; volume = volume->next)
         {
-            return storage_shutdown_fail(
-                ok::Status::busy("raw recovery disk was written after the shutdown preflight")
-            );
+            if (volume->dirty())
+            {
+                return storage_shutdown_fail(
+                    ok::Status::busy("raw recovery disk was written after the shutdown preflight")
+                );
+            }
         }
         storage_shutdown_phase = StorageShutdownPhase::resetting;
         auto* driver = driver_for(raw_disk.device());

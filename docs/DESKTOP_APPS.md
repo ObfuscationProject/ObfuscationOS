@@ -12,6 +12,15 @@ image with `--desktop_backend=wayland`. See the
 [original application results](qualification/DESKTOP_APPS.md) and the
 [current system map](ARCHITECTURE.md).
 
+The [live installer](INSTALLING.md) is `wlinstall` on either backend.
+Its pages and first-start screens share `apps/gui/installer`. The window
+runs as the live user. Only `setupd` opens the raw installation targets.
+The fixed local protocol has no caller-supplied paths or write offsets.
+Installation requires a fresh list ticket and the exact displayed name.
+Review focuses the confirmation field. Until the name matches, the install
+button is disabled and skipped by Tab. Free space creates a GPT partition.
+On the installed image only the greeter can save first-start choices.
+
 ## Processes
 
 ```
@@ -40,7 +49,7 @@ The C11 application interface is in [gui.h](../lib/gui/gui.h).
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
-| `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
+| `keymap.c` | evdev key codes to key symbols and text using US or UK ASCII punctuation, with modifiers from `wl_keyboard.modifiers` (XKB default masks) |
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
@@ -996,7 +1005,7 @@ Its popups use that connection and its poll loop.
   Refusal of a popup slot or first buffer for lack of space selects the
   inline menu. Shell popups and their limits are described
   in [Desktop shell](DESKTOP_SHELL.md#native-windows).
-- The US keymap and repeat code handle direct text entry. A late
+- The selected keymap and repeat code handle direct text entry. A late
   release cannot stop a newer repeat or click with a different press
   serial on the same desktop. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate

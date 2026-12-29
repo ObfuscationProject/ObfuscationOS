@@ -61,6 +61,7 @@ byte. The serial console runs `/bin/getty` as an independent simple service.
 | `resolved` | `/bin/resolved` | `/run/resolved.sock` listening | [Local resolver](qualification/NATIVE_RESOLVER.md) |
 | `compositor` | `/bin/compositor` (Wayland) | lease acquired and first frame presented | [COMPOSITOR](COMPOSITOR.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
+| `setupd` | `/bin/setupd` (native) | simple, with peer checks for each request | [installation and first start](INSTALLING.md) |
 | `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
 `config/services-desktop.conf` orders them `devd`, `seatd` (after devd),
@@ -68,6 +69,9 @@ byte. The serial console runs `/bin/getty` as an independent simple service.
 sessiond starts the greeter and the session itself. The console must not depend on a service an
 operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
+On a freshly installed desktop, automatic netd startup waits for publication
+of the first ordinary account and removal of the offline marker. Choosing
+Skip network leaves that marker in place. Explicit netd commands still run.
 
 [PID1](native-init.md#maintenance-console-and-service-supervision) waits for
 exits and descriptor events between graph actions. The single-client servers

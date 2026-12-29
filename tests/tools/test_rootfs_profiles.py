@@ -185,7 +185,14 @@ class RootfsProfileTests(unittest.TestCase):
                 self.run_stage("mixed", *args)
             desktop["mode"] = "debug"
             self.assertFalse((self.work / "mixed").exists())
-            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
+            matched = self.run_stage("matched", *args)
+            self.assertTrue((matched / "bin/sessiond").is_file())
+            self.assertFalse((matched / "bin/setupd").exists())
+            with self.assertRaisesRegex(SystemExit, "wlinstall"):
+                self.run_stage("old-desktop", *args, "--setup")
+            desktop["programs"].append("wlinstall")
+            (self.apps / "setupd.elf").write_bytes(b"native helper")
+            self.assertEqual((self.run_stage("setup", *args, "--setup") / "bin/setupd").read_bytes(), b"native helper")
 
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
@@ -289,14 +296,22 @@ class RootfsProfileTests(unittest.TestCase):
 
     def test_product_boot_archive_only_carries_drivers(self):
         import mkarchive
-        module = self.work / "virtio-blk.okmod"
-        module.write_bytes(b"driver")
-        product = self.run_stage("boot", "--profile", "product-boot", "--driver-module", str(module))
-        self.assertEqual([p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()],
-                         ["lib/modules/virtio-blk.okmod"])
+        modules = []
+        targets = (ROOT / "xmake/targets.lua").read_text()
+        for name in ("virtio-blk", "nvme", "ahci"):
+            self.assertIn(f'["{name}"] = {{', targets)
+            self.assertIn(f'lib_modules_{name}.okmod', targets)
+            module = self.work / f"{name}.okmod"
+            module.write_bytes(b"driver")
+            modules.extend(("--driver-module", str(module)))
+        product = self.run_stage("boot", "--profile", "product-boot", *modules)
+        paths = [f"lib/modules/{name}.okmod" for name in ("ahci", "nvme", "virtio-blk")]
+        self.assertEqual(sorted(p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()), paths)
         packed = mkarchive.pack(product)
-        self.assertIn(b"/lib/modules/virtio-blk.okmod", packed)
-        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue"))
+        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue", *modules))
+        for path in paths:
+            self.assertIn(("/" + path).encode(), packed)
+            self.assertIn(("/" + path).encode(), rescue)
         for name in (*stage.ACCEPTANCE_APPS, "oksh"):
             self.assertNotIn(f"/bin/{name}".encode(), packed)
             self.assertIn(f"/bin/{name}".encode(), rescue)

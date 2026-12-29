@@ -1,13 +1,14 @@
 /*
- * okgui keys: evdev key codes to key symbols and text with a built-in US
- * layout. The compositor announces no XKB keymap yet (docs/COMPOSITOR.md:
+ * okgui keys: evdev key codes to key symbols and text with built-in US and UK ASCII
+ * layouts. The compositor announces no XKB keymap yet (docs/COMPOSITOR.md:
  * `wl_keyboard.keymap` is `no_keymap`), and xkbcommon is not ported, so a
  * keymap file the compositor may send later is ignored here; text input is
- * the US layout's printable ASCII. CJK text reaches the applications through
+ * limited to printable ASCII in both layouts. CJK text reaches the applications through
  * files and programs, not through an input method (a later increment).
  */
 #include "gui.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* Unshifted and shifted characters for evdev codes 0..57. */
@@ -125,6 +126,22 @@ void gui_key_translate(uint32_t code, uint32_t mods, int pressed, gui_key* out)
     {
         out->sym = GUI_KEY_F1 + (int)(code - KEY_F1);
         return;
+    }
+    const char* layout = getenv("OK_KEYBOARD");
+    if (layout && !strcmp(layout, "gb"))
+    {
+        const int upper = (mods & GUI_MOD_SHIFT) != 0;
+        char mapped = code == 86            ? (upper ? '|' : '\\')
+                      : code == 43          ? (upper ? '~' : '#')
+                      : upper && code == 3  ? '"'
+                      : upper && code == 40 ? '@'
+                                            : 0;
+        if (mapped)
+        {
+            out->sym = GUI_KEY_CHAR;
+            out->utf8[0] = mapped;
+            return;
+        }
     }
     if (code >= sizeof(plain) || !plain[code])
     {

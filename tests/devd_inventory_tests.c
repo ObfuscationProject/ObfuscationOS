@@ -107,6 +107,24 @@ static void inventory(void)
     dd_reset(&a);
     assert(!dd_add(&a, &e) && dd_encode(&a, 1, text, sizeof(text)));
     assert(strstr(text, "node path=/dev/null type=char inode=3 dev=unreported mode=0666 uid=0 gid=0\n"));
+    dd_reset(&a);
+    const char disks[] = "sata40p2 512 9000 0 0\nnvme32n7 4096 17179869184 1 2\n";
+    assert(!dd_disks(&a, disks, sizeof(disks) - 1));
+    dd_sort(&a);
+    assert(a.count == 2 && dd_encode(&a, 8, text, sizeof(text)));
+    assert(strstr(text, "disk name=nvme32n7 logical_bytes=4096 sectors512=17179869184 selected=1 partition=2\n"));
+    assert(strstr(text, "disk name=sata40p2 logical_bytes=512 sectors512=9000 selected=0 partition=0\n"));
+    const char* invalid[] = {
+        "a 512 1 1 0\na 512 1 0 0\n",
+        "a 512 1 1 0\nb 512 1 1 0\n",
+        "a 512 18446744073709551616 1 0\n",
+        "a 512 1 0 2\n",
+        "a 4096 1 1 0"
+    };
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); ++i)
+    {
+        assert(dd_disks(&a, invalid[i], strlen(invalid[i])) && a.count == 2);
+    }
     /* Capacity and names. */
     dd_reset(&a);
     for (unsigned i = 0; i < DD_ENTRIES; ++i)

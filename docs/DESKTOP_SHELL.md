@@ -106,7 +106,7 @@ that dies ends its session; `sessiond` sees to both.
 | `names.c` | settings of the system and of the user (below); `gui_text(en, zh)` picks a string by the locale |
 
 A password field (`GUI_SECRET`) draws dots, takes no input method, and offers
-nothing to the clipboard. The keyboard uses the US layout. A password takes
+nothing to the clipboard. The keyboard defaults to US. First start also offers UK ASCII punctuation. A password takes
 1–128 ASCII bytes. Extra keystrokes count as overflow and prevent enrolment,
 login and unlocking. Backspace removes excess characters first. Ctrl+U
 clears the field. A first account name takes 1–31 characters, starting with
@@ -126,12 +126,20 @@ greeter's own socket, with exclusive keyboard focus.
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
 
-The greeter waits for `END` before showing a form. An empty snapshot selects
+On [installation media](INSTALLING.md), sessiond admits a temporary
+`live` user only with the boot-created RAM marker. It starts the installer
+as that user when the session is first shown. On the installed image the
+greeter collects language, keyboard, time zone and background before the
+first account. It offers networking before sending `ENROLL_LOGIN`.
+A root-only snapshot opens the first-user form directly during setup.
+
+The greeter waits for `END` before showing an account form. An empty snapshot selects
 enrollment. Otherwise the list starts with the administrator. When only
 `root` is listed, **Create account** opens the first-user form alongside the
 option to return to login. Enter the existing root password twice. Sessiond
 checks it and allows creation only before the first ordinary account exists
-and with no pending change. An interrupted
+and with no pending change, except for [resumption of the original
+setup addition](native-users.md#login-and-session-entry). An interrupted
 reply is discarded and never enables enrollment. Escape can dismiss a
 discovery error without cancelling the next retry. Idle enrollment and login
 refresh every ten seconds, on `created` and when `WATCH` reconnects. This

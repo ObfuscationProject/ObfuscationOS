@@ -770,7 +770,8 @@ static long host_job(long number, long fd, long b, long c)
         if (number == OK_SYS_JOB_FORK)
         {
             pid_t pid = fork();
-            if (pid > 0)
+            // A short-lived pr_add child must not replace the monitored session leader.
+            if (pid > 0 && host_jobs[i].leader < 0)
             {
                 host_jobs[i].leader = pid;
                 assert(write((int)fd, &pid, sizeof(pid)) == sizeof(pid));

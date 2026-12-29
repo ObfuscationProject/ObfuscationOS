@@ -187,6 +187,8 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
                 continue
             build = getattr(args, component + "_build").resolve()
             for name in ([COMPOSITORS[args.desktop_backend]] if component == "compositor" else manifest["programs"]):
+                if name == "wlinstall" and not getattr(args, "setup", False):
+                    continue
                 source, target = Path(directory) / name, out / "bin" / name
                 copy_admitted(build, manifest, f"stage/bin/{name}", source, 0o600)
                 with source.open("rb") as program:
@@ -315,6 +317,7 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apps-dir", required=True)
+    parser.add_argument("--setup", action="store_true")
     parser.add_argument("--out", required=True)
     parser.add_argument("--managed-init-build", type=Path)
     parser.add_argument("--managed-init-manifest-sha256")
@@ -576,6 +579,10 @@ def main() -> int:
         except ValueError as error:
             raise SystemExit(str(error)) from error
 
+    if args.setup:
+        if not args.desktop_session or args.session_stand_ins or "wlinstall" not in desktop["desktop"]["programs"]:
+            raise SystemExit("setup requires a desktop build with wlinstall")
+        apps = (*apps, "setupd")
     apps_dir = Path(args.apps_dir)
 
     def source(app: str) -> Path:

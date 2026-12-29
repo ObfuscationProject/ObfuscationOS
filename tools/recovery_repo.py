@@ -10,9 +10,9 @@ The output is the okcrt rescue tree plus:
 
   bin/pkg, etc/pkg/keys/<id>.pub   the package manager and its trusted key
   target/                          where the recovery image mounts the disk
-  disk/                            where it publishes a blank disk (vda)
+  disk/                            where it publishes blank disks by name
   bin/mke2fs, bin/e2fsck           the guest e2fsprogs port (ports/e2fsprogs),
-                                   with --e2fsprogs-build: `pkg format /disk/vda`
+                                   with --e2fsprogs-build: `pkg format /disk/NAME`
   srv/recovery/                    the signed recovery repository:
       base-<version>.okpkg         system package: the rescue tree with pkg
                                    and the key (what the installer lays down)

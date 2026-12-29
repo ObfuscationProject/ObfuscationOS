@@ -1,5 +1,8 @@
 # Running the desktop
 
+For the live installation image and first start, see
+[Installing ObfuscationOS](INSTALLING.md).
+
 This page takes a checkout to a desktop in a QEMU window. Every architecture
 works the same way; `x86_64` is the example. The first build takes some
 minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
@@ -109,6 +112,10 @@ the image on the first start and then kept, with its accounts, documents and
 settings, and also with its programs: after a rebuild, `xmake qemu-desktop
 --fresh` starts over with the new image and **loses what was on the old disk**.
 `--disk=FILE` names another one, so that several machines can exist.
+On a [PCI profile](STORAGE.md), select `--storage=nvme` or
+`--storage=ahci` to attach the same image through a different controller.
+Virtio remains the default. The Python runner accepts additional snapshot
+disks with `--extra-disk ahci=FILE` or `--extra-disk nvme=FILE`.
 
 The network needs a QEMU with user networking. The packaged QEMU has none, and
 the machine says at the start that it has no network. If the host has another
@@ -351,7 +358,7 @@ Press Ctrl+Q to close this guide.
 
 Open **Settings → Password** or type `passwd` in Terminal. Enter your current
 password, then type the new one twice. Use 1–128 printable ASCII characters
-on the US keyboard. In Settings, Enter advances through the fields and
+on the selected keyboard layout. In Settings, Enter advances through the fields and
 submits the last one. Escape clears the form and goes back. Switching away
 clears the fields too. In Terminal, Ctrl+C cancels a prompt.
 

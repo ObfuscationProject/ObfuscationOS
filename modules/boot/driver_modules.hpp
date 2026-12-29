@@ -25,6 +25,35 @@ ok::Status preload_driver_modules();
 // preload_driver_modules. Their failures do not stop the boot.
 ok::Status attach_seat_devices();
 
+// Filled once under the boot lock. A partition keeps its parent disk's owner.
+struct DiskCatalog
+{
+    std::array<drivers::Disk, 34> entries{};
+    ok::usize count{};
+    ok::usize selected{};
+    ok::driver::BlockDevice* root{};
+
+    ok::Status append(drivers::Disk disk)
+    {
+        if (count == entries.size() || !disk.device || disk.name.empty() || disk.name.size() > 24
+            || (disk.logical_bytes != 512 && disk.logical_bytes != 4096))
+        {
+            return ok::Status::fault("invalid disk publication");
+        }
+        for (ok::usize i = 0; i < count; ++i)
+        {
+            if (entries[i].name == disk.name || entries[i].device == disk.device)
+            {
+                return ok::Status::fault("duplicate disk publication");
+            }
+        }
+        entries[count++] = disk;
+        return {};
+    }
+};
+
+inline constinit DiskCatalog disks{};
+
 // Acquire each published device once (loading its module if needed); later
 // calls return the first result.
 ok::Result<drivers::BlockDriver*> acquire_block_driver();

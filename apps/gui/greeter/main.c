@@ -1,8 +1,8 @@
 /*
  * wlgreeter: the login screen, the first account and the lock screen
- * (docs/DESKTOP_SHELL.md), a Wayland client on okgui's shell part. It runs as
+ * (docs/DESKTOP_SHELL.md), a client of okgui's shell layer. It runs as
  * the greeter user, draws one surface on the lock layer and asks sessiond
- * (OKSESS1); it has no other right.
+ * (OKSESS1). First start can also save preferences through setupd.
  *
  *   wlgreeter [--sessiond PATH] [--font-dir DIR]
  *
@@ -20,6 +20,7 @@
  *   OK_GREETER exit=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../installer/setup.h"
 #include "greeter.h"
 #include "shell.h"
 
@@ -27,6 +28,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -37,6 +39,8 @@
 struct greeter
 {
     gr_app app;
+    struct setup first;
+    int live;
     gui_shell* shell;
     gui_layer* layer;
     const char* sessiond;
@@ -84,9 +88,52 @@ static void drop_call(struct greeter* g)
     sc_stop(&g->call);
 }
 
+static int wizard(const struct greeter* g)
+{
+    return g->first.first && g->first.page != ACCOUNT && g->app.mode != GR_POWER && g->app.mode != GR_LOCK;
+}
+
+static void setup_input(struct greeter* g)
+{
+    if (setup_poll(&g->first))
+    {
+        gui_names_configure(GUI_NAMES_PLAIN, g->first.prefs.language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+        setenv("OK_KEYBOARD", g->first.prefs.keyboard ? "gb" : "us", 1);
+        g->app.system_locale = gui_names_locale();
+        if (g->first.page == ACCOUNT)
+        {
+            gr_size(&g->app, g->first.prefs.large);
+        }
+        g->app.system_wallpaper = g->app.wallpaper = g->first.prefs.look;
+        gui_layer_redraw(g->layer);
+    }
+}
+
 /* Send what the core asks for. */
 static void pump(struct greeter* g)
 {
+    if (wizard(g))
+    {
+        return;
+    }
+    if (g->first.first && !g->first.submitted && g->app.wanted == SC_ENROLL_LOGIN)
+    {
+        g->first.page = NETWORK;
+        g->first.focus = NEXT;
+        g->first.prefs.language = gui_names_locale() == GUI_LOCALE_ZH;
+        g->first.total = 0;
+        gui_layer_redraw(g->layer);
+        return;
+    }
+    if (g->live && !g->app.busy && g->call.fd < 0 && (g->app.mode == GR_STARTING || g->app.mode == GR_LOCK))
+    {
+        strcpy(g->app.users[0], "live");
+        g->app.user = 0;
+        g->app.secret.bytes[0] = '1';
+        g->app.secret.length = 1;
+        g->app.busy = 1;
+        g->app.wanted = g->app.mode == GR_LOCK ? SC_UNLOCK : SC_AUTHENTICATE;
+    }
     gr_call next;
     while (gr_take(&g->app, &next))
     {
@@ -143,6 +190,14 @@ static void start_watch(struct greeter* g)
 static void tick(void* user)
 {
     struct greeter* g = user;
+    if (wizard(g))
+    {
+        setup_input(g);
+        if (wizard(g))
+        {
+            return;
+        }
+    }
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
@@ -247,12 +302,16 @@ static void ready(void* user, int fd, short revents)
 #ifdef OK_GUI_NATIVE
 static int text_state(void* user, gui_text_state* out)
 {
-    return gr_text_state(&((struct greeter*)user)->app, out);
+    return !wizard(user) && gr_text_state(&((struct greeter*)user)->app, out);
 }
 
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct greeter* g = user;
+    if (wizard(g))
+    {
+        return;
+    }
     gr_text_edit(&g->app, edit);
     damage(g, gr_card_area(&g->app));
 }
@@ -261,6 +320,23 @@ static void text_edit(void* user, const gui_text_edit* edit)
 static void key(void* user, const gui_key* event)
 {
     struct greeter* g = user;
+    if (wizard(g))
+    {
+        setup_key(&g->first, event);
+        setenv("OK_KEYBOARD", g->first.prefs.keyboard ? "gb" : "us", 1);
+        setup_input(g);
+        gui_layer_redraw(g->layer);
+        return;
+    }
+    if (g->first.first && event->sym == GUI_KEY_F2 && event->pressed == 1 && !g->app.busy)
+    {
+        if (!gr_size(&g->app, !g->app.large))
+        {
+            g->first.prefs.large = g->app.large;
+        }
+        gui_layer_redraw(g->layer);
+        return;
+    }
     gui_widget* field = gui_focused(&g->app.ui);
     int editing = field && (field->kind == GUI_ENTRY || field->kind == GUI_SECRET) && event->sym != GUI_KEY_TAB
                   && event->sym != GUI_KEY_ENTER && event->sym != GUI_KEY_ESCAPE;
@@ -292,6 +368,17 @@ static void pointer_cancel(void* user)
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct greeter* g = user;
+    if (wizard(g))
+    {
+        if (button == 0x110 && pressed == 1)
+        {
+            setup_click(&g->first, x, y);
+            setenv("OK_KEYBOARD", g->first.prefs.keyboard ? "gb" : "us", 1);
+            setup_input(g);
+            gui_layer_redraw(g->layer);
+        }
+        return;
+    }
     gr_pointer_button(&g->app, x, y, button, pressed);
     pump(g);
     if (g->app.ui.dirty)
@@ -303,6 +390,10 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
 static void wheel(void* user, int x, int y, int steps)
 {
     struct greeter* g = user;
+    if (wizard(g))
+    {
+        return;
+    }
     gr_wheel(&g->app, x, y, steps);
     if (g->app.ui.dirty)
     {
@@ -318,6 +409,16 @@ static void draw(void* user, gui_canvas* canvas)
             && gr_resize(&g->app, canvas->width, canvas->height)))
     {
         gui_shell_quit(g->shell, fail("resize"));
+        return;
+    }
+    if (wizard(g))
+    {
+        int x = (canvas->width - WIDTH) / 2, y = (canvas->height - HEIGHT) / 2;
+        gui_wallpaper_draw(canvas, g->first.prefs.look, g->app.data);
+        gui_box_shadow(canvas, x, y, WIDTH, HEIGHT, 8, 5, OK_THEME_SHADOW);
+        setup_draw(&g->first, canvas, x, y);
+        snprintf(g->drawn, sizeof(g->drawn), "setup=%d", g->first.page);
+        g->drawn_filled = g->app.secret.length || g->app.again.length;
         return;
     }
     gr_draw(&g->app, canvas);
@@ -424,6 +525,23 @@ int main(int argc, char** argv)
     {
         return fail("layout");
     }
+    struct stat marker;
+    g.live = !lstat(SETUP_SESSION, &marker);
+    if (!g.live && !lstat(SETUP_FIRST, &marker) && lstat("/etc/users.db", &marker) && errno == ENOENT
+        && (!mode || strcmp(mode, "lock")))
+    {
+        char* checkpoint = NULL;
+        size_t size = 0;
+        gui_read_regular(SETUP_SETTINGS, 4096, &checkpoint, &size);
+        setup_init(&g.first, 1, checkpoint);
+        free(checkpoint);
+        g.app.first_start = 1;
+        g.first.network = !lstat("/bin/netd", &marker);
+        if (!setup_fonts(&g.first, fonts) || gr_size(&g.app, g.first.prefs.large))
+        {
+            return fail("setup fonts");
+        }
+    }
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {
@@ -450,6 +568,10 @@ int main(int argc, char** argv)
     tick(&g);
     gui_shell_set_timer(g.shell, 1000);
     int status = gui_shell_run(g.shell);
+    if (g.first.first)
+    {
+        setup_free(&g.first);
+    }
     gr_free(&g.app);
     sc_stop(&g.call);
     sc_stop(&g.watch);

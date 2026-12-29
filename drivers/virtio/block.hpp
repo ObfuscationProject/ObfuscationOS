@@ -9,6 +9,7 @@ namespace os::drivers
 // The returned device has static lifetime. A missing transport returns not_found.
 // The original attempt is one-shot; failed queue ownership is never reconstructed.
 ok::Result<ok::driver::BlockDevice*> probe_virtio_block();
+ok::Result<ok::driver::BlockDevice*> probe_installation_peer();
 
 // Only the drained check requires an idle queue.
 // This neither stops producers nor releases the device's static DMA storage.

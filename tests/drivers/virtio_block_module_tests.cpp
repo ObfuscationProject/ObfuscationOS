@@ -42,6 +42,11 @@ Status native_module_free(const NativeModuleContext&, void*, usize)
 
 namespace os::drivers
 {
+Result<driver::BlockDevice*> probe_installation_peer()
+{
+    return &other;
+}
+
 Status abort_virtio_block_probe()
 {
     std::abort();
@@ -78,7 +83,7 @@ ok::Status ok::native_module_publish_device(
 )
 {
     assert(
-        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v2"
+        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v3"
         && object == &::block
     );
     return {};
@@ -91,6 +96,7 @@ int main()
     assert(!init(context) && !probes);
     refuse_registration = false;
     assert(init(context) && registered_shutdown && probes == 1);
+    assert(::block.installation_peer().value() == &other && &::block.device() == &original);
     using enum ModuleShutdownPhase;
     for (auto phase : {capability, preflight, stop})
     {

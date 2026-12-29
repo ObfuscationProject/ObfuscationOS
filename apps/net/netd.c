@@ -728,6 +728,24 @@ static void settle(const struct config* config, struct outcome* result, const st
     report(config, result);
 }
 
+static int setup_wait(void)
+{
+    struct stat marker;
+    if (lstat("/etc/okgui/first", &marker))
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
+    if (lstat("/etc/users.db", &marker))
+    {
+        return errno == ENOENT ? 1 : -1;
+    }
+    if (lstat("/etc/okgui/offline", &marker))
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
+    return 1;
+}
+
 int main(int argc, char** argv)
 {
     const char* path = NET_CONFIG_PATH;
@@ -754,6 +772,19 @@ int main(int argc, char** argv)
         else
         {
             usage();
+        }
+    }
+    if (argc == 1)
+    {
+        // Only a freshly installed desktop can defer automatic network configuration.
+        int wait;
+        while ((wait = setup_wait()) > 0)
+        {
+            sleep(1);
+        }
+        if (wait < 0)
+        {
+            return 1;
         }
     }
     struct config config;

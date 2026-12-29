@@ -109,6 +109,11 @@ public:
         return index < 6 ? sizes_[index] : 0;
     }
 
+    [[nodiscard]] u8 devfn() const
+    {
+        return static_cast<u8>(slot_ * 8 + function_);
+    }
+
     [[nodiscard]] u16 vendor() const
     {
         return static_cast<u16>(config32(0));

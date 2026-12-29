@@ -19,6 +19,11 @@ public:
         return *device_;
     }
 
+    Result<driver::BlockDevice*> installation_peer() override
+    {
+        return os::drivers::probe_installation_peer();
+    }
+
     Status shutdown_capability() const override
     {
         return os::drivers::capability_virtio_block_shutdown(*device_);

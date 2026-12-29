@@ -66,7 +66,8 @@ void dd_sort(struct dd_snapshot* snapshot)
 static int same(const struct dd_entry* a, const struct dd_entry* b)
 {
     return a->type == b->type && a->major == b->major && a->minor == b->minor && a->mode == b->mode && a->uid == b->uid
-           && a->gid == b->gid && a->inode == b->inode;
+           && a->gid == b->gid && a->inode == b->inode && a->logical_bytes == b->logical_bytes
+           && a->sectors == b->sectors && a->partition == b->partition;
 }
 
 unsigned dd_diff(
@@ -210,6 +211,17 @@ size_t dd_encode(const struct dd_snapshot* snapshot, uint64_t generation, char* 
             put_number(&o, e->uid, 10, 0);
             put(&o, " gid=");
             put_number(&o, e->gid, 10, 0);
+        }
+        else if (e->kind == DD_DISK)
+        {
+            put(&o, "disk name=");
+            put(&o, e->name);
+            put(&o, " logical_bytes=");
+            put_number(&o, e->logical_bytes, 10, 0);
+            put(&o, " sectors512=");
+            put_number(&o, e->sectors, 10, 0);
+            put(&o, e->type == '1' ? " selected=1 partition=" : " selected=0 partition=");
+            put_number(&o, e->partition, 10, 0);
         }
         else if (e->kind == DD_CPU)
         {
@@ -380,6 +392,74 @@ static int name_ok(const char* text, size_t length, size_t capacity)
         }
     }
     return 1;
+}
+
+int dd_disks(struct dd_snapshot* snapshot, const char* text, size_t size)
+{
+    const unsigned initial = snapshot->count;
+    unsigned selected = 0;
+    for (size_t at = 0; at < size;)
+    {
+        size_t end = at;
+        while (end < size && text[end] != '\n')
+        {
+            ++end;
+        }
+        const char* field[5];
+        size_t length[5];
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            if (word(text, end, &at, &field[i], &length[i]))
+            {
+                goto invalid;
+            }
+        }
+        struct dd_entry disk = {.kind = DD_DISK};
+        if (end == size || at != end || !name_ok(field[0], length[0], DD_PATH)
+            || decimal(field[1], length[1], 4096, &disk.logical_bytes)
+            || (disk.logical_bytes != 512 && disk.logical_bytes != 4096) || length[2] > 20 || field[2][0] == '0'
+            || length[3] != 1 || (field[3][0] != '0' && field[3][0] != '1')
+            || decimal(field[4], length[4], 128, &disk.partition))
+        {
+            goto invalid;
+        }
+        disk.type = field[3][0];
+        selected += disk.type == '1';
+        if (selected > 1 || (disk.partition && disk.type != '1'))
+        {
+            goto invalid;
+        }
+        memcpy(disk.name, field[0], length[0]);
+        for (unsigned i = initial; i < snapshot->count; ++i)
+        {
+            if (!strcmp(snapshot->entries[i].name, disk.name))
+            {
+                goto invalid;
+            }
+        }
+        for (size_t i = 0; i < length[2]; ++i)
+        {
+            unsigned digit = (unsigned)(field[2][i] - '0');
+            if (digit > 9 || disk.sectors > UINT64_MAX / 10
+                || (disk.sectors == UINT64_MAX / 10 && digit > UINT64_MAX % 10))
+            {
+                goto invalid;
+            }
+            disk.sectors = disk.sectors * 10 + digit;
+        }
+        if (dd_add(snapshot, &disk))
+        {
+            goto invalid;
+        }
+        at = end + 1;
+    }
+    if (selected)
+    {
+        return 0;
+    }
+invalid:
+    snapshot->count = initial;
+    return -1;
 }
 
 int dd_config_parse(const char* bytes, size_t size, struct dd_config* config)

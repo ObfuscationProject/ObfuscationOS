@@ -1,0 +1,91 @@
+#pragma once
+#include "../../drivers/module_interfaces.hpp"
+#include "partition_table.h"
+
+namespace os::boot
+{
+using Extent = setup_extent;
+
+// Normalize native LBAs once. All subsequent filesystem offsets are relative.
+class Partition final : public ok::driver::BlockDevice
+{
+public:
+    void bind(ok::driver::BlockDevice& parent, Extent extent)
+    {
+        parent_ = &parent;
+        extent_ = extent;
+    }
+
+    ok::driver::BlockGeometry geometry() const override
+    {
+        const auto disk = parent_->geometry();
+        return {
+            extent_.sectors,
+            512,
+            disk.writable && disk.block_size == 512 && extent_.first <= disk.block_count
+                && extent_.sectors <= disk.block_count - extent_.first
+        };
+    }
+
+    ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
+    {
+        return fits(first, out.size()) ? parent_->read_blocks(extent_.first + first, out)
+                                       : ok::Status::invalid_argument("partition read");
+    }
+
+    ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
+    {
+        return fits(first, in.size()) ? parent_->write_blocks(extent_.first + first, in)
+                                      : ok::Status::invalid_argument("partition write");
+    }
+
+    ok::Status flush() override
+    {
+        return parent_->flush();
+    }
+
+private:
+    bool fits(ok::u64 first, ok::usize size) const
+    {
+        return size && size % 512 == 0 && first < extent_.sectors && size / 512 <= extent_.sectors - first;
+    }
+
+    ok::driver::BlockDevice* parent_{};
+    Extent extent_{};
+};
+
+class Partitions
+{
+public:
+    std::array<Extent, SETUP_PARTS> entries{};
+    ok::usize count{};
+    bool partitioned{};
+
+    ok::Status read(const drivers::Disk& disk, std::span<const std::byte, 512> boot, uint8_t* header = nullptr)
+    {
+        table_reader t{};
+        t.context = disk.device;
+        t.read = [](void* device, uint64_t sector, uint8_t* dst) -> int
+        {
+            return static_cast<ok::driver::BlockDevice*>(device)
+                ->read_blocks(sector, {reinterpret_cast<std::byte*>(dst), 512})
+                .ok();
+        };
+        t.scale = disk.logical_bytes == 4096 ? 8 : 1;
+        t.capacity = disk.device->geometry().block_count / t.scale;
+        t.parts = entries.data();
+        int result = table_read(&t, reinterpret_cast<const uint8_t*>(boot.data()));
+        count = result == 1 ? t.count : 0;
+        partitioned = t.partitioned;
+        if (header)
+        {
+            __builtin_memcpy(header, t.header, sizeof(t.header));
+        }
+        if (result < 0)
+        {
+            return ok::Status::io_error("partition table read");
+        }
+        return result ? ok::Status{} : ok::Status::unsupported("invalid partition table");
+    }
+};
+} // namespace os::boot

@@ -478,6 +478,10 @@ using NativeDisk = VirtioBlock<MmioTransport>;
 #else
 using NativeDisk = VirtioBlock<PciTransport>;
 #endif
+alignas(NativeDisk) std::byte peer_storage[sizeof(NativeDisk)];
+Queue peer_queue{};
+NativeDisk* peer{};
+bool peer_attempted{};
 NativeDisk* candidate{};
 alignas(NativeDisk) std::byte disk_storage[sizeof(NativeDisk)];
 NativeDisk* disk{};
@@ -508,6 +512,23 @@ Result<driver::BlockDevice*> probe_virtio_block()
     return static_cast<driver::BlockDevice*>(disk);
 }
 
+Result<driver::BlockDevice*> probe_installation_peer()
+{
+    // Discovery skips claimed transports. Only the live image asks for a second disk.
+    if (!disk || peer_attempted)
+    {
+        return Status::busy("second Virtio probe");
+    }
+    peer_attempted = true;
+    auto* next = new (peer_storage) NativeDisk(peer_queue);
+    if (auto status = next->initialize(); !status)
+    {
+        return status;
+    }
+    peer = next;
+    return static_cast<driver::BlockDevice*>(peer);
+}
+
 Status abort_virtio_block_probe()
 {
     return candidate ? candidate->abort_probe() : Status{};
@@ -528,6 +549,13 @@ Status capability_virtio_block_shutdown(const driver::BlockDevice& device)
     {
         return status;
     }
+    if (peer)
+    {
+        if (auto status = peer->capability_shutdown(); !status)
+        {
+            return status;
+        }
+    }
     return disk->capability_shutdown();
 }
 
@@ -537,6 +565,13 @@ Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)
     {
         return status;
     }
+    if (peer)
+    {
+        if (auto status = peer->preflight_shutdown(); !status)
+        {
+            return status;
+        }
+    }
     return disk->preflight_shutdown();
 }
 
@@ -545,6 +580,13 @@ Status stop_virtio_block_shutdown(const driver::BlockDevice& device)
     if (!disk || &device != disk)
     {
         return Status::unsupported("Virtio block shutdown requires the original published transport");
+    }
+    if (peer)
+    {
+        if (auto status = peer->stop_shutdown(); !status)
+        {
+            return status;
+        }
     }
     return disk->stop_shutdown();
 }

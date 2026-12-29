@@ -8,6 +8,13 @@ agreed interfaces of the graphical session are in
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md); this page says how the two
 services implement them.
 
+The [installation image](INSTALLING.md) creates a temporary, passwordless
+live session with UID 1000. Only the greeter can request this identity,
+and sessiond requires the installation kernel's root-owned RAM marker.
+When that desktop is shown, sessiond starts the unprivileged installer in
+the same job. On installed desktops it also passes the saved time zone
+and keyboard selection to graphical processes.
+
 ## What the kernel gives and what it does not
 
 The kernel lease (`/dev/seat0`, `OK_SEAT_IOC_ACQUIRE`/`RELEASE`) belongs to

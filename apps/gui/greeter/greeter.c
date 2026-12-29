@@ -233,7 +233,11 @@ static void apply_users(gr_app* app)
     app->user_count = app->pending_users;
     memcpy(app->users, app->snapshot, (size_t)app->user_count * SC_NAME);
     enum gr_message message = app->enrollment_error;
-    if (app->user_count)
+    if (app->first_start && app->user_count == 1 && !strcmp(app->users[0], "root"))
+    {
+        enter(app, GR_ENROLL, message);
+    }
+    else if (app->user_count)
     {
         /* A timed-out enrollment can commit after an empty snapshot. */
         app->enrollment_error = GR_NOTHING;
@@ -521,7 +525,8 @@ static void switch_language(gui_widget* widget, int index, void* user)
 
 static int card_width(const gr_app* app)
 {
-    return app->width - 32 < OK_THEME_CARD_WIDTH ? app->width - 32 : OK_THEME_CARD_WIDTH;
+    int width = app->large ? 540 : OK_THEME_CARD_WIDTH;
+    return app->width - 32 < width ? app->width - 32 : width;
 }
 
 static int card_x(const gr_app* app)
@@ -808,6 +813,48 @@ static void close_fonts(gui_fontset** fonts)
         gui_fontset_close(*fonts);
     }
     *fonts = NULL;
+}
+
+int gr_size(gr_app* app, int large)
+{
+    if (app->large == large)
+    {
+        return 0;
+    }
+    gui_fontset* ui = gui_font_data_open(app->data, GUI_FACE_UI, large ? 18 : 15);
+    gui_fontset* bold = gui_font_data_open(app->data, GUI_FACE_BOLD, large ? 18 : 15);
+    gui_fontset* small = gui_font_data_open(app->data, GUI_FACE_UI, large ? 16 : 13);
+    if (!ui || !bold || !small)
+    {
+        close_fonts(&ui);
+        close_fonts(&bold);
+        close_fonts(&small);
+        return -1;
+    }
+    if (app->name_entry)
+    {
+        snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
+    }
+    gui_fontset *old_ui = app->ui_fonts, *old_bold = app->bold, *old_small = app->small;
+    app->ui_fonts = ui;
+    app->bold = bold;
+    app->small = small;
+    app->large = large;
+    if (layout(app, 1))
+    {
+        app->ui_fonts = old_ui;
+        app->bold = old_bold;
+        app->small = old_small;
+        app->large = !large;
+        close_fonts(&ui);
+        close_fonts(&bold);
+        close_fonts(&small);
+        return -1;
+    }
+    close_fonts(&old_ui);
+    close_fonts(&old_bold);
+    close_fonts(&old_small);
+    return 0;
 }
 
 int gr_resize(gr_app* app, int width, int height)
@@ -1104,7 +1151,15 @@ static const char* subtitle_text(const gr_app* app)
         case GR_ENROLL:
             if (app->user_count)
             {
+                if (app->first_start)
+                {
+                    return gui_text("Use the same name and password to resume.", "请使用原账户名和口令继续。");
+                }
                 return gui_text("Enter the current root password.", "请输入 root 当前的口令。");
+            }
+            if (getenv("OK_KEYBOARD") && !strcmp(getenv("OK_KEYBOARD"), "gb"))
+            {
+                return gui_text("UK keyboard · ASCII passwords, 1–128 bytes", "英式键盘，口令为 1–128 个 ASCII 字符。");
             }
             return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
         case GR_LOCK:

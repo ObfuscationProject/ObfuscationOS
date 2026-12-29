@@ -4,6 +4,8 @@
 #include "../login/system_users.h"
 #include "../login/users_store.h"
 #include "../seat/seat_transport.h"
+#include "../setupd/media.h"
+#include "../setupd/protocol.h"
 #include "sessiond.h"
 
 #include <errno.h>
@@ -317,13 +319,32 @@ static void first_language(const char* locale)
     }
 }
 
-/* Only the gap before the first ADD is ours to fill. A staged change
- * belongs to the normal login recovery path. */
-static int root_alone(void)
+/* On installation, the first ADD can resume only for the original
+ * principal with the same verifier as the administrator. */
+static int resumable(const char* name)
 {
-    return store.account.state == OK_ACCOUNT_ACTIVE && !store.recovering
-           && !strcmp(store.account.name, administrator_name) && !users.recovering && !users.observed_present
-           && !users.users.count;
+    if (store.account.state != OK_ACCOUNT_ACTIVE || strcmp(store.account.name, administrator_name)
+        || users.observed_present || users.observed.count)
+    {
+        return 0;
+    }
+    if (!store.recovering && !users.recovering && !users.users.count)
+    {
+        return 1;
+    }
+    struct stat marker;
+    if (lstat(SETUP_FIRST, &marker) || marker.st_uid || !S_ISREG(marker.st_mode))
+    {
+        return 0;
+    }
+    if (!users.recovering)
+    {
+        return !users.users.count;
+    }
+    const struct ok_user* first = &users.users.entries[0];
+    return users.recovery_kind == OK_USERS_ADD && users.users.count == 1 && !users.change_index
+           && !strcmp(first->name, name) && !memcmp(first->salt, store.account.salt, sizeof(first->salt))
+           && !memcmp(first->verifier, store.account.verifier, sizeof(first->verifier));
 }
 
 static int resume_enrollment(const char* name, const unsigned char* secret, size_t size, struct ac_result* login)
@@ -334,7 +355,7 @@ static int resume_enrollment(const char* name, const unsigned char* secret, size
     {
         return AC_FAILED;
     }
-    int verdict = open_stores() < 0 ? AC_FAILED : root_alone() ? AC_GRANTED : AC_CONFIGURED;
+    int verdict = open_stores() < 0 ? AC_FAILED : resumable(name) ? AC_GRANTED : AC_CONFIGURED;
     checked = store.account;
     close_stores();
     ok_account_unlock(&lock);
@@ -344,17 +365,33 @@ static int resume_enrollment(const char* name, const unsigned char* secret, size
         verdict = verified == 0 ? AC_DENIED : AC_FAILED;
         if (verified == 1 && ok_account_lock(&lock, WORKER_LOCK_MS) == 0 && open_stores() == 0)
         {
-            if (!root_alone())
+            if (!resumable(name))
             {
                 verdict = AC_CONFIGURED;
             }
             else if (
                 !memcmp(checked.salt, store.account.salt, sizeof(checked.salt))
                 && !memcmp(checked.verifier, store.account.verifier, sizeof(checked.verifier)) && may_commit()
-                && ok_account_store_confirm(&store) == 0
+                && (store.recovering ? ok_account_store_recover(&store) : ok_account_store_confirm(&store)) == 0
             )
             {
-                verdict = first_user(name, &store.account, login);
+                if (!users.recovering)
+                {
+                    verdict = first_user(name, &store.account, login);
+                }
+                else
+                {
+                    struct ok_user saved = users.users.entries[0];
+                    if (!ok_users_store_sync_add(&users) && !ok_login_home_prepare(&saved)
+                        && !ok_users_store_recover(&users))
+                    {
+                        login->uid = saved.uid;
+                        login->gid = saved.gid;
+                        memcpy(login->name, saved.name, sizeof(saved.name));
+                        verdict = AC_GRANTED;
+                    }
+                    ok_password_clear(&saved, sizeof(saved));
+                }
             }
         }
         close_stores();
@@ -477,7 +514,17 @@ pid_t ac_start(
     {
         memcpy(language, locale, strlen(locale));
     }
-    if (kind == SS_STATE)
+    struct stat marker;
+    if ((kind == SS_AUTHENTICATE || kind == SS_UNLOCK) && !strcmp(account, "live") && !lstat(SETUP_SESSION, &marker)
+        && S_ISREG(marker.st_mode) && !marker.st_uid)
+    {
+        // Only the installation kernel creates this file on the new RAM mount.
+        struct ok_user live = {.name = "live", .uid = OK_USER_FIRST_UID, .gid = OK_USER_FIRST_UID};
+        result.verdict = ok_login_home_prepare(&live) ? AC_FAILED : AC_GRANTED;
+        result.uid = result.gid = live.uid;
+        memcpy(result.name, live.name, sizeof(live.name));
+    }
+    else if (kind == SS_STATE)
     {
         int state = ac_state(&result, 0);
         result.verdict = state < 0 ? AC_FAILED : state ? AC_CONFIGURED : AC_UNCONFIGURED;
