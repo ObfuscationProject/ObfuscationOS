@@ -429,6 +429,10 @@ int rs_server_step(struct rs_server* server, uint64_t now)
     }
     if (request.operation == RS_DNS)
     {
+        if (!count)
+        {
+            return drop(client);
+        }
         int ok = !client->peer.uid && server->configure && !server->configure(&request);
         const char* response = ok ? "OKR1 OK\n" : "OKR1 ERROR\n";
         client->reply.size = strlen(response);

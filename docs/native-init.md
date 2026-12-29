@@ -335,7 +335,10 @@ STOP accepts a waiting, starting or ready service. It retires dependents
 and keeps the named service stopped after reap. START accepts only a
 stopped service and returns it to dependency checks with a fresh failure
 budget. Both require UID zero, reject shutdown and return the old identity
-in ACCEPTED. Use STATUS to check the transition.
+in ACCEPTED. Keep the connection open for the reply. PID 1 discards
+a buffered START or STOP if it observes EOF, a suffix or an expired
+deadline before dispatch. Use STATUS to check the transition. Task
+Manager also follows [admind's desktop policy](ADMIN.md#desktop-controls).
 
 An accepted restart reports the old PID and generation. It withdraws readiness
 transitively, retires dependents before their provider, and reuses the graph's

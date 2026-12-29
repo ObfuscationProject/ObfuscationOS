@@ -201,13 +201,13 @@ int main(void)
     struct outcome result = {0};
     expected_timeout = 1;
     poll_calls = 0;
-    assert(run_dhcp(&config, &client, &transport, &result) < 0);
+    assert(run_dhcp(&config, &config, &client, &transport, &result) < 0);
     assert(poll_calls == 1 && !strcmp(result.dhcp, "poll=EIO"));
 
     poll_calls = 0;
     receiving = &client;
     poll_error = ENOMEM;
-    assert(!run_dhcp(&config, &client, &transport, &result));
+    assert(!run_dhcp(&config, &config, &client, &transport, &result));
     assert(replies == 2 && poll_calls == 2 && client.state == NP_DHCP_BOUND && client.lease.acquired_ms == 3002);
     client.state = NP_DHCP_RENEWING;
     client.next_ms = 3005;

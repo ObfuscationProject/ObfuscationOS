@@ -31,6 +31,8 @@ static inline int gui_control(const char* path, int pid, const char* request, ch
         && !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) && length == sizeof(peer) && !peer.uid
         && (!pid || pid == peer.pid) && send(fd, request, size, MSG_NOSIGNAL) == (ssize_t)size)
     {
+        /* Once sent, an absent reply leaves the outcome unknown. */
+        result = 0;
         size_t used = 0;
         uint64_t until = gui_now_ms() + 200;
         while (used < capacity)

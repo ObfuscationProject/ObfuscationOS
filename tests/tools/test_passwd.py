@@ -88,6 +88,25 @@ class PasswordWorker(unittest.TestCase):
         self.request(1000, b"CONTROL secret=61" + command, "denied")
         self.request(1000, b"CONTROL secret=616263" + command, scenario="service")
 
+    def test_required_services(self):
+        prefix = b"CONTROL secret=- OK_INIT_CONTROL 1 "
+        for name in (b"admind", b"sessiond", b"seatd", b"devd", b"compositor", b"console", b"init", b"pid1"):
+            with self.subTest(name=name):
+                self.request(0, prefix + b"STOP " + name, "required", "protected")
+        self.request(0, prefix + b"START admind", scenario="start")
+        self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
+        self.request(1000, b"CONTROL secret=616263 OK_INIT_CONTROL 1 STOP admind", "required", "protected")
+
+    def test_abandoned_control(self):
+        self.request(0, b"CONTROL secret=- OK_INIT_CONTROL 1 STOP timed", "failed", "closed")
+
+    def test_missing_control_reply(self):
+        for command in (b"OK_INIT_CONTROL 1 STOP timed", b"OKN1 DHCP"):
+            with self.subTest(command=command):
+                self.request(0, b"CONTROL secret=- " + command, "failed", "reject")
+                self.request(0, b"CONTROL secret=- " + command, "uncertain", "lost")
+        self.request(0, b"CONTROL secret=- OKN1 DHCP", scenario="accept")
+
     def test_self_and_denials(self):
         for uid, current in ((1000, b"wrong"), (1001, b"before")):
             self.request(uid, change(b"after", current), "denied", "deny")

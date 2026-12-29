@@ -313,6 +313,12 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
             case SP_MOUSE:
             case SP_DEFAULTS:
             {
+                char extra;
+                if (c->used || st_receive(c->fd, &extra, 1) >= 0 || errno != EAGAIN)
+                {
+                    c->closing = 1;
+                    return;
+                }
                 /* A peer can change only its own applications. */
                 struct text_line path = {0};
                 text_u64(text_add(&path, "/run/seat-"), c->peer.uid);

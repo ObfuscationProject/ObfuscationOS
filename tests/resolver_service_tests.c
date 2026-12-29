@@ -568,12 +568,41 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #define clock_gettime t_clock
 #define poll t_poll
 #define write t_write
+#include "../apps/lib/publish.h"
 #include "../apps/resolver/hosts.c"
 #include "../apps/resolver/protocol.c"
 #include "../apps/resolver/transport.c"
+
+static char dns_link[16], dns_record[32];
+static int link_error;
+
+static inline ssize_t dns_readlink(const char* path, char* data, size_t size)
+{
+    assert(!strcmp(path, "/run/netd/resolv.conf") && strlen(dns_link) <= size);
+    memcpy(data, dns_link, strlen(dns_link));
+    return (ssize_t)strlen(dns_link);
+}
+
+static int dns_publish(const char* path, const char* data)
+{
+    assert(!strcmp(path, "/run/netd/manual.conf") && strlen(data) < sizeof(dns_record));
+    strcpy(dns_record, data);
+    return 0;
+}
+
+#define readlink dns_readlink
+#define publish_value dns_publish
+#define unlink(path) ((void)(path))
+#define symlink(target, staging) ((void)(target), (void)(staging), 0)
+#define rename(staging, path) ((void)(staging), (void)(path), link_error)
 #define main resolver_daemon_main
 #include "../apps/resolved/main.c"
 #undef main
+#undef readlink
+#undef publish_value
+#undef unlink
+#undef symlink
+#undef rename
 #undef open
 #undef openat
 #undef close
@@ -1665,8 +1694,27 @@ static int apply_change(const struct rs_request* request)
     return 0;
 }
 
+static void manual_dns_test(void)
+{
+    struct rs_request request = {.operation = RS_DNS, .name = "192.0.2.4"};
+    strcpy(dns_link, "manual.conf");
+    strcpy(dns_record, "nameserver 192.0.2.3\n");
+    link_error = -1;
+    int result = configure(&request);
+    assert(!result && !strcmp(dns_record, "nameserver 192.0.2.4\n"));
+    strcpy(dns_link, "lease.conf");
+    assert(configure(&request) && !strcmp(dns_link, "lease.conf"));
+}
+
 static void configuration_tests(void)
 {
+    struct rs_server stale;
+    start(&stale, "OKR1 DNS auto\n");
+    peer_uid = 0;
+    recv_eof = 1;
+    stale.configure = apply_change;
+    assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
+    finish(&stale);
     for (int user = 1; user >= 0; --user)
     {
         struct rs_server server;
@@ -1682,6 +1730,7 @@ static void configuration_tests(void)
 
 int main(void)
 {
+    manual_dns_test();
     configuration_tests();
     parser_tests();
     hosts_parser_tests();

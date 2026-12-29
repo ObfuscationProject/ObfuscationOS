@@ -5,6 +5,8 @@
 #include "tasks.h"
 
 #include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <assert.h>
 #include <stdio.h>
@@ -114,6 +116,45 @@ static void shortcut(tasks_app* app, char c)
 {
     gui_key key = {.sym = GUI_KEY_CHAR, .pressed = 1, .mods = GUI_MOD_CTRL, .utf8 = {c}};
     tasks_key(app, &key);
+}
+
+static enum pw_result control_reply(const char* line)
+{
+    int sockets[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+    struct pw_call call = {.fd = sockets[0]};
+    assert(write(sockets[1], line, strlen(line)) == (ssize_t)strlen(line));
+    close(sockets[1]);
+    enum pw_result result = pw_read(&call);
+    close(sockets[0]);
+    return result;
+}
+
+static int control_messages(void)
+{
+    static tasks_app tasks;
+    static prefs_app prefs;
+    tasks_io io = {.services = services};
+    assert(!tasks_init(&tasks, NULL, NULL, &io, 700, 480));
+    assert(!prefs_init(&prefs, NULL, NULL, &(prefs_io){0}, 440, 420));
+    tasks_control_result(&tasks, control_reply("OKADMIN1 ERROR code=required\n"));
+    int required = !strcmp(
+        tasks.status->text,
+        gui_text("Cannot stop this service because restarts depend on it.", "无法停止此服务，重新启动服务时需要它。")
+    );
+    enum pw_result lost = control_reply("OKADMIN1 ERROR code=uncertain\n");
+    tasks_control_result(&tasks, lost);
+    prefs_system_result(&prefs, lost);
+    const char* check = gui_text("No confirmation. Check the current state.", "未收到确认，请检查当前状态。");
+    int service = !strcmp(tasks.status->text, check);
+    int setting = !strcmp(prefs.status->text, check);
+    tasks_free(&tasks);
+    prefs_free(&prefs);
+    if (!required || !service || !setting)
+    {
+        fprintf(stderr, "Control messages: required=%d service-lost=%d settings-lost=%d\n", required, service, setting);
+    }
+    return required && service && setting;
 }
 
 static void processes(void)
@@ -275,11 +316,13 @@ static void notifications(void)
 int main(void)
 {
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    int messages = control_messages();
     history();
     processes();
     settings();
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     settings();
+    assert(control_messages() && messages);
     notifications();
     puts("desktop monitor models passed");
 }

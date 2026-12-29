@@ -153,7 +153,8 @@ enum pw_result pw_read(struct pw_call* call)
     {
         return PW_UNCERTAIN;
     }
-    return !strcmp(m.code, "denied")        ? PW_DENIED
+    return !strcmp(m.code, "required")      ? PW_REQUIRED
+           : !strcmp(m.code, "denied")      ? PW_DENIED
            : !strcmp(m.code, "accounts")    ? PW_ACCOUNTS
            : !strcmp(m.code, "interrupted") ? PW_INTERRUPTED
            : !strcmp(m.code, "unknown")     ? PW_UNKNOWN

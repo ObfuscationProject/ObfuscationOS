@@ -459,6 +459,34 @@ int nc_open(struct native_control* control)
     return 0;
 }
 
+static int nc_dispatch_client(
+    struct nc_client* client,
+    struct service_graph* graph,
+    struct nc_lifecycle* lifecycle,
+    uint64_t* now
+)
+{
+    enum nc_operation operation = nc_parse(client->request, client->used).operation;
+    if (!client->uid && (operation == NC_START || operation == NC_STOP))
+    {
+        /* The client deadline may have expired in the accept queue. */
+        char extra;
+        struct ok_iovec vector = {(uintptr_t)&extra, 1};
+        struct ok_msghdr message = {.vectors = (uintptr_t)&vector, .vector_count = 1};
+        int live = ok_recvmsg(client->fd, &message, OK_MSG_DONTWAIT) < 0 && errno == EAGAIN;
+        if (ns_refresh(now) < 0)
+        {
+            return -1;
+        }
+        if (!live || *now >= client->deadline)
+        {
+            return nc_drop(client);
+        }
+    }
+    nc_dispatch(graph, lifecycle, client->uid, client->request, client->used, *now, &client->reply);
+    return 0;
+}
+
 int nc_step(struct native_control* control, struct service_graph* graph, struct nc_lifecycle* lifecycle, uint64_t now)
 {
     if (control->listener < 0)
@@ -569,7 +597,10 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
                 {
                     if (client->request[j] == '\n')
                     {
-                        nc_dispatch(graph, lifecycle, client->uid, client->request, client->used, now, &client->reply);
+                        if (nc_dispatch_client(client, graph, lifecycle, &now) < 0)
+                        {
+                            return -1;
+                        }
                         break;
                     }
                 }

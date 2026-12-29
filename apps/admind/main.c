@@ -341,21 +341,35 @@ static void run(int fd, uint32_t uid, const struct ad_message* m, char* const* s
 }
 
 /* A control is one request to a fixed local service. No command interpreter. */
-static int forward_control(const char* control)
+static const char* forward_control(const char* control)
 {
     char line[SP_LINE], buffer[2 * SP_LINE];
     size_t size = strlen(control), used = 0;
     if (size >= sizeof(line))
     {
-        return -1;
+        return "failed";
     }
     memcpy(line, control, size);
     line[size++] = '\n';
     struct nc_request request = nc_parse(line, size);
     if (request.operation == NC_START || request.operation == NC_STOP)
     {
+        if (request.operation == NC_STOP)
+        {
+            /* Keep the desktop restart path and PID 1's recovery console available. */
+            static const char* const required[] =
+                {"admind", "sessiond", "seatd", "devd", "compositor", "console", "init", "pid1"};
+            for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i)
+            {
+                if (!strcmp(request.service, required[i]))
+                {
+                    return "required";
+                }
+            }
+        }
         struct nc_buffer reply;
-        return nc_exchange(line, size, &reply);
+        int result = nc_exchange(line, size, &reply);
+        return result < 0 ? "uncertain" : result ? "failed" : 0;
     }
     const char* path = !strncmp(control, "OKN1 ", 5)                                          ? "/run/netd.sock"
                        : !strncmp(control, "OKT1 ZONE ", 10) || !strcmp(control, "OKT1 SYNC") ? "/run/timed.sock"
@@ -363,19 +377,34 @@ static int forward_control(const char* control)
                                                                                               : 0;
     if (!path)
     {
-        return -1;
+        return "failed";
     }
     int fd = st_connect_to(path);
     if (fd < 0)
     {
-        return -1;
+        return "failed";
     }
     uint64_t now;
-    int ok = !st_clock(&now) && !st_send_all(fd, line, size, now + 1500)
-             && st_read_line(fd, buffer, &used, line, now + 1500) == 8 && !memcmp(line, control, 5)
-             && !memcmp(line + 5, "OK\n", 3);
+    const char* error = "failed";
+    if (!st_clock(&now) && !st_send_all(fd, line, size, now + 1500))
+    {
+        /* A lost acknowledgement cannot rule out a completed change. */
+        int length = st_read_line(fd, buffer, &used, line, now + 1500);
+        error = "uncertain";
+        if (length >= 5 && !used && !memcmp(line, control, 5))
+        {
+            if (length == 8 && !memcmp(line + 5, "OK\n", 3))
+            {
+                error = 0;
+            }
+            else if (length == 11 && !memcmp(line + 5, "ERROR\n", 6))
+            {
+                error = "failed";
+            }
+        }
+    }
     close(fd);
-    return ok ? 0 : -1;
+    return error;
 }
 
 static void serve(int fd, uint32_t uid)
@@ -415,8 +444,10 @@ static void serve(int fd, uint32_t uid)
     }
     if (control)
     {
-        int error = forward_control(command);
-        answer(fd, error ? AD_ERROR : AD_OK, 0, error ? "failed" : 0);
+        /* Authentication can outlast the requesting window. */
+        char extra;
+        const char* error = st_receive(fd, &extra, 1) < 0 && errno == EAGAIN ? forward_control(command) : "failed";
+        answer(fd, error ? AD_ERROR : AD_OK, 0, error);
         return;
     }
     answer(fd, AD_OK, 0, 0);

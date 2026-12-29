@@ -21,6 +21,7 @@ struct endpoint
 {
     const char* input;
     size_t size, read, chunk;
+    int connected;
     char output[4096];
     size_t written, send_chunk;
     unsigned accept_ms, receive_ms, eof_ms;
@@ -230,6 +231,11 @@ ssize_t ok_recvmsg(int fd, struct ok_msghdr* message, int flags)
         return -1;
     }
     size_t count = end->size - end->read;
+    if (!count && end->connected)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     if (count > vector->length)
     {
         count = vector->length;
@@ -637,6 +643,24 @@ static void full_status(void)
     assert(reply.size > 2048 && reply.size <= NC_REPLY_BYTES && !nc_response(reply.bytes, reply.size));
 }
 
+static void service_admission(void)
+{
+    for (int connected = 0; connected <= 1; ++connected)
+    {
+        struct native_control control;
+        struct service_graph graph = graph_ready();
+        reset();
+        nc_reset(&control);
+        assert(!nc_open(&control));
+        queue(4, NC_PREFIX "STOP provider\n");
+        ends[4].connected = connected;
+        assert(!nc_step(&control, &graph, 1000));
+        assert(graph.services[0].phase == (connected ? SG_RETIRING : SG_READY));
+        assert(graph.services[1].phase == graph.services[0].phase);
+        assert(!nc_close(&control));
+    }
+}
+
 static void control_deadlines(void)
 {
     struct native_control control;
@@ -960,6 +984,7 @@ int NATIVE_CONTROL_TEST_ENTRY(void)
     protocol_policy();
     server_open();
     full_status();
+    service_admission();
     control_deadlines();
     server_transport();
     client_transport();

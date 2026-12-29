@@ -20,7 +20,7 @@
  *   OK_PREFS retitle=HEX                    the style changed the window title
  *   OK_PREFS ev=N key=... | button=... | wheel=...
  *   OK_PREFS frame=F events=N names=fun|plain locale=M wallpaper=W focus=F digest=0x...
- *   OK_PREFS password-frame=F digest=- | password=changed|failed
+ *   OK_PREFS password-frame=F digest=- | password=changed|failed | control=changed|failed|uncertain
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
@@ -109,7 +109,9 @@ static void password_done(struct app* app, enum pw_result result)
     gui_report(
         "OK_PREFS %s=%s\n",
         app->prefs.page ? "control" : "password",
-        result == PW_CHANGED ? "changed" : "failed"
+        result == PW_CHANGED                        ? "changed"
+        : app->prefs.page && result == PW_UNCERTAIN ? "uncertain"
+                                                    : "failed"
     );
     gui_window_redraw(app->window);
 }
@@ -161,7 +163,12 @@ static enum pw_result system_control(void* context, const char* command, const g
         char request[100], reply[64];
         snprintf(request, sizeof(request), "%s\n", command);
         int n = gui_control("/run/seatd.sock", 0, request, reply, sizeof(reply));
-        return n == 11 && !memcmp(reply, "OKSEAT1 OK\n", 11) ? PW_CHANGED : PW_FAILED;
+        if (n == 11 && !memcmp(reply, "OKSEAT1 OK\n", 11))
+        {
+            return PW_CHANGED;
+        }
+        return n < 0 || (n > 20 && reply[n - 1] == '\n' && !memcmp(reply, "OKSEAT1 ERROR code=", 19)) ? PW_FAILED
+                                                                                                      : PW_UNCERTAIN;
     }
     return watch_password(app, pw_control(&app->password, command, secret));
 }

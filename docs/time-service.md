@@ -56,7 +56,11 @@ OKT1 SYNC asks for a single /bin/sntp -a 1 run with the configured server.
 Only one can run at a time. While it runs, timed checks for exit every
 200 ms when otherwise idle. The two controls answer OKT1 OK or OKT1 ERROR
 on a single line. For SYNC, OK means started. /run/timed.sync records
-pending, ok or failed. Direct SNTP setting leaves manual_updates unchanged.
+pending, ok or failed. A new timed instance marks a pending result as
+interrupted because it cannot collect the previous child's exit status.
+It preserves completed results and removes stale status if a replacement
+cannot be published. Both desktop requests require an open connection
+at dispatch. Direct SNTP setting leaves manual_updates unchanged.
 
 Hosted actual-source tests in `tests/time_service_tests.c` inject syscall faults,
 check descriptor cleanup, strict framing, peer authorization, raw clock errors,

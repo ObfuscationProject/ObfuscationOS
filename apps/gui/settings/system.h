@@ -174,10 +174,11 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
             sizeof(info->summary),
             "%s   %s",
             date,
-            !strcmp(sync, "ok")        ? gui_text("Synchronized", "已同步")
-            : !strcmp(sync, "pending") ? gui_text("Synchronizing…", "正在同步…")
-            : !strcmp(sync, "failed")  ? gui_text("Sync failed", "同步失败")
-                                       : gui_text("No sync yet", "尚未同步")
+            !strcmp(sync, "ok")            ? gui_text("Synchronized", "已同步")
+            : !strcmp(sync, "pending")     ? gui_text("Synchronizing…", "正在同步…")
+            : !strcmp(sync, "interrupted") ? gui_text("Sync interrupted", "同步中断")
+            : !strcmp(sync, "failed")      ? gui_text("Sync failed", "同步失败")
+                                           : gui_text("No sync yet", "尚未同步")
         );
     }
     else if (page == PREFS_STORAGE)

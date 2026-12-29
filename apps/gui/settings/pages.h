@@ -230,7 +230,9 @@ void prefs_system_result(prefs_app* app, enum pw_result result)
         app->status,
         app->waiting           ? text(app, "Checking…", "正在验证…")
         : result == PW_CHANGED ? text(app, "Accepted. Reopen to refresh status.", "已接受。重新打开可刷新状态。")
-        : result == PW_DENIED  ? text(app, "Incorrect administrator password.", "管理员口令错误。")
+        : result == PW_UNCERTAIN
+            ? text(app, "No confirmation. Check the current state.", "未收到确认，请检查当前状态。")
+        : result == PW_DENIED ? text(app, "Incorrect administrator password.", "管理员口令错误。")
         : result == PW_POLICY
             ? text(app, "Enter the administrator password.", "请输入管理员口令。")
             : text(app, "Request failed. Check the values and service.", "请求失败，请检查数值及服务。")

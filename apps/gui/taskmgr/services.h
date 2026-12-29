@@ -115,10 +115,15 @@ void tasks_control_result(tasks_app* app, enum pw_result result)
     }
     gui_set_text(
         app->status,
-        app->waiting           ? gui_text("Checking…", "正在验证…")
-        : result == PW_CHANGED ? gui_text("Request accepted.", "已接受请求。")
-        : result == PW_DENIED  ? gui_text("Incorrect administrator password.", "管理员口令错误。")
-                               : gui_text("Service request failed. Check its state.", "操作失败，请检查服务状态。")
+        app->waiting             ? gui_text("Checking…", "正在验证…")
+        : result == PW_CHANGED   ? gui_text("Request accepted.", "已接受请求。")
+        : result == PW_REQUIRED  ? gui_text(
+                                       "Cannot stop this service because restarts depend on it.",
+                                       "无法停止此服务，重新启动服务时需要它。"
+                                   )
+        : result == PW_UNCERTAIN ? gui_text("No confirmation. Check the current state.", "未收到确认，请检查当前状态。")
+        : result == PW_DENIED    ? gui_text("Incorrect administrator password.", "管理员口令错误。")
+                                 : gui_text("Service request failed. Check its state.", "操作失败，请检查服务状态。")
     );
     app->ui.dirty = 1;
 }

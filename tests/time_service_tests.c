@@ -60,8 +60,46 @@ static int acquire(int fd)
     return fd;
 }
 
+static char sync_state[16];
+static int sync_write_error;
+
+static inline ssize_t sync_read(int fd, void* bytes, size_t size)
+{
+    assert(fd == 29 && descriptors[fd]);
+    size_t n = strlen(sync_state);
+    if (n > size)
+    {
+        n = size;
+    }
+    memcpy(bytes, sync_state, n);
+    return (ssize_t)n;
+}
+
+static int sync_publish(const char* path, const char* value)
+{
+    assert(!strcmp(path, "/run/timed.sync") && strlen(value) < sizeof(sync_state));
+    if (sync_write_error)
+    {
+        return -1;
+    }
+    strcpy(sync_state, value);
+    return 0;
+}
+
+static inline int sync_unlink(const char* path)
+{
+    assert(!strcmp(path, "/run/timed.sync"));
+    sync_state[0] = 0;
+    return 0;
+}
+
 static int t_open(const char* name, int flags, ...)
 {
+    if (!strcmp(name, "/run/timed.sync"))
+    {
+        assert(flags == (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+        return acquire(29);
+    }
     assert(!strcmp(name, "/") && flags == (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     return event() < 0 ? -1 : acquire(10);
 }
@@ -553,9 +591,16 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #include "../apps/time/protocol.c"
 #include "../apps/time/transport.c"
 #define getppid() 1
+#include "../apps/lib/publish.h"
+#define read sync_read
+#define unlink sync_unlink
+#define publish_value sync_publish
 #define main time_daemon_main
 #include "../apps/timed/main.c"
 #undef main
+#undef publish_value
+#undef unlink
+#undef read
 #undef getppid
 #undef open
 #undef openat
@@ -1050,6 +1095,24 @@ static void endpoint_tests(void)
     assert(ts_server_open(&server) < 0 && !held && mask_value == 0022);
 }
 
+static void sync_restart_tests(void)
+{
+    char* env[] = {"OK_SERVICE_READY_FD=30", 0};
+    const char* before[] = {"ok", "failed", "pending", "pending"};
+    const char* after[] = {"ok", "failed", "interrupted", ""};
+    for (int i = 0; i < 4; ++i)
+    {
+        reset();
+        acquire(30);
+        strcpy(sync_state, before[i]);
+        sync_write_error = i == 3;
+        server_polls = -1;
+        assert(time_daemon_main(1, 0, env) == 1 && !server_polls && !held);
+        assert(!strcmp(sync_state, after[i]));
+    }
+    sync_write_error = 0;
+}
+
 static void ready_tests(void)
 {
     char* good[] = {"OTHER=1", "OK_SERVICE_READY_FD=30", 0};
@@ -1278,6 +1341,13 @@ static int apply_change(const struct ts_request* request)
 
 static void configuration_tests(void)
 {
+    struct ts_server stale;
+    start(&stale, "OKT1 SYNC\n");
+    peer_uid = 0;
+    recv_eof = 1;
+    stale.configure = apply_change;
+    assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
+    finish(&stale);
     for (int user = 1; user >= 0; --user)
     {
         struct ts_server server;
@@ -1302,6 +1372,7 @@ int main(void)
     dispatch_tests();
     server_tests();
     endpoint_tests();
+    sync_restart_tests();
     ready_tests();
     client_tests();
     puts("time service actual-code fault controls passed");

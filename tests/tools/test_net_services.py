@@ -83,6 +83,14 @@ class NetprotoHosted(unittest.TestCase):
                         "-o", str(binary)], check=True)
         subprocess.run([binary, "-c", config], check=True, timeout=8)
 
+    def test_netd_controls(self):
+        binary = Path(self.temp.name) / "netd-controls"
+        subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_control_tests.c"),
+                        "-o", str(binary)], check=True)
+        for case in ("boot", "retry", "dhcp", "disconnected", "short", "expired"):
+            with self.subTest(case=case):
+                subprocess.run([binary, case], check=True, timeout=8)
+
     def test_netd_waits(self):
         binary = Path(self.temp.name) / "netd-waits"
         subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",

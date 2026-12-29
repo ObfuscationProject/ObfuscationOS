@@ -770,7 +770,10 @@ another process counts in both).
 - Ctrl+S switches to [services](native-init.md). Choose a service with the
   arrows and Tab to Start or Stop. Confirm the named operation, giving the
   administrator password when asked. Esc backs out. The service list polls
-  only while visible and freezes during confirmation.
+  only while visible and freezes during confirmation. The
+  [administrator service](ADMIN.md#desktop-controls) refuses to stop
+  services needed to recover the desktop and Task Manager explains why.
+  If confirmation is lost, check the refreshed service state before retrying.
 - Ending asks first: Delete or End task, then "End task" in the question.
   The question's focus is on Cancel, so Enter alone, or a held key, ends
   nothing. The task gets SIGTERM. One that is still there after three
@@ -845,7 +848,10 @@ and Defaults. Use arrows and Enter to open a page, Tab between controls
 and Esc to go back. Apply sends one request. Network and clock controls use
 [admind](ADMIN.md#desktop-controls). The connection summary comes from netd
 and the active resolver configuration. Reopen to see the outcome of DHCP or
-clock synchronisation. These settings are runtime changes.
+clock synchronisation. A fixed address can interrupt a DHCP attempt.
+Settings shows an interrupted sync after timed restarts during a check.
+If a request has no confirmation, reopen the page to check the current
+state before applying again. These settings are runtime changes.
 
 [Seat preferences](SEAT_SESSION.md#seat-preferences) select US QWERTY or
 QWERTZ (the Y and Z keys), repeat off, normal or fast, and wheel direction

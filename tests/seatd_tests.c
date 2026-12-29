@@ -61,8 +61,11 @@ static int test_poll(struct pollfd* fds, nfds_t count, int timeout);
 
 #include "../apps/lib/publish.h"
 
+static int saves, abandoned;
+
 static int test_options(const char* path, const char* value)
 {
+    ++saves;
     assert(!strcmp(path, "/run/seat-1001.keyboard") && !strcmp(value, "12"));
     return 0;
 }
@@ -119,6 +122,11 @@ int st_peer(int fd, struct ok_ucred* peer)
 
 ssize_t st_receive(int fd, void* data, size_t size)
 {
+    if (size == 1)
+    {
+        errno = EAGAIN;
+        return abandoned ? 0 : -1;
+    }
     const char* request = scenario == LATE_OPEN || scenario == OPEN_AT_RECEIVE || scenario == CLOSED_OPEN
                               ? "OKSEAT1 OPEN\n"
                           : scenario == REPLY || scenario == POLL_PRESSURE ? "OKSEAT1 STATUS\n"
@@ -324,6 +332,12 @@ int main(void)
     struct sp_message message = {.kind = SP_KEYBOARD, .first = 1, .second = 2};
     handle(&options, &message, 0);
     assert(options.closing && options.queued == 11 && !memcmp(options.output, "OKSEAT1 OK\n", 11));
+    assert(saves == 1);
+    abandoned = 1;
+    struct connection stale = {.fd = 25, .peer = {.uid = 1001}};
+    handle(&stale, &message, 0);
+    assert(saves == 1 && stale.closing);
+    abandoned = 0;
     for (scenario = BAD_FIRST; scenario <= POLL_EXPIRY; ++scenario)
     {
         polls = closes = received = writable = killed = elapsed = sleeps = 0;

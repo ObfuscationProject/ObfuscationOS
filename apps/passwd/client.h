@@ -13,6 +13,7 @@ enum pw_result
     PW_UNKNOWN,
     PW_ACCOUNTS,
     PW_INTERRUPTED,
+    PW_REQUIRED,
     PW_FAILED,
     PW_UNCERTAIN
 };

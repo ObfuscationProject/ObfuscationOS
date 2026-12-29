@@ -212,11 +212,11 @@ Open Settings to change language, wallpaper or password. Use the power menu to l
 
 In Task Manager, use Ctrl+T for the tree and Ctrl+G to change processor. Select a row for details. Delete asks to end it. Ctrl+P asks to stop or continue it.
 
-Ctrl+S opens Services. Select a service, then Tab to Start or Stop. Enter the administrator password if asked. Esc goes back.
+Ctrl+S opens Services. Select a service, then Tab to Start or Stop. Enter the administrator password if asked. Esc goes back. Task Manager refuses to stop services it needs to restart others.
 
 In Settings, choose System and use the arrows and Enter to open a page. Tab moves between controls. Use Left and Right to choose, then Apply. Changes here last until restart.
 
-Network offers DHCP, a fixed IPv4 address with prefix and optional gateway, or DNS. Clear DNS for automatic selection. Date and time uses minutes east of UTC. Sync now requests one time check.
+Network offers DHCP, a fixed IPv4 address with prefix and optional gateway, or DNS. Clear DNS for automatic selection. Date and time uses minutes east of UTC. Sync now requests one time check. A fixed address can interrupt DHCP. If a change is unconfirmed, reopen the page to check before trying again.
 
 Set keyboard layout and repeat, wheel direction and speed, or the default readers for text and logs. Storage shows disk and home usage. About lists hardware and licences. Sound and Display are on the first page.
 
