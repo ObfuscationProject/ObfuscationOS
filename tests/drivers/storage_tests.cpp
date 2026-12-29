@@ -4,9 +4,12 @@
 #include "drivers/storage/nvme.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 namespace
@@ -15,6 +18,7 @@ using namespace os::drivers::storage;
 using os::drivers::DiskDriver;
 DiskDriver* published{};
 bool reject{};
+unsigned slot_allocations{};
 
 void put(u8* p, u64 value, unsigned bytes)
 {
@@ -121,6 +125,49 @@ struct Machine
     inline static unsigned allocations{};
     std::vector<DmaCoherentBuffer> memory;
 
+    bool irq{}, pending{}, refuse{};
+    std::atomic<unsigned> notifications{};
+    unsigned interrupts{};
+    u64 time{};
+    void* owner{};
+    void (*handler)(void*){};
+
+    Result<u64> now() const
+    {
+        return time;
+    }
+
+    template <class Controller>
+    bool bind(Controller& controller)
+    {
+        assert(gate);
+        owner = &controller;
+        handler = [](void* context) { static_cast<Controller*>(context)->interrupt(); };
+        return irq = !refuse;
+    }
+
+    Status detach()
+    {
+        pending = irq = false;
+        return {};
+    }
+
+    bool service(const os::drivers::detail::DeviceSignal* = nullptr)
+    {
+        if (irq && pending)
+        {
+            ++interrupts;
+            pending = false;
+            handler(owner);
+        }
+        return true;
+    }
+
+    bool service(const os::drivers::detail::DeviceSignal& signal)
+    {
+        return service(&signal);
+    }
+
     Result<DmaCoherentBuffer> allocate(usize bytes, unsigned bits)
     {
         assert(!pci.permissions);
@@ -179,6 +226,10 @@ struct Machine
             if (i > 1)
             {
                 static_cast<Model*>(this)->step();
+                if (irq)
+                {
+                    service();
+                }
             }
             ++delay_ticks;
         }
@@ -201,8 +252,9 @@ struct Express : Machine<Express>
     } queues[17]{};
 
     u32 regs[16]{};
-    u32 current{}, last_queue{}, grants{16}, pairs{}, mdts{};
-    bool irq{}, notified{}, stuck_enable{}, new_identity{};
+    std::atomic<u32> current{}, last_queue{};
+    u32 grants{16}, pairs{}, mdts{};
+    bool notified{}, stuck_enable{}, new_identity{};
     unsigned fua{}, lists{}, wraps{};
     std::array<u8, 128 * 1024> contents{};
 
@@ -215,18 +267,7 @@ struct Express : Machine<Express>
 
     u32 cpu() const
     {
-        return 2;
-    }
-
-    bool bind()
-    {
-        return irq = true;
-    }
-
-    Status detach()
-    {
-        irq = false;
-        return {};
+        return smp::current_cpu();
     }
 
     u32 read(u32 offset) const
@@ -246,13 +287,15 @@ struct Express : Machine<Express>
             assert(!(offset % 8));
             if (!(offset & 8))
             {
-                current = (offset - 0x1000) / 16;
-                assert(current <= pairs && queues[current].sq && queues[current].cq);
-                queues[current].tail = value;
-                if (current)
+                const auto id = (offset - 0x1000) / 16;
+                current = id;
+                assert(id <= pairs && queues[id].sq && queues[id].cq);
+                queues[id].tail = value;
+                if (id)
                 {
-                    last_queue = current;
-                    assert(irq && gate);
+                    last_queue = id;
+                    assert(irq || refuse);
+                    ++notifications;
                 }
             }
             return;
@@ -368,9 +411,8 @@ struct Express : Machine<Express>
         const auto block = qword(cmd + 40);
         const auto start = block * bytes % contents.size();
         assert(length <= (mdts == 1 ? 8192 : 16384));
-        if (cmd[0] == 1)
+        if (cmd[0] == 1 && (dword(cmd + 48) & (1u << 30)))
         {
-            assert(dword(cmd + 48) & (1u << 30));
             ++fua;
         }
         if (length > 8192)
@@ -431,11 +473,16 @@ struct Express : Machine<Express>
             }
         }
         q.read = q.tail;
+        if (current && irq)
+        {
+            this->pending = true;
+        }
     }
 };
 
 void nvme_tests()
 {
+    smp::ScopedHostedCpu cpu(2);
     using Device = Nvme<Express>;
     Device device;
     auto& io = device.io;
@@ -552,7 +599,8 @@ struct Sata : Machine<Sata>
                 if (fault == Fault::timeout && outstanding)
                 {
                     // A late device write is possible until CR clears.
-                    std::memset(pointer(address(base) + page, 512), 0xee, 512);
+                    const auto table = qword(pointer(address(base) + 8, 8));
+                    std::memset(pointer(qword(pointer(table + 128, 8)), 512), 0xee, 512);
                     ++late;
                     fault = Fault::none;
                 }
@@ -581,6 +629,7 @@ struct Sata : Machine<Sata>
             {
                 busy = offset - 0x38;
                 outstanding |= value;
+                ++notifications;
                 assert(busy != 0x180);
                 if (read(offset - 4) & value)
                 {
@@ -599,6 +648,13 @@ struct Sata : Machine<Sata>
         if (!outstanding || fault == Fault::timeout)
         {
             return;
+        }
+        const u32 status = fault == Fault::remove ? 64 : fault == Fault::error ? 1u << 30 : read(busy + 0x34) ? 8 : 1;
+        regs[(busy + 16) / 4] |= status;
+        if ((read(4) & 2) && (read(busy + 20) & status))
+        {
+            regs[2] |= 1u << ((busy - 0x100) / 128);
+            pending = true;
         }
         if (fault == Fault::remove)
         {
@@ -738,6 +794,220 @@ void sata_tests()
     assert(readonly.halt(true) && readonly.io.pci.disable() && readonly.release() && !Sata::allocations);
 }
 
+void done(driver::BlockQueue& queue, u64 tag)
+{
+    auto result = queue.poll_tag(tag);
+    assert(result && result.value());
+    assert(!queue.poll_tag(tag));
+}
+
+void pending(driver::BlockQueue& queue, u64 tag)
+{
+    auto result = queue.poll_tag(tag);
+    assert(result && !result.value());
+}
+
+void nvme_tags()
+{
+    using Device = Nvme<Express>;
+    Device controller;
+    auto& io = controller.io;
+    assert(controller.initialize(0x4000) && controller.activate(5));
+    Volume<Device> first, second;
+    first.attach(controller, controller.media[0]);
+    second.attach(controller, controller.media[1]);
+    auto& queue = *first.block_queue();
+    auto& large = *second.block_queue();
+    assert(queue.limits().depth == 14 && queue.limits().bytes == 16384 && queue.limits().fua);
+    std::array<std::byte, 512> buffers[14]{};
+    u64 tags[14]{};
+    for (unsigned i = 0; i < 14; ++i)
+    {
+        smp::ScopedHostedCpu cpu(i % 2 ? 2 : 0);
+        io.contents[i * 512] = i + 1;
+        // Once bound, the control gate is not on the enqueue path.
+        io.gate = i != 0;
+        auto tag = queue.submit({Kind::read, i, buffers[i]});
+        io.gate = false;
+        assert(tag && io.last_queue == (i % 2) + 1);
+        tags[i] = tag.value();
+        pending(queue, tags[i]);
+    }
+    assert(!queue.submit({Kind::read, 0, buffers[0]}) && !large.poll_tag(tags[0]));
+    assert(!first.flush() && !controller.idle() && !queue.submit({Kind::flush}));
+    io.fault = Fault::error;
+    io.step();
+    smp::ScopedHostedCpu another(3);
+    pending(queue, tags[0]);
+    assert(io.notifications == 14 && io.interrupts == 1);
+    done(queue, tags[1]);
+    assert(!queue.poll_tag(tags[13]) && buffers[13][0] == std::byte{});
+    io.current = 1;
+    io.step();
+    for (unsigned i = 0; i < 13; ++i)
+    {
+        if (i != 1)
+        {
+            done(queue, tags[i]);
+        }
+        assert(buffers[i][0] == std::byte(i + 1));
+    }
+    assert(io.interrupts == 2 && controller.idle());
+    std::printf("NVMe requests=14 notifications=%u interrupts=%u\n", io.notifications.load(), io.interrupts);
+    std::atomic<unsigned> waiting{};
+    auto submit = [&](unsigned i)
+    {
+        smp::ScopedHostedCpu cpu(i * 2);
+        ++waiting;
+        while (waiting.load() != 2)
+        {
+            std::this_thread::yield();
+        }
+        tags[i] = queue.submit({Kind::read, i, buffers[i]}).value();
+    };
+    io.gate = true;
+    std::thread remote(submit, 1);
+    submit(0);
+    remote.join();
+    io.gate = false;
+    for (u32 i : {1, 0})
+    {
+        assert(((tags[i] >> 3) & 31) == i);
+        io.current = i + 1;
+        io.step();
+        done(queue, tags[i]);
+    }
+    std::array<std::byte, 16384> big{};
+    auto write = queue.submit({Kind::write, 0, {}, big, true});
+    assert(write && !queue.submit({Kind::read, 0, buffers[0]}) && !large.submit({Kind::flush}));
+    io.step();
+    done(queue, write.value());
+    assert(io.lists == 1 && io.fua == 1);
+    auto partial = large.submit({Kind::write, 1, {}, buffers[0]});
+    assert(partial && !large.submit({Kind::write, 2, {}, buffers[1]}));
+    io.step();
+    pending(large, partial.value());
+    io.step();
+    done(large, partial.value());
+    assert(io.contents[512] == 1 && !io.contents[513] && !io.contents[1024] && io.fua == 1);
+    auto flush = queue.submit({Kind::flush});
+    assert(flush && !queue.submit({Kind::write, 2, {}, buffers[0]}));
+    io.step();
+    done(queue, flush.value());
+    auto lost = queue.submit({Kind::read, 0, buffers[0]});
+    auto other = queue.submit({Kind::read, 1, buffers[1]});
+    io.time += os::drivers::detail::request_deadline_ns;
+    io.fault = Fault::timeout;
+    assert(!queue.poll_tag(lost.value()));
+    assert(io.late == 1 && !queue.poll_tag(other.value()) && !queue.poll_tag(lost.value()));
+    assert(buffers[0][0] == std::byte{1} && buffers[1][0] == std::byte{2});
+    auto next = queue.submit({Kind::read, 1, buffers[0]});
+    assert(next && next.value() != lost.value());
+    pending(queue, next.value());
+    io.step();
+    done(queue, next.value());
+    auto last = queue.submit({Kind::read, 1, buffers[0]});
+    assert(last && controller.halt(true) && !queue.submit({Kind::flush}) && !queue.poll_tag(last.value()));
+    assert(io.pci.disable() && controller.release());
+}
+
+void sata_tags()
+{
+    using Device = Ahci<Sata>;
+    Device controller;
+    auto& io = controller.io;
+    assert(controller.initialize(0x280));
+    Volume<Device> first, second;
+    first.attach(controller, controller.media[0]);
+    second.attach(controller, controller.media[1]);
+    auto& queue = *first.block_queue();
+    auto& plain = *second.block_queue();
+    assert(
+        queue.limits().depth == 4 && queue.limits().bytes == 8192 && !queue.limits().fua && plain.limits().depth == 1
+    );
+    std::array<std::byte, 512> buffers[4]{};
+    u64 tags[4]{};
+    assert(!queue.submit({Kind::write, 1, {}, buffers[0], true}));
+    io.notifications = 0;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        smp::ScopedHostedCpu cpu(i);
+        io.contents[i * 512] = i + 1;
+        auto tag = queue.submit({Kind::read, i, buffers[i]});
+        assert(tag && (tag.value() & 31) == i);
+        tags[i] = tag.value();
+    }
+    assert(io.outstanding == 15 && !io.read(0x138) && !controller.idle());
+    assert(!queue.submit({Kind::read, 0, buffers[0]}) && !queue.submit({Kind::flush}) && !first.flush());
+    pending(queue, tags[3]);
+    io.step();
+    io.step();
+    pending(queue, tags[0]);
+    done(queue, tags[2]);
+    done(queue, tags[3]);
+    io.step();
+    io.step();
+    done(queue, tags[0]);
+    done(queue, tags[1]);
+    assert(io.notifications == 4 && io.interrupts == 2);
+    std::printf("AHCI requests=4 notifications=%u interrupts=%u\n", io.notifications.load(), io.interrupts);
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        assert(buffers[i][0] == std::byte(i + 1));
+    }
+    auto write = plain.submit({Kind::write, 0, {}, buffers[2]});
+    assert(write && !plain.submit({Kind::read, 0, buffers[0]}));
+    io.step();
+    done(plain, write.value());
+    assert(io.contents[0] == 3);
+    auto flush = queue.submit({Kind::flush});
+    assert(flush && !queue.submit({Kind::read, 0, buffers[0]}));
+    io.step();
+    done(queue, flush.value());
+    for (auto fault : {Fault::error, Fault::timeout, Fault::remove})
+    {
+        auto a = queue.submit({Kind::read, 0, buffers[0]});
+        auto b = queue.submit({Kind::read, 0, buffers[1]});
+        assert(a && b);
+        io.fault = fault;
+        io.step();
+        if (fault == Fault::timeout)
+        {
+            io.time += os::drivers::detail::request_deadline_ns;
+        }
+        assert(!queue.poll_tag(b.value()) && !queue.poll_tag(a.value()));
+        assert(buffers[0][0] == std::byte{1} && buffers[1][0] == std::byte{2});
+    }
+    assert(io.late == 1 && !queue.submit({Kind::flush}));
+    auto last = plain.submit({Kind::read, 0, buffers[0]});
+    assert(last && controller.halt(true) && !plain.poll_tag(last.value()));
+    assert(io.pci.disable() && controller.release());
+}
+
+template <class Device>
+void unbound()
+{
+    Device device;
+    auto& io = device.io;
+    io.refuse = true;
+    assert(device.initialize(0x4000));
+    if constexpr (requires { device.activate(1); })
+    {
+        assert(device.activate(1));
+    }
+    Volume<Device> disk;
+    disk.attach(device, device.media[0]);
+    std::array<std::byte, 512> bytes{};
+    io.contents[0] = 123;
+    auto tag = disk.submit({Kind::read, 0, bytes});
+    assert(tag);
+    pending(disk, tag.value());
+    io.step();
+    done(disk, tag.value());
+    assert(bytes[0] == std::byte{123} && !io.interrupts);
+    assert(device.halt(true) && io.pci.disable() && device.release());
+}
+
 void module_tests()
 {
     Module<Nvme<Express>> owner;
@@ -751,13 +1021,32 @@ void module_tests()
     auto list = published->disks();
     assert(list.size() == 4 && list[0].name == "nvme32n1" && list[2].name == "nvme40n1");
     assert(published->shutdown_capability() && published->preflight_shutdown());
+    auto& queue = *list[0].device->block_queue();
+    auto tag = queue.submit({Kind::flush});
+    assert(tag && !published->preflight_shutdown());
     assert(published->stop_shutdown() && !list[0].device->flush() && !list[2].device->flush());
+    assert(!queue.poll_tag(tag.value()));
     assert(accepted.rollback() && !Express::allocations);
 }
 } // namespace
 
 ok::Status ok::arch::initialize_clock()
 {
+    return {};
+}
+
+ok::Result<void*> ok::native_module_allocate(const NativeModuleContext&, usize bytes, AllocationContext)
+{
+    assert(bytes == sizeof(Transfer) || bytes == 4 * sizeof(Transfer));
+    ++slot_allocations;
+    return std::calloc(1, bytes);
+}
+
+ok::Status ok::native_module_free(const NativeModuleContext&, void* memory, usize bytes)
+{
+    assert(slot_allocations && bytes && memory);
+    --slot_allocations;
+    std::free(memory);
     return {};
 }
 
@@ -782,5 +1071,10 @@ int main()
 {
     nvme_tests();
     sata_tests();
+    nvme_tags();
+    sata_tags();
+    unbound<Nvme<Express>>();
+    unbound<Ahci<Sata>>();
     module_tests();
+    assert(!slot_allocations);
 }

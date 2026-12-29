@@ -2,6 +2,7 @@
 #include "drivers/virtio/block.cpp"
 
 #include <cassert>
+#include <cstdio>
 
 namespace os::drivers
 {
@@ -12,7 +13,21 @@ struct DiskModel
     inline static u64 sectors = 2048;
     inline static bool old{}, stuck{}, defer{}, changed{};
     inline static unsigned acknowledgements{}, enabled{};
-    inline static Queue* queue{};
+
+    struct Registers
+    {
+        virtio::Descriptor* chain;
+        u16* available;
+        u16* used;
+        u16 size;
+    };
+
+    inline static Registers queues[2]{};
+    inline static unsigned kicks{}, interrupts{}, waits{};
+    inline static u32 selected{}, max_size = 4096, limit = queue_size;
+    inline static void (*fire)(){};
+    inline static bool wake_before_wait{}, late{};
+    inline static u64 time{};
 
     Status discover()
     {
@@ -33,6 +48,11 @@ struct DiskModel
     {
         if (value || !stuck)
         {
+            if (!value && late)
+            {
+                late = false;
+                complete();
+            }
             state = value;
         }
     }
@@ -42,8 +62,12 @@ struct DiskModel
         return index ? 1 : offered;
     }
 
-    void features(u32, u32)
+    void features(u32 bank, u32 value)
     {
+        if (!bank)
+        {
+            selected = value;
+        }
         if (changed)
         {
             state |= 64;
@@ -55,9 +79,33 @@ struct DiskModel
         return sectors;
     }
 
-    Status setup(Queue& ring)
+    DiskModel configuration() const
     {
-        queue = &ring;
+        return {};
+    }
+
+    bool load(u32 offset, std::array<u32, 1>& word) const
+    {
+        assert(offset == 8 || offset == 12 || offset == 32);
+        word[0] = offset == 32 ? 2u << 16 : offset == 8 ? max_size : 1;
+        return true;
+    }
+
+    u32 queue_limit(u16 index) const
+    {
+        assert(index < 2);
+        return limit;
+    }
+
+    Status setup_dma(u16 index, u16 size, u64 desc, u64 avail, u64 used)
+    {
+        assert(index < 2 && size <= limit && avail == desc + 16 * size && used == desc + 4096);
+        queues[index] = {
+            reinterpret_cast<virtio::Descriptor*>(desc),
+            reinterpret_cast<u16*>(avail),
+            reinterpret_cast<u16*>(used),
+            size
+        };
         return {};
     }
 
@@ -77,19 +125,64 @@ struct DiskModel
         return true;
     }
 
-    static void complete()
+    static void complete(u16 index = 0, int position = -1, bool signal = false)
     {
-        auto& used = queue->used;
-        used.ring[little(used.index) % queue_size] = {0, little(u32{1})};
-        queue->completion = error;
-        used.index = queue->available.index;
+        auto& q = queues[index];
+        const u16 old = little(q.used[1]);
+        const u16 head = little(q.available[2 + (position < 0 ? old : position) % q.size]);
+        assert(head < q.size);
+        auto* base = q.chain;
+        auto* descriptor = base + head;
+        if (selected & feature_indirect)
+        {
+            assert(
+                little(descriptor->flags) == 4 && (little(descriptor->length) == 32 || little(descriptor->length) == 48)
+            );
+            base = descriptor = reinterpret_cast<virtio::Descriptor*>(little(descriptor->address));
+        }
+        assert(little(descriptor->length) == 16 && little(descriptor->flags) == 1);
+        const auto* header = reinterpret_cast<const u32*>(little(descriptor->address));
+        const auto type = little(header[0]);
+        descriptor = base + little(descriptor->next);
+        u32 length = 1;
+        if (type != 4)
+        {
+            auto* data = reinterpret_cast<u8*>(little(descriptor->address));
+            assert(little(descriptor->length) <= max_size);
+            if (!type)
+            {
+                assert(little(descriptor->flags) == 3);
+                if (!error)
+                {
+                    length += little(descriptor->length);
+                    __builtin_memset(data, little(header[2]) + 1, length - 1);
+                }
+            }
+            else
+            {
+                assert(type == 1 && little(descriptor->flags) == 1 && data[0] == 0x33);
+            }
+            descriptor = base + little(descriptor->next);
+        }
+        assert(little(descriptor->length) == 1 && little(descriptor->flags) == 2);
+        *reinterpret_cast<u8*>(little(descriptor->address)) = error;
+        auto* entry = reinterpret_cast<virtio::UsedElement*>(q.used + 2) + (old % q.size);
+        *entry = {little(static_cast<u32>(head)), little(length)};
+        q.used[1] = little(static_cast<u16>(old + 1));
+        if (signal
+            && ((selected & feature_event) ? little(q.available[2 + q.size]) == old : !(little(q.available[0]) & 1)))
+        {
+            ++interrupts;
+            fire();
+        }
     }
 
-    bool notify()
+    bool notify(u16 index)
     {
+        ++kicks;
         if (!defer)
         {
-            complete();
+            complete(index);
         }
         return true;
     }
@@ -107,7 +200,13 @@ Status initialize_clock()
 
 Result<u64> monotonic_nanoseconds()
 {
-    static u64 now;
+    using Model = os::drivers::DiskModel;
+    auto& now = Model::time;
+    if (Model::wake_before_wait && Model::queues[0].available[1] != Model::queues[0].used[1])
+    {
+        Model::wake_before_wait = false;
+        Model::complete(0, -1, true);
+    }
     if (frozen)
     {
         return now;
@@ -139,6 +238,7 @@ Status bind_device_irq(DeviceBinding& irq, IrqLine line, IrqTrigger)
         return Status::denied();
     }
     binding = &irq;
+    os::drivers::DiskModel::fire = [] { binding->handler_(binding->device_, binding->line_); };
     {
         smp::ScopedHostedCpu other(1);
         using Disk = os::drivers::VirtioBlock<os::drivers::DiskModel>;
@@ -168,7 +268,8 @@ Status unbind_device_irq(DeviceBinding& irq)
 
 bool wait_for_line(IrqLine)
 {
-    os::drivers::DiskModel::complete();
+    ++os::drivers::DiskModel::waits;
+    os::drivers::DiskModel::complete(0, -1, can_sleep);
     return can_sleep;
 }
 
@@ -203,9 +304,9 @@ int main()
     Queue ring{};
     Disk disk(ring);
     assert(disk.initialize() && disk.capability_shutdown());
-    ++ring.used.index;
+    ++ring.full.used.index;
     assert(disk.capability_shutdown() && !disk.preflight_shutdown());
-    --ring.used.index;
+    --ring.full.used.index;
     ++Model::sectors;
     assert(disk.capability_shutdown() && !disk.preflight_shutdown());
     --Model::sectors;
@@ -229,7 +330,7 @@ int main()
     Queue second{};
     Disk fallback(second);
     assert(fallback.initialize() && fallback.flush() && binds == 2 && Model::enabled == 1);
-    assert(polled == 2 && Model::acknowledgements == 2);
+    assert(polled == 2 && Model::acknowledgements == 3);
     refuse = false;
     assert(fallback.flush() && binds == 3 && Model::enabled == 2 && binding->bound());
     Model::error = 1;
@@ -260,4 +361,82 @@ int main()
     refuse = true;
     Model::defer = true;
     assert(sealing.initialize() && !sealing.flush() && sealing.capability_shutdown() && !sealing.preflight_shutdown());
+
+    arch::frozen = false;
+    refuse = false;
+    Model::offered = feature_flush | feature_size | feature_segments | feature_event | feature_indirect | feature_mq;
+    Model::max_size = 1024;
+    Model::kicks = Model::interrupts = 0;
+    Queue multi[2]{};
+    Disk tagged(multi[0]);
+    assert(tagged.initialize() && Model::selected == Model::offered);
+    auto& queue = *tagged.block_queue();
+    assert(queue.limits().depth == 16 && queue.limits().bytes == 1024 && !queue.limits().fua);
+    std::array<std::byte, 512> data[16]{};
+    using os::drivers::detail::Kind;
+    u64 tags[16]{};
+    assert(!queue.submit({Kind::write, 1, {}, data[0], true}));
+    for (unsigned i = 0; i < 16; ++i)
+    {
+        smp::ScopedHostedCpu cpu(i % 2);
+        auto tag = queue.submit({Kind::read, i, data[i]});
+        assert(tag && (tag.value() >> 3 & 3) == (i % 2));
+        tags[i] = tag.value();
+    }
+    assert(
+        !tagged.flush() && !tagged.preflight_shutdown() && !queue.submit({Kind::flush})
+        && !queue.submit({Kind::read, 0, data[0]})
+    );
+    auto pending = queue.poll_tag(tags[3]);
+    assert(pending && !pending.value());
+    for (int i = 15; i >= 0; --i)
+    {
+        Model::error = i == 7;
+        Model::complete(i % 2, i / 2, true);
+    }
+    assert(Model::kicks == 2 && Model::interrupts == 2);
+    std::printf("Virtio requests=16 notifications=%u interrupts=%u\n", Model::kicks, Model::interrupts);
+    for (unsigned i = 0; i < 16; ++i)
+    {
+        smp::ScopedHostedCpu cpu(2);
+        auto result = queue.poll_tag(tags[i]);
+        assert((i == 7 ? !result : (result && result.value())) && !queue.poll_tag(tags[i]));
+        assert(data[i][0] == std::byte(i == 7 ? 0 : i + 1));
+    }
+    multi[0].full.used.available_event = little(u16{8});
+    auto flush = queue.submit({Kind::flush});
+    assert(flush && Model::kicks == 3 && !queue.submit({Kind::read, 0, data[0]}));
+    Model::complete(0, -1, true);
+    assert(queue.poll_tag(flush.value()).value());
+    Model::wake_before_wait = true;
+    const auto waits = Model::waits;
+    assert(tagged.flush() && Model::waits == waits);
+
+    Model::offered = feature_flush;
+    Model::max_size = 4096;
+    Queue direct{};
+    Disk plain(direct);
+    assert(plain.initialize() && plain.limits().depth == 2);
+    refuse = true;
+    data[1][0] = std::byte{0x33};
+    auto a = plain.submit({Kind::read, 2, data[0]});
+    auto b = plain.submit({Kind::write, 3, {}, data[1]});
+    assert(a && b && !plain.submit({Kind::read, 7, data[2]}));
+    Model::complete(0, 1, true);
+    Model::complete(0, 0, true);
+    assert(plain.poll_tag(a.value()).value() && plain.poll_tag(b.value()).value() && data[0][0] == std::byte{3});
+    a = plain.submit({Kind::read, 9, data[0]});
+    b = plain.submit({Kind::read, 8, data[1]});
+    Model::time += os::drivers::detail::request_deadline_ns;
+    Model::late = true;
+    assert(!plain.poll_tag(a.value()) && !Model::late && !plain.poll_tag(b.value()));
+    assert(data[0][0] == std::byte{3} && !plain.submit({Kind::read, 9, data[0]}));
+
+    Model::limit = 4;
+    Queue small{};
+    Disk stopping(small);
+    assert(stopping.initialize() && stopping.limits().depth == 1);
+    auto last_tag = stopping.submit({Kind::read, 2, data[0]});
+    assert(last_tag && !stopping.preflight_shutdown() && stopping.stop_shutdown());
+    assert(!stopping.poll_tag(last_tag.value()) && !stopping.submit({Kind::flush}));
 }

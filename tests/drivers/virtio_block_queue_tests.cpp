@@ -34,12 +34,13 @@ int main()
     using namespace os::drivers;
     using virtio::refused;
     using virtio::write;
-    Queue queue{};
+    virtio::Ring<queue_size> queue{};
     alignas(8) ok::u8 registers[256]{};
     const auto base = reinterpret_cast<ok::uptr>(registers);
     MmioTransport mmio;
     mmio.base_ = base;
     write<ok::u32>(base + 0x34, queue_size);
+    assert(mmio.queue_limit(0) == queue_size);
     refused = base + 0x44;
     assert(!mmio.setup(queue));
     mmio.legacy_ = true;
@@ -56,6 +57,7 @@ int main()
     pci.notify_length_ = 2;
     write<ok::u16>(base + 18, 1);
     write<ok::u16>(base + 24, queue_size);
+    assert(pci.queue_limit(0) == queue_size && !pci.queue_limit(1));
     refused = base + 28;
     assert(!pci.setup(queue));
     refused = 0;

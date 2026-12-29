@@ -76,26 +76,42 @@ together. On PCI and MMIO version 2 it checks the configuration generation.
 On legacy MMIO it compares two complete samples without reading the reserved
 generation offset. Eight unsuccessful attempts fail the probe.
 
-The driver negotiates `VIRTIO_F_VERSION_1` on modern transports and the block
-read-only/flush features. It exposes 512-byte sectors, submits up to 4 KiB per
-request and implements `VIRTIO_BLK_T_IN`, `OUT` and `FLUSH`. A split descriptor
-queue and bounce buffer have static lifetime, so timeout failure never releases
-memory that a device may still access. It checks capacity, sector alignment,
+The driver follows the [Virtio 1.2 split-ring and block device specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+It negotiates VERSION_1 on modern transports and accepts RO, FLUSH,
+SIZE_MAX, SEG_MAX, MQ, EVENT_IDX and INDIRECT_DESC when offered. Each
+request uses one data segment of at most 4 KiB and a whole number of
+512-byte sectors. A device without FLUSH stays read-only. FUA is unavailable.
+
+The [tagged queue](STORAGE.md#tagged-block-io) uses up to four request rings
+on both transports. Without MQ it uses ring zero. Each CPU prefers its own
+ring modulo the ring count. Each ring uses eight entries, or four on smaller
+devices. Indirect descriptors consume one head per request. Direct mode
+reserves three descriptors per request, including space for the data segment.
+Each tag owns its header, bounce buffer, status and chain. The module obtains
+coherent queue memory and uses its bus address even when the CPU alias differs.
+Standalone static probes use the QEMU profile's direct mapping.
+
+EVENT_IDX compares the device's requested index with the old available
+index on each single-head publication. The driver arms the next used
+index before checking the ring again. Without EVENT_IDX, ring flags
+control notification suppression. Both paths order descriptor writes
+before publishing and completion reads after sampling the used index.
+
+It checks capacity, sector alignment,
 completion indices, descriptor ids, returned lengths and the device status byte.
 Legitimate device errors may complete with only the status byte; they return an
 I/O error while leaving the queue usable. Successful reads require the full data.
 A malformed completion or a request that outlives its deadline marks the
-device failed; subsequent requests cannot reuse its queue. The deadline bounds
-a device that has stopped, not a slow one: QEMU completes a request only when
-its host I/O returns (a FLUSH is a host `fdatasync`), and the guest's
-monotonic clock, host time under TCG, keeps running through a host stall. A
-request therefore waits up to 120 s (`detail::request_deadline_ns`);
-probe and reset handshakes, which only poll device registers, keep 5 s. The
+device failed. Subsequent requests cannot reuse its queue. QEMU completes a
+request only when host I/O returns. A FLUSH can wait for a host `fdatasync`
+while the guest's monotonic clock continues to advance. A request therefore
+waits up to 120 s (`detail::request_deadline_ns`). Probe and reset handshakes
+keep their 5 s deadline. The
 former 5 s request deadline retired the disk whenever a host flush stalled
 past it, and the mounted ext4 then failed every later write with EIO (OS
 `docs/qualification/SMP_STRESS.md`). The Virtio RNG driver, whose request
 waits on the host's random backend, uses the same request deadline and, like
-this driver, retires its single static queue when a request outlives it. A
+this driver, retires its queue storage when a request outlives it. A
 successful partial entropy reply consumes one head. Each subsequent request
 rotates to a different head and buffer. An unexpected completion before
 submission or a mismatched return retires the source. The device must
@@ -103,29 +119,21 @@ return a descriptor only once, even across a full rotation. A block
 device is writable only when it also supports FLUSH. The driver does not
 format a disk.
 
-One typed block IRQ binding owns the request gate. Requests on any CPU
-serialize the shared queue and bounce buffer with the shutdown health
-snapshot. PREPARE returns busy immediately if a block or entropy request
-owns its gate. Otherwise it checks the original writable disk and negotiated
-FLUSH support. Drained preflight verifies live status, capacity, errors and
-idle queue indices.
+One block IRQ binding owns the gate for publication, harvesting and
+shutdown. The gate is released between calls. A poll can consume used
+entries for any tag on any ring and leaves each result for its owner.
+The synchronous path uses the same chains and excludes tagged traffic.
+PREPARE checks writable FLUSH support. Drained preflight verifies live
+status, capacity, errors and idle indices on every ring. Stop detaches the
+IRQ before resetting. On timeout or malformed completion the driver
+retires the device and keeps queue memory pinned even if reset fails.
 
-Block and RNG requests use a fresh completion per descriptor. The bottom
-half owns the ISR while bound. A refused sleep falls back to polling with
-the original deadline, leaving the binding intact. An immediately ready
-bound request counts as interrupt driven. Retired IRQs, a missing binding
-and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
-late storage operations during seal. A bound waiter checks the used ring
-after 16 unsignalled wakes to recover a missed interrupt. Polling stops
-after 1,048,576 consecutive unchanged clock readings, including during
-the final FLUSH and reset. A refused attachment is retried on
-the next ordinary request. A failed removal keeps the IRQ bound and
-prevents reset while the handler may still be running.
-
-It relies on the coherent DMA model and identity/direct mappings of
-these QEMU profiles. Physical board discovery, IOMMU mappings, noncoherent
-cache maintenance, hardware SMP synchronization and multiple disks are not
-claimed.
+The bottom half owns the ISR while bound. It posts a signal that persists
+across the readiness check and interrupt wait. A refused attachment is
+retried on the next submission. The synchronous path uses the kernel
+completion counters. A refused sleep falls back to polling under the
+original deadline. Explicit `virtio_polling` also keeps requests unbound.
+A stalled clock is bounded by 1,048,576 unchanged samples.
 
 ## SDK consumer hardware tests
 

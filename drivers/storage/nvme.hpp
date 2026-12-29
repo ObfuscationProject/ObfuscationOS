@@ -23,6 +23,8 @@ class Nvme
     static constexpr usize payload = 4 * page, prps = 2 * page, identify = 3 * page, active = 4 * page;
     static constexpr usize bounce = 5 * page;
 
+    static constexpr usize lane_bytes = 2 * page + (depth - 1) * payload;
+
     struct Command
     {
         u32 dw[16]{};
@@ -39,6 +41,21 @@ class Nvme
         u32 base{};
         u16 head{}, tail{}, next{};
         u32 phase{1};
+    };
+
+    using Lock = smp::RankedSpinLock<smp::LockRank::device>;
+
+    struct Slot : Transfer
+    {
+        u16 cid{};
+        bool merged{};
+    };
+
+    struct Lane
+    {
+        mutable Lock lock{};
+        Slot slots[depth - 1]{};
+        u64 generation{};
     };
 
 public:
@@ -70,7 +87,7 @@ public:
         {
             capacity_ = max_pairs;
         }
-        const usize bytes = bounce + batch * payload + capacity_ * 2 * page;
+        const usize bytes = bounce + batch * payload + capacity_ * lane_bytes;
         if (auto status = dma_.allocate(io, bytes, 64); !status)
         {
             return status;
@@ -105,7 +122,13 @@ public:
             }
         }
         wanted_ = count <= capacity_ ? count : 1;
-        return create_pairs();
+        auto status = create_pairs();
+        if (status)
+        {
+            assigned_ = pairs_;
+            maximum_ = chunk_;
+        }
+        return status;
     }
 
     usize limit() const
@@ -123,6 +146,187 @@ public:
         return dma_.data(bounce);
     }
 
+    BlockLimits limits(const Media& disk) const
+    {
+        if (!assigned_)
+        {
+            return {};
+        }
+        return {assigned_ * (entries_ - 1), maximum_ - (disk.bytes == page ? page : 0), disk.writable};
+    }
+
+    template <class Action>
+    Status synchronous(const Media&, Action action)
+    {
+        return io.locked(
+            [&]
+            {
+                close();
+                auto status = occupied() ? Status::busy("NVMe tagged I/O active") : action();
+                open();
+                return status;
+            }
+        );
+    }
+
+    Result<u64> submit(Transfer transfer)
+    {
+        auto now = io.now();
+        if (!now)
+        {
+            return now.status();
+        }
+        if (transfer.exclusive)
+        {
+            Result<u64> result{Status::busy()};
+            auto status = io.locked(
+                [&]
+                {
+                    close();
+                    if (!occupied())
+                    {
+                        bind();
+                        result = enqueue(transfer, now.value(), true);
+                    }
+                    open();
+                    return Status{};
+                },
+                true
+            );
+            return status ? result : status;
+        }
+        if (!interrupts_.load())
+        {
+            auto status = io.locked(
+                [&]
+                {
+                    bind();
+                    return Status{};
+                },
+                true
+            );
+            if (!status)
+            {
+                return status;
+            }
+        }
+        return enqueue(transfer, now.value(), false);
+    }
+
+    Result<bool> poll_tag(const Media& disk, u64 tag)
+    {
+        const u32 index = (tag >> 3) & 31;
+        const usize slot = tag & 7;
+        if (!tag || index >= assigned_ || slot >= entries_ - 1)
+        {
+            return Status::invalid_argument("invalid NVMe tag");
+        }
+        auto& lane = lanes_[index];
+        auto& item = lane.slots[slot];
+        bool driven = interrupts_.load();
+        if (driven)
+        {
+            bool pending;
+            {
+                const Lock::Guard guard(lane.lock);
+                pending = !closed_.load() && item.tag == tag && item.disk == disk && item.pending && !item.merged
+                          && !fault_.load();
+            }
+            if (pending)
+            {
+                driven = io.service();
+            }
+        }
+        auto now = io.now();
+        {
+            const Lock::Guard guard(lane.lock);
+            if (closed_.load())
+            {
+                return false;
+            }
+            if (item.tag != tag || item.disk != disk)
+            {
+                return Status::invalid_argument("unknown NVMe tag");
+            }
+            const bool timeout = item.pending && item.expired(now);
+            if (item.pending && (!driven || timeout))
+            {
+                harvest(index);
+            }
+            if (!item.pending)
+            {
+                if (item.exclusive)
+                {
+                    exclusive_.store(0);
+                }
+                return item.take(dma_.data(buffer(index, slot) + item.skip));
+            }
+            if (!fault_.load() && !timeout)
+            {
+                if (item.merged)
+                {
+                    item.merged = item.merging = false;
+                    send(index, slot);
+                }
+                return false;
+            }
+        }
+        // A concurrent reset may already have retired this generation.
+        Result<bool> result{false};
+        static_cast<void>(io.locked(
+            [&]
+            {
+                close();
+                if (item.tag != tag)
+                {
+                    result = Status::invalid_argument("retired NVMe tag");
+                }
+                else
+                {
+                    if (item.pending)
+                    {
+                        live = false;
+                        if (disable())
+                        {
+                            static_cast<void>(start(true));
+                        }
+                        retire();
+                    }
+                    if (item.exclusive)
+                    {
+                        exclusive_.store(0);
+                    }
+                    result = item.take(dma_.data(buffer(index, slot) + item.skip));
+                }
+                open();
+                return Status{};
+            }
+        ));
+        return result;
+    }
+
+    void interrupt()
+    {
+        io.write(intms, 1);
+        if (closed_.load())
+        {
+            return;
+        }
+        for (u32 index = 0; index < assigned_; ++index)
+        {
+            const Lock::Guard guard(lanes_[index].lock);
+            if (closed_.load() || !live)
+            {
+                return;
+            }
+            harvest(index);
+        }
+        if (!fault_.load())
+        {
+            io.write(intmc, 1);
+        }
+    }
+
     Status execute(const Media& disk, Op op, u64 lba, usize bytes)
     {
         const u32 assigned = cpu_queue_[io.cpu() & 31];
@@ -130,7 +334,7 @@ public:
         auto& q = queues_[qid];
         u16 ids[batch]{};
         u32 issued = 0;
-        const bool interrupts = io.bind();
+        const bool interrupts = bind();
         if (interrupts)
         {
             io.write(intmc, 1);
@@ -139,33 +343,8 @@ public:
         do
         {
             const usize size = bytes - offset < chunk_ ? bytes - offset : chunk_;
-            Command cmd{};
-            cmd.dw[0] = op == Op::flush ? 0 : op == Op::write ? 1 : 2;
-            cmd.dw[1] = disk.id;
-            if (size)
-            {
-                const u64 address = dma_.bus(bounce + offset);
-                cmd.address(6, address);
-                if (size > 2 * page)
-                {
-                    const usize list = prps + issued * 64;
-                    auto* pointers = reinterpret_cast<u64*>(dma_.data(list));
-                    for (usize next = page; next < size; next += page)
-                    {
-                        *pointers++ = little(address + next);
-                    }
-                    cmd.address(8, dma_.bus(list));
-                }
-                else if (size > page)
-                {
-                    cmd.address(8, address + page);
-                }
-                cmd.address(10, lba);
-                const auto blocks = static_cast<u32>(size / disk.bytes);
-                // BlockDevice has no per-write durability flag.
-                cmd.dw[12] = (blocks - 1) | (op == Op::write ? 1u << 30 : 0);
-                lba += blocks;
-            }
+            auto cmd = command(disk, op, lba, size, bounce + offset, prps + issued * 64, true);
+            lba += size / disk.bytes;
             ids[issued++] = post(q, cmd);
             offset += size;
         } while (offset < bytes);
@@ -185,12 +364,21 @@ public:
 
     bool idle() const
     {
-        return live && (io.read(csts) & 15) == 1 && (io.read(cc) & 0xc001) == 1;
+        return !closed_.load() && !occupied() && live && (io.read(csts) & 15) == 1 && (io.read(cc) & 0xc001) == 1;
     }
 
     Status halt(bool shutdown)
     {
+        close();
         live = false;
+        auto result = halt_closed(shutdown);
+        retire();
+        closed_.store(0);
+        return result;
+    }
+
+    Status halt_closed(bool shutdown)
+    {
         if (!enabled_)
         {
             return {};
@@ -200,6 +388,7 @@ public:
         {
             return status;
         }
+        interrupts_.store(0);
         Status notified{};
         if (shutdown)
         {
@@ -216,6 +405,210 @@ public:
     }
 
 private:
+    bool bind()
+    {
+        if (!interrupts_.load() && live && io.bind(*this))
+        {
+            interrupts_.store(1);
+            io.write(intmc, 1);
+        }
+        return interrupts_.load();
+    }
+
+    // Only control operations take the binding gate. Drain each short
+    // critical section separately so no two device locks nest.
+    void close()
+    {
+        closed_.store(1);
+        for (u32 i = 0; i < assigned_; ++i)
+        {
+            const Lock::Guard guard(lanes_[i].lock);
+        }
+    }
+
+    void open()
+    {
+        closed_.store(0);
+        if (live && interrupts_.load() && !fault_.load())
+        {
+            io.write(intmc, 1);
+        }
+    }
+
+    bool occupied() const
+    {
+        for (u32 i = 0; i < assigned_; ++i)
+        {
+            const Lock::Guard guard(lanes_[i].lock);
+            for (const auto& item : lanes_[i].slots)
+            {
+                if (item.tag)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void retire()
+    {
+        fault_.store(0);
+        for (auto& lane : lanes_)
+        {
+            for (auto& item : lane.slots)
+            {
+                if (item.pending)
+                {
+                    item.finish(Status::io_error("NVMe queue retired"));
+                }
+            }
+        }
+    }
+
+    Result<u64> enqueue(Transfer transfer, u64 now, bool control)
+    {
+        const u32 cpu = cpu_queue_[io.cpu() & 31];
+        u32 index = cpu && cpu <= assigned_ ? cpu - 1 : 0;
+        for (u32 n = 0; n < assigned_; ++n)
+        {
+            auto& lane = lanes_[index];
+            const Lock::Guard guard(lane.lock);
+            if ((!control && closed_.load()) || exclusive_.load())
+            {
+                return Status::busy("NVMe fenced");
+            }
+            if (!live || fault_.load() || lane.generation == (~u64{} >> 8))
+            {
+                return Status::io_error("NVMe offline");
+            }
+            for (usize slot = 0; slot < entries_ - 1; ++slot)
+            {
+                auto& item = lane.slots[slot];
+                if (!item.tag)
+                {
+                    if (control)
+                    {
+                        exclusive_.store(1);
+                    }
+                    static_cast<Transfer&>(item) = transfer;
+                    item.merged = false;
+                    item.begin((++lane.generation << 8) | (index << 3) | slot, transfer.request, now);
+                    send(index, slot);
+                    return item.tag;
+                }
+            }
+            if (++index == assigned_)
+            {
+                index = 0;
+            }
+        }
+        return Status::busy("NVMe queues full");
+    }
+
+    usize buffer(u32 index, usize slot) const
+    {
+        return queues_[index + 1].base + 2 * page + slot * payload;
+    }
+
+    Command command(const Media& disk, Op op, u64 lba, usize size, usize offset, usize list, bool fua)
+    {
+        Command cmd{};
+        cmd.dw[0] = op == Op::flush ? 0 : op == Op::write ? 1 : 2;
+        cmd.dw[1] = disk.id;
+        if (size)
+        {
+            const u64 address = dma_.bus(offset);
+            cmd.address(6, address);
+            if (size > 2 * page)
+            {
+                auto* pointers = reinterpret_cast<u64*>(dma_.data(list));
+                for (usize next = page; next < size; next += page)
+                {
+                    *pointers++ = little(address + next);
+                }
+                cmd.address(8, dma_.bus(list));
+            }
+            else if (size > page)
+            {
+                cmd.address(8, address + page);
+            }
+            cmd.address(10, lba);
+            const auto blocks = static_cast<u32>(size / disk.bytes);
+            cmd.dw[12] = (blocks - 1) | (op == Op::write && fua ? 1u << 30 : 0);
+        }
+        return cmd;
+    }
+
+    void send(u32 index, usize slot)
+    {
+        auto& q = queues_[index + 1];
+        auto& item = lanes_[index].slots[slot];
+        const auto offset = buffer(index, slot);
+        auto kind = item.command(dma_.data(offset));
+        auto op = kind == Kind::read ? Op::read : kind == Kind::write ? Op::write : Op::flush;
+        auto cmd =
+            command(item.disk, op, item.lba, item.bytes, offset, q.base + depth * 64 + slot * 64, item.request.fua);
+        // A long-lived tag may span a full wrap of the CID counter.
+        item.cid = static_cast<u16>(slot);
+        post(q, cmd, item.cid);
+        barrier();
+        io.write(doors + 2 * (index + 1) * stride_, q.tail);
+    }
+
+    void harvest(u32 index)
+    {
+        auto& lane = lanes_[index];
+        auto& q = queues_[index + 1];
+        if ((io.read(csts) & 3) != 1)
+        {
+            fault_.store(1);
+            return;
+        }
+        while (!fault_.load())
+        {
+            const auto* entry = reinterpret_cast<volatile u32*>(dma_.data(q.base + page + q.head * 16));
+            const u32 last = little(entry[3]);
+            if (((last >> 16) & 1) != q.phase)
+            {
+                break;
+            }
+            barrier();
+            const u32 sq = little(entry[2]);
+            Slot* found{};
+            for (auto& item : lane.slots)
+            {
+                if (item.pending && !item.merged && item.cid == (last & 0xffff))
+                {
+                    found = &item;
+                }
+            }
+            if (!found || (sq >> 16) != index + 1 || (sq & 0xffff) >= entries_)
+            {
+                fault_.store(1);
+                break;
+            }
+            if (last & 0x0ffe0000)
+            {
+                found->finish(Status::io_error("NVMe command failed"));
+            }
+            else if (found->merging)
+            {
+                found->merged = true;
+            }
+            else
+            {
+                found->finish();
+            }
+            if (++q.head == entries_)
+            {
+                q.head = 0;
+                q.phase ^= 1;
+            }
+            io.write(doors + (2 * index + 3) * stride_, q.head);
+        }
+    }
+
     Status disable()
     {
         io.write(cc, 0);
@@ -230,6 +623,12 @@ private:
     u16 post(Queue& q, Command& cmd)
     {
         const u16 id = ++q.next;
+        post(q, cmd, id);
+        return id;
+    }
+
+    void post(Queue& q, Command& cmd, u16 id)
+    {
         cmd.dw[0] |= u32{id} << 16;
         auto* entry = reinterpret_cast<u32*>(dma_.data(q.base + q.tail * 64));
         for (auto value : cmd.dw)
@@ -240,7 +639,6 @@ private:
         {
             q.tail = 0;
         }
-        return id;
     }
 
     Result<u32> complete(u32 qid, const u16* ids, u32 issued, bool interrupts)
@@ -387,7 +785,7 @@ private:
             const u16 next = q.next;
             q = {};
             q.next = next;
-            q.base = id ? bounce + batch * payload + (id - 1) * 2 * page : 0;
+            q.base = id ? bounce + batch * payload + (id - 1) * lane_bytes : 0;
             __builtin_memset(dma_.data(q.base), 0, 2 * page);
         }
         io.write(aqa, (entries_ - 1) * 0x10001);
@@ -418,7 +816,12 @@ private:
         {
             return status;
         }
-        return recovering ? create_pairs() : Status{};
+        if (recovering && (maximum_ != chunk_ || !create_pairs() || assigned_ != pairs_))
+        {
+            live = false;
+            return Status::io_error("NVMe limits changed");
+        }
+        return {};
     }
 
     Status create_pairs()
@@ -442,6 +845,10 @@ private:
         return {};
     }
 
+    Lane lanes_[max_pairs]{};
+    std::atomic<u32> fault_{}, closed_{}, exclusive_{}, interrupts_{};
+    u32 assigned_{};
+    usize maximum_{};
     Memory dma_{};
     Queue queues_[max_pairs + 1]{};
     u8 identity_[disk_limit][24]{};

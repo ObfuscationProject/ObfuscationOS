@@ -64,7 +64,7 @@ Status init(NativeModuleContext& context)
         context,
         [&]() -> Status
         {
-            auto device = os::drivers::probe_virtio_block();
+            auto device = os::drivers::probe_virtio_block(&context);
             if (!device)
             {
                 return device.status();

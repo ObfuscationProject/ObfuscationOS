@@ -49,6 +49,46 @@ The default is 512. Input volumes must be nonempty and sector aligned.
 The tool prints offsets in native LBAs and refuses to replace an existing file.
 Run filesystem checkers against the corresponding volume.
 
+## Tagged block I/O
+
+Use an SDK exporting `ok/driver/block_queue.hpp` and the matching
+`BlockDevice::block_queue()` vtable. Rebuild the boot extension and all
+modules together. The ABI number alone does not identify this change.
+Whole disks and the selected partition expose the same queue limits. The
+partition checks its extent before translating the starting sector.
+
+A caller may submit reads and writes up to `limits().bytes` in multiples of
+512. Each accepted tag owns a separate DMA buffer. Keep the caller's span
+live until `poll_tag` returns success or an error. False means pending.
+Completion order is independent of poll order. A used tag cannot be collected
+twice. A busy refusal borrows nothing. Drain prior tags before submitting
+FLUSH or an NVMe FUA write. These requests exclude successors until collected.
+The same exclusion protects partial writes to 4096-byte native blocks.
+Synchronous boot and recovery I/O also require an idle queue.
+
+| Transport | Usable tags | Maximum bytes per tag | Durability |
+| --- | --- | --- | --- |
+| [Virtio](VIRTIO_BLOCK.md) | Up to 4 rings, 8 indirect or 2 direct requests per full ring | Up to 4096, bounded by segment size | FLUSH |
+| NVMe | Up to 7 per allocated pair, shared by namespaces | 16384 or 8192 according to MDTS, less 4096 on 4 KiB media | FLUSH and per-write FUA |
+| AHCI | Minimum of the port and device NCQ depths, otherwise 1 | 8192 on 512-byte media, 4096 on 4 KiB media | FLUSH CACHE or FLUSH CACHE EXT |
+
+The smaller limit for 4 KiB media leaves space for both unaligned edges.
+The block session may further constrain queue depth and transfer size.
+A normal shutdown drains the filesystem before preflight. Preflight
+rejects live tags. A final stop closes admission and fences or quarantines
+DMA. Unfinished tags return errors and completed tags retain their results.
+After a timeout, buffer reuse requires a confirmed DMA stop.
+
+Bound queues use the kernel block IRQ binding. The poller serves local
+interrupts and drains bottom halves. Where there is no spin service,
+one line wait admits a top half. A latched signal is checked before waiting.
+An unbound queue, a refused kernel wait or the final deadline check can
+inspect hardware directly. The kernel's `wait_for_line` has no atomic
+signal predicate. If a remote handler finishes between the last signal
+check and halt admission, its signal survives but the waiter may sleep
+until the next tick. To exclude that extra sleep, let the kernel check a
+driver event sequence against an expected value during halt admission.
+
 ## PCI drivers and SDK limits
 
 The modules in `drivers/storage/` use the OS PCI helper, the SDK's coherent
@@ -62,12 +102,9 @@ in the existing coherent allocator would allow low-memory placement on
 large machines. The SDK currently uses an identity DMA domain.
 
 Each PCI module publishes up to 16 disks from up to four controllers.
-The controller request gate protects bounce storage, partial 4 KiB
-read-modify-write operations, recovery and shutdown. A batch may have
-four commands outstanding. Calls on one controller serialize even when
-there are multiple submission queues. A failed command returns an error
-to its caller. The driver never automatically repeats a write. A failed
-stop keeps the DMA allocation charged.
+Synchronous requests use a shared recovery buffer and may batch four
+commands. Tagged I/O uses independent buffers. The driver never automatically
+repeats a write. A failed stop keeps the DMA allocation charged.
 
 - NVMe uses [Base 2.0e](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0e-2024.07.29-Ratified.pdf),
   [PCIe transport 1.1](https://nvmexpress.org/wp-content/uploads/NVM-Express-PCI-Express-Transport-Specification-Revision-1.1-2024.08.05-Ratified.pdf)
@@ -78,13 +115,16 @@ stop keeps the DMA allocation charged.
   information and requires a 4 KiB controller page. The boot extension passes
   its online CPU mask at acquisition. Set Features requests a queue pair
   per online CPU, up to 16. A smaller allocation or doorbell window selects
-  one shared pair. Later CPUs use the first pair. Requests use PRPs and
-  PRP lists, respect MDTS, and match completion phase, queue and command ID.
-  INTx uses vector 0. Early, unbound and IRQ-closed waits can poll. ABI 107
-  has no MSI-X allocation service. Supporting MSI-X needs a kernel call to
+  one shared pair. Each CPU prefers its own pair and may use a free slot on
+  another pair. Each pair has an independent device lock. Control operations
+  close admission before synchronizing with each pair in turn. Requests use
+  PRPs and private PRP lists. The INTx bottom half drains the completion
+  queues on vector 0 and checks phase, queue and command ID. Command status
+  belongs to one tag. A malformed completion or timeout fences all pairs.
+  ABI 107 has no MSI-X allocation service. Supporting MSI-X needs a call to
   allocate, route and release a PCI vector with its device binding.
-  All writes set FUA because `BlockDevice::write_blocks` has no per-request
-  flag. A write-options argument would allow selective FUA. FLUSH is explicit.
+  Synchronous writes keep their original FUA policy. Tagged writes set FUA
+  only when requested. FLUSH is explicit.
   Recovery waits for disable before clearing queues and checks namespace
   identity and geometry again. Shutdown requests normal notification,
   waits for SHST complete, then disables the controller.
@@ -92,9 +132,12 @@ stop keeps the DMA allocation charged.
   The module handles BIOS handoff, HBA reset, command and FIS engine stop
   and start, ATA IDENTIFY, plain DMA and NCQ. Both controller and device
   must support NCQ. Completion waits for the issued slots to leave PxCI
-  and PxSACT. Ports are polled. Only disks with FLUSH CACHE or FLUSH CACHE
-  EXT are writable. ATAPI is ignored. A failed batch stops the port, uses
-  COMRESET and checks the disk serial and geometry before reuse. A lost
+  and PxSACT. The INTx handler acknowledges port events and preserves
+  errors for recovery. Each NCQ tag owns its command table, FIS, PRD and
+  buffer. Only disks with FLUSH CACHE or FLUSH CACHE EXT are writable.
+  ATAPI is ignored. A port error invalidates commands still outstanding
+  on that port. Recovery stops both engines, uses COMRESET and checks the
+  disk serial, geometry and queue depth before reuse. A lost
   link retires the port for this boot. Further I/O fails, even on replug.
 
 All ten builds keep Virtio. ABI 107 supplies PCI configuration and BAR
@@ -118,12 +161,19 @@ The automated distro check requires the requested storage source.
 The x86 IDE boot loader remains separate from the root disk.
 
 The hosted `test_storage` in `tests/tools/test_desktop_drivers.py` runs
-both register models. `test_native_shutdown_storage.py` probes images from
+both PCI register models. The Virtio model runs in `test_block_shutdown`.
+They count device notifications and interrupts for reordered batches,
+inject failures and late DMA, and check outstanding shutdown.
+`test_native_shutdown_storage.py` probes images from
 the partition tool and exercises the storage seal. For guest verification
 run both controllers with the durable, persistent, FAT, package and
 installer scripts using `--storage`. Verify the reported name, controller
 and partition, `devctl list`, sync and reboot persistence, and a clean halt.
-Also check two CPUs on x86_64, mixed disks, sparse namespaces including
+Compare one and several CPUs with simultaneous reads and writes. Exercise
+Virtio on both buses with MQ, EVENT_IDX and INDIRECT_DESC enabled and
+disabled, including legacy MMIO. Verify IRQ delivery, queue wrap and
+durability after a flush or FUA write. Check timeout and shutdown with
+requests in flight on disposable images. Include mixed disks, sparse namespaces including
 a 4 KiB namespace, ATAPI alongside SATA, and removal of a SATA data disk.
 Check the sealed filesystem offline with `e2fsck -fn`.
 

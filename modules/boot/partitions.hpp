@@ -11,7 +11,9 @@ struct Extent
 };
 
 // Normalize native LBAs once. All subsequent filesystem offsets are relative.
-class Partition final : public ok::driver::BlockDevice
+class Partition final
+    : public ok::driver::BlockDevice
+    , public ok::driver::BlockQueue
 {
 public:
     void bind(ok::driver::BlockDevice& parent, Extent extent)
@@ -29,6 +31,36 @@ public:
             disk.writable && disk.block_size == 512 && extent_.first <= disk.block_count
                 && extent_.sectors <= disk.block_count - extent_.first
         };
+    }
+
+    ok::driver::BlockQueue* block_queue() override
+    {
+        return parent_->block_queue() ? this : nullptr;
+    }
+
+    ok::driver::BlockLimits limits() const override
+    {
+        return parent_->block_queue()->limits();
+    }
+
+    ok::Result<ok::u64> submit(ok::driver::BlockTransfer request) override
+    {
+        using Kind = ok::driver::BlockTransfer::Kind;
+        if (request.kind != Kind::flush)
+        {
+            const auto bytes = request.kind == Kind::read ? request.out.size() : request.in.size();
+            if (!fits(request.first_block, bytes))
+            {
+                return ok::Status::invalid_argument("partition transfer");
+            }
+            request.first_block += extent_.first;
+        }
+        return parent_->block_queue()->submit(request);
+    }
+
+    ok::Result<bool> poll_tag(ok::u64 tag) override
+    {
+        return parent_->block_queue()->poll_tag(tag);
     }
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override

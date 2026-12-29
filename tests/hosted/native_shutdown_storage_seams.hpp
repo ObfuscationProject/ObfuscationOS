@@ -2,6 +2,7 @@
 // Hosted boundary doubles for the actual OS storage callback tests. Kernel VFS,
 // journal and Virtio implementations have separate native/provider coverage.
 #include <ok/core/shutdown_storage.hpp>
+#include <ok/driver/block_queue.hpp>
 
 #include <array>
 #include <span>
@@ -21,6 +22,12 @@ class BlockDevice
 {
 public:
     virtual ~BlockDevice() = default;
+
+    virtual BlockQueue* block_queue()
+    {
+        return nullptr;
+    }
+
     virtual Status flush() = 0;
     virtual BlockGeometry geometry() const = 0;
     virtual Status read_blocks(u64, std::span<std::byte>) = 0;
