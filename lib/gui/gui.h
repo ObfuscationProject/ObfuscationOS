@@ -417,9 +417,25 @@ extern "C"
      * event for them; returns the updated mask. */
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
-    /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    /* Prefix navigation is event based so replay needs no clock. */
+    typedef struct gui_prefix
+    {
+        char text[64];
+    } gui_prefix;
+
+    typedef const char* (*gui_row_name)(void* context, int row);
+    int gui_prefix_key(
+        gui_prefix* prefix,
+        const gui_key* key,
+        int selected,
+        int count,
+        gui_row_name name,
+        void* context
+    );
+
     typedef struct gui_ui gui_ui;
 
+    /* Key repeat (repeat.c): times are monotonic milliseconds. */
     typedef struct gui_repeat
     {
         int qwertz, wheel;
@@ -571,6 +587,7 @@ extern "C"
         int marked;
         int scroll_x; /* entry: horizontal scroll in pixels */
         /* list and menu */
+        const char* empty_text; /* borrowed, never a selectable row */
         char** items;
         int item_count, item_capacity, selected, top;
         int pressed;
@@ -600,6 +617,7 @@ extern "C"
         /* menu: the button that opens it */
         gui_widget* anchor;
         int hidden_rows;
+        gui_row_name row_name; /* optional visible-to-source mapping */
         void (*draw_row)(gui_widget*, gui_canvas*, int item, int y, int baseline, uint32_t colour);
         void (*paint)(gui_widget*, gui_canvas*, int focused);
     };
@@ -612,7 +630,8 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;                      /* index or -1 */
+        int focus; /* index or -1 */
+        gui_prefix prefix;
         int menu_open;                  /* index of the open menu or -1 */
         int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
         int menu_popup;                 /* drawn in a separate native window */
@@ -684,6 +703,8 @@ extern "C"
     int gui_list_add(gui_widget* widget, const char* text);
     int gui_row_height(gui_ui* ui); /* of a list; its box is 4 px higher than its rows */
     void gui_list_clear(gui_widget* widget);
+    /* Restore the nearest row and keep it in view after replacing list contents. */
+    void gui_list_restore(gui_widget* list, int row, int top);
     void gui_focus(gui_ui* ui, gui_widget* widget);
     gui_widget* gui_focused(gui_ui* ui);
     void gui_scroll_to(gui_widget* scroll, int offset);
@@ -692,6 +713,8 @@ extern "C"
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
     void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas);
+    /* Cycle through answers in visual order starting with the safe answer. */
+    void gui_answer_key(gui_ui* ui, const gui_key* key, gui_widget* const* answers, int count);
     /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
      * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);

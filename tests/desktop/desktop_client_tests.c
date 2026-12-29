@@ -483,12 +483,28 @@ static void local_cancel(void)
     struct desktop* d = action_model();
     perform(d, GUI_SC_NEXT, 0);
     struct surface* sheet = &d->surfaces[SURFACE_SHEET];
-    assert(sheet->layer);
+    assert(sheet->layer && d->sheet.target == 13);
+    surface_key(sheet, &(gui_key){.pressed = 1, .sym = GUI_KEY_LEFT});
+    assert(d->sheet.target == 12 && !activated);
+    surface_key(sheet, &(gui_key){.pressed = 1, .sym = GUI_KEY_RIGHT});
+    assert(d->sheet.target == 13 && !activated);
     if (cancel_keys)
     {
         cancel_keys(sheet);
     }
     assert(!sheet->layer && !activated);
+    sheet_begin(d, DK_CAPTURE, "Actions");
+    row(&d->sheet, 0, 0, "First");
+    row(&d->sheet, 0, 0, "Last");
+    show_sheet(d, 0);
+    assert(sheet->layer);
+    sheet_key(d, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = "l"});
+    assert(d->sheet.selected == 1);
+    sheet_key(d, &(gui_key){.pressed = 1, .sym = GUI_KEY_PAGE_DOWN});
+    assert(d->sheet.selected == 1);
+    sheet_key(d, &(gui_key){.pressed = 1, .sym = GUI_KEY_PAGE_UP});
+    assert(!d->sheet.selected);
+    close_popups(d);
 }
 
 static void extended_code(void)
@@ -883,7 +899,8 @@ static void idle(struct desktop* d)
     ms += 1000;
     tick(d);
     assert(clock_frames == 11 && reads == 3 && interval == 4000);
-    notify(d, "Network", "test");
+    program_failed(d, 0, ENOENT);
+    assert(strstr(d->notice.body, gui_text("Packages", "软件包")));
     ms += 4000;
     tick(d);
     assert(interval == 2000 && d->surfaces[SURFACE_NOTICE].layer);
@@ -1047,6 +1064,23 @@ static void notification_channel(struct desktop* d)
 #endif
     struct surface* inbox = &d->surfaces[SURFACE_INBOX];
     assert(inbox->layer);
+    d->inbox.count = DK_VISIBLE + 2;
+    strcpy(d->inbox.items[2].notice.title, "Updates");
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = "u"});
+    assert(d->inbox.selected == 2);
+    surface_key(inbox, &(gui_key){.pressed = 2, .sym = GUI_KEY_CHAR, .utf8 = "d"});
+    assert(d->inbox.quiet);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_END});
+    assert(d->inbox.selected == DK_VISIBLE + 1);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_PAGE_UP});
+    assert(d->inbox.selected == 1);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_TAB, .mods = GUI_MOD_SHIFT});
+    assert(!d->inbox.selected);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_PAGE_DOWN});
+    assert(d->inbox.selected == DK_VISIBLE);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_HOME});
+    assert(!d->inbox.selected);
+    d->inbox.count = 1;
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = {'d'}});
     assert(!d->inbox.quiet && !d->panel.unread);
     surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_DELETE});

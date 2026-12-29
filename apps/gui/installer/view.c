@@ -3,12 +3,29 @@
 #include <stdio.h>
 #include <string.h>
 
-#define T(en, zh) (a->prefs.language ? (zh) : (en))
+/* The installer can preview a language before the session saves it. */
+static const char* setup_text(const struct setup* a, const char* en, const char* zh)
+{
+    gui_locale previous = gui_names_locale();
+    gui_locale locale = a->prefs.language ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
+    if (locale == previous)
+    {
+        return gui_text(en, zh);
+    }
+    gui_names_configure(gui_names_style(), locale);
+    const char* label = gui_text(en, zh);
+    gui_names_configure(gui_names_style(), previous);
+    return label;
+}
+
+#define T(en, zh) setup_text(a, en, zh)
 
 const char* setup_event_text(const struct setup* a, int event)
 {
     switch (event)
     {
+        case LISTED:
+            return T("No disks found. Connect a drive and scan again.", "没有找到磁盘。请连接磁盘后重新扫描。");
         case CHECKING:
             return T("Checking the installation image", "正在检查安装映像");
         case WRITING:
@@ -272,6 +289,18 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
     char buf[160];
     if (a->show_log)
     {
+        if (!a->lines)
+        {
+            label(
+                v,
+                32,
+                156,
+                760,
+                T("No events yet. Close the log with F3.", "暂无记录。按 F3 关闭日志。"),
+                GUI_TEXT,
+                0
+            );
+        }
         for (unsigned i = 0; i < a->lines; ++i)
         {
             label(v, 32, 156 + 31 * (int)i, 760, a->log[i], GUI_TEXT, 0);
@@ -479,8 +508,8 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             32,
             248,
             760,
-            T("No firmware loader was installed. Use the matching distro/kernel.bin.",
-              "未安装固件引导程序。请使用对应的 distro/kernel.bin。"),
+            T("Boot details · No firmware loader. Use the matching distro/kernel.bin.",
+              "启动详情 · 未安装固件引导程序。请使用对应的 distro/kernel.bin。"),
             GUI_TEXT,
             0
         );
@@ -586,9 +615,9 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
                 32,
                 442,
                 760,
-                a->saved == 2 ? T("Saved to ~/install.log", "已保存至 ~/install.log")
-                              : T("Cannot save. Move any existing install.log and try again.",
-                                  "无法保存。请移走已有的 install.log 后重试。"),
+                a->saved == 2
+                    ? T("Log saved in your home folder.", "日志已保存到主文件夹。")
+                    : T("Cannot save. Move the previous log and retry.", "无法保存。请移走上次保存的日志后重试。"),
                 GUI_TEXT,
                 0
             );

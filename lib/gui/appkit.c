@@ -164,9 +164,16 @@ static int parent(const ak_view* v, int index)
 }
 
 /* Keep application row numbers stable while the list navigates visible rows. */
+static const char* tree_name(void* context, int row)
+{
+    ak_view* v = context;
+    return v->w->items[original(v, row)];
+}
+
 static void flatten(ak_view* v, int selected)
 {
     gui_widget* w = v->w;
+    w->row_name = tree_name;
     int count = 0, hidden = 32;
     for (int i = 0; i < w->item_count; ++i)
     {
@@ -623,6 +630,16 @@ int ak_enable(ak_view* v, int enabled)
     return 0;
 }
 
+int ak_escape(ak_view* button)
+{
+    if (!button || button->kind != AK_BUTTON)
+    {
+        return EINVAL;
+    }
+    button->app->escape = button;
+    return 0;
+}
+
 int ak_primary(ak_view* v, int primary)
 {
     if (!v || v->kind != AK_BUTTON)
@@ -930,8 +947,9 @@ void kit_key(ak_app* app, const gui_key* k)
             answer(v, v->value);
         }
     }
-    else if (sym == GUI_KEY_ESCAPE)
+    else if (sym == GUI_KEY_ESCAPE && k->pressed == 1)
     {
+        int grabbed = app->grab != NULL || ui->drag >= 0;
         kit_cancel(app);
         for (int i = ui->count - 1; i >= 0; --i)
         {
@@ -939,8 +957,13 @@ void kit_key(ak_app* app, const gui_key* k)
             if (toast->kind == AK_TOAST && toast->value)
             {
                 answer(toast, 0);
-                break;
+                return;
             }
+        }
+        ak_view* button = app->escape;
+        if (!grabbed && button && button->w->visible && !button->w->disabled)
+        {
+            activate(button->w, 0, button);
         }
     }
     else if (v && v->kind == AK_SPLIT && (step || sym == GUI_KEY_HOME || sym == GUI_KEY_END))

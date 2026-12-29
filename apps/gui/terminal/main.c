@@ -103,6 +103,8 @@ struct terminal
     unsigned warning, drawn_warning, shown_warning;
     int asking, drawn_language;
     int scrollback, font_size;
+    int marking;
+    term_edge anchor, point;
     term_select select;
     /* output for the PTY that it has not taken yet */
     char* queue;
@@ -309,6 +311,19 @@ static void draw(void* user, gui_canvas* canvas)
             terminal->clip_drawn = terminal->term.clipboard_pending;
         }
     }
+    else if (terminal->marking && !terminal->asking)
+    {
+        gui_chrome_status(
+            &terminal->chrome,
+            canvas,
+            canvas->width,
+            canvas->height,
+            gui_text(
+                "Select   Shift+arrows extend   Enter copies or previews a link   Esc exits",
+                "选择   Shift+方向键扩选   Enter 复制或预览链接   Esc 退出"
+            )
+        );
+    }
     terminal->drawn_warning = 0;
     terminal->drawn_language = 0;
     if (terminal->asking)
@@ -467,7 +482,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 static int accepts_text(const struct terminal* t)
 {
 #ifdef OK_GUI_NATIVE
-    return t->master >= 0 && !t->scrollback && !t->private_input && !t->preview[0];
+    return t->master >= 0 && !t->marking && !t->scrollback && !t->private_input && !t->preview[0];
 #else
     (void)t;
     return 0;
@@ -703,12 +718,15 @@ static void search_changed(struct terminal* t)
     }
 }
 
+static void stop_marking(struct terminal* t);
+
 static void open_search(struct terminal* t)
 {
     if (ui_bar(t)->ui.reserved)
     {
         return;
     }
+    stop_marking(t);
     reset_field(t);
     gui_find_show(&ui_bar(t)->bar, GUI_FIND);
     search_changed(t);
@@ -902,11 +920,17 @@ static int clipboard_key(struct terminal* terminal, const gui_key* key)
     int insert = key->sym == GUI_KEY_INSERT;
     if (letter == 'c' || letter == 'C' || (insert && mods == GUI_MOD_CTRL))
     {
-        copy_selection(terminal);
+        if (key->pressed == 1)
+        {
+            copy_selection(terminal);
+        }
     }
     else if (letter == 'v' || letter == 'V' || (insert && mods == GUI_MOD_SHIFT))
     {
-        gui_window_paste(terminal->window);
+        if (key->pressed == 1)
+        {
+            gui_window_paste(terminal->window);
+        }
     }
     else
     {
@@ -982,7 +1006,136 @@ static int confirm_close(struct terminal* terminal, const gui_key* key)
     }
     terminal->asking = 0;
     gui_window_redraw(terminal->window);
-    return quit || key->sym == GUI_KEY_ESCAPE;
+    return quit || key->sym == GUI_KEY_ESCAPE || key->sym == GUI_KEY_ENTER;
+}
+
+static void zoom(struct terminal* t, int steps);
+
+static void inspect_link(struct terminal* t, const char* uri)
+{
+    strcpy(t->preview, uri);
+    t->link_drawn = t->link_shown = 0;
+    t->clip_drawn = t->clip_shown = 0;
+    reset_field(t);
+    gui_window_redraw(t->window);
+}
+
+static void stop_marking(struct terminal* t)
+{
+    if (t->marking)
+    {
+        t->marking = 0;
+        term_select_clear(&t->select);
+        reset_field(t);
+        gui_window_redraw(t->window);
+    }
+}
+
+/* Use the same absolute lines and half-open cell range as pointer selection.
+ * Include the moving cell at either end so even a single cell shows focus. */
+static int mark_key(struct terminal* t, const gui_key* key)
+{
+    unsigned mods = key->mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT | GUI_MOD_ALT | GUI_MOD_SUPER);
+    int chord = mods == (GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    int toggle = chord && key->code == 50; /* Ctrl+Shift+M */
+    vt* grid = &t->term;
+    long long bottom = (long long)grid->history_total;
+    long long first = bottom - grid->history_count, last = bottom + grid->rows - 1;
+    if (!t->marking)
+    {
+        if (!toggle)
+        {
+            return 0;
+        }
+        if (key->pressed != 1 || t->reserved || t->mouse_button || t->select.dragging || grid->synchronized)
+        {
+            return 1;
+        }
+        reset_field(t);
+        t->marking = 1;
+        gui_window_redraw(t->window);
+        t->point = (term_edge){bottom - t->scrollback + grid->y, grid->x};
+    }
+    else if (toggle || key->sym == GUI_KEY_ESCAPE || (chord && key->code == 46) || key->sym == GUI_KEY_ENTER)
+    {
+        if (key->pressed != 1)
+        {
+            return 1;
+        }
+        const vt_cell* line = vt_line(grid, t->point.line);
+        const char* uri = key->sym == GUI_KEY_ENTER && line ? vt_link(grid, line + t->point.col) : NULL;
+        if (!uri && !toggle && key->sym != GUI_KEY_ESCAPE)
+        {
+            copy_selection(t);
+        }
+        stop_marking(t);
+        if (uri)
+        {
+            inspect_link(t, uri);
+        }
+        return 1;
+    }
+    else
+    {
+        switch (key->sym)
+        {
+            case GUI_KEY_LEFT:
+                --t->point.col;
+                break;
+            case GUI_KEY_RIGHT:
+                ++t->point.col;
+                break;
+            case GUI_KEY_UP:
+                --t->point.line;
+                break;
+            case GUI_KEY_DOWN:
+                ++t->point.line;
+                break;
+            case GUI_KEY_HOME:
+                t->point.col = 0;
+                break;
+            case GUI_KEY_END:
+                t->point.col = grid->cols - 1;
+                break;
+            case GUI_KEY_PAGE_UP:
+                t->point.line -= grid->rows;
+                break;
+            case GUI_KEY_PAGE_DOWN:
+                t->point.line += grid->rows;
+                break;
+            default:
+                return 1;
+        }
+    }
+    term_edge* point = &t->point;
+    point->line = point->line < first ? first : point->line > last ? last : point->line;
+    point->col = point->col < 0 ? 0 : point->col >= grid->cols ? grid->cols - 1 : point->col;
+    const vt_cell* line = vt_line(grid, point->line);
+    if (point->col && !line[point->col].width)
+    {
+        point->col += key->sym == GUI_KEY_RIGHT && point->col + 1 < grid->cols ? 1 : -1;
+    }
+    if (toggle || !(mods & GUI_MOD_SHIFT) || t->anchor.line < first || t->anchor.line > last)
+    {
+        t->anchor = *point;
+    }
+    int backwards = point->line < t->anchor.line || (point->line == t->anchor.line && point->col < t->anchor.col);
+    term_select* sel = &t->select;
+    sel->from = backwards ? *point : t->anchor;
+    sel->to = backwards ? t->anchor : *point;
+    sel->to.col += vt_line(grid, sel->to.line)[sel->to.col].width;
+    term_select_release(sel, grid);
+    long long top = bottom - t->scrollback;
+    if (point->line < top)
+    {
+        scroll_view(t, (int)(bottom - point->line));
+    }
+    else if (point->line >= top + grid->rows)
+    {
+        scroll_view(t, (int)(last - point->line));
+    }
+    refresh(t);
+    return 1;
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -1056,6 +1209,19 @@ static void key(void* user, const gui_key* key_event)
             gui_ui_key(&ui_bar(terminal)->ui, &edit);
         }
         search_changed(terminal);
+        return;
+    }
+    if (mark_key(terminal, key_event))
+    {
+        return;
+    }
+    if (terminal->tabs && (key_event->mods & GUI_MOD_CTRL) && !(key_event->mods & (GUI_MOD_ALT | GUI_MOD_SUPER))
+        && ((key_event->code == 12 && !(key_event->mods & GUI_MOD_SHIFT)) || key_event->code == 13))
+    {
+        if (key_event->pressed == 1)
+        {
+            zoom(terminal, key_event->code == 12 ? 1 : -1);
+        }
         return;
     }
     if ((key_event->mods & GUI_MOD_SHIFT) && (key_event->sym == GUI_KEY_PAGE_UP || key_event->sym == GUI_KEY_PAGE_DOWN))
@@ -1271,7 +1437,10 @@ static void ready(void* user, int fd, short revents)
             }
             if (!terminal->tabs)
             {
-                term_select_check(&terminal->select, &terminal->term);
+                if (term_select_check(&terminal->select, &terminal->term))
+                {
+                    stop_marking(terminal);
+                }
                 refresh(terminal);
             }
             return;
@@ -1335,6 +1504,7 @@ static void focus(void* user, int focused)
     struct terminal* terminal = current(user);
     if (!focused)
     {
+        stop_marking(terminal);
         release_mouse(terminal);
         terminal->preview[0] = 0;
     }
@@ -1424,7 +1594,6 @@ static int report_mouse(struct terminal* t, int x, int y, int button, int motion
     return 1;
 }
 
-static void zoom(struct terminal* t, int steps);
 static void new_tab(struct terminal* parent);
 
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -1445,6 +1614,10 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
             gui_window_redraw(terminal->window);
         }
         return;
+    }
+    if (pressed)
+    {
+        stop_marking(terminal);
     }
     if (pressed && terminal->mouse_button)
     {
@@ -1470,11 +1643,7 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
                     vt_link(&terminal->term, vt_view_cell(&terminal->term, terminal->scrollback, row, col));
                 if (uri)
                 {
-                    strcpy(terminal->preview, uri);
-                    terminal->link_drawn = terminal->link_shown = 0;
-                    terminal->clip_drawn = terminal->clip_shown = 0;
-                    reset_field(terminal);
-                    gui_window_redraw(terminal->window);
+                    inspect_link(terminal, uri);
                     return;
                 }
             }
@@ -1744,6 +1913,7 @@ static void layout(struct tab_set* tabs, int width, int height)
             {
                 continue;
             }
+            t->marking = 0;
             term_select_clear(&t->select);
             t->scrollback = 0;
             free(t->picture.cells);
@@ -1812,6 +1982,7 @@ static void activate(struct terminal* t)
     {
         return;
     }
+    stop_marking(old);
     release_mouse(old);
     term_search* s = tabs->search;
     if (s->bar.mode)
@@ -2102,7 +2273,10 @@ static void tab_timer(void* user)
         if (t->pending_frame && !t->term.synchronized)
         {
             t->pending_frame = t->sync_ticks = 0;
-            term_select_check(&t->select, &t->term);
+            if (term_select_check(&t->select, &t->term))
+            {
+                stop_marking(t);
+            }
             if (strcmp(t->term.title, t->picture.title) && tabs->count > 1)
             {
                 gui_window_redraw(t->window);

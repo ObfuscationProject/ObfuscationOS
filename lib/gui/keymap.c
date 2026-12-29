@@ -182,3 +182,56 @@ uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed)
     }
     return pressed ? mods | bit : mods & ~bit;
 }
+
+static char fold_ascii(char c)
+{
+    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+int gui_prefix_key(gui_prefix* prefix, const gui_key* key, int selected, int count, gui_row_name name, void* context)
+{
+    if (key->sym != GUI_KEY_CHAR || (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT | GUI_MOD_SUPER)) || !key->utf8[0])
+    {
+        if (key->sym != GUI_KEY_MODIFIER)
+        {
+            prefix->text[0] = 0;
+        }
+        return -1;
+    }
+    if (key->pressed != 1 || !count)
+    {
+        return -1;
+    }
+    size_t n = strlen(prefix->text), bytes = strlen(key->utf8);
+    if (n + bytes >= sizeof(prefix->text))
+    {
+        n = 0;
+    }
+    /* Extend from the current row. On a miss, start a new search after it.
+     * This also lets repeated initials cycle between names. */
+    for (;;)
+    {
+        memcpy(prefix->text + n, key->utf8, bytes + 1);
+        int start = selected < 0 ? 0 : selected + !n;
+        for (int i = 0; i < count; ++i)
+        {
+            int row = (start + i) % count;
+            const char* label = name(context, row);
+            size_t j = 0;
+            while (prefix->text[j] && fold_ascii(label[j]) == fold_ascii(prefix->text[j]))
+            {
+                ++j;
+            }
+            if (!prefix->text[j])
+            {
+                return row;
+            }
+        }
+        if (!n)
+        {
+            prefix->text[0] = 0;
+            return -1;
+        }
+        n = 0;
+    }
+}

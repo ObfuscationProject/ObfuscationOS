@@ -234,8 +234,8 @@ static void listed(void* context, int start_error)
         snprintf(
             message,
             sizeof(message),
-            gui_text("Cannot start operation (errno %d)", "无法开始操作（错误 %d）"),
-            start_error
+            "%s",
+            gui_text("Cannot start. Press Ctrl+R to retry.", "无法开始。按 Ctrl+R 重试。")
         );
         files_message(app, message);
         return;
@@ -301,7 +301,12 @@ static void listed(void* context, int start_error)
     free(app->entries);
     app->entries = NULL;
     app->count = 0;
+    int previous = app->list->selected;
     gui_list_clear(app->list);
+    if (r->refresh || r->automatic)
+    {
+        app->list->selected = previous;
+    }
     if (!error)
     {
         app->entries = entries;
@@ -381,6 +386,14 @@ static void listed(void* context, int start_error)
         gui_set_text(app->path_entry, files_in_trash(app) ? gui_text("Trash", "回收站") : app->cwd);
         app->path_entry->caret = app->path_entry->length;
     }
+    app->list->empty_text =
+        app->count ? NULL
+        : error    ? gui_text("Folder unavailable. Ctrl+R to retry.", "文件夹不可用。按 Ctrl+R 重试。")
+        : files_in_trash(app)
+            ? gui_text("Trash is empty. Alt+Home returns home.", "回收站为空。按 Alt+Home 返回主目录。")
+        : app->hidden
+            ? gui_text("Empty folder. Ctrl+N, type a name, then F7.", "文件夹为空。按 Ctrl+N 输入名称，再按 F7。")
+            : gui_text("No visible files. Ctrl+H shows hidden files.", "没有可见文件。按 Ctrl+H 显示隐藏文件。");
     r->entries = NULL;
     if (error)
     {
@@ -390,8 +403,7 @@ static void listed(void* context, int start_error)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Refresh failed (errno %d). %s", "刷新失败（错误 %d）。%s"),
-                error,
+                gui_text("Refresh failed. Ctrl+R to retry. %s", "刷新失败。按 Ctrl+R 重试。%s"),
                 app->message
             );
         }
@@ -400,9 +412,11 @@ static void listed(void* context, int start_error)
             snprintf(
                 message,
                 sizeof(message),
-                gui_text("Cannot list %s (errno %d)", "无法列出 %s（错误 %d）"),
-                app->cwd,
-                error
+                "%s",
+                gui_text(
+                    "Cannot list folder. Check access or choose another.",
+                    "无法列出文件夹。请检查权限或选择其他文件夹。"
+                )
             );
         }
         files_message(app, message);
@@ -558,6 +572,8 @@ static const char* failure(int error)
         case EPERM:
         case EROFS:
             return gui_text("Permission denied. Check the folder permissions.", "没有权限。请检查文件夹权限。");
+        case ENAMETOOLONG:
+            return gui_text("Name too long. Try a shorter name.", "名称太长。请缩短名称。");
         case EFBIG:
             return gui_text("The file or archive is too large.", "文件或压缩包过大。");
         case EEXIST:
@@ -584,7 +600,9 @@ static void changed(void* context, int start_error)
     if (error == EEXIST && !closing && !r->undo && app->io.execute
         && (r->operation == FILES_COPY || r->operation == FILES_MOVE))
     {
+        files_pointer_cancel(app);
         app->conflict = 1;
+        gui_focus(&app->ui, app->cancel_button);
         const char* path = r->batch.steps[r->next].target;
         char message[512];
         snprintf(
@@ -629,7 +647,7 @@ static void changed(void* context, int start_error)
     app->write_requested = 1;
     app->write_error = error == ECANCELED ? 0 : error;
     const char* done = gui_text("Created folder %s", "已新建文件夹 %s");
-    const char* refused = gui_text("Operation failed (errno %d)", "操作失败（错误 %d）");
+    const char* refused = gui_text("Operation failed. Check space and access.", "操作失败。请检查空间和权限。");
     switch (r->operation)
     {
         case FILES_COPY:
@@ -637,7 +655,7 @@ static void changed(void* context, int start_error)
             break;
         case FILES_RENAME:
             done = gui_text("Renamed to %s", "已重命名为 %s");
-            refused = gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
+            refused = gui_text("Rename failed. Check the name and access.", "重命名失败。请检查名称和权限。");
             break;
         case FILES_REMOVE:
             done = gui_text("Moved to Trash: %s", "已移入回收站：%s");
@@ -720,7 +738,7 @@ static void changed(void* context, int start_error)
     }
     else if (error)
     {
-        snprintf(message, sizeof(message), refused, error);
+        snprintf(message, sizeof(message), "%s", refused);
     }
     else if (r->undo && r->next == r->completed)
     {
@@ -757,6 +775,10 @@ static void changed(void* context, int start_error)
     else
     {
         app->purge = purge;
+        if (purge.count)
+        {
+            gui_focus(&app->ui, app->list);
+        }
     }
     if (r->pasting && app->cut)
     {
@@ -792,6 +814,7 @@ void files_choose(files_app* app, int choice)
     }
     files_request* r = &app->request;
     app->conflict = 0;
+    gui_focus(&app->ui, app->list);
     if (!choice)
     {
         app->all = 0;
@@ -822,6 +845,7 @@ static void opened(void* context, int start_error)
     if (!start_error && r->archived)
     {
         gui_list_clear(app->preview);
+        app->preview->empty_text = gui_text("Empty archive. Esc to return.", "压缩包为空。按 Esc 返回。");
         for (size_t i = 0; i < r->preview.count; i++)
         {
             arc_entry* e = r->preview.entries + i;
@@ -875,8 +899,8 @@ static void opened(void* context, int start_error)
                 snprintf(
                     message,
                     sizeof(message),
-                    gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"),
-                    result
+                    "%s",
+                    gui_text("Cannot open file. Check access and retry.", "无法打开文件。请检查权限后重试。")
                 );
             }
         }
@@ -1418,6 +1442,7 @@ void files_command(files_app* app, int command)
         }
         if (command == EMPTY && !app->empty_question)
         {
+            gui_focus(&app->ui, app->list);
             app->empty_question = !files_message(
                 app,
                 gui_text("Permanently empty Trash? Press Delete again.", "永久清空回收站？请再按一次删除键。")
@@ -1447,6 +1472,7 @@ void files_command(files_app* app, int command)
                 subject(app)->name
             );
         }
+        gui_focus(&app->ui, app->list);
         app->confirm_delete = files_message(app, message) ? -1 : app->list->selected;
         return;
     }

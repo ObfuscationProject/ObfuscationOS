@@ -41,7 +41,7 @@ struct packages
     gui_ui ui;
     gui_chrome* chrome;
     gui_widget *search, *tabs, *list, *details, *refresh, *online, *repair, *all, *change, *remove;
-    gui_widget *secret, *cancel, *accept;
+    gui_widget *secret, *cancel, *accept, *origin;
     gui_secret password;
     enum pkg_page page;
     struct package* items;

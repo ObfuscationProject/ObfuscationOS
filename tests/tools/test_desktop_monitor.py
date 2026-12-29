@@ -9,7 +9,7 @@ SOURCES = ["tests/desktop/monitor_tests.c", "apps/gui/taskmgr/tasks.c",
            "apps/gui/settings/prefs.c", "apps/gui/desktop/popups.c",
            "apps/passwd/client.c", "apps/admind/protocol.c"]
 SOURCES += [f"lib/gui/{unit}.c" for unit in
-            ("names", "fileio", "secret", "widget", "edit", "preedit", "utf8", "wallpaper", "canvas")]
+            ("names", "fileio", "secret", "widget", "keymap", "edit", "preedit", "utf8", "wallpaper", "canvas")]
 FLAGS = ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-Wall", "-Wextra", "-Werror",
          "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
          "-Ilib/gui", "-Iapps/gui/desktop", "-Iapps/gui/taskmgr", "-Iapps/gui/settings", "-Iapps/gui/session"]

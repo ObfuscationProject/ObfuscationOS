@@ -452,6 +452,7 @@ int disks_build(struct disks* d)
     ADD(AK_BUTTON, cancel, 212, 264, 168, 36, T("Cancel", "取消"));
     ADD(AK_BUTTON, erase, 396, 264, 192, 36, T("Erase data", "擦除数据"));
 #undef ADD
+    ak_escape(d->cancel);
     ak_primary(d->erase, 1);
     return ak_content(d->bar, 32, bar, d);
 }

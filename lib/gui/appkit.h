@@ -66,6 +66,8 @@ extern "C"
     int ak_enable(ak_view* view, int enabled);
     int ak_focus(ak_view* view);
     ak_view* ak_focused(const ak_app* app);
+    /* Escape invokes this button when visible and enabled, after overlays. */
+    int ak_escape(ak_view* button);
     int ak_primary(ak_view* button, int primary);
     int ak_set_text(ak_view* view, const char* text);
     const char* ak_text(const ak_view* view);

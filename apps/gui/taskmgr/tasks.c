@@ -363,7 +363,7 @@ static void ask(tasks_app* app, enum tasks_step step, const char* question)
 {
     char text[160];
     app->step = step;
-    snprintf(text, sizeof(text), question, app->target.name, app->target.pid);
+    snprintf(text, sizeof(text), question, app->target.name);
     if (!app->target.uid)
     {
         char warning[200];
@@ -390,14 +390,7 @@ static void request(tasks_app* app, int signal)
     if (why)
     {
         char text[160];
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) %s.", "%s（%ld）%s。"),
-            app->rows[row].name,
-            app->rows[row].pid,
-            why
-        );
+        snprintf(text, sizeof(text), gui_text("%s %s.", "%s%s。"), app->rows[row].name, why);
         leave(app, text);
         return;
     }
@@ -407,20 +400,15 @@ static void request(tasks_app* app, int signal)
     {
         ask(app,
             TASKS_ASK,
-            signal == SIGSTOP ? gui_text("Stop %s (%ld)?", "停止 %s（%ld）？")
-                              : gui_text("Continue %s (%ld)?", "继续 %s（%ld）？"));
+            signal == SIGSTOP ? gui_text("Stop %s?", "停止 %s？") : gui_text("Continue %s?", "继续 %s？"));
     }
     else if (signal == SIGKILL)
     {
-        ask(app,
-            TASKS_ASK_FORCE,
-            gui_text("Force %s (%ld) to end? It cannot save anything.", "强制结束 %s（%ld）？它来不及保存。"));
+        ask(app, TASKS_ASK_FORCE, gui_text("Force %s to end? It cannot save anything.", "强制结束 %s？它来不及保存。"));
     }
     else
     {
-        ask(app,
-            TASKS_ASK,
-            gui_text("End %s (%ld)? Unsaved work in it is lost.", "结束 %s（%ld）？没保存的内容会丢失。"));
+        ask(app, TASKS_ASK, gui_text("End %s? Unsaved work in it is lost.", "结束 %s？没保存的内容会丢失。"));
     }
 }
 
@@ -448,22 +436,15 @@ static void confirm_action(gui_widget* widget, int index, void* user)
     char text[160];
     if (error == ESRCH)
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s has ended.", "%s已结束。"), app->target.name);
     }
     else if (error == EPERM)
     {
         snprintf(
             text,
             sizeof(text),
-            gui_text("%s (%ld) belongs to another user or the system.", "%s（%ld）属于其他用户或系统。"),
-            app->target.name,
-            app->target.pid
+            gui_text("%s belongs to another user or the system.", "%s属于其他用户或系统。"),
+            app->target.name
         );
     }
     else if (error)
@@ -471,21 +452,13 @@ static void confirm_action(gui_widget* widget, int index, void* user)
         snprintf(
             text,
             sizeof(text),
-            gui_text("%s (%ld) could not be ended (errno %d).", "没能结束 %s（%ld）（错误 %d）。"),
-            app->target.name,
-            app->target.pid,
-            error
+            gui_text("Could not end %s. Check its status.", "无法结束 %s。请检查其状态。"),
+            app->target.name
         );
     }
     else
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("Asked %s (%ld) to end...", "已请 %s（%ld）结束……"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("Asked %s to end...", "已请 %s结束……"), app->target.name);
     }
     leave(app, text);
     if (!error)
@@ -533,30 +506,16 @@ static void follow_target(tasks_app* app)
     char text[160];
     if (row < 0 || app->rows[row].start != app->target.start || app->rows[row].state == 'Z')
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s has ended.", "%s已结束。"), app->target.name);
         leave(app, text);
     }
     else if (app->step == TASKS_WAITING && app->uptime >= app->deadline)
     {
-        ask(app,
-            TASKS_ASK_FORCE,
-            gui_text("%s (%ld) has not ended. Force it to end?", "%s（%ld）还没结束。要强制结束吗？"));
+        ask(app, TASKS_ASK_FORCE, gui_text("%s has not ended. Force it to end?", "%s还没结束。要强制结束吗？"));
     }
     else if (app->step == TASKS_KILLED && app->uptime >= app->deadline)
     {
-        snprintf(
-            text,
-            sizeof(text),
-            gui_text("%s (%ld) is still ending.", "%s（%ld）仍在结束。"),
-            app->target.name,
-            app->target.pid
-        );
+        snprintf(text, sizeof(text), gui_text("%s is still ending.", "%s仍在结束。"), app->target.name);
         leave(app, text);
     }
 }
@@ -700,6 +659,7 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
     const unsigned long long busy = app->busy, all = app->all;
     int order_before[TASKS_MAX], previous_depth[TASKS_MAX];
     const int selected_before = row_of(app, app->selected);
+    const int cursor = shown_of(app, app->selected);
     if (app->tree)
     {
         memcpy(previous_depth, app->depth, sizeof(previous_depth));
@@ -779,6 +739,18 @@ void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* chang
         gui_set_text(app->status, status);
     }
     update(app);
+    gui_widget* focus = gui_focused(&app->ui);
+    if (focus && focus->disabled && !app->services)
+    {
+        gui_focus(&app->ui, app->list);
+    }
+    if (cursor >= 0 && !app->selected && app->shown_count && gui_focused(&app->ui) == app->list)
+    {
+        app->selected = app->rows[app->shown[cursor < app->shown_count ? cursor : app->shown_count - 1]].pid;
+        update(app);
+        show_selection(app);
+        full = 1;
+    }
     if (!changed)
     {
         return;
@@ -956,7 +928,10 @@ static void draw_rows(gui_widget* list, gui_canvas* canvas, int origin_x, int or
     }
     if (!app->shown_count && app->sampled)
     {
-        const char* none = gui_text("No task matches.", "没有符合的任务。");
+        const char* none =
+            app->search->length
+                ? gui_text("No task matches. Esc clears search.", "没有符合的任务。按 Esc 清空搜索。")
+                : gui_text("No tasks reported. Wait for the next refresh.", "暂无任务信息。请等待下次刷新。");
         gui_draw_text(
             canvas,
             app->fonts,
@@ -1226,10 +1201,22 @@ static void select_row(tasks_app* app, int at)
     show_selection(app);
 }
 
+static const char* task_name(void* context, int row)
+{
+    tasks_app* app = context;
+    return app->rows[app->shown[row]].name;
+}
+
 static int list_key(gui_widget* list, const gui_key* key, void* user)
 {
     tasks_app* app = user;
     const int at = shown_of(app, app->selected), page = (list->height - 4) / row_height(app) - 1;
+    int match = gui_prefix_key(&app->ui.prefix, key, at, app->shown_count, task_name, app);
+    if (match >= 0)
+    {
+        select_row(app, match);
+        return 1;
+    }
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -1364,7 +1351,7 @@ void tasks_key(tasks_app* app, const gui_key* key)
     }
     const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
     gui_widget* focused = gui_focused(&app->ui);
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
+    if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
     {
         const char c = lower(key->utf8[0]);
         if (c == 'q')
@@ -1396,7 +1383,7 @@ void tasks_key(tasks_app* app, const gui_key* key)
             gui_focus(&app->ui, app->search);
             return;
         }
-        if (!app->services && c >= '1' && c < '1' + TASKS_COLUMNS)
+        if (!asking && !app->services && c >= '1' && c < '1' + TASKS_COLUMNS)
         {
             sort_by(app, c - '1');
             return;
@@ -1425,6 +1412,13 @@ void tasks_key(tasks_app* app, const gui_key* key)
             gui_set_text(app->search, "");
             gui_focus(&app->ui, app->list);
         }
+        update(app);
+        return;
+    }
+    if (asking)
+    {
+        gui_widget* answers[] = {app->cancel_button, app->confirm_button};
+        gui_answer_key(&app->ui, key, answers, 2);
         update(app);
         return;
     }

@@ -84,6 +84,13 @@ int run_window(gui_window* window)
     finish(a);
     draw(a, &canvas);
     assert(v->picture.width == 16 && v->picture.height == 12 && v->fit && v->zoom > VIEWER_ONE);
+    assert(gui_focused(&v->ui) == &v->ui.widgets[FIT]);
+    press(a, 15, GUI_MOD_SHIFT);
+    assert(gui_focused(&v->ui) == &v->ui.widgets[NEXT]);
+    press(a, 15, 0);
+    key(a, &(gui_key){.pressed = 2, .sym = GUI_KEY_CHAR, .utf8 = "r"});
+    press(a, 19, GUI_MOD_CTRL);
+    assert(!v->turns);
     int fit_zoom = v->zoom;
     uint32_t digest = gui_canvas_digest(&canvas);
     press(a, 19, 0);
@@ -165,7 +172,7 @@ int run_window(gui_window* window)
     finish(a);
     click(a, NEXT);
     finish(a);
-    assert(v->message && interval == 50);
+    assert(v->message && strstr(v->message, "Files") && interval == 50);
     timer(a);
     finish(a);
     assert(v->picture.pixels[0] == 0xff00ff00);

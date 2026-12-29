@@ -1910,7 +1910,12 @@ static void loaded(void* context, int start_error)
             }
             gui_focus(&ed->ui, ed->path_entry);
         }
-        snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Open failed. Check the name and access.", "打开失败。请检查名称和权限。")
+        );
         set_message(ed, message);
         update_status(ed);
         apply_input(ed);
@@ -2449,7 +2454,12 @@ static void saved(void* context, int start_error)
     }
     else
     {
-        snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Save failed. Check space or use Save As.", "保存失败。请检查空间或另存为。")
+        );
     }
     ed->quit_after_save = 0;
     set_message(ed, message);
@@ -2969,6 +2979,72 @@ void editor_focus(editor* ed, int focused)
     }
 }
 
+static const char* recent_name(void* context, int row)
+{
+    editor* ed = context;
+    const char* path = ed->recent[row].path;
+    const char* base = strrchr(path, '/');
+    return base ? base + 1 : path;
+}
+
+static void recent_key(editor* ed, const gui_key* key)
+{
+    int count = 0;
+    while (count < EDITOR_RECENT && ed->recent[count].path[0])
+    {
+        ++count;
+    }
+    int at = ed->recent_selected;
+    int digit = key->sym == GUI_KEY_CHAR && !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT)) ? key->utf8[0] - '1' : -1;
+    int numbered = digit >= 0 && digit < count;
+    if (key->pressed == 1 && (key->sym == GUI_KEY_ESCAPE || key->sym == GUI_KEY_ENTER || numbered))
+    {
+        ed->recent_open = 0;
+        ed->ui.dirty = 1;
+        gui_ui_text_reset(&ed->ui);
+        if (count && key->sym != GUI_KEY_ESCAPE)
+        {
+            editor_open_tab(ed, ed->recent[numbered ? digit : at].path);
+        }
+        return;
+    }
+    if (!count)
+    {
+        return;
+    }
+    int match = gui_prefix_key(&ed->ui.prefix, key, at, count, recent_name, ed);
+    switch (key->sym)
+    {
+        case GUI_KEY_TAB:
+            at = (at + (key->mods & GUI_MOD_SHIFT ? count - 1 : 1)) % count;
+            break;
+        case GUI_KEY_UP:
+        case GUI_KEY_LEFT:
+            at--;
+            break;
+        case GUI_KEY_DOWN:
+        case GUI_KEY_RIGHT:
+            at++;
+            break;
+        case GUI_KEY_HOME:
+        case GUI_KEY_PAGE_UP:
+            at = 0;
+            break;
+        case GUI_KEY_END:
+        case GUI_KEY_PAGE_DOWN:
+            at = count - 1;
+            break;
+        default:
+            if (match < 0)
+            {
+                return;
+            }
+            at = match;
+    }
+    ed->recent_selected = at < 0 ? 0 : at >= count ? count - 1 : at;
+    ed->ui.dirty = 1;
+}
+
 void editor_key(editor* ed, const gui_key* key)
 {
     if (ed->ui.reserved)
@@ -2981,16 +3057,7 @@ void editor_key(editor* ed, const gui_key* key)
     }
     if (ed->recent_open)
     {
-        if (key->pressed == 1 && key->sym != GUI_KEY_MODIFIER)
-        {
-            ed->recent_open = 0;
-            ed->ui.dirty = 1;
-            int i = key->utf8[0] - '1';
-            if (key->sym == GUI_KEY_CHAR && i >= 0 && i < EDITOR_RECENT && ed->recent[i].path[0])
-            {
-                editor_open_tab(ed, ed->recent[i].path);
-            }
-        }
+        recent_key(ed, key);
         return;
     }
     if (key->pressed == 1 && ed->ui.menu_open < 0 && key->sym == GUI_KEY_TAB && (key->mods & GUI_MOD_CTRL))
@@ -3034,6 +3101,9 @@ void editor_key(editor* ed, const gui_key* key)
                 return;
             case 'e':
             case 'E':
+                ed->recent_selected = 0;
+                ed->ui.prefix.text[0] = 0;
+                gui_ui_text_reset(&ed->ui);
                 ed->recent_open = ed->ui.dirty = 1;
                 return;
             case 'w':
@@ -3254,11 +3324,15 @@ void editor_paste(editor* ed, const char* text, size_t length)
 
 int editor_text_state(editor* ed, gui_text_state* out)
 {
-    return gui_ui_text_state(&ed->ui, out);
+    return !ed->recent_open && gui_ui_text_state(&ed->ui, out);
 }
 
 void editor_text_edit(editor* ed, const gui_text_edit* edit)
 {
+    if (ed->recent_open)
+    {
+        return;
+    }
     gui_ui_text_edit(&ed->ui, edit);
     gui_find_sync(&ed->find);
 }
@@ -3291,7 +3365,12 @@ void editor_paste_failed(editor* ed, int error)
     }
     else
     {
-        snprintf(message, sizeof(message), gui_text("Paste failed (errno %d)", "粘贴失败（错误 %d）"), error);
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Paste failed. Copy the text again.", "粘贴失败。请重新复制文本。")
+        );
     }
     refuse(ed, message);
     apply_input(ed);
@@ -3355,7 +3434,14 @@ void editor_draw(editor* ed, gui_canvas* canvas)
             char label[530];
             if (i < 0)
             {
-                strcpy(label, gui_text("Recent files   1–6   Esc", "最近文件   1–6   Esc"));
+                strcpy(
+                    label,
+                    ed->recent[0].path[0] ? gui_text("Recent files   1–6   Esc", "最近文件   1–6   Esc")
+                                          : gui_text(
+                                                "No recent files. Esc, then Ctrl+O to open.",
+                                                "暂无最近文件。按 Esc 后用 Ctrl+O 打开文件。"
+                                            )
+                );
             }
             else
             {
@@ -3367,10 +3453,20 @@ void editor_draw(editor* ed, gui_canvas* canvas)
                 y,
                 ed->text->width,
                 OK_THEME_STATUS_HEIGHT,
-                i < 0 ? OK_THEME_AGED : OK_THEME_PAPER_HI
+                i == ed->recent_selected ? OK_THEME_INK
+                : i < 0                  ? OK_THEME_AGED
+                                         : OK_THEME_PAPER_HI
             );
             gui_canvas_clip(canvas, ed->text->x, y, ed->text->width, OK_THEME_STATUS_HEIGHT);
-            gui_draw_text(canvas, small, ed->text->x + 8, y + 17, label, strlen(label), GUI_TEXT);
+            gui_draw_text(
+                canvas,
+                small,
+                ed->text->x + 8,
+                y + 17,
+                label,
+                strlen(label),
+                i == ed->recent_selected ? OK_THEME_PAPER : GUI_TEXT
+            );
             gui_canvas_unclip(canvas);
         }
     }

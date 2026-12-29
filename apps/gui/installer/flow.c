@@ -100,11 +100,12 @@ static void select_row(struct setup* a, unsigned n)
         default:
             break;
     }
-    a->focus = a->page == KEYBOARD ? FIELD : NEXT;
+    a->focus = a->page == KEYBOARD ? FIELD : a->page == DISKS && a->rows[n].state != AVAILABLE ? CHOICE + (int)n : NEXT;
 }
 
 static void go(struct setup* a, enum page page)
 {
+    a->prefix.text[0] = 0;
     a->page = page;
     a->focus = page == REVIEW || page == KEYBOARD ? FIELD : NEXT;
     a->typed[0] = 0;
@@ -172,7 +173,8 @@ void setup_action(struct setup* a, int action)
     }
     if (action == PREVIOUS || action == FOLLOWING)
     {
-        select_row(a, setup_selection(a) + (action == PREVIOUS ? -1 : 1));
+        unsigned current = a->focus >= CHOICE ? (unsigned)(a->focus - CHOICE) : setup_selection(a);
+        select_row(a, current + (action == PREVIOUS ? -1 : 1));
         return;
     }
     if (action == RESCAN && a->page == DISKS)
@@ -259,11 +261,43 @@ void setup_action(struct setup* a, int action)
     }
 }
 
+static const char* target_name(void* context, int row)
+{
+    struct setup* a = context;
+    return a->rows[row].target;
+}
+
 void setup_key(struct setup* a, const gui_key* key)
 {
-    if (!key->pressed)
+    if (!key->pressed || key->sym == GUI_KEY_MODIFIER || key->sym == GUI_KEY_NONE)
     {
         return;
+    }
+    if (a->page == DISKS && a->count)
+    {
+        int index = gui_prefix_key(&a->prefix, key, a->selected, a->count, target_name, a);
+        int last = (int)a->count - 1;
+        if (key->sym == GUI_KEY_HOME)
+        {
+            index = 0;
+        }
+        else if (key->sym == GUI_KEY_END)
+        {
+            index = last;
+        }
+        else if (key->sym == GUI_KEY_PAGE_UP)
+        {
+            index = a->selected > VISIBLE ? (int)a->selected - VISIBLE : 0;
+        }
+        else if (key->sym == GUI_KEY_PAGE_DOWN)
+        {
+            index = (int)a->selected + VISIBLE < last ? (int)a->selected + VISIBLE : last;
+        }
+        if (index >= 0)
+        {
+            setup_action(a, CHOICE + index);
+            return;
+        }
     }
     if (key->sym == GUI_KEY_TAB && a->total)
     {
@@ -282,7 +316,7 @@ void setup_key(struct setup* a, const gui_key* key)
     {
         setup_action(a, a->focus == FIELD ? NEXT : a->focus);
     }
-    else if (key->sym == GUI_KEY_ESCAPE)
+    else if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1)
     {
         setup_action(a, a->show_log ? LOG : BACK);
         if (!a->show_log && (a->page == DONE || a->page == FAILED))
@@ -306,7 +340,11 @@ void setup_key(struct setup* a, const gui_key* key)
     {
         setup_action(a, LOG);
     }
-    else if (a->page == REVIEW || a->page == KEYBOARD)
+    else if (
+        (a->page == REVIEW || a->page == KEYBOARD)
+        && (key->sym == GUI_KEY_BACKSPACE
+            || (key->sym == GUI_KEY_CHAR && !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT | GUI_MOD_SUPER))))
+    )
     {
         size_t n = strlen(a->typed);
         if (key->sym == GUI_KEY_BACKSPACE && n)
@@ -356,6 +394,13 @@ void setup_reply(struct setup* a, const struct setup_reply* r)
         && r->state < STATE_COUNT && r->content < CONTENT_COUNT && !r->target[31] && !r->model[sizeof(r->model) - 1])
     {
         a->rows[a->count++] = *r;
+        return;
+    }
+    if (a->page == SCAN && r->event == LISTED && !a->count)
+    {
+        go(a, FAILED);
+        a->error = LISTED;
+        log_event(a, LISTED);
         return;
     }
     if (a->page == SCAN && r->event == LISTED && a->count)

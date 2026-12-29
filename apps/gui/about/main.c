@@ -28,18 +28,24 @@ static int build(ak_app* app)
     }
     char* release = NULL;
     size_t length;
-    if (ak_read("/etc/os-release", 4096, &release, &length))
-    {
-        error = ak_append(list, 0, gui_text("Release information unavailable", "版本信息不可用"));
-    }
-    else
+    int rows = 0;
+    if (!ak_read("/etc/os-release", 4096, &release, &length))
     {
         char* next = NULL;
-        for (char* line = strtok_r(release, "\n", &next); line && !error; line = strtok_r(NULL, "\n", &next))
+        for (char* line = strtok_r(release, "\r\n", &next); line && !error; line = strtok_r(NULL, "\r\n", &next))
         {
             error = ak_append(list, 0, line);
+            rows++;
         }
         free(release);
+    }
+    if (!rows)
+    {
+        error = ak_append(
+            list,
+            0,
+            gui_text("Release details unavailable. Reopen About to retry.", "没有版本信息。请重新打开关于重试。")
+        );
     }
     if (error)
     {
@@ -50,6 +56,7 @@ static int build(ak_app* app)
     {
         return error;
     }
+    ak_escape(button);
     ak_primary(button, 1);
     return ak_focus(button);
 }

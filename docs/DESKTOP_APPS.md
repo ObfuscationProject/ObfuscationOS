@@ -321,6 +321,12 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   selection. A paste sends line ends as Return and, when the program set
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
+- Ctrl+= or Ctrl++ enlarges the text. Ctrl+- reduces it.
+- Ctrl+Shift+M starts keyboard selection at the cursor. Move with the
+  arrows, Home, End, Page Up or Page Down. Hold Shift to extend the
+  selection. Ctrl+Shift+C copies it. Enter also copies unless the moving
+  end is on a link, where it opens the link preview. Ctrl+Shift+Y copies
+  the displayed link. Escape cancels the preview or selection.
 - Ctrl+Shift+F or a right click in the grid opens Find. It starts with
   the newest match in the retained history and current screen. Search
   joins soft wraps using the same rules as Copy. It scrolls to and selects
@@ -480,8 +486,10 @@ Ctrl+T creates an empty tab. Ctrl+O and Open take a path and select an
 existing tab or open the file in one of six tabs. Click a tab or press
 Ctrl+Tab or Ctrl+Shift+Tab to switch. Middle-click or Ctrl+W closes a
 tab. Confirm discarding edits separately for each affected document.
-Ctrl+E lists six recent files. Click or press 1–6 to reopen at the
-saved byte offset. On exit, paths and offsets go to the private file
+Ctrl+E lists six recent files. Use Tab, Shift+Tab, arrows, Home,
+End or the page keys to select a row. Typing the first letters matches
+the filename. Enter reopens at the saved byte offset. A click or a
+number from 1 to 6 also reopens the file. Escape returns to the editor. On exit, paths and offsets go to the private file
 `$HOME/.wledit-recent`. Undo history stays in memory with the tab.
 
 The gutter numbers lines. The current line and a matching pair of
@@ -705,6 +713,7 @@ the keyboard commands in both desktop languages.
 The sidebar contains Home, Trash, the root disk, existing local places
 under Home, mount directories and local disks reported in /proc/mounts.
 Tab visits controls, the arrows move the cursor and Enter opens an item.
+Type the beginning of a name to jump to it in either view.
 Ctrl+1 selects the list, Ctrl+2 the icon grid. The grid requests visible
 pictures on a separate worker. It caches up to 32 thumbnails of at most
 48 by 48 pixels, including failed probes, and discards stale results when
@@ -724,7 +733,9 @@ Ctrl+N focuses the name field. F2 renames, F7 makes a folder and F5 and
 F6 copy and move. A single target may be a new path. End an existing
 folder path with / to keep the name. A multiple selection takes a folder.
 Choose Replace, Keep both or Skip when a name exists, optionally for all
-remaining conflicts. The progress bar tracks the current phase. Esc
+remaining conflicts. Focus starts on Cancel. Tab, Shift+Tab and arrows
+cycle through the answers. Enter and Space take the focused action.
+The progress bar tracks the current phase. Esc
 requests cancellation. Already completed items stay in place. Ctrl+Z
 reverses up to 16 recent rename, move and Trash batches in the window.
 Undo skips an item that changed or disappeared and goes on with the
@@ -955,7 +966,8 @@ another process counts in both).
 - Search (Ctrl+F) matches name and user in any case, and the beginning of a
   PID. Down or Enter goes from there to the first process found. A paste into Search stops at the last complete cluster within 4 KiB,
   including in the replay report. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
-  the order round. Up, Down, Page and Home/End select.
+  the order round. Up, Down, Page and Home/End select. With focus on
+  the list, type the first letters of a process name to select it.
 - Ctrl+G cycles through online processors. Each has its own 48-sample
   history. Memory shows used space. Network and disk show combined traffic
   in bytes per second. An absent or reset counter leaves a gap. The sampler

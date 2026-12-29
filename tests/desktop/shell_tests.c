@@ -815,8 +815,9 @@ static void test_greeter(const gui_font_data* fonts)
         && app.wallpaper == GUI_WALLPAPER_PAPER
     );
     type(&app, "right");
+    tap(&app, K_TAB);
     tap(&app, K_ESC);
-    CHECK(wiped(&app));
+    CHECK(wiped(&app) && gui_focused(&app.ui) == app.secret_field);
     type(&app, "right");
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_UNLOCK, &call) && call.id == 4 && !call.user && call.secret->length == 5);
@@ -873,6 +874,11 @@ static void test_greeter(const gui_font_data* fonts)
     gr_pointer_button(&app, x, y, 0x110, 1);
     gr_pointer_button(&app, x, y, 0x110, 0);
     CHECK(app.confirm == SC_SHUTDOWN && wiped(&app) && !gr_take(&app, &call));
+    CHECK(!app.ui.focus);
+    tap(&app, K_RIGHT);
+    CHECK(app.ui.focus == 1);
+    tap(&app, K_LEFT);
+    CHECK(!app.ui.focus);
     tap(&app, K_ENTER);
     CHECK(!app.confirm && !gr_take(&app, &call));
     gr_pointer_button(&app, x, y, 0x110, 1);
@@ -1042,6 +1048,12 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 
     /* Fixed counts, so that a new program does not move the cells. */
+    dk_entry names[] = {{.id = "editor"}, {.id = "tool"}, {.id = "terminal"}};
+    dk_menu initials = {.entries = names, .count = 3};
+    gui_key t = press(20, 0), e = press(18, GUI_MOD_SHIFT);
+    CHECK(!dk_menu_key(&initials, &t) && initials.selected == 1);
+    CHECK(!dk_menu_key(&initials, &e) && initials.selected == 2);
+    CHECK(!dk_menu_key(&initials, &(gui_key){.pressed = 2, .sym = GUI_KEY_ENTER}));
     dk_menu menu = {.entries = entries, .count = 6};
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
@@ -1072,6 +1084,10 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
+    CHECK(!dk_power_key(&power, &end) && power.selected == DK_SHUTDOWN);
+    CHECK(!dk_power_key(&power, &page_up) && power.selected == DK_LOCK);
+    gui_key restart = press(19, 0);
+    CHECK(!dk_power_key(&power, &restart) && power.selected == DK_RESTART);
     /* The confirmation never says yes to a bare Enter. */
     CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);

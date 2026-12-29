@@ -207,7 +207,10 @@ pin menus, the input method, sound, network, clock, power and actions
 on a fault notice. Tab and Shift+Tab or the arrows move the visible
 selection. Home, End and Page Up/Down also work in lists. Enter chooses
 and Escape cancels. In the volume popup, Tab moves the focus ring between
-mute and the slider.
+mute and the slider. Type the first letters of a label to select a panel
+action, a power option or a notification title. D is reserved for Do not
+disturb in Notifications. Tab and Shift+Tab cycle through notifications.
+Home and End jump to the boundaries and the page keys move by five.
 
 Terminal, Files and Settings start pinned. Right-click a program in the
 launcher or press Shift+F10 on it to pin or unpin it. The program menu
@@ -248,7 +251,8 @@ Other desktop controls stay usable. The shell asks the user to retry a
 second launch or logout after the first reply.
 
 Hold Alt and tap Tab to cycle through local windows, including windows on
-all desktops. Shift reverses direction. The preview stays up while Alt is
+all desktops. Shift reverses direction. When the local switch preview
+has keyboard focus, the arrows also cycle through windows. The preview stays up while Alt is
 held. Release Alt to activate the selection or press Escape to cancel.
 A focus change or input cancellation ends the switch without activation. Alt+F4 uses the application's normal close request, including
 its unsaved changes prompt. Hover and switch previews use the native
@@ -290,7 +294,8 @@ standalone Wayland backend keeps its own keyboard handling.
   [store launcher entries](PACKAGES.md#store-launcher-entries) in numeric
   order, then by ID. Each page holds up to nine programs at 640×480 and
   above. Click Previous or Next, scroll, or press Page Up or Page Down.
-  Arrows, Home, End and Tab move the selection across pages. Click a
+  Arrows, Home, End and Tab move the selection across pages. Type the
+  beginning of a displayed program name to select it. Click a
   program or press Enter to start it. Escape closes the launcher.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.

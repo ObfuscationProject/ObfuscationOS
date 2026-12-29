@@ -443,6 +443,11 @@ static void recovery(gui_fontset* fonts, int scenario)
         stroke(&f, 111, 0);
         stroke(&f, 20, GUI_MOD_CTRL);
         assert(f.count == 2);
+        gui_focus(&f.ui, f.delete_button);
+        stroke(&f, 28, 0);
+        assert(f.empty_question && gui_focused(&f.ui) == f.list);
+        stroke(&f, 28, 0);
+        assert(!f.empty_question && f.count == 2 && access("alpha", F_OK));
         f.list->selected = 0;
         files_refresh(&f);
         assert(!f.list->selected);
@@ -542,6 +547,11 @@ static void test_daily(gui_fontset* fonts)
     assert(!files_init(&f, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y));
     files_reveal(&f, root, "a");
     assert(f.count == 5 && f.places.count >= 4 && !strcmp(f.sidebar->items[3], "Pictures"));
+    stroke(&f, 25, 0);
+    stroke(&f, 35, 0);
+    assert(f.list->selected == row_named(&f, "photo"));
+    stroke(&f, 30, 0);
+    assert(f.list->selected == row_named(&f, "a"));
     gui_io_work work = {0};
     f.io.queue = (gui_io_queue){.submit = hold, .context = &work};
     gui_set_text(f.name_entry, "stop");
@@ -570,10 +580,21 @@ static void test_daily(gui_fontset* fonts)
     char dest[FILES_PATH_MAX];
     assert(!files_join(dest, sizeof(dest), root, "dest"));
     files_chdir(&f, dest);
+    assert(!f.count && f.list->empty_text && strstr(f.list->empty_text, "Ctrl+H"));
     stroke(&f, 47, GUI_MOD_CTRL);
     assert(f.count == 2 && !access("dest/a", F_OK) && !access("dest/b", F_OK));
     stroke(&f, 47, GUI_MOD_CTRL);
+    assert(f.conflict && gui_focused(&f.ui) == f.cancel_button);
+    stroke(&f, 19, GUI_MOD_CTRL);
+    files_key(&f, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 2, .utf8 = "r"});
     assert(f.conflict);
+    stroke(&f, 28, 0);
+    assert(!f.conflict && gui_focused(&f.ui) == f.list && f.count == 2);
+    stroke(&f, 47, GUI_MOD_CTRL);
+    stroke(&f, 15, GUI_MOD_SHIFT);
+    assert(gui_focused(&f.ui) == f.choices[3]);
+    stroke(&f, 106, 0);
+    assert(gui_focused(&f.ui) == f.cancel_button);
     stroke(&f, 30, 0);
     stroke(&f, 37, 0);
     assert(!f.conflict && f.count == 4 && !access("dest/b (2)", F_OK));
@@ -581,6 +602,12 @@ static void test_daily(gui_fontset* fonts)
     stroke(&f, 30, 0);
     stroke(&f, 31, 0);
     assert(f.count == 4 && strstr(f.message, "2 skipped"));
+    files_reveal(&f, dest, "b (2)");
+    int previous_row = f.list->selected;
+    assert(previous_row > 0 && !rename("dest/b (2)", "outside"));
+    files_refresh(&f);
+    assert(f.count == 3 && f.list->selected == (previous_row < 3 ? previous_row : 2));
+    assert(!rename("outside", "dest/b (2)"));
     files_reveal(&f, root, "photo");
     stroke(&f, 45, GUI_MOD_CTRL);
     files_chdir(&f, dest);
@@ -723,7 +750,10 @@ int main(int argc, char** argv)
     {
         refuse_row = row;
         files_chdir(&app, "rows");
-        assert(!app.count && !app.entries && !app.list->item_count && strstr(app.message, "errno"));
+        assert(
+            !app.count && !app.entries && !app.list->item_count && strstr(app.message, "Cannot list")
+            && !strstr(app.message, "errno")
+        );
         gui_set_text(app.name_entry, "wrong");
         gui_key key;
         gui_key_translate(63, 0, 1, &key);
