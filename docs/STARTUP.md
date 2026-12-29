@@ -462,9 +462,10 @@ network link now strips the remaining symbols. Signed packages are measured
 as supplied. Do not strip or remove files inside a signed archive.
 
 The 12 launchers and names occupy 3,661 bytes together. Built-in icons
-are code/data. Help is 7,235 bytes in English and 7,147 in Chinese.
-Each page reserves 850 of 8,192 bytes for native shortcuts. The three samples total 2,705
-bytes. They and the installed licenses have later uses. On a clean boot
+are code/data. Help is 6,830 bytes in English and 6,699 in Chinese.
+The native shortcuts add 825 and 847 bytes by default. Even allowing
+all four modifiers and a five-byte key name on every line adds at most
+1,349 and 1,386 bytes, within 8,192. The three samples total 2,705 bytes. They and the installed licenses have later uses. On a clean boot
 the seed archives, INDEX, signature, keys and license catalogue need no
 bulk read. As a parser check on an older cached x86_64 seed, the 6,942-byte
 greet-2.0 package contained 426 bytes of metadata, a 6,512-byte executable

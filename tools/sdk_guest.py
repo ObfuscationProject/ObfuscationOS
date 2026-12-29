@@ -33,7 +33,6 @@ def options(parser):
     parser.add_argument("--display", default="sdl")
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--gdb", type=int, metavar="PORT")
-    parser.add_argument("--arg", action="append", default=[])
 
 
 def image(args, work, window):
@@ -80,7 +79,8 @@ def stage(work, disk, arch, window):
     okpkg.write_index(repo, arch, 1, secret)
     okpkg.verify_repo(repo, public)
     key = work / (okpkg.key_id(public) + ".pub")
-    key.write_text(okpkg.public_text(public))
+    # Guest pkg reads raw hex, while host key files carry a format tag.
+    key.write_bytes(public.hex().encode("ascii") + b"\n")
     files = [*sorted(repo.iterdir()), key]
     if window:
         files.append(work / "window-probe")
@@ -134,24 +134,33 @@ class Console:
     def __init__(self, process, timeout):
         self.process, self.timeout = process, timeout
 
-    def read(self, interactive=False):
+    def read(self, interactive=False, *, pending=b"", token=None):
         deadline = time.monotonic() + self.timeout
         output = bytearray()
-        inputs = [self.process.stdout]
-        if interactive:
-            inputs.append(sys.stdin.buffer)
-        while not output.endswith(b"oksh> "):
+        endings = (b"oksh> ",)
+        if token:
+            endings = tuple(token.encode() + status + newline + b"oksh> "
+                            for status in (b"", b"-failed") for newline in (b"\n", b"\r\n"))
+        if pending or interactive:
+            os.set_blocking(self.process.stdin.fileno(), False)
+        while not output.endswith(endings):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise RuntimeError("timed out waiting for the maintenance shell")
-            ready, _, _ = select.select(inputs, [], [], remaining)
+            inputs = [self.process.stdout]
+            if interactive and not pending:
+                inputs.append(sys.stdin.buffer)
+            ready, writable, _ = select.select(inputs, [self.process.stdin] if pending else [], [], remaining)
+            if writable:
+                try:
+                    pending = pending[os.write(self.process.stdin.fileno(), pending):]
+                except BlockingIOError:
+                    pass
             for stream in ready:
                 data = os.read(stream.fileno(), 8192)
                 if stream != self.process.stdout:
-                    if data:
-                        self.send(data)
-                    else:
-                        inputs.remove(stream)
+                    pending = data
+                    interactive = bool(data)
                     continue
                 if not data:
                     raise RuntimeError("guest exited before the shell prompt")
@@ -162,27 +171,22 @@ class Console:
                     raise RuntimeError("guest reported failure")
         return output.decode(errors="replace")
 
-    def send(self, data):
-        self.process.stdin.write(data)
-        self.process.stdin.flush()
-
     def command(self, words, interactive=False):
         if len(words) > 30 or any(not re.fullmatch("[ -~]*", word) for word in words):
             raise ValueError("guest arguments must be short printable ASCII words")
         token = secrets.token_hex(12)
-        line = f"{shlex.join(words)} && echo {token} || echo failed"
+        # Quoting distinguishes an echoed input line from either completion record.
+        line = f"{shlex.join(words)} && echo '{token}' || echo '{token}-failed'"
         if len(line) >= 1024:
             raise ValueError("guest command is too long")
-        self.send((line + "\n").encode())
-        result = self.read(interactive)
-        # The echoed command contains the token too. Only the final echo counts.
+        result = self.read(interactive, pending=(line + "\n").encode(), token=token)
         result = result.removesuffix("oksh> ").rstrip("\r\n")
         if not result.endswith(token):
             raise RuntimeError(f"guest command failed: {words[0]}")
         return result.removesuffix(token).splitlines()
 
 
-def exercise(console, project, tests, window, interactive):
+def exercise(console, project, tests, interactive):
     if "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable" not in console.read():
         raise RuntimeError("expected a journalled maintenance root")
     name, version = project["name"], project["version"]
@@ -191,21 +195,22 @@ def exercise(console, project, tests, window, interactive):
     prefix = f"OK_PKG op=install name={name} version={version} from="
     if not any(line.startswith(prefix) and line.endswith(" serial=1") for line in result):
         raise RuntimeError("no matching package installation record")
-    command = ["/usr/pkg/bin/" + project["exports"][0]]
-    if window:
-        command[:0] = [repo + "/window-probe", "--app"]
+    command = "/usr/pkg/bin/" + project["exports"][0]
     for test in tests:
-        output = console.command([*command, *test["args"]], interactive)
+        prefix = [repo + "/window-probe", "--app"] if test.get("window") else []
+        output = console.command([*prefix, command, *test["args"]], interactive)
         if test.get("expect") and test["expect"] not in output:
             raise RuntimeError(f'missing guest output: {test["expect"]}')
 
 
 def boot(args, project, work):
     run = args.command == "run"
-    tests = [{"args": args.arg}] if run else project.get("tests")
+    tests = [{"args": args.arg, "window": "launcher" in project}] if run else project.get("tests")
     if not tests:
         raise ValueError("no project tests")
-    window = "launcher" in project and (run or any(t.get("window") for t in tests))
+    window = any(t.get("window") for t in tests)
+    if window and "launcher" not in project:
+        raise ValueError("a window test requires a launcher")
     kernel, disk = image(args, work, window)
     stage(work, disk, args.arch, window)
     command = machine(args, kernel, disk, window)
@@ -214,6 +219,6 @@ def boot(args, project, work):
     with subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT) as process:
         try:
-            exercise(Console(process, args.timeout), project, tests, window, run)
+            exercise(Console(process, args.timeout), project, tests, run)
         finally:
             process.kill()

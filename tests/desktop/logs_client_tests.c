@@ -78,6 +78,16 @@ int main(int argc, char** argv)
     assert(app.logs.error == EINVAL);
     alarm(0);
     unlink(path);
+    char long_name[LOGS_PATH_MAX + 1];
+    memset(long_name, 'a', sizeof(long_name));
+    strcpy(long_name + 160, ".log");
+    assert(!gui_durable_create(long_name, "line", 4));
+    logs_select(&app.logs, logs_add_file(&app.logs, long_name));
+    assert(!app.logs.error && app.logs.size == 4 && !strcmp(app.logs.path, long_name));
+    assert(!unlink(long_name));
+    memset(long_name, 'a', LOGS_PATH_MAX);
+    long_name[LOGS_PATH_MAX] = 0;
+    assert(logs_add_file(&app.logs, long_name) < 0);
     logs_free(&app.logs);
     gui_fontset_close(fonts);
     return 0;

@@ -550,7 +550,7 @@ int logs_add_file(logs_app* app, const char* path)
 {
     const char* slash = strrchr(path, '/');
     const char* paths[] = {path};
-    if (app->source_count == LOGS_MAX_SOURCES)
+    if (app->source_count == LOGS_MAX_SOURCES || strlen(path) >= LOGS_PATH_MAX)
     {
         return -1;
     }

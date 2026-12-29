@@ -382,7 +382,9 @@ oksdk package --archives "$ARCHIVES"
 ```
 
 A recipe is trusted host Python. Its `build` function receives a builder
-and the verified extracted trees by name. Return a map of package paths
+and the verified extracted trees by name. The SDK sets extracted file
+timestamps to its fixed `SOURCE_DATE_EPOCH` and builds in UTC so that
+`__TIMESTAMP__` is reproducible. Return a map of package paths
 to built files and notices. The SDK handles permissions, ELF checks,
 stripping, packing and producer records. Lua builds two commands and a
 deterministic archive stripped of debug information. Nano builds host tic,

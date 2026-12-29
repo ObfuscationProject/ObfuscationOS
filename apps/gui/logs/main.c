@@ -395,10 +395,14 @@ int main(int argc, char** argv)
         errno = ENOMEM;
         return fail("init");
     }
-    char listed[LOGS_MAX_SOURCES * 260] = "";
+    char listed[LOGS_MAX_SOURCES * (2 * LOGS_PATH_MAX + 1)] = "";
     for (int index = 0; index < file_count; ++index)
     {
-        logs_add_file(&app.logs, files[index]);
+        if (logs_add_file(&app.logs, files[index]) < 0)
+        {
+            errno = ENAMETOOLONG;
+            return fail("path");
+        }
         char* hex = hex_of(files[index], strlen(files[index]));
         if (hex && strlen(listed) + strlen(hex) + 2 < sizeof(listed))
         {

@@ -62,6 +62,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -657,13 +658,36 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"bytes": len(content), "document": sizes[-1]}
 
 
+def files_replay(work: Path, tools: dict) -> None:
+    tree = work / "tree"
+    tree.mkdir(parents=True)
+    (tree / " a").touch()
+    (tree / "link").symlink_to(".")
+    (work / "via").symlink_to("tree")
+    with zipfile.ZipFile(tree / "bundle.zip", "w") as archive:
+        archive.writestr("note", "hi")
+        archive.writestr("docs/", "")
+    (work / "settings").write_text("locale=zh\n")
+    env = dict(os.environ, OKGUI_TRACE="1", HOME=str(work), XDG_RUNTIME_DIR=str(work), VIA=str(work / "via"),
+               OKGUI_SETTINGS=str(work / "settings"), OKGUI_NAMES=str(tools["share"] / "okgui/names.tsv"))
+    report = subprocess.check_output([tools["bin"] / "files_client_tests", tools["fonts"], "--replay"],
+                                     cwd=work, env=env, text=True, timeout=30)
+    script, summary = ds.app_script(report, "OK_FILES")
+    replay = ds.run_reference(tools["reference"], tools["fonts"], script, work, "files")
+    if replay["status"] or replay["mismatched"] or replay["frames"] != 7 or "blur" not in script:
+        raise AssertionError(f"Files replay failed: {replay['output']}")
+    if [item["op"] for item in summary["io"] if item["op"] != "list"] != ["info", "extract", "remove", "restore"]:
+        raise AssertionError(f"Files results differ: {summary['io']}")
+
+
 def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     root = work / "tree"
     (root / "docs").mkdir(parents=True)
     (root / "notes.txt").write_text("Hello durable desktop\nLine 2: 42")
+    (work / "via").symlink_to("tree")       # the window works on the folder that the link names
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
-                                                     "--editor", str(tools["bin"] / "wledit"), str(root)], env)
+                                                     "--editor", str(tools["bin"] / "wledit"), str(work / "via")], env)
     session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
@@ -686,6 +710,8 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     io = ds.app_script(text, "OK_FILES")[1]["io"]
     if [entry["result"] for entry in io if entry["op"] in ("copy", "rename")] != [0, 0]:
         raise AssertionError(f"files operations failed: {io}")
+    if f"OK_FILES cwd={str(root).encode().hex()}" not in text or any("/via" in entry.get("path", "") for entry in io):
+        raise AssertionError(f"files stayed on the link: {io}")
     if sorted(p.name for p in root.iterdir()) != sorted(["docs", "notes.txt", long_name]) or \
             (root / long_name).read_text() != "Hello durable desktop\nLine 2: 42":
         raise AssertionError(f"tree after copy and rename: {sorted(p.name for p in root.iterdir())}")
@@ -1196,6 +1222,10 @@ def main() -> int:
         run([str(tools["bin"] / "appkit_pixels"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
+        run([sys.executable, str(ROOT / "tests/desktop/archive_tests.py"), str(tools["bin"] / "archive_tests")], log, cwd=out)
+        run([str(tools["bin"] / "files_operations_tests")], log, cwd=out)
+        run([str(tools["bin"] / "files_client_tests"), "--readers"], log, cwd=out)
+        files_replay(out / "files-replay", tools)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "program_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)

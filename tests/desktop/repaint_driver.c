@@ -715,8 +715,7 @@ static void random_key(struct gui_window* window)
     unsigned code = codes[repaint_below(sizeof(codes) / sizeof(codes[0]))];
     const int chosen = repaint_below(10);
     unsigned mods = chosen < 5 ? modifiers[chosen] : 0;
-    if ((code == KEY_Q && mods & GUI_MOD_CTRL)
-        || (code == ESCAPE && (repaint_below(4) || (window->handlers.screenshot && repaint_step < steps / 20))))
+    if ((code == KEY_Q && mods & GUI_MOD_CTRL) || (code == ESCAPE && repaint_below(4)))
     {
         code = KEY_A; /* the run would end, or every popup */
     }
@@ -797,24 +796,12 @@ static void random_paste(struct gui_window* window)
     window->handlers.paste(window->user, error ? NULL : text, length, error);
 }
 
-static int about;
-
 void repaint_event(struct gui_window* window)
 {
     const gui_window_handlers* handlers = &window->handlers;
     const int choice = repaint_below(100);
     repaint_say("nothing");
-    /* Navigate About before activating its initially focused Done button. */
-    if (about && repaint_step < steps / 20)
-    {
-        static const unsigned navigation[] = {15, 103, 108, 104, 109};
-        gui_key key;
-        unsigned code = navigation[repaint_below(5)];
-        gui_key_translate(code, 0, 1, &key);
-        repaint_say("navigation key %u", code);
-        handlers->key(window->user, &key);
-    }
-    else if (choice == 0 && window->down && handlers->pointer_cancel)
+    if (choice == 0 && window->down && handlers->pointer_cancel)
     {
         repaint_say("pointer lost");
         window->down = 0;
@@ -884,7 +871,6 @@ gui_window* gui_window_open(
 {
     static struct gui_window window;
     repaint_window_init(&window, width, height, handlers, user);
-    about = !strcmp(app_id, "org.obfuscationos.about");
     return &window;
 }
 

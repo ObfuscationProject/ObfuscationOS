@@ -15,10 +15,11 @@ typedef struct inflater
     codes literal, distance;
     byte history[32768];
     unsigned total, run, back, final, stored, a, b;
-    int failed;
+    int failed, raw;
 } inflater;
 
 int inflate_start(inflater* z, const byte* first, const byte* end);
+int inflate_raw(inflater* z, const byte* first, size_t length);
 int inflate_byte(inflater* z);
 int inflate_end(inflater* z);
 #endif

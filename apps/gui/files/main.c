@@ -1,30 +1,22 @@
 /*
- * wlfiles: the desktop file manager (WT3.3), a Wayland client on okgui.
+ * wlfiles: the desktop file manager (WT3.3), an okgui client.
  *
  *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH]
  *           [--select NAME] [DIRECTORY]
- *
- * Lists a directory (folders first), opens folders, opens pictures in the viewer and text in the editor
- * (a separate process on the same compositor), copies a file to the
- * name in the name field (a durable write: temporary, fsync, link,
- * directory fsync), renames to that name, makes a folder of that name and
- * deletes the selection after a second Delete. Every change syncs its
- * directory. Keys: Enter open, Backspace parent, F2 rename, F5 copy, F7 new
- * folder, Delete (twice) delete, Ctrl+L the path field, Ctrl+N the name
- * field, Escape the list, Ctrl+Q quit, Tab moves the focus.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * the events and file results):
  *   OK_FILES async     file results take effect at OK_FILES ev=N complete
  *   OK_FILES ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
- *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
- *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
+ *   OK_FILES cwd=HEX   the real path of the folder, before its list, where the two differ
+ *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|l|f SIZE NAME", l: a link to a folder)
+ *   OK_FILES io=OP path=HEX to=HEX result=E
+ *   OK_FILES reveal=HEX, place=N path=HEX, preview=N and member=... precede completion
  *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
  *   OK_FILES frame=F events=N entries=C selected=S focus=F digest=0x...
  *   OK_FILES exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
-#include "../../../lib/image/image.h"
 #include "filejob.h"
 #include "files.h"
 #include "filewatch.h"
@@ -48,7 +40,6 @@
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #endif
 
-#define COPY_LIMIT (16u << 20)
 /* What wledit takes on its command line. */
 #define EDITOR_PATH_MAX 500
 
@@ -57,7 +48,9 @@ struct app
     gui_chrome chrome;
     int drawn_focus;
     files_app files;
-    gui_file_job job;
+    gui_file_job job, thumbnail;
+    files_thumb thumb;
+    int ticking;
     gui_file_watch watch;
     int delay, rescan;
     gui_window* window;
@@ -98,181 +91,13 @@ static void report_pair(const char* operation, const char* path, const char* to,
 
 static int real_list(void* context, const char* path, files_entry** out, size_t* count)
 {
-    (void)context;
-    files_entry* entries = NULL;
-    size_t used = 0, capacity = 0;
-    int error = 0;
-    DIR* directory = opendir(path);
-    if (!directory)
-    {
-        error = errno;
-    }
-    while (!error)
-    {
-        errno = 0;
-        struct dirent* entry = readdir(directory);
-        if (!entry)
-        {
-            error = errno;
-            break;
-        }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-        {
-            continue;
-        }
-        if (used == capacity)
-        {
-            if (capacity > SIZE_MAX / sizeof(*entries) / 2)
-            {
-                error = ENOMEM;
-                break;
-            }
-            size_t grown = capacity ? capacity * 2 : 32;
-            files_entry* next = realloc(entries, grown * sizeof(*next));
-            if (!next)
-            {
-                error = ENOMEM;
-                break;
-            }
-            entries = next;
-            capacity = grown;
-        }
-        files_entry* item = &entries[used];
-        memset(item, 0, sizeof(*item));
-        snprintf(item->name, sizeof(item->name), "%s", entry->d_name);
-        struct stat status;
-        if (fstatat(dirfd(directory), entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0)
-        {
-            item->directory = S_ISDIR(status.st_mode);
-            item->size = (unsigned long long)status.st_size;
-        }
-        ++used;
-    }
-    if (directory)
-    {
-        closedir(directory);
-    }
-    if (error)
-    {
-        free(entries);
-        return error;
-    }
-    *out = entries;
-    *count = used;
-    return 0;
-}
-
-static int real_copy(void* context, const char* from, const char* to)
-{
-    (void)context;
-    char* data = NULL;
-    size_t length = 0;
-    int error = gui_read_regular(from, COPY_LIMIT, &data, &length);
-    if (!error)
-    {
-        error = gui_durable_create(to, data, length);
-    }
-    struct stat source, made;
-    if (!error && !stat(from, &source) && !stat(to, &made))
-    {
-        /* A program stays one: who may read the copy may run it if the source
-         * could be run. Nobody gains what the source did not give. The copy is
-         * complete without this, so a file system without modes is no error. */
-        mode_t mode = (made.st_mode | (made.st_mode & 0444) >> 2) & source.st_mode & 0777;
-        if (mode != (made.st_mode & 0777))
-        {
-            (void)!chmod(to, mode);
-        }
-    }
-    free(data);
-    return error;
-}
-
-static int real_rename(void* context, const char* from, const char* to)
-{
-    (void)context;
-    return gui_move_file(from, to);
-}
-
-static int real_remove(void* context, const char* path, int directory)
-{
-    (void)context;
-    return gui_remove(path, directory);
+    return !strcmp(path, FILES_TRASH) ? files_trash_list(out, count) : files_list(context, path, out, count);
 }
 
 static int real_mkdir(void* context, const char* path)
 {
     (void)context;
     return gui_make_directory(path);
-}
-
-/* Check the complete UTF-8 document, including a sequence split by a read. */
-static int probe_file(const char* path)
-{
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
-    if (fd < 0)
-    {
-        return errno;
-    }
-    struct stat st;
-    int result = fstat(fd, &st) ? errno : !S_ISREG(st.st_mode) ? ENOTSUP : 0;
-    gui_utf8 state;
-    gui_utf8_reset(&state);
-    unsigned char bytes[4096];
-    size_t used = 0, total = 0;
-    while (!result)
-    {
-        ssize_t n = read(fd, bytes + used, sizeof(bytes) - used);
-        if (n < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (n < 0)
-        {
-            result = errno;
-            break;
-        }
-        used += n;
-        if (!total && used < 32 && n)
-        {
-            continue;
-        }
-        if (!total && image_probe(bytes, used))
-        {
-            result = FILES_PICTURE;
-            break;
-        }
-        total += used;
-        if (total > (10u << 20))
-        {
-            result = EFBIG;
-            break;
-        }
-        for (size_t i = 0; i < used; i++)
-        {
-            unsigned char b = bytes[i];
-            uint32_t out[2];
-            if ((state.need && (b < state.lower || b > state.upper))
-                || (!state.need && b >= 128 && (b < 194 || b > 244))
-                || (b < 32 && b != '\t' && b != '\r' && b != '\n' && b != '\f') || b == 127)
-            {
-                result = ENOTSUP;
-                break;
-            }
-            gui_utf8_feed(&state, b, out);
-        }
-        if (!n)
-        {
-            if (state.need)
-            {
-                result = ENOTSUP;
-            }
-            break;
-        }
-        used = 0;
-    }
-    close(fd);
-    return result;
 }
 
 static int real_open(void* context, const char* path)
@@ -284,13 +109,20 @@ static int real_open(void* context, const char* path)
         report_pair("open", path, NULL, result);
         return result;
     }
-    if (strlen(path) >= EDITOR_PATH_MAX)
+    int picture = result == FILES_PICTURE;
+    if (!picture && strlen(path) >= EDITOR_PATH_MAX)
     {
         report_pair("open", path, NULL, ENAMETOOLONG);
         return ENAMETOOLONG;
     }
-    int picture = result == FILES_PICTURE;
-    char* program = picture ? (char*)"wlviewer" : (char*)"wledit";
+    int text = 0, logs = 0;
+    if (!picture && !strcmp(app->editor, "/bin/wledit"))
+    {
+        gui_seat_options("defaults", &text, &logs);
+    }
+    int log_reader = gui_use_logs(path, text, logs);
+    char* program = picture ? "wlviewer" : log_reader ? "wllogs" : "wledit";
+    const char* executable = picture ? app->viewer : log_reader ? "/bin/wllogs" : app->editor;
     int error = 0;
     pid_t child = fork();
     if (child < 0)
@@ -299,29 +131,36 @@ static int real_open(void* context, const char* path)
     }
     else if (child == 0)
     {
-        char* with_fonts[] = {program, (char*)"--font-dir", (char*)app->font_dir, (char*)path, NULL};
-        char* plain[] = {program, (char*)path, NULL};
-        signal(SIGPIPE, SIG_DFL);
-        if (!picture && !strcmp(app->editor, "/bin/wledit"))
+        char* args[7] = {program};
+        int n = 1;
+        if (app->font_dir)
         {
-            int text = 0, logs = 0;
-            gui_seat_options("defaults", &text, &logs);
-            if (gui_use_logs(path, text, logs))
-            {
-                char* args[] = {"wllogs", "--source", "3", (char*)path, NULL};
-                execv("/bin/wllogs", args);
-                _exit(127);
-            }
+            args[n++] = "--font-dir";
+            args[n++] = (char*)app->font_dir;
         }
-        execv(picture ? app->viewer : app->editor, app->font_dir ? with_fonts : plain);
+        if (log_reader)
+        {
+            args[n++] = "--source";
+            args[n++] = "3";
+        }
+        args[n] = (char*)path;
+        signal(SIGPIPE, SIG_DFL);
+        signal(SIGCHLD, SIG_DFL);
+        execv(executable, args);
         _exit(127);
     }
-    report_pair(picture ? "view" : "open", path, NULL, error);
-    return error ? error : result;
+    report_pair(picture ? "view" : log_reader ? "logs" : "open", path, NULL, error);
+    return error ? error : log_reader ? FILES_LOGS : result;
 }
 
 static void after_event(struct app* app)
 {
+    int ticking = app->files.pending && app->files.request.operation != FILES_LIST;
+    if (ticking != app->ticking)
+    {
+        app->ticking = ticking;
+        gui_window_set_timer(app->window, ticking || gui_exit_pipe[0] < 0 ? 100 : app->delay ? 300 : 0);
+    }
     if (app->files.quit)
     {
         gui_window_quit(app->window, app->files.write_error != 0);
@@ -340,30 +179,97 @@ static void report_files(const files_request* r)
 {
     if (r->operation == FILES_OPEN)
     {
+        if (r->archived && gui_reporting())
+        {
+            gui_report("OK_FILES preview=%zu\n", r->preview.count);
+            for (size_t i = 0; i < r->preview.count; ++i)
+            {
+                const arc_entry* e = r->preview.entries + i;
+                char name[2 * ARC_PATH + 1];
+                gui_hex(name, e->name, strlen(e->name));
+                gui_report("OK_FILES member=%d size=%zu name=%s\n", e->directory, e->size, name);
+            }
+        }
         return;
     }
-    static const char* const operations[] = {"list", "copy", "rename", "mkdir", "remove"};
+    static const char* const operations[] = {
+        "list",
+        "copy",
+        "rename",
+        "mkdir",
+        "remove",
+        "open",
+        "move",
+        "restore",
+        "empty",
+        "pack",
+        "extract",
+        "info",
+        "purge"
+    };
     if (r->operation != FILES_LIST)
     {
+        if (gui_reporting() && r->operation != FILES_MKDIR)
+        {
+            char name[2 * FILES_NAME_MAX + 1];
+            gui_hex(name, r->name, strlen(r->name));
+            gui_report(
+                "OK_FILES batch=%zu done=%zu kept=%zu gone=%zu left=%llu name=%s\n",
+                r->next,
+                r->completed,
+                r->kept,
+                r->gone,
+                (unsigned long long)r->left,
+                *name ? name : "-"
+            );
+            if (r->operation == FILES_INFO)
+            {
+                gui_report(
+                    "OK_FILES owner=%lu mode=%u bytes=%llu\n",
+                    (unsigned long)r->info.st_uid,
+                    (unsigned)r->info.st_mode,
+                    (unsigned long long)r->bytes
+                );
+            }
+        }
         report_pair(
             operations[r->operation],
             r->operation == FILES_MKDIR ? r->to : r->from,
-            r->operation == FILES_COPY || r->operation == FILES_RENAME ? r->to : NULL,
+            r->operation == FILES_MKDIR ? NULL : r->to,
             r->error
         );
         return;
+    }
+    if (gui_reporting())
+    {
+        char* folder = r->resolved ? hex_of(r->cwd, strlen(r->cwd)) : NULL;
+        if (folder)
+        {
+            gui_report("OK_FILES cwd=%s\n", folder);
+            free(folder);
+        }
+        for (int i = 0; i < r->places.count; i++)
+        {
+            char* hex = hex_of(r->places.paths[i], strlen(r->places.paths[i]));
+            if (hex)
+            {
+                gui_report("OK_FILES place=%d path=%s\n", i, hex);
+                free(hex);
+            }
+        }
     }
     const char* path = r->cwd;
     size_t used = r->count;
     const files_entry* entries = r->entries;
     int error = r->list_error;
     gui_operation_error("OK_FILES", "list", error);
-    /* The report: one line per entry, "d|f SIZE NAME". */
-    if (used > (SIZE_MAX / 2 - 1) / (FILES_NAME_MAX + 32))
+    /* Distinguish entries with the same original name in Trash. */
+    const size_t row = FILES_NAME_MAX + sizeof(entries->record) + 32;
+    if (used > (SIZE_MAX / 2 - 1) / row)
     {
         return;
     }
-    size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
+    size_t text_capacity = used * row + 1, text_used = 0;
     char* text = gui_reporting() ? malloc(text_capacity) : NULL;
     if (text)
     {
@@ -372,9 +278,13 @@ static void report_files(const files_request* r)
             text_used += (size_t)snprintf(
                 text + text_used,
                 text_capacity - text_used,
-                "%c %llu %s\n",
-                entries[index].directory ? 'd' : 'f',
+                "%c %llu %s%s%s\n",
+                entries[index].directory ? 'd'
+                : entries[index].link    ? 'l'
+                                         : 'f',
                 entries[index].size,
+                entries[index].record,
+                entries[index].record[0] ? " " : "",
                 entries[index].name
             );
         }
@@ -405,11 +315,19 @@ static void watch_directory(void* user, const char* path)
 {
     struct app* app = user;
 #ifdef OK_GUI_NATIVE
-    struct gui_recent list;
-    gui_recent_list("files", &list, path);
+    if (strcmp(path, FILES_TRASH))
+    {
+        struct gui_recent list;
+        gui_recent_list("files", &list, path);
+    }
 #endif
     app->delay = app->rescan = 0;
     gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 0);
+    char bin[FILES_PATH_MAX];
+    if (!strcmp(path, FILES_TRASH) && !files_trash_path(bin))
+    {
+        path = bin;
+    }
     gui_watch_start(&app->watch, app->window, path, 1, GUI_WATCH_ENTRIES);
 }
 
@@ -428,8 +346,18 @@ static void ready(void* user, int fd, short events)
             /* One scan covers the entire burst, even if the queue overflowed.
              * Reattach before reading, so a hidden window needs no more wakes. */
             gui_watch_stop(&app->watch, app->window);
-            app->delay = gui_exit_pipe[0] < 0 ? 3 : 1;
-            gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 300);
+            app->delay = app->ticking || gui_exit_pipe[0] < 0 ? 3 : 1;
+            gui_window_set_timer(app->window, app->delay == 3 ? 100 : 300);
+        }
+        return;
+    }
+    if (gui_file_finished(&app->thumbnail, fd, events))
+    {
+        files_app* f = &app->files;
+        if (f->cache && app->thumb.generation == f->generation)
+        {
+            f->cache[f->slot++ % FILES_THUMBS] = app->thumb;
+            gui_window_redraw(app->window);
         }
         return;
     }
@@ -444,9 +372,19 @@ static void timer(void* user)
 {
     struct app* app = user;
     ready(user, -1, 0);
+    if (app->ticking)
+    {
+        unsigned percent = atomic_load(&app->files.request.percent);
+        if (percent != app->files.progress)
+        {
+            app->files.progress = percent;
+            gui_report("OK_FILES ev=%u progress=%u\n", ++app->events, percent);
+            gui_window_redraw(app->window);
+        }
+    }
     if (app->delay && !--app->delay)
     {
-        if (gui_exit_pipe[0] >= 0)
+        if (gui_exit_pipe[0] >= 0 && !app->ticking)
         {
             gui_window_set_timer(app->window, 0);
         }
@@ -477,6 +415,12 @@ static void focus(void* user, int focused)
         return;
     }
     app->chrome.focused = focused;
+    if (!focused)
+    {
+        gui_report("OK_FILES ev=%u blur\n", ++app->events);
+        app->files.mods = 0;
+        files_pointer_cancel(&app->files);
+    }
     gui_window_redraw(app->window);
 }
 
@@ -484,7 +428,7 @@ static void pointer_cancel(void* user)
 {
     struct app* app = user;
     gui_report("OK_FILES ev=%u cancel\n", ++app->events);
-    gui_ui_pointer_cancel(&app->files.ui);
+    files_pointer_cancel(&app->files);
     after_event(app);
 }
 
@@ -503,7 +447,7 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
 static void pointer_motion(void* user, int x, int y)
 {
     struct app* app = user;
-    if (app->files.ui.drag < 0)
+    if (app->files.ui.drag < 0 && !app->files.dragging)
     {
         return;
     }
@@ -596,7 +540,12 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         digest
     );
     /* Both compositors withhold frames from hidden windows and locked sessions. */
-    if (app->rescan && !app->files.pending && !app->files.quit)
+    if (!app->thumbnail.work.run && !app->files.pending && files_next_thumb(&app->files, &app->thumb))
+    {
+        gui_file_start(&app->thumbnail, (gui_io_work){.run = files_thumbnail, .data = &app->thumb});
+    }
+    if (app->rescan && !app->files.pending && !app->files.quit && !app->files.conflict && !app->files.purge.count
+        && !app->files.preview->visible)
     {
         gui_report("OK_FILES ev=%u refresh\n", ++app->events);
         files_refresh(&app->files);
@@ -683,11 +632,11 @@ int main(int argc, char** argv)
     files_io io = {
         .watch = watch_directory,
         .list = real_list,
-        .copy = real_copy,
-        .rename = real_rename,
-        .remove = real_remove,
+        .execute = files_execute,
+        .places = files_get_places,
         .mkdir = real_mkdir,
-        .probe = probe_file,
+        .resolve = files_resolve,
+        .probe = files_probe,
         .open = real_open,
         .context = &app
     };
@@ -719,6 +668,7 @@ int main(int argc, char** argv)
         return fail("window");
     }
     app.chrome.window = app.window;
+    app.thumbnail.window = app.window;
     app.files.ui.clipboard = gui_window_clipboard(app.window);
     app.files.ui.clipboard.copy = copy_text;
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
@@ -734,6 +684,12 @@ int main(int argc, char** argv)
     free(path_hex);
     free(title_hex);
     gui_report("OK_FILES async\n");
+    if (selection && *selection && strlen(selection) < FILES_NAME_MAX && gui_reporting())
+    {
+        char hex[2 * FILES_NAME_MAX + 1];
+        gui_hex(hex, selection, strlen(selection));
+        gui_report("OK_FILES reveal=%s\n", hex);
+    }
     if (gui_file_watch_exit(app.window))
     {
         return fail("signals");
@@ -762,6 +718,7 @@ int main(int argc, char** argv)
     }
     gui_watch_stop(&app.watch, app.window);
     gui_file_stop(&app.job);
+    gui_file_stop(&app.thumbnail);
     gui_window_close(app.window);
     files_free(&app.files);
     free(resolved);

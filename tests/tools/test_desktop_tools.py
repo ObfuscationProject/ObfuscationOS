@@ -64,16 +64,23 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("Trash", pages["guide-en.txt"])
+        self.assertIn("回收站", pages["guide-zh.txt"])
         english = " ".join(pages["guide-en.txt"].split())
         chinese = pages["guide-zh.txt"].replace("\n", "")
         for instruction in ("full address", "home folder", "keep typing"):
             self.assertIn(instruction, english)
         for instruction in ("完整地址", "主目录", "继续输入"):
             self.assertIn(instruction, chinese)
-        for page in pages.values():
-            self.assertLessEqual(len(page.encode()), 8192 - 850)  # Leave room for native bindings.
+        self.assertIn("Delete again", english)
+        self.assertIn("再按Delete", chinese.replace(" ", ""))
+        # Allow every binding to be as long as Super+Ctrl+Alt+Shift+Print.
+        for name, bindings in (("guide-en.txt", 1349), ("guide-zh.txt", 1386)):
+            page = pages[name]
+            self.assertLessEqual(len(page.encode()) + bindings, 8192)
             for shortcut in ("Ctrl+Alt+N", "Ctrl+G", "Ctrl+P", "Ctrl+T", "Ctrl+/", "Ctrl+E", "Ctrl+Tab",
-                             "Ctrl+Shift+T", "Ctrl+Shift+Y", "Super+P", "Super+L", "Super+D", "Shift+F10"):
+                             "Ctrl+Shift+T", "Ctrl+Shift+Y", "Super+P", "Super+L", "Super+D", "Shift+F10",
+                             "Ctrl+Z", "Shift+F8", "F9", "Alt+Home", "Ctrl+1", "Ctrl+2", "ZIP"):
                 self.assertIn(shortcut, page.replace("\n", ""))
             self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 14)])
             self.assertIn("admin pkg -r http://HOST/PATH update", page)
@@ -213,6 +220,21 @@ class ConfigTests(unittest.TestCase):
 
 
 class BackendTests(unittest.TestCase):
+    def test_files_shared_sources(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], True, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            for name in ("wlfiles", "reference", "files_client_tests"):
+                for path in ("apps/gui/files/operations.c", "apps/gui/files/view.c", "lib/archive/archive.c",
+                             "lib/image/inflate.c", "lib/image/image.c"):
+                    self.assertEqual(links[name].count(ROOT / path), 1)
+            self.assertIn(ROOT / "lib/archive/archive.c", links["archive_tests"])
+            self.assertIn(ROOT / "apps/gui/files/operations.c", links["files_operations_tests"])
+
     def test_password_clients_share_the_protocol_on_both_backends(self):
         for sdk in (None, Path("sdk")):
             builder = Mock()
@@ -294,7 +316,8 @@ class BackendTests(unittest.TestCase):
     def test_shared_desktop_sources(self):
         for native in (False, True):
             sources = build_desktop.source_hashes(native)
-            for path in ("lib/gui/appkit.h", "lib/gui/controls.h", "lib/gui/kit_internal.h",
+            for path in ("apps/gui/files/view.h", "apps/gui/files/operations.h", "lib/archive/archive.h",
+                         "apps/gui/files/jobs.c", "lib/archive/archive.c", "lib/gui/appkit.h", "lib/gui/controls.h", "lib/gui/kit_internal.h",
                          "apps/gui/settings/pages.h", "apps/gui/settings/system.h",
                          "lib/gui/seat_options.h", "lib/gui/notify.h", "apps/time/zone.h",
                          "apps/gui/desktop/inbox.h", "apps/gui/desktop/notification_service.h",
@@ -308,6 +331,19 @@ class BackendTests(unittest.TestCase):
             sources = build_desktop.source_hashes(native)
             for source in (*build_desktop.CALC_CORE, build_desktop.CALC_MAIN, build_desktop.ENTRIES / "calc.desktop"):
                 self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
+    def test_repaint_early_close(self):
+        run_one = runpy.run_path(str(ROOT / "tests/desktop/repaint_programs.py"))["run_one"]
+
+        def closed(*args, stdout, **kwargs):
+            stdout.write(b"repaint: 1 steps, 1 frames, 0 stale\n")
+            return SimpleNamespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as directory, patch("subprocess.run", side_effect=closed):
+            root = Path(directory)
+            self.assertEqual(run_one(root, root, root, "wlshot", 1, 800, False), "1")
+            with self.assertRaisesRegex(AssertionError, "wlterm"):
+                run_one(root, root, root, "wlterm", 1, 800, False)
 
     def test_repaint_programs(self):
         driver = runpy.run_path(str(ROOT / "tests/desktop/repaint_programs.py"))
@@ -949,6 +985,21 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(script, ["screenshot 472 244 15 e688aae59bbe", "language 1",
                                   "key 106 0 1", "frame 1 1 12345678 1"])
         self.assertEqual(summary["frames"][0]["state"], "mode=1 delay=0")
+
+    def test_files_readers(self):
+        text = "OK_FILES ready window=560x420 font=15 path=2f language=1 title=46\n"
+        for reader, error, result in (("logs", 0, -5), ("view", 0, -1), ("open", 0, 0), ("logs", 12, 12)):
+            script, summary = ds.app_script(text + f"OK_FILES io={reader} path=2f61 to=- result={error}\n", "OK_FILES")
+            self.assertEqual(script[-1], f"op {result}")
+            self.assertEqual(summary["io"][0]["result"], error)
+
+    def test_files_places_and_progress(self):
+        text = ("OK_FILES ready window=560x420 font=15 path=2f title=46\nOK_FILES async\n"
+                "OK_FILES cwd=2f62\nOK_FILES place=0 path=2f61\nOK_FILES io=list path=2f result=0 count=0 data=-\n"
+                "OK_FILES ev=1 complete\nOK_FILES ev=2 progress=47\n")
+        script, summary = ds.app_script(text, "OK_FILES")
+        self.assertEqual(script[-5:], ["cwd 2f62", "place 0 2f61", "list 0 -", "complete", "progress 47"])
+        self.assertEqual(summary["events"], 2)
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"

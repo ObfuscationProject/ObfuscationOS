@@ -211,216 +211,217 @@ application names. The development build above omits the optional
 <!-- guide -->
 Desktop quick guide
 
-Read Help in Text Editor with Page Down and Page Up. Ctrl+F searches. Ctrl+Q
-closes.
+Page Down and Page Up scroll Help. Ctrl+F searches. Ctrl+Q closes.
 
 1 / First start
 
-If asked, choose language, US or UK keys, time zone and wallpaper. Choose
-Use DHCP for wired access or Skip network to work offline.
+Choose language, US or UK keys, time zone and wallpaper. Use DHCP for
+wired access or Skip network.
 
-Pick a name of 1-31 characters. Start with a-z or _. Digits and - can
-follow.
+Names take 1-31 characters. Start with a-z or _. Digits and - may follow.
 
-Names root, display, greeter and audio are reserved. Switch languages at
-bottom left.
+Avoid root, display, greeter and audio. Switch languages at bottom left.
 
-Type the password twice. Choose Create account. Your folder is /home/NAME
-with your login name for NAME.
+Type your password twice. Choose Create account. Home is /home/NAME.
 
-Use 1-128 printable ASCII characters on your chosen keyboard. Ctrl+U clears
-the field.
+Use 1-128 printable ASCII characters. Ctrl+U clears.
 
-Administrator root starts with the same password. Change it separately.
+Administrator root shares the initial password. Change it separately.
 
-Next time, select your name, type the password and choose Log in or, when
-locked, Unlock.
+Later choose your name, type the password and click Log in or Unlock.
 
 2 / Desktop
 
-Click Desktop on the top panel. Page Down and Page Up show more apps. Use
-arrows and press Enter.
+Click Desktop. Page Down and Page Up scroll. Use arrows and press Enter.
 
-Click a panel button to raise a window, again to minimise. We use default
-names.
+Panel buttons raise or minimise windows.
 
-On native, tap Super for the launcher, Super+P for the panel. Use Tab or
-arrows, press Enter to choose, Esc to return. Super+L locks even during
-launch.
+On native use Super for apps, Super+P for panel. Tab or arrows move. Press
+Enter or Esc. Super+L locks even during launch.
 
-Right-click an app or press Shift+F10 to pin it. Its panel menu reorders
-pins, moves windows between desktops and reopens recent files. Click the
-clock for a calendar.
+Right-click an app or use Shift+F10 to pin it. Panel menus sort pins, move
+windows and reopen files. Click the clock for dates.
 
-Hold Alt and tap Tab to preview windows. Shift reverses. Release Alt to
-switch, Esc to cancel. Super+D hides and restores only those windows.
+Hold Alt, tap Tab to preview, Shift to reverse. Release Alt to switch, Esc
+to cancel. Super+D hides or restores.
 
-Click or scroll the desktop number to switch and close menus. A window menu
-offers On all desktops.
+Click or scroll desktop numbers to switch. Window menus offer On all
+desktops.
 
-Super+Up maximises, Super+Down restores. Side and corner keys request sizes.
-Drag to an edge for a guide. The service places windows.
+Super+Up maximises, Super+Down restores. Drag to an edge to tile.
 
 For notifications right-click the clock (click on Wayland), use Ctrl+Alt+N
-in a window or F8 in a shell menu. Up and Down browse the last 16 until
-logout.
+in apps or F8 in shell menus. Arrows browse 16 until logout.
 
-Press Enter to reopen a sender if offered, Delete to dismiss, Esc to close.
+Press Enter to reopen senders if offered, Delete to dismiss, Esc to close.
 D toggles Do not disturb.
 
 3 / Files and text
 
-In Files, select a folder, text or picture and press Enter. Backspace goes
-up.
+In Files double-click or press Enter for folders, text, pictures or
+archive previews. Backspace goes up. Tab reaches the sidebar, Alt+Home
+goes home, Ctrl+L edits paths.
 
-Press Ctrl+N, type a folder name and press F7 to create it. To rename,
-select an item, edit its name and press F2.
+Ctrl+1 lists, Ctrl+2 shows icons. Ctrl+S sorts by name, size or reverse
+name. Ctrl+H shows hidden items, Ctrl+I owner, permissions and total size.
+Ctrl+R refreshes.
 
-In Text Editor, Ctrl+N starts a document. Ctrl+S saves, Ctrl+Shift+S saves
-as.
+Select ranges with Shift and arrows or clicks. Hold Ctrl and click or use
+arrows then Space for single items. Ctrl+A selects all. Drag to folders to
+move, hold Ctrl at drop to copy.
 
-Ctrl+T adds a tab, Ctrl+W closes it. Ctrl+O opens a path. Ctrl+E lists
-recent files. A number reopens one at its saved position.
+In lists Ctrl+C copies, Ctrl+X cuts. Ctrl+V pastes in this window. For
+conflicts R replaces, K keeps both, S skips. Press A first for all. Esc
+cancels.
 
-Colours follow file extensions. In large files keep typing as colours
-update. Press Enter to indent. Ctrl+/ toggles comments on current or
-selected lines. Ctrl+Z undoes.
+Ctrl+N focuses Name. Type a name, then F2 to rename, F5 to copy, F6 to
+move or F7 for a new folder. Esc returns to the list.
+
+Press Delete twice to move to Trash. If Trash fails, a second question
+offers permanent deletion. Press Delete again to confirm or Esc to keep
+the item.
+
+Ctrl+T opens Trash. Press Enter to restore selected items or Delete twice
+to empty permanently. Ctrl+Z undoes rename, move or trash.
+
+Name a .zip, .tar or .tar.gz and press F8 to pack selected items. Shift+F8
+makes uncompressed ZIP. F9 extracts all to a new folder. Type its name or
+keep the archive name to add .out. Esc closes preview.
+
+In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.
+
+Ctrl+T adds a tab, Ctrl+W closes, Ctrl+O opens paths. Ctrl+E lists recent
+files. Press a number to resume.
+
+Colours follow extensions. In large files keep typing during updates.
+Press Enter to indent. Ctrl+/ toggles comments. Ctrl+Z undoes.
 
 4 / Terminal
 
-Type pwd and press Enter for your folder, ls for files and exit to leave.
+Type pwd and press Enter for your folder, ls for files, exit to quit.
 
-Copy a selection with Ctrl+Shift+C and paste with Ctrl+Shift+V. In Text
-Editor use Ctrl+C and Ctrl+V.
+Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and
+Ctrl+V.
 
-Ctrl+Shift+T or middle-click in the grid opens a shell here. If the folder
-vanished you get a notice and your home folder. Ctrl+Shift+Q closes the tab,
-asking if a program is running.
+Ctrl+Shift+T or middle-click opens a shell here. If the folder is gone you
+get a notice and your home folder. Ctrl+Shift+Q asks before closing a
+running program.
 
-In both apps click a tab or use Ctrl+Tab to switch. Shift reverses.
-Middle-click a tab to close.
+In both apps click tabs or use Ctrl+Tab. Shift reverses. Middle-click a
+tab to close.
 
-Ctrl and wheel zoom. Hold Shift to select if an app uses the mouse. Hold
-Ctrl and click a link for its full address. Enlarge the window if asked.
+Ctrl and wheel zoom. Hold Shift to select in mouse apps. Hold Ctrl and
+click a link for its full address. Enlarge if asked.
 
-Ctrl+Shift+Y copies, Esc cancels. Use the same keys to allow or refuse
-clipboard changes.
+Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard
+changes.
 
 5 / Packages
 
-In Package Manager, Reload (F5) reads the local list. Choose Available,
-search with Ctrl+F, select a package and click Install.
+Package Manager uses F5 to reload. In Available use Ctrl+F, select and
+click Install.
 
-Select a package in Updates for Update or in Installed for Remove. Check
-names, versions and space.
+Update from Updates or Remove from Installed. Check names, versions and
+space.
 
-Choose Continue, give the administrator password and wait. Stop safely takes
-time and keeps completed changes.
+Continue with administrator password. Stop safely keeps completed changes.
 
-Check online needs a network and repository. Some images lack a catalogue.
-Run commands in Terminal. Only some packages add launchers.
+Check online needs network and repository. Some images lack catalogues.
+Only some packages add launchers.
 
-To set a repository, substitute its address for HOST/PATH in Terminal.
+In Terminal replace HOST/PATH with your repository.
 
 admin pkg -r http://HOST/PATH update
 
 6 / Accounts and passwords
 
-In Settings choose Password. Type the old password, then the new one twice.
-Choose Change password. Unlock with the new one.
+In Settings > Password type old password, new one twice. Click Change
+password. Unlock with it.
 
-To change root's password separately run admin passwd root in Terminal. Give
-the administrator password, then the new one twice.
+For root run admin passwd root. Give administrator password, then new one
+twice.
 
-For another account type :useradd at the serial Login: prompt. Give the
-administrator name and password and follow prompts.
+Add users via :useradd at serial Login: with admin credentials.
 
 7 / Network
 
-Click the network icon for your address. Releases use DHCP by default.
-Development images may start offline.
+Click network for your address. Releases use DHCP. Development images may
+start offline.
 
-If waiting for an address, retry later. An address alone cannot guarantee
-store access.
+Allow time for DHCP. Store access may still fail.
 
-In Settings choose System. Use arrows and press Enter. Tab moves, Left and
-Right choose. Click Apply. Changes last until restart.
+In Settings > System use arrows and press Enter. Tab moves, arrows choose.
+Apply lasts until restart.
 
-Network offers DHCP, fixed IPv4 with prefix and optional gateway, or DNS.
-Clear DNS for automatic use. Fixed IP can interrupt DHCP. Recheck
-unconfirmed changes by reopening.
+Choose DHCP, fixed IPv4 with prefix and optional gateway or DNS (blank for
+auto). Fixed IP may stop DHCP. Reopen to check.
 
-Date and time takes minutes east of UTC. Sync now checks once. Storage shows
-disk and home use. About lists hardware and licences. Sound and Display are
-on the first page.
+Time takes minutes east of UTC. Sync now checks once. Storage shows usage,
+About hardware and licences.
 
 8 / Sound
 
-In Settings choose Sound, then Master. Use -5%, +5%, Mute / on and Test
-sound.
+In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
 
-For "Sound unavailable." check that sound was enabled at startup.
+If unavailable check sound was enabled at startup.
 
 9 / Keyboard and languages
 
-In Settings choose Language. Auto follows the system. Reopen apps.
+In Settings > Language, Auto follows the system. Reopen apps.
 
-Ctrl+Space toggles pinyin. Type a syllable. Press Space for the highlighted
-choice or type its number.
+Ctrl+Space toggles pinyin. Type a syllable. Press Space to accept or type
+a number.
 
-Page Up and Page Down page through candidates. Passwords use direct input.
+Page Up and Page Down turn pages. Passwords use direct input.
 
-System sets keyboard layout and repeat, wheel direction and speed, and
-default text and log readers.
+System sets keyboard layout and repeat, wheel speed and direction, text
+and log readers.
 
-Native Settings offers Desktop keys for 2-8 desktops, reduced motion, larger
-text and high contrast. Reopen apps for larger text.
+Use native Desktop keys for 2-8 desktops, reduced motion, larger text
+(reopen apps) and high contrast.
 
-Select a shortcut, press Enter and type new keys. Settings warns of
-conflicts or unsupported keys. Native Help ends with current bindings.
+Select a shortcut, press Enter and type keys. Check warnings. Native Help
+lists current bindings.
 
 10 / Screenshots
 
-On native, open Screenshot from Desktop. Select Whole screen, Active window
-or Rectangle and click Capture.
+In native Screenshot choose Whole screen, Active window or Rectangle.
+Click Capture.
 
-Print requests a screenshot. Add Alt for a window or Shift for an area.
-Confirm in the desktop prompt if an app has focus.
+Print captures, Alt+Print targets windows, Shift+Print areas. Confirm in
+apps.
 
-For Rectangle drag on the preview and Save. Find the PNG in ~/Pictures or
-choose Show in Files.
+Drag in preview and Save. See ~/Pictures for the PNG or choose Show in
+Files.
 
-11 / A program stops responding or closes
+11 / Stuck or closed apps
 
-In Task Manager, Ctrl+T toggles the tree, Ctrl+G changes processor. Select
-for details. Delete asks to end, Ctrl+P to stop or continue.
+In Task Manager Ctrl+T toggles the tree, Ctrl+G changes processor. Select
+for details, Delete to end, Ctrl+P to stop or continue.
 
-Ctrl+S opens Services. Select one, Tab to Start or Stop and give the
-administrator password if asked. Esc returns. Services needed for restarts
-are protected.
+Ctrl+S opens Services. Select one, Tab to Start or Stop, give admin
+password if asked. Esc returns. Restart dependencies are protected.
 
-Wait for saves. Select the stuck program in Task Manager. Choose End task.
-Check its name before confirming.
+Wait for saves. Verify the name before End task.
 
-Force end may lose work. Use it last.
+Use Force end last. It risks data loss.
 
-After a crash choose Open again if offered or restart from Desktop. Check
-the last saved file.
+After crashes use Open again or restart from Desktop. Check saved work.
 
 12 / Leaving safely
 
-Use the top right power button. Lock keeps your session. To switch users,
-save and Log out.
+Use the top right power menu. Lock keeps your session. Save and Log out to
+switch users.
 
-Save and close apps. Choose Shut down. Confirm with Shut down or Ask to
-close. At Force exit choose Cancel to check your work.
+Close apps. Confirm Shut down or Ask to close. At Force exit choose Cancel
+to check work.
 
 Wait for power off. Closing the machine window risks data loss.
 
 13 / Alpha limits
 
-Back up files outside this disk. Run only trusted apps. They can read your
-files. One desktop is visible. Network and sound need suitable devices.
+Back up off disk. Run trusted apps only. They can read your files. One
+desktop shows. Network and sound need devices.
 
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
 <!-- /guide -->

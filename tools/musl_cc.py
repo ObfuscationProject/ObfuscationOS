@@ -33,12 +33,14 @@ REFUSED = {"-shared", "-pie", "-static-pie", "-nostartfiles", "-nodefaultlibs", 
 # Options whose value is the next argument; their values are never inputs.
 SEPARATE = {"-o", "-MF", "-MT", "-MQ", "-include", "-imacros", "-I", "-isystem", "-iquote",
             "-idirafter", "-D", "-U", "-L", "-x", "-Xlinker", "-Xassembler", "-T", "-u", "-l"}
-SOURCES = (".c", ".i", ".s", ".S", ".sx", ".cpp", ".cc", ".cxx")
+CXX_SOURCES = (".cpp", ".cc", ".cxx", ".C", ".cp", ".c++", ".CPP")
+SOURCES = (".c", ".i", ".ii", ".s", ".S", ".sx", *CXX_SOURCES)
 
 
-def classify(argv: list[str]) -> tuple[str, list[int], str | None]:
+def classify(argv: list[str], *, separate_frontend=False) -> tuple[str, list[int], str | None]:
     """Return (mode, source indices, output) for one invocation."""
     sources, output, link, skip = [], None, True, False
+    unknown = None
     partial = "-r" in argv
     for index, arg in enumerate(argv):
         if skip:
@@ -46,6 +48,8 @@ def classify(argv: list[str]) -> tuple[str, list[int], str | None]:
             if argv[index - 1] == "-o":
                 output = arg
             continue
+        if arg.startswith(("-x", "@")) or arg == "-":
+            unknown = arg
         if arg in SEPARATE:
             skip = True
         elif arg in REFUSED and not (partial and arg == "-nostdlib"):
@@ -56,9 +60,13 @@ def classify(argv: list[str]) -> tuple[str, list[int], str | None]:
             output = arg[2:]
         elif not arg.startswith("-") and arg.endswith(SOURCES):
             sources.append(index)
+        elif not arg.startswith("-") and not arg.endswith((".o", ".obj", ".lo", ".a")):
+            unknown = arg
     inputs = [arg for arg in argv if not arg.startswith("-")]
     if any(arg in QUERIES or arg.startswith("-print-") for arg in argv) and not inputs:
         return "query", sources, output
+    if link and separate_frontend and unknown is not None:
+        raise SystemExit(f"musl_cc: unsupported link input {unknown}; compile sources separately with -c")
     if partial and link:
         if sources:
             raise SystemExit("musl_cc: a relocatable link takes objects only")
@@ -99,12 +107,15 @@ def link_command(profile: dict, argv: list[str]) -> list[str]:
     layout = ["-Xlinker", "-T", "-Xlinker", script] if "," in script else ["-Wl,-T," + script]
     # MIPS libgcc also records absolute paths in local FILE symbols.
     strip = ["-Wl,--strip-debug", "-Wl,--discard-all"] if profile.get("mode") == "release" else []
+    # Include constructors from extracted runtime members between the markers.
+    begin = [str(lib / "crtbegin.o")] if profile.get("hosted_cxx") else []
+    end = [str(lib / "crtend.o")] if profile.get("hosted_cxx") else []
     return [profile["compiler"], *profile["abi_flags"], *profile["ldflags"], "-nostdlib", "-static",
             *strip, "-Wl,-e,_start", *layout,
             "-Wl,--defsym,USER_BASE=" + profile["user_base"], "-Wl,-z,max-page-size=4096",
-            "-Wl,-z,noexecstack", "-L" + str(lib), str(lib / "crt1.o"), str(lib / "crti.o"), *argv,
+            "-Wl,-z,noexecstack", "-L" + str(lib), str(lib / "crt1.o"), str(lib / "crti.o"), *begin, *argv,
             "-Wl,--start-group", str(lib / "libc.a"), *profile["supplements"], "-lgcc",
-            "-Wl,--end-group", str(lib / "crtn.o")]
+            "-Wl,--end-group", *end, str(lib / "crtn.o")]
 
 
 def mark_linux(path: Path, profile: dict) -> None:
@@ -136,7 +147,7 @@ def main(argv: list[str]) -> int:
 
 
 def drive(profile: dict, args: list[str]) -> int:
-    mode, sources, output = classify(args)
+    mode, sources, output = classify(args, separate_frontend=bool(profile["frontend"]))
     if mode == "query":
         return run([profile["compiler"], *profile["abi_flags"], *args])
     if mode == "partial":

@@ -42,8 +42,12 @@ the export. Public includes are relative to `sysroot/usr/include`.
 
 Run `oksdk compare OLD NEW` on two authenticated export directories.
 It checks file inventories and compares profiles, the recorded public
-symbols, required paths, header declarations and record rules. It returns
-nonzero for incompatible changes or an unreadable export. Added declarations,
+symbols, required paths, header declarations and record rules. A profile
+includes the presence, target and flags of a separate compiler frontend
+such as PowerPC Clang. A compiler digest change alone is compatible.
+Aggregate declarations include their trailing names and typedef aliases.
+The command returns nonzero for incompatible changes or an unreadable
+export. Added declarations,
 symbols and optional launcher fields are compatible. The check is conservative
 about changed declarations and limits. It does not preprocess every macro
 branch, prove calling conventions or detect semantic changes. Review those

@@ -233,11 +233,12 @@ xmake native-session-host-test --desktop=NATIVE_HOST_OUTPUT/build \
     --host=COMPOSITOR_HOST_BUILD --kernel-sdk=SDK
 ```
 
-The model runs eight application entry points, a bridge with unmodified
+The model runs the shell, greeter, nine apps, a bridge with unmodified
 `wlgrow` and a separate engine. It models the seat,
 admission, credentials and delivery with real streams and mapped pictures.
-It exercises editor and Files conversion, terminal fields and password
-input, focus changes, suspension, recovery, engine exit and program closure.
+It exercises conversion in Text Editor, Files and Terminal, direct input
+in private mode, the first account form, password fields, focus changes,
+suspension, recovery, engine exit and program closure.
 
 ## Build and guest gate
 

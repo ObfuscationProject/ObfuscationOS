@@ -104,7 +104,9 @@ IMAGE_PROBE = ROOT / "lib/image/probe.c"
 IMAGE = [ROOT / "lib/image" / name for name in ("image.c", "inflate.c", "png.c", "jpeg.c", "gif.c")]
 VIEWER_CORE = [ROOT / "apps/gui/viewer/viewer.c"]
 VIEWER_MAIN = ROOT / "apps/gui/viewer/main.c"
-FILES_CORE = [ROOT / "apps/gui/files/files.c"]
+FILES_CORE = [ROOT / "apps/gui/files" / name for name in ("files.c", "jobs.c", "operations.c", "view.c")]
+ARCHIVE = ROOT / "lib/archive/archive.c"
+FILES_CORE += [ARCHIVE]
 FILES_MAIN = ROOT / "apps/gui/files/main.c"
 LOGS_CORE = [ROOT / "apps/gui/logs/logs.c"]
 SHOT_CORE = [ROOT / "apps/gui/screenshot" / name for name in ("view.c", "save.c")] + [ROOT / "lib/image/png_encode.c"]
@@ -157,7 +159,7 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/app
            ROOT / "apps/init/native_control_protocol.h", ROOT / "lib/gui/shortcuts.h", ROOT / "lib/gui/access.h", ROOT / "lib/gui/recent.h",
            ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
            ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
-           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
+           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/files/view.h", ROOT / "apps/gui/files/operations.h", ROOT / "lib/archive/archive.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h", ROOT / "apps/gui/desktop/workspace.h", ROOT / "apps/gui/desktop/actions.h",
@@ -322,10 +324,10 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     image = builder.objects("image", IMAGE, app_flags)
     kit = builder.objects("appkit", APPKIT, gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window + kit + image + probe)
-    viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags) + image
-    viewer_core = viewer_model + probe
+    viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags)
+    viewer_core = viewer_model + probe + image
     viewer = builder.objects("viewer", [VIEWER_MAIN], app_flags)
-    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe
+    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe + image
     logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
@@ -439,7 +441,14 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                        [*system, "-Wl,--wrap=malloc", "-Wl,--wrap=sigaction"])
         files_test = builder.objects("files-client", [ROOT / "tests/desktop/files_client_tests.c"], app_flags)
         programs["files_client_tests"] = builder.link("files_client_tests", files_test + files_core, toolkit,
-                                                      [*system, "-Wl,--wrap=gui_list_add"])
+                                                      [*system, "-Wl,--wrap=gui_list_add,--wrap=write"])
+        codecs = builder.objects("archive-tests", [ROOT / "tests/desktop/archive_tests.c", ARCHIVE,
+                                                    ROOT / "lib/image/inflate.c"], app_flags)
+        programs["archive_tests"] = builder.link("archive_tests", codecs, [], system)
+        operations = builder.objects("files-operations", [ROOT / "tests/desktop/files_operations_tests.c",
+                                                          ROOT / "apps/gui/files/operations.c"], app_flags)
+        programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], [],
+            [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid,--wrap=unlinkat,--wrap=fchown"])
         viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
         programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)
         image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)

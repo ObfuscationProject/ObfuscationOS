@@ -13,6 +13,8 @@ import musl_cc
 import okpkg
 from static_elf import inspect_static_elf
 
+SOURCE_DATE_EPOCH = 1708128000
+
 
 def check(program: Path, arch: str, *, c_only: bool = False) -> dict:
     """Require a stripped executable, including a readable section name table."""
@@ -49,7 +51,10 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
     triple = toolchain["triple"]
     prefix = str(tools / "bin" / triple) + "-"
     for tool in app_sdk.TOOLS:
-        if app_sdk.digest(Path(prefix + tool)) != toolchain["sha256"][tool]:
+        path = Path(prefix + tool)
+        if not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f"missing or non-executable cross tool: {path}")
+        if app_sdk.digest(path) != toolchain["sha256"][tool]:
             raise ValueError(f"cross tool SHA-256 mismatch: {tool}")
 
     def query(*args):
@@ -63,7 +68,8 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, 
     builtin = Path(query(compiler, *flags["abi_flags"], "-print-file-name=include"))
     frontend = flags["frontend"]
     if frontend:
-        if not clang or app_sdk.digest(clang) != frontend["sha256"]:
+        if (not clang or not clang.is_file() or not os.access(clang, os.X_OK)
+                or app_sdk.digest(clang) != frontend["sha256"]):
             raise ValueError("ppc requires the pinned Clang frontend")
         if (query(clang, *frontend["flags"], "-dumpmachine") != frontend["target"] or
                 query(compiler, *flags["abi_flags"], "-print-multi-directory") != "nof"):
@@ -103,7 +109,7 @@ def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, o
     cxx = None
     for index, source in enumerate(sources):
         flags = ["-O2"] + (["-g"] if sdk["mode"] == "debug" else [])
-        if source.suffix in (".cc", ".cpp", ".cxx"):
+        if source.suffix in musl_cc.CXX_SOURCES:
             cxx = None if minimal_cxx else sdk["cxx"]
             if not cxx and not minimal_cxx:
                 raise ValueError("this SDK has no hosted libstdc++")
@@ -122,12 +128,10 @@ def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, o
     libraries = [*app_sdk.GUI_LIBS] if gui else []
     libraries.append("libimage.a")
     if cxx:
-        objects.insert(0, str(lib / "crtbegin.o"))
         libraries += ["libstdc++.a", *cxx["runtimes"]]
-    link = {**driver, "supplements": [*(str(lib / name) for name in libraries), *driver["supplements"]]}
+    link = {**driver, "hosted_cxx": bool(cxx),
+            "supplements": [*(str(lib / name) for name in libraries), *driver["supplements"]]}
     command = musl_cc.link_command(link, [*objects, "-o", str(output)])
-    if cxx:
-        command.insert(-1, str(lib / "crtend.o"))
     subprocess.run(command, check=True)
     if symbols:
         musl_cc.mark_linux(output, driver)
@@ -142,7 +146,7 @@ def clean_environment() -> None:
     for key in ("CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "LIBRARY_PATH",
                 "GCC_EXEC_PREFIX", "COMPILER_PATH"):
         os.environ.pop(key, None)
-    os.environ.update(LC_ALL="C", SOURCE_DATE_EPOCH="1708128000")
+    os.environ.update(LC_ALL="C", TZ="UTC0", SOURCE_DATE_EPOCH=str(SOURCE_DATE_EPOCH))
 
 
 def run(root: Path, sdk: dict, args) -> None:
@@ -201,8 +205,27 @@ def publish(out: Path, filename: str, blob: bytes, record: dict, products: dict[
                 old, new = okpkg.parse(package.read_bytes()), okpkg.parse(blob)
                 if any(old[k] != new[k] for k in ("name", "version", "arch", "layout")):
                     raise ValueError(f"package identity collision: {filename}")
-            for source, target in products.items():
+            changes = [*products.items(), (work / "record", records / (filename + ".json")),
+                       (work / "package", package)]
+            # Keep old inodes available until the whole publication succeeds.
+            backups = {}
+            for index, (_, target) in enumerate(changes):
                 target.parent.mkdir(parents=True, exist_ok=True)
-                source.replace(target)
-            (work / "record").replace(records / (filename + ".json"))
-            (work / "package").replace(package)
+                backup = work / str(index)
+                try:
+                    os.link(target, backup, follow_symlinks=False)
+                    backups[target] = backup
+                except FileNotFoundError:
+                    pass
+            replaced = []
+            try:
+                for source, target in changes:
+                    source.replace(target)
+                    replaced.append(target)
+            except BaseException:
+                for target in reversed(replaced):
+                    if target in backups:
+                        backups[target].replace(target)
+                    else:
+                        target.unlink()
+                raise

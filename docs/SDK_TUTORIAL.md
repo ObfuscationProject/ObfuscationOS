@@ -12,14 +12,15 @@ Make a greeting in C. AppKit's `appkit_show` opens a native window, draws
 the text, handles close and releases the fonts. The two arguments to
 `gui_text` are the English and Chinese translations. Change both in
 `window.c`. The menu uses the corresponding `NAME_EN` and `NAME_ZH`
-in `assets/share/applications/hello.desktop`. Its `APP_ID` matches the
-identifier passed to AppKit.
+in `assets/share/applications/sdk-greeting.desktop`. Its `APP_ID` matches
+the identifier passed to AppKit. Choose a command name that is free on
+the target image. The maintenance image already provides `/bin/hello`.
 
 ```sh
 set -eu
 export PATH="$OK_APP_SDK/bin:$PATH"
-oksdk new hello --template window
-cd hello
+oksdk new sdk-greeting --template window
+cd sdk-greeting
 oksdk lint
 oksdk build
 oksdk package
@@ -47,7 +48,7 @@ length and hash of the package. Keep the key private.
 
 ```sh
 oksdk keygen keys
-for app in hello welcome; do
+for app in sdk-greeting welcome; do
     cd "$app"
     oksdk repo build --serial 1
     oksdk sign --key ../keys/signing.key
@@ -58,7 +59,9 @@ done
 
 Each signed snapshot is ready in the project's
 `build/$OK_APP_ARCH/$OK_APP_MODE/repo/`. Publish only that directory.
-A guest needs to trust your public key first. The disposable key grants
+A guest needs to trust your public key first. Keep the tagged
+`signing.pub` on the host. The [guest key file](PACKAGES.md) contains
+only the 64 lowercase hex digits and a newline. The disposable key grants
 no rights on product images. Use a new output directory and a higher
 serial for the next snapshot. See the application guide for QEMU and
 debugging instructions.

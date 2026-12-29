@@ -17,6 +17,7 @@
 #include <stddef.h>
 
 #define LOGS_MAX_SOURCES 8
+#define LOGS_PATH_MAX 500 /* Match document paths accepted by Files. */
 #define LOGS_MAX_LINES 400
 #define LOGS_TAIL_BYTES 8192u
 #define LOGS_RETRY_TICKS 16 /* between looks for a log that is not there, in the end: 8 s */
@@ -36,7 +37,7 @@ typedef struct logs_io
 typedef struct logs_source
 {
     char label[64];
-    char paths[3][128]; /* alternatives, first readable wins */
+    char paths[3][LOGS_PATH_MAX]; /* alternatives, first readable wins */
     int path_count;
     int decode; /* OKLR1 records */
 } logs_source;
@@ -44,7 +45,7 @@ typedef struct logs_source
 typedef struct logs_request
 {
     logs_source source;
-    char previous[128];
+    char previous[LOGS_PATH_MAX];
     unsigned long long previous_size, size;
     int errors[3], index, read, error;
     char* data;
@@ -71,7 +72,7 @@ typedef struct logs_app
     unsigned long long size;
     int known_size;
     int error, pause, waited; /* a source that cannot be shown: why, the ticks to the next look and those gone */
-    char path[128];
+    char path[LOGS_PATH_MAX];
     int quit;
     int last_selected;
 } logs_app;
