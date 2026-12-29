@@ -10,6 +10,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+from functools import lru_cache
 from pathlib import Path
 
 ARCH_TRIPLES = {
@@ -227,7 +228,12 @@ def validate_native_sessions_profile(headers: Path, processes: int) -> None:
     validate_module_abi(headers / "ok/core/module.hpp")
     validate_uapi_version(headers / "ok/uapi/syscall.h")
     validate_native_credentials_profile(headers)
-    source = (headers / "ok/uapi/syscall.h").read_text()
+    _check_native_sessions_uapi((headers / "ok/uapi/syscall.h").read_text())
+
+
+# Profiles share syscall.h. Cache only parsing, keyed by the complete text.
+@lru_cache(maxsize=16)
+def _check_native_sessions_uapi(source: str) -> None:
     source = re.sub(r"/\*.*?\*/|//[^\n]*", lambda match: re.sub(r"[^\n]", " ", match[0]),
                     source, flags=re.DOTALL)
     directives = [" ".join(line.split()) for line in source.split("\n") if line.lstrip().startswith("#")]
@@ -365,7 +371,11 @@ def validate_native_console_control_profile(headers: Path, processes: int) -> No
     validate_native_sessions_profile(headers, processes)
     validate_native_group_signal_profile(headers, processes)
     validate_native_console_input_profile(headers)
-    source = (headers / "ok/uapi/syscall.h").read_text()
+    _check_native_console_control_uapi((headers / "ok/uapi/syscall.h").read_text())
+
+
+@lru_cache(maxsize=16)
+def _check_native_console_control_uapi(source: str) -> None:
     source = re.sub(r"/\*.*?\*/|//[^\n]*", lambda match: re.sub(r"[^\n]", " ", match[0]),
                     source, flags=re.DOTALL)
     directives = [" ".join(line.split()) for line in source.split("\n") if line.lstrip().startswith("#")]
@@ -444,7 +454,11 @@ def validate_native_pty_profile(headers: Path) -> None:
         raise ValueError("kernel SDK native PTY profile mismatch")
     validate_module_abi(headers / "ok/core/module.hpp")
     validate_uapi_version(headers / "ok/uapi/syscall.h")
-    source = (headers / "ok/uapi/syscall.h").read_text()
+    _check_native_pty_uapi((headers / "ok/uapi/syscall.h").read_text())
+
+
+@lru_cache(maxsize=16)
+def _check_native_pty_uapi(source: str) -> None:
     if not source.isascii() or any(ord(c) < 32 and c not in "\t\n" for c in source):
         raise ValueError("kernel SDK native PTY UAPI requires canonical ASCII lines")
     source = re.sub(r"/\*.*?\*/|//[^\n]*", lambda match: re.sub(r"[^\n]", " ", match[0]),
@@ -537,15 +551,25 @@ def uapi_contract_directives(path: Path, guard: str, conditions: list[str], labe
 
 
 def require_uapi_defines(directives: list[str], defines: dict[str, str], label: str) -> None:
-    for name, value in defines.items():
+    _check_defines(tuple(directives), tuple(defines.items()), label)
+
+
+@lru_cache(maxsize=32)
+def _check_defines(directives: tuple[str, ...], defines: tuple[tuple[str, str], ...], label: str) -> None:
+    for name, value in defines:
         definitions = [line for line in directives if re.match(r"#\s*define\s+" + re.escape(name) + r"(?:\s|\(|$)", line)]
         if definitions != ["#define " + name + " " + value]:
             raise ValueError(f"kernel SDK {label} UAPI mismatch: " + name)
 
 
 def require_uapi_records(code: str, records: dict[str, str], label: str) -> None:
+    _check_records(code, tuple(records.items()), label)
+
+
+@lru_cache(maxsize=32)
+def _check_records(code: str, records: tuple[tuple[str, str], ...], label: str) -> None:
     flat = " ".join(code.split())
-    for name, body in records.items():
+    for name, body in records:
         found = re.findall(r"\bstruct " + name + r"\s*(\{[^}]*\})\s*;", flat)
         if [" ".join(item.replace("{", "{ ").replace("}", " }").replace(";", "; ").split()) for item in found] != [body] or \
                 len(re.findall(r"\bstruct " + name + r"\s*\{", flat)) != 1:
@@ -846,7 +870,11 @@ def validate_native_console_input_profile(headers: Path) -> None:
     # The existing unconditional UAPI checks reject literals and directives that
     # can hide definitions. Preserve token boundaries when erasing comments.
     validate_native_credentials_profile(headers)
-    source = (headers / "ok/uapi/syscall.h").read_text()
+    _check_native_console_input_uapi((headers / "ok/uapi/syscall.h").read_text())
+
+
+@lru_cache(maxsize=16)
+def _check_native_console_input_uapi(source: str) -> None:
     if not source.isascii() or any(ord(c) < 32 and c not in "\t\n" for c in source):
         raise ValueError("kernel SDK native console input UAPI requires ASCII source lines")
     source = re.sub(r"/\*.*?\*/|//[^\n]*",
@@ -908,7 +936,11 @@ def validate_native_credentials_profile(headers: Path) -> None:
     for name in NATIVE_CREDENTIALS_HEADERS:
         if not (headers / name).is_file():
             raise ValueError("kernel SDK native credentials header missing: " + name)
-    source = (headers / "ok/uapi/syscall.h").read_text()
+    _check_native_credentials_uapi((headers / "ok/uapi/syscall.h").read_text())
+
+
+@lru_cache(maxsize=16)
+def _check_native_credentials_uapi(source: str) -> None:
     if "\\" in source or "??" in source:
         raise ValueError("kernel SDK native credentials UAPI rejects line splicing")
     source = re.sub(r"/\*.*?\*/|//[^\n]*", "", source, flags=re.DOTALL)
@@ -1116,6 +1148,7 @@ def validate_futex_requeue_profile(headers: Path, *, waiter_capacity: int = 64) 
             raise ValueError("SDK105 futex requeue contract mismatch: " + name)
 
 
+@lru_cache(maxsize=64)
 def shared_file_contract_code(source: str, preserve_strings: bool = True, *, allow_directives: bool = False) -> str:
     """Read unconditional marker code, masking comments and C++ raw literals.
 
@@ -1188,6 +1221,11 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True, *, all
 
 
 def contract_declaration_values(source: str, name: str, pattern: str) -> list[str]:
+    return list(_declaration_values(source, name, pattern))
+
+
+@lru_cache(maxsize=512)
+def _declaration_values(source: str, name: str, pattern: str) -> tuple[str, ...]:
     """Require one canonical marker statement and bound its other permitted uses.
 
     These marker headers use their declared fields only in static assertions;
@@ -1197,7 +1235,7 @@ def contract_declaration_values(source: str, name: str, pattern: str) -> list[st
     """
     matches = list(re.finditer(pattern, source, re.MULTILINE))
     if len(matches) != 1:
-        return []
+        return ()
     code = shared_file_contract_code(source, preserve_strings=False)
     marker = re.escape(name)
     canonical = matches[0]
@@ -1209,7 +1247,7 @@ def contract_declaration_values(source: str, name: str, pattern: str) -> list[st
             continue
         if statement.start() <= canonical.start() < statement.end():
             if len(re.findall(rf"\b{marker}\b", value)) != 1 or canonical.end() > statement.end():
-                return []
+                return ()
             continue
         if re.match(r"^[ \t\r\n]*static_assert[ \t\r\n]*\(", value) and not re.search(
                 r"\b(?:constexpr|extern|constinit)\b", value):
@@ -1217,10 +1255,10 @@ def contract_declaration_values(source: str, name: str, pattern: str) -> list[st
         if name == "kernel_module_abi_version" and re.fullmatch(
                 r"[ \t\r\n]*u32[ \t]+abi_version[ \t]*\{[ \t]*kernel_module_abi_version[ \t]*\}[ \t\r\n]*", value):
             continue
-        return []
+        return ()
     if re.search(rf"\b{marker}\b", code[covered_end:]):
-        return []
-    return [canonical[1]]
+        return ()
+    return (canonical[1],)
 
 
 def validate_shared_file_profile(headers: Path) -> None:
@@ -1345,7 +1383,11 @@ NATIVE_PROCESS_JOBS_DEFINES = {
 
 def validate_uapi_version(header: Path) -> None:
     """Check real unconditional version directives, excluding comment decoys."""
-    source = header.read_text()
+    _check_uapi_version(header.read_text())
+
+
+@lru_cache(maxsize=16)
+def _check_uapi_version(source: str) -> None:
     if any(token in source for token in ('\\', '??', '%:')):
         raise ValueError("kernel SDK UAPI version rejects line splicing")
     source = re.sub(r"/\*.*?\*/|//[^\n]*", lambda match: re.sub(r"[^\n]", " ", match[0]),

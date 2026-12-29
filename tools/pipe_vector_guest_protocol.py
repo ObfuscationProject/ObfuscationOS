@@ -1,7 +1,7 @@
 """Guest byte/ABI protocol shared by explicitly separated native and host reference collectors."""
 import re
 from native_pipe_vector_events import READV,WRITEV,WORD32,instruction
-from native_signal_delivery_x86_64_evidence import IMAGE
+from native_signal_delivery_x86_64_evidence import IMAGE, index_records
 KEY=rb'arch=([a-z0-9_]+) direction=([01]) variant=([01]) form=([01]) restart=([01]) case=([0-9]|[12][0-9]|3[0-5])'
 BEGIN=re.compile(rb'PIPE_VECTOR_CASE_BEGIN '+KEY+rb' pid=([0-9]+) tid=([0-9]+) fd=([0-9]+) readfd=(-?[0-9]+) writefd=(-?[0-9]+) replacement=(-?[0-9]+) replacementread=(-?[0-9]+) nestedfd=(-?[0-9]+) nestedread=(-?[0-9]+) array=([0-9]+) nestedarray=([0-9]+) count=([0-9]+) iovcnt=([0-9]+) site=([0-9]+) resume=([0-9]+) syscall=([0-9]+) uid=([0-9]+) capacity=4096')
 ENTRY=re.compile(rb'PIPE_VECTOR_ENTRY '+KEY+rb' role=([012]) index=([0-9]|1[0-5]) base=([0-9]+) length=([0-9]+)')
@@ -32,6 +32,7 @@ def validate_cases(span,arch,native=None,linux=False):
  if len(begins)!=len(keys) or len(parents)!=len(keys):raise ValueError('vector cases or parent status missing')
  maximum=(1<<(32 if arch in WORD32 else 64))-1;low,high=(0,maximum+1) if linux else (0x10000000,0x40000000) if arch in ('arm32','aarch64') else (0x40000000,0x80000000);usr1,usr2=(16,17) if arch.startswith('mips') else (10,12);mips=arch.startswith('mips')
  claimed=set();kernel_claimed=set();owners=set();stats=dict(cases=0,groups=8 if linux else len(keys)//36,initial_waits=0,fresh_waits=0,rearms=0,interruptions=0,restarts=0,eintr=0,payload_records=0,payload_bytes=0,buffer_records=0,exec_replacements=0,observed_Linux_waits=0)
+ if not linux:native_rows=index_records(native)
  for index,((direction,variant,form,restart,case),first,last) in enumerate(zip(keys,begins,parents)):
   if first>=last or index and first<=parents[index-1]:raise ValueError('overlapping vector cases')
   rows=[]
@@ -43,7 +44,9 @@ def validate_cases(span,arch,native=None,linux=False):
     r=parse(pattern,line,pos)
     if tuple(r[k] for k in ('arch','direction','variant','form','restart','case'))!=(arch,direction,variant,form,restart,case):raise ValueError('vector event changed active case')
     rows.append(r);claimed.add(pos)
-  def tagged(tag):return [r for r in rows if r['tag']==tag]
+  by_tag={}
+  for row in rows:by_tag.setdefault(row['tag'],[]).append(row)
+  def tagged(tag):return by_tag.get(tag,[])
   def one(tag):
    found=tagged(tag)
    if len(found)!=1:raise ValueError('vector event missing/duplicate: '+tag)
@@ -130,7 +133,7 @@ def validate_cases(span,arch,native=None,linux=False):
    if case==16:action('NEST_SEND',usr2,0);ordered(one('HANDLE'),one('NEST_SEND'),one('NESTED'),finish)
    if case==17:
     action('NEST_ATTEMPT',b['nestedfd'],0);action('NEST_EINTR',-4,0);action('NEST_RETRY',b['nestedfd'],0,1);action('NEST_RETURN',8,0,1);ordered(one('HANDLE'),one('NEST_ATTEMPT'),sends[1],one('NESTED'),one('NEST_EINTR'),one('NEST_RETRY'),starts[0],one('NEST_RETURN'),finish)
-  stream=[] if linux else [r for r in native if first<=r['position']<=last and r['vector']]
+  stream=[] if linux else [r for r in native_rows(first,last) if r['vector']]
   kernel_claimed.update(r['position'] for r in stream)
   arms=[r for r in stream if r['event']=='WAIT' and r['stage']=='arm'];rearms=[r for r in stream if r['event']=='WAIT' and r['stage']=='rearm'];terms=[r for r in stream if r['event']=='COMPLETE'];origins=[r for r in stream if r['event']=='ORIGIN'];signals=[r for r in stream if r['event']=='SIGNAL']
   if not linux:

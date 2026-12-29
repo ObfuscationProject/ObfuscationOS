@@ -131,22 +131,19 @@ class SessiondTests(unittest.TestCase):
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', *(str(ROOT / source) for source in SOURCES),
-                        str(out / 'host.o'), '-o', str(cls.program)], check=True)
-
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_wait_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
-                        '-o', str(cls.wait_model)], check=True)
-
+        # The process model supplies its own accounts and process seams.
+        common = ['cc', *flags, '-include', f'{host}.h']
+        sources = [ROOT / source for source in SOURCES[1:]]
+        subprocess.run([*common, '-c', *sources], cwd=out, check=True)
+        objects = [out / source.with_suffix('.o').name for source in sources]
         cls.process_model = out / 'process-model'
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_process_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[3:]), str(out / 'host.o'),
-                        '-o', str(cls.process_model)], check=True)
-
         cls.dispatch_model = out / 'dispatch-model'
-        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_dispatch_tests.c'),
-                        *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
-                        '-o', str(cls.dispatch_model)], check=True)
+        for target, main, dependencies in (
+                (cls.program, SOURCES[0], objects),
+                (cls.wait_model, 'tests/sessiond_wait_tests.c', objects),
+                (cls.process_model, 'tests/sessiond_process_tests.c', objects[2:]),
+                (cls.dispatch_model, 'tests/sessiond_dispatch_tests.c', objects)):
+            subprocess.run([*common, ROOT / main, *dependencies, out / 'host.o', '-o', target], check=True)
 
     def test_dispatch_model(self):
         subprocess.run([str(self.dispatch_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

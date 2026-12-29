@@ -1,0 +1,21 @@
+name: Restore a build
+description: Check the producer's SHA-256 before restoring modes and hidden files
+inputs:
+  name:
+    description: Artifact in this workflow run
+    required: true
+  sha256:
+    description: Digest from the producing job's output
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/${{ inputs.name }}
+    - shell: bash
+      env:
+        ARCHIVE: ${{ runner.temp }}/${{ inputs.name }}/bundle.tar
+        EXPECTED: ${{ inputs.sha256 }}
+      run: bash "$GITHUB_ACTION_PATH/restore.sh" "$ARCHIVE" "$EXPECTED"
