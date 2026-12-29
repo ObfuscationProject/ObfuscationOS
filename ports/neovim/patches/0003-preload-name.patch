@@ -1,0 +1,15 @@
+The package preloads extra runtime modules to fit the entry limit.
+Pass the module name as require does so deferred submodules using ... exist.
+
+--- a/src/nvim/lua/executor.c
++++ b/src/nvim/lua/executor.c
+@@ -787,7 +787,8 @@
+     return lua_error(lstate);
+   }
+ 
+-  lua_call(lstate, 0, 1);  // propagates error to caller
++  lua_pushstring(lstate, def.name);
++  lua_call(lstate, 1, 1);  // propagates error to caller
+   return 1;
+ }
+ 

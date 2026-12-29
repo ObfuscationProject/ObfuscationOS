@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 
+import build_neovim as nvim  # noqa: E402
 import build_store as store  # noqa: E402
 import okpkg  # noqa: E402
 import ports  # noqa: E402
@@ -115,6 +116,130 @@ class StoreTests(unittest.TestCase):
         mixed = passed.replace("result=ok", "result=fail") + "\n" + passed.replace("name=lua", "name=other")
         with self.assertRaises(RuntimeError):
             guest.verify_record(mixed, "lua", "5.4.9")
+
+    def test_neovim_recipe(self):
+        port = self.ports["neovim"]
+        self.assertEqual(port["version"], "0.13.0")
+        self.assertEqual(port["sha256"], "1f2ca24d1286b611400d6db83edf46d98d67c0a52fa67d17929d5af3436e55e3")
+        self.assertEqual(self.ports["lua51"]["version"], "5.1.5")
+        names = set(ports.order(self.ports, ["neovim"]))
+        self.assertEqual(names, {"musl", "neovim", "libuv", "lua-compat-5.3", "lua51", "luv", "utf8proc",
+                                 "tree-sitter", *("tree-sitter-" + lang.split("_")[0] for lang in nvim.PARSERS)})
+        patches = sorted(nvim.PORT.glob("patches/*.patch"))
+        self.assertEqual([str(p.relative_to(nvim.PORT)) for p in patches], port["build"]["patches"])
+        self.assertEqual({key.split("/")[0] for key in nvim.NOTICES}, names - {"musl"})
+        self.assertEqual(len(nvim.PARSERS), 8)
+
+    def test_neovim_nested_dependencies_checked_before_generators(self):
+        self.args.name = "neovim"
+        nested = self.work / "nvim"
+        nested.mkdir()
+        (nested / self.ports["libuv"]["archive"]).write_bytes(b"untrusted")
+        with self.assertRaisesRegex(ValueError, "libuv archive checksum"):
+            store.build(self.args)
+        self.assertEqual(json.loads((self.out / "manifest.json").read_text())["commands"], [])
+
+    def test_neovim_tui_requires_server_and_saved_file(self):
+        console = Mock()
+        console.serial = bytearray()
+        console.run.return_value = "\n".join(guest.NEOVIM_RESULTS)
+
+        def wait(predicate):
+            data = console.process.stdin.write.call_args.args[0]
+            console.serial.extend(data)
+            self.assertFalse(predicate())
+            console.serial.extend(guest.PROMPT)
+            self.assertTrue(predicate())
+
+        console.wait_for.side_effect = wait
+        with self.assertRaisesRegex(RuntimeError, "exited before editing"):
+            guest.neovim(console, False)
+        console.process.stdin.write.assert_called_once()
+        console.run.return_value = "cat /var/nvim.txt\r\noksh> "
+        with self.assertRaisesRegex(RuntimeError, "missing result"):
+            guest.neovim(console, True)
+
+    def test_neovim_target_configuration(self):
+        (self.work / "src/gen").mkdir(parents=True)
+        (self.work / "CMakeLists.txt").write_text('set(NVIM_VERSION_PRERELEASE "")\nset(NVIM_API_LEVEL 15)\n')
+        (self.work / "src/gen/nvim_version.lua.in").write_text('return ${NVIM_API_LEVEL}')
+        nvim.configure(self.out, self.work, "release")
+        self.assertEqual((self.out / "nvim_version.lua").read_text(), "return 15")
+        auto = self.out / "include/auto"
+        self.assertIn("/var/pkg/store/neovim/cur/files/share/nvim/runtime", (auto / "pathdef.h").read_text())
+        for arch, (width, endian) in store.musl_cc.ELF_IDENTITY.items():
+            with self.subTest(arch=arch):
+                macros = subprocess.check_output([
+                    "gcc", "-E", "-dM", "-x", "c", "-U__SIZEOF_POINTER__", f"-D__SIZEOF_POINTER__={4 * width}",
+                    "-U__BYTE_ORDER__", "-D__BYTE_ORDER__=" + ("__ORDER_BIG_ENDIAN__" if endian == 2 else
+                                                               "__ORDER_LITTLE_ENDIAN__"), auto / "config.h"], text=True)
+                self.assertIn(f"#define ARCH_{32 * width}", macros)
+                self.assertEqual("#define ORDER_BIG_ENDIAN" in macros, endian == 2)
+
+    @unittest.skipUnless(os.environ.get("NEOVIM_ARCHIVES"), "set NEOVIM_ARCHIVES for the hosted editor build")
+    def test_neovim_editor(self):
+        import pty
+        import select
+        import time
+
+        self.args.archives = Path(os.environ["NEOVIM_ARCHIVES"]).resolve()
+        self.args.name = "neovim"
+
+        # Use the host C library to execute the same source and generator lists.
+        def link(builder, name, objects):
+            target = builder.out / name
+            builder.log.run([*builder.cc, *objects, "-lm", "-ldl", "-pthread", "-o", target], builder.out)
+            return target
+
+        profile = {"mode": "release", "arch": "x86_64", "prefix_maps": [f"-ffile-prefix-map={self.out}=/src"]}
+        with patch.object(store.Build, "program", link), patch.object(ports, "driver_profile", return_value=profile):
+            manifest = store.build(self.args)
+        deps = self.out / "source/neovim-0.13.0/cmake.deps/deps.txt"
+        pins = dict(line.split() for line in deps.read_text().splitlines() if "_SHA256 " in line or "_URL " in line)
+        for name, digest in manifest["archives"].items():
+            if name in ("musl", "neovim"):
+                continue
+            key = next(key for key, value in pins.items() if value == self.ports[name]["url"])
+            self.assertEqual(pins[key.removesuffix("_URL") + "_SHA256"], digest, name)
+        path = self.out / manifest["package"]["file"]
+        info = guest.admit(path, "x86_64")
+        self.assertLess(path.stat().st_size, okpkg.PAYLOAD_MAX)
+        self.assertFalse(any(row["path"].endswith(".so") for row in info["entries"]))
+        self.assertEqual(manifest["package"]["producer"]["ports"], manifest["archives"])
+        okpkg.check_producer(path.name, path.read_bytes(), manifest["package"]["producer"])
+        tree = self.out / "tree"
+        exe = tree / "bin/nvim"
+        env = dict(PATH="/bin", TERM="vt100", HOME=str(self.work), LANG="C.UTF-8", TMPDIR=str(self.work),
+                   XDG_RUNTIME_DIR=str(self.work))
+        result = subprocess.run([exe, "--headless", "--clean", "-i", "NONE", "-l", guest.NEOVIM_SCRIPT, tree],
+                                cwd=self.work, env=env, capture_output=True, text=True, timeout=110)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        for marker in guest.NEOVIM_RESULTS:
+            self.assertIn(marker, output.splitlines())
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        target = self.work / "edit.txt"
+        with subprocess.Popen([exe, *guest.NEOVIM_ARGS, target], stdin=slave, stdout=slave, stderr=slave,
+                              cwd=self.work, env=env) as editor:
+            try:
+                deadline = time.monotonic() + 20
+                screen = bytearray()
+                sent = False
+                while editor.poll() is None and time.monotonic() < deadline:
+                    if select.select([master], [], [], 0.1)[0]:
+                        screen.extend(os.read(master, 8192))
+                        if not sent and b"NVIMREADY" in screen:
+                            os.write(master, guest.NEOVIM_KEYS)
+                            sent = True
+                self.assertEqual(editor.poll(), 0, screen[-1000:])
+                self.assertIn(b"written", screen)
+                self.assertNotIn(b"E1568:", screen)
+                self.assertEqual(target.read_text(), "saved-by-nvim\n")
+            finally:
+                if editor.poll() is None:
+                    editor.kill()
 
     def test_sqlite(self):
         self.archive("sqlite", {

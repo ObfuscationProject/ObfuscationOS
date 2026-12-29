@@ -10,8 +10,10 @@ import sys
 import tarfile
 from pathlib import Path
 
+import build_neovim
 import musl_cc
 import okpkg
+import package_seed
 import ports
 from build_musl_probe import admit_musl_build
 from build_python import ARCH_CFLAGS, Log, new_directory
@@ -34,6 +36,8 @@ def unpack(port: dict, archives: Path, out: Path) -> Path:
     if port["name"] == "sqlite":
         version = archive.name.removesuffix(".tar.gz").removeprefix("sqlite-autoconf-")
         port = {**port, "name": "sqlite-autoconf", "version": version}
+    if port["name"] == "lua51":
+        port = {**port, "name": "lua"}
     top = ports.admit_archive(archive, port)
     ports.extract(archive, out / "source")
     return out / "source" / top
@@ -192,7 +196,8 @@ def mbedtls(b: Build, source: Path, cacert: Path):
     return files
 
 
-RECIPES = {"sqlite": (sqlite, "SQLite library and command line shell"),
+RECIPES = {"neovim": (build_neovim.neovim, "Neovim editor with Lua and Tree-sitter"),
+           "sqlite": (sqlite, "SQLite library and command line shell"),
            "lua": (lua, "Lua interpreter, bytecode compiler and library"),
            "nano": (nano, "GNU nano full-screen editor and terminal descriptions"),
            "mbedtls": (mbedtls, "Mbed TLS, CA certificates and HTTPS fetch client")}
@@ -246,6 +251,11 @@ def build(args):
     inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "static_elf.py")]
     if args.name == "mbedtls":
         inputs += TLS_INPUTS
+    if args.name == "neovim":
+        # Generators must not load host site modules or a user's init script.
+        env.pop("LUA_INIT", None)
+        env.update(LUA_PATH="", LUA_CPATH="")
+        inputs += [*build_neovim.INPUTS, ROOT / "tools/package_seed.py"]
     names = ports.order(descriptors, [args.name])
     manifest = {"schema_version": 1, "name": args.name + "-package", "version": port["version"],
                 "architecture": args.arch, "mode": args.mode, **ports.target_inputs(ports.source_hashes(inputs, names)),
@@ -255,11 +265,25 @@ def build(args):
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "executed": False, "status": "build-failed"}
     try:
-        sources = {name: unpack(descriptors[name], args.archives, out) for name in names if name != "musl"}
+        sources = {}
+        for name in names:
+            if name == "musl":
+                continue
+            archives = args.archives
+            if args.name == "neovim" and name != "neovim" and not (archives / descriptors[name]["archive"]).exists():
+                archives /= "nvim"
+            sources[name] = unpack(descriptors[name], archives, out)
+            for patch in descriptors[name]["build"].get("patches", []):
+                log.run(["patch", "-p1", "--forward", "--batch", "--fuzz=0", "--no-backup-if-mismatch",
+                         "-i", ports.PORTS / name / patch], sources[name])
         source = sources.pop(args.name)
         files = RECIPES[args.name][0](b, source, **sources)
         files["share/licenses/musl/COPYRIGHT"] = musl / "sysroot/usr/share/licenses/musl/COPYRIGHT"
         manifest["package"] = package(out, port, args.arch, files)
+        if args.name == "neovim":
+            package_path = out / manifest["package"]["file"]
+            manifest["package"]["producer"] = package_seed.producer(package_path, profile, manifest["archives"],
+                                                                     args.archives)
         manifest["status"] = "built-not-executed"
     except (OSError, ValueError, tarfile.TarError, SystemExit) as error:
         manifest["failure"] = str(error)

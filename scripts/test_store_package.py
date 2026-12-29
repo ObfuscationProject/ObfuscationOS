@@ -67,13 +67,41 @@ def nano(g: Guest, reboot: bool):
     g.run("cat /var/store.txt", ["saved-by-nano"])
 
 
+NEOVIM_SCRIPT = ROOT / "tests/store/neovim.lua"
+NEOVIM_RESULTS = ("NVIM lua and parsers ok", "NVIM job ok", "NVIM terminal ok", "NVIM health ok")
+NEOVIM_ARGS = ["--clean", "-i", "NONE", "-n", "-c", 'echo "NVIM" . "READY"']
+NEOVIM_KEYS = b"isaved-by-nvim\x1b:wq\r"
+
+
+def neovim(g: Guest, reboot: bool):
+    if reboot:
+        result_lines(g, "cat /var/nvim.txt", "saved-by-nvim")
+        g.run("nvim --version", ["NVIM v0.13.0", "Lua 5.1"])
+        return
+    result_lines(g, "nvim --headless --clean -i NONE -l /srv/neovim.lua", *NEOVIM_RESULTS)
+    # The shell echo cannot satisfy the concatenated marker from the embedded server.
+    start = len(g.serial)
+    command = "nvim " + " ".join(NEOVIM_ARGS[:-1]) + " '" + NEOVIM_ARGS[-1] + "' /var/nvim.txt"
+    g.process.stdin.write((command + "\n").encode())
+    g.process.stdin.flush()
+    g.wait_for(lambda: b"NVIMREADY" in g.serial[start:] or PROMPT in g.serial[start:])
+    if b"NVIMREADY" not in g.serial[start:] or PROMPT in g.serial[start:]:
+        raise RuntimeError("Neovim TUI exited before editing")
+    g.process.stdin.write(NEOVIM_KEYS)
+    g.process.stdin.flush()
+    g.wait_for(lambda: PROMPT in g.serial[start:])
+    if b"written" not in g.serial[start:] or b"E1568:" in g.serial[start:]:
+        raise RuntimeError("Neovim TUI startup or write failed")
+    result_lines(g, "cat /var/nvim.txt", "saved-by-nvim")
+
+
 def mbedtls(g: Guest, reboot: bool):
     g.run("https-fetch --check", ["TLS and CA bundle ready"])
     if not reboot:
         g.run("https-fetch http://example.org/ /var/downgrade", ["usage: https-fetch"], ["download complete"])
 
 
-CHECKS = {"mbedtls": (mbedtls, ["bin/https-fetch"]),
+CHECKS = {"neovim": (neovim, ["bin/nvim"]), "mbedtls": (mbedtls, ["bin/https-fetch"]),
           "nano": (nano, ["bin/nano"]), "sqlite": (sqlite, ["bin/sqlite3"]),
           "lua": (lua, ["bin/lua", "bin/luac"])}
 
@@ -108,7 +136,10 @@ def main():
         repo.mkdir()
         shutil.copyfile(args.package, repo / args.package.name)
         okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
-        add_files(disk, {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())})
+        files = {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())}
+        if name == "neovim":
+            files["/srv/neovim.lua"] = NEOVIM_SCRIPT
+        add_files(disk, files)
         try:
             for phase in ("install", "reboot"):
                 g = Guest(args, disk, args.out / f"{phase}.log")

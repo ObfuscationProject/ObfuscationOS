@@ -1,0 +1,18 @@
+{
+  "name": "tree-sitter-c",
+  "version": "0.24.3",
+  "archive": "treesitter-c-v0.24.3.tar.gz",
+  "url": "https://github.com/tree-sitter-grammars/tree-sitter-c/archive/v0.24.3.tar.gz",
+  "sha256": "5dfc26299754bfec28fc91db880a16b32c67be28eef728222978b5ae923a00f7",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

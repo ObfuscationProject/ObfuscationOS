@@ -1,6 +1,6 @@
 # Additional store packages
 
-These optional programs use unmodified upstream sources. They do not change
+These optional programs use pinned upstream sources. They do not change
 the image, kernel SDK, Python interpreter or package manager. All ten profiles
 use the static musl 1.2.5 build from [ports](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
@@ -10,6 +10,7 @@ Descriptors stay planned with no qualified profiles until guest runs.
 | sqlite | sqlite | SQLite 3.50.4, `sqlite3`, `lib/libsqlite3.a`, public headers |
 | lua | lua | Lua 5.4.9, `lua`, `luac`, `lib/liblua.a`, public headers |
 | nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and three terminfo entries |
+| neovim | `tools/ports.py order neovim` | Neovim 0.13.0, `nvim`, Lua 5.1, eight static parsers and a compact runtime |
 | mbedtls | mbedtls, cacert | Mbed TLS 3.6.8, Mozilla roots dated 2026-12-03 and `https-fetch` |
 
 ## Build and verify
@@ -76,6 +77,74 @@ after reboot. Also check resizing and editing in a terminal session.
 Keep the exact nano, ncurses and musl sources and build instructions with
 the distribution for GPL source fulfilment. The binary package includes
 nano's COPYING and AUTHORS, ncurses COPYING and the musl notice.
+
+## Neovim
+
+Install with `admin pkg install neovim`. Run `nvim notes.txt` or
+`nvim --headless -l script.lua`. No separate Lua package is needed.
+This package exports only `nvim` and is independent of the image editor.
+
+```sh
+for name in $(python3 -B tools/ports.py order neovim); do
+    python3 -B tools/ports.py fetch --name "$name" --dir ARCHIVES
+done
+python3 -B tools/build_store.py --name neovim --arch x86_64 --mode release \
+    --archives ARCHIVES --musl-build MUSL --toolchain TOOLCHAIN --out OUT
+NEOVIM_ARCHIVES=ARCHIVES python3 -B tests/tools/test_build_store.py
+```
+
+The builder also accepts `neovim-0.13.0.tar.gz` at the archive root with
+dependencies under `nvim/`. A flat file takes precedence and a bad hash is
+fatal. Use the flat layout for release source assembly. Dependency pins
+come from the release's `cmake.deps/deps.txt`. Host gcc builds Lua 5.1.5
+and `nlua0.so` for the upstream generators. The explicit recipe uses no
+system Lua, CMake, target execution or LuaJIT. All ten profiles link one
+static musl program with Lua 5.1.5, luv, lua-compat-5.3, libuv 1.53.0,
+utf8proc, Tree-sitter and the bundled grammars. Retain the source archives,
+patches and build instructions for rebuilding and relinking, including xdiff.
+
+The compiled runtime path is `/var/pkg/store/neovim/cur/files/share/nvim/runtime`.
+The x86_64 release build measured 11,843,574 bytes (11.29 MiB), with
+11,817,594 payload bytes and 254 entries. Check each target against the
+32 MiB payload and 256-entry limits. Most Lua modules are
+preloaded as source so word size and byte order can differ from the host.
+The runtime includes health checks, filetype detection, selected plugins,
+syntax, indentation and help with a local tag index. See `FILETYPES`,
+`RUNTIME_FILES` and `HELP` in `tools/build_neovim.py` for the exact subset.
+Some help links and uncommon filetypes lack local files. Neovim uses built-in
+terminal descriptions without unibilium and slow startup mode for the vt100 console.
+The upstream static registry serves C, diff, Lua, Markdown, Markdown inline,
+query, Vim and Vimdoc. Small `parser/*.static` files let the runtime discover
+them and their queries. Additional native plugins and parsers cannot be
+loaded dynamically.
+
+With `NEOVIM_ARCHIVES` set, the hosted test builds a native editor and
+exercises both headless and interactive operation on a host PTY. For each
+target, run the guest command above with `OUT/packages/neovim-0.13.0.okpkg`.
+`tests/store/neovim.lua` checks the active runtime, parses with every grammar,
+exchanges data with a shell via `jobstart`, runs `:terminal` with a real TTY
+and prints `:checkhealth vim.health vim.treesitter`. The update probe is
+disabled offline. Only missing curl and unsupported terminal graphics are
+accepted as errors. The guest then waits for the embedded server to answer
+the TUI, types a file, saves, quits and checks the bytes again after reboot.
+
+### Linux personality requirements
+
+This is a source review of the Linux syscall profiles, descriptor, wait and
+TTY implementations against the pinned libuv and Neovim. Guest runs still
+need to establish that these operations work together under load.
+
+| Path | Kernel interface and consequence |
+| --- | --- |
+| Event loop | `epoll_create1`, `epoll_ctl` ADD/MOD/DEL and `epoll_pwait` support the level-triggered path. The kernel has 16 epoll instances, one watch per process FD per instance and 32 eventfd counters. Regular files and directories give EPERM. Async wakeups need `eventfd2` with nonblocking, close-on-exec and eight-byte counter reads and writes. Failure here can prevent loop startup or strand callbacks. |
+| Signals | libuv uses `sigaction`, signal masks, a process lock pipe and a nonblocking self-pipe per loop. It reinitializes state after fork and reaps SIGCHLD with `waitpid(WNOHANG)` via wait4. The kernel also provides signalfd, which this path does not need. Pipe or descriptor exhaustion can break signal delivery and child completion. |
+| TUI and jobs | `ui_client_start_server` launches the same executable with `--embed`. Neovim's `event/libuv_proc.c` creates separate streams with `uv_pipe` and passes inherited FDs. The kernel routes `pipe2(O_CLOEXEC)`, FIONBIO for the parent end, fcntl flags and duplication, dup2/dup3, poll, reads, writes and close. Both ends need correct EOF/HUP and backpressure. libuv's generic created streams can also use a Unix stream socketpair. An RPC listening socket alone does not test the TUI. |
+| Spawn | Static musl cannot resolve the optional spawn extensions using dlsym. The kernel implements vfork and `CLONE_VM\|CLONE_VFORK` as copy-on-write fork. libuv's shared-write probe therefore selects fork. Child setup needs descriptor remapping, signal reset, setsid for detachment, execve and a close-on-exec status pipe. A leaked write end can hang startup. |
+| PTY | `forkpty` opens `/dev/ptmx`, unlocks and queries it with TIOCSPTLCK and TIOCGPTN, opens `/dev/pts/N`, sets termios and window size, then uses setsid, TIOCSCTTY and dup2. The kernel has a bounded PTY pool. Check master readiness, resize, hangup and child exit as well as initial output. |
+| File watches | inotify_init1, inotify_add_watch and inotify_rm_watch are absent (ENOSYS). The automatic file watcher plugin is omitted. Use `:checktime` for external changes. Plugins requesting native watches can fail. |
+| I/O submission | io_uring_setup, io_uring_enter and io_uring_register are absent (ENOSYS). Failed setup falls back to direct epoll_ctl and synchronous or worker-thread filesystem calls. Filesystem SQPOLL is optional. |
+| Metadata | All profiles route the 256-byte statx ABI, including AT_EMPTY_PATH and AT_SYMLINK_NOFOLLOW. libuv can fall back to stat, lstat or fstat on ENOSYS, EINVAL, EPERM or EOPNOTSUPP. Check file modes, sizes and timestamps when editing. |
+| Procfs | The Linux-style `/proc/self/exe` and `/proc/self/fd/N` links are missing. Neovim can resolve argv[0] through PATH for re-exec. musl ttyname_r can fail, so libuv uses the inherited TTY descriptor with blocking writes. Keep `/usr/pkg/bin` in PATH. |
 
 ## Mbed TLS and HTTPS
 

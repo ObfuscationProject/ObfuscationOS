@@ -39,8 +39,8 @@ checks the profile, sources, inventory and static executable and signs a
 separate `/srv/bridge` repository with the fixture key. These arguments
 cannot be combined with product keys. Neither route preinstalls the bridge.
 
-Additional static programs for the store and their guest checks are in
-[STORE](STORE.md).
+Additional static programs for the store, including Neovim 0.13.0 and
+its guest checks, are in [STORE](STORE.md).
 
 ## Package format
 
@@ -159,8 +159,14 @@ Each producer records the package SHA-256, recipe and recipe hash, licence,
 port archive hashes including static dependencies, notice hashes and local
 `build_roots`. Admission compares these with the reviewed recipe in
 `tools/package_seed.py` and this revision's port descriptors. Python needs
-musl, Python and zlib. The Wayland bridge needs musl and the compositor
-builder's six ports. A new product recipe needs a corresponding inventory
+musl, Python and zlib. Neovim uses the `tools/build_store.py` producer
+and the complete `tools/ports.py order neovim` list, including Lua 5.1
+and the parser sources. The public inventory also covers the Neovim
+helper, ordered patches, ABI shim and compiler support code. Admission
+checks the embedded notices under `share/licenses` against the producer.
+Release assembly checks those hashes against the pinned archives.
+The Wayland bridge needs musl and the compositor builder's six ports.
+A new product recipe needs a corresponding inventory
 check. Old catalogues with a single notice or an empty port list fail.
 
 Place only the packages for one architecture in a new directory. Make the

@@ -55,8 +55,20 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 `make` and `xmake` are accepted descriptor values with no recipe yet.
 
 For optional store packages, see [Python](../docs/PYTHON.md) and
-[SQLite, Lua, GNU nano and Mbed TLS](../docs/STORE.md). Use their dedicated
+[SQLite, Lua, GNU nano, Neovim and Mbed TLS](../docs/STORE.md). Use their dedicated
 builders after fetching the pinned inputs.
+
+`python3 tools/ports.py order neovim` lists the sources for the static
+Neovim 0.13.0 package. The `lua51` port is private to the editor and its
+host generators. The separate `lua` package stays on Lua 5.4. The store
+builder applies the descriptor's patches in order to a fresh extraction.
+They enable the bundled parser registry, remove host path examples from
+the signed runtime, preserve module names when preloading Lua and select
+slow-terminal startup on vt100. Each patch records its reason.
+The libuv build uses the small UDP error queue layout in
+`ports/neovim/include` because musl supplies no Linux UAPI headers.
+See [Neovim](../docs/STORE.md#neovim) for the runtime subset, Linux
+personality requirements and hosted and guest checks.
 
 ## Toolchain: freestanding-GCC fallback
 
