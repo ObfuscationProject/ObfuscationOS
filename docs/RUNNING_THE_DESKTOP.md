@@ -119,9 +119,12 @@ host backend or `--sound-wav=FILE` to capture stereo at 48 kHz. Use
 and the requested backend enabled. The RV32 and RV64 desktop requires
 `--no-network` with sound. Its eight MMIO slots otherwise fill before the
 sound device can attach. The default desktop retains networking and both
-rescue input devices. Playback currently needs the
-[direct acceptance probe](qualification/AUDIO_PLAYBACK.md) on a maintenance
-image. There is no desktop mixer yet.
+rescue input devices. On the native desktop, open **Settings → Sound** or
+click the panel speaker. From the graphical Terminal, play a signed 16-bit
+PCM WAV with `wavplay FILE.wav`. Use `audioctl` to list levels,
+`audioctl 60 wavplay` to set the player's level and `audioctl notices off`
+to silence notices. See the [desktop playback check](qualification/DESKTOP_AUDIO.md#guest-gate)
+and the separate [maintenance probe](qualification/AUDIO_PLAYBACK.md).
 
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the

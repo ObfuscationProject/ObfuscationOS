@@ -414,6 +414,9 @@ static int shell_up(uint32_t id, pid_t* pid)
     CHECK(!dt_event(now, 600, &m)); /* no picture yet */
     CHECK(!request(CP_STATUS, 0, 0, 1).ready);
     struct ok_window_desktop_info* d = find(dt_desktop());
+    session.ready = 1;
+    CHECK(!request(CP_STATUS, 0, 0, 1).ready);
+    session.ready = 0;
     d->flags |= OK_WINDOW_DESKTOP_READY;
     d->shell_pid = (uint32_t)*pid;
     event(OK_WINDOW_EVENT_DESKTOPS_CHANGED, 0);

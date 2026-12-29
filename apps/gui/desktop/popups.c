@@ -490,3 +490,39 @@ void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* 
         at += length;
     }
 }
+
+int dk_volume_hit(int x, int y)
+{
+    if (y >= 42 && y < 76 && x >= 12 && x <= 224)
+    {
+        return x <= 18 ? 0 : x >= 218 ? 100 : (x - 18) / 2;
+    }
+    if (y >= 8 && y < 40 && x >= 130 && x < 220)
+    {
+        return -2;
+    }
+    return -1;
+}
+
+void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* canvas)
+{
+    card(canvas, OK_THEME_PAPER, OK_THEME_INK);
+    char label[48];
+    snprintf(label, sizeof label, "%s  %d%%", gui_text("Volume", "音量"), volume);
+    gui_draw_text(canvas, fonts->bold, 16, middle(fonts->bold, 8, 32), label, strlen(label), OK_THEME_TEXT);
+    const char* action = muted ? gui_text("Unmute", "取消静音") : gui_text("Mute", "静音");
+    gui_fill_round(canvas, 130, 8, 90, 32, 4, OK_THEME_DAI);
+    gui_draw_text(
+        canvas,
+        fonts->ui,
+        175 - gui_text_width(fonts->ui, action, strlen(action)) / 2,
+        middle(fonts->ui, 8, 32),
+        action,
+        strlen(action),
+        OK_THEME_PAPER
+    );
+    gui_fill_round(canvas, 18, 56, 200, 6, 3, OK_THEME_AGED_LINE);
+    uint32_t color = muted ? OK_THEME_MUTED : OK_THEME_CINNABAR;
+    gui_fill(canvas, 18, 56, volume * 2, 6, color);
+    gui_fill_round(canvas, 10 + volume * 2, 51, 16, 16, 8, color);
+}

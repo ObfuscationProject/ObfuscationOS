@@ -962,7 +962,8 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             m->active = session.id;
             m->sessions = session.id != 0;
             m->locked = session.asked;
-            m->ready = session.ready;
+            /* A timed status reply can also grant playback. */
+            m->ready = session.ready && session.shown;
             return 1;
     }
     return failed(m, "unknown");

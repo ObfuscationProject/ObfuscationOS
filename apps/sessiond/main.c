@@ -66,7 +66,9 @@
 #ifdef SESSIOND_NATIVE
 /* The kernel's window service in the compositor's place (desktop.c). */
 #include "../gui/session/native.h"
+#include "audio.h"
 #include "desktop.h"
+static int audio_fd = -1;
 #define START_CHANNEL "OK_SHELL_START_FD"
 #define DISPLAY_PROTOCOL "windows-3,"
 #else
@@ -655,6 +657,10 @@ static void end_session(struct ss_session* s, const char* reason)
         text_kv(&t, "id", s->id);
         text_ks(&t, "reason", reason);
         emit(&t);
+#ifdef SESSIOND_NATIVE
+        session_audio_stop(1);
+        audio_fd = -1;
+#endif
         s->phase = SS_ENDING;
         login.phase = LAUNCH_IDLE;
         login.deadline = 0;
@@ -888,11 +894,13 @@ static void start_session(const char* display)
     {
 #ifdef SESSIOND_NATIVE
         dt_listen();
+        audio_fd = session_audio_new();
 #endif
         const struct pr_launch launch = {
             .program = SESSION_PROGRAM,
 #ifdef SESSIOND_NATIVE
             .wayland = dt_wayland(),
+            .audio_fd = audio_fd,
 #endif
             .name = login.name,
             .home = home,
@@ -922,6 +930,9 @@ static void lock_session(struct ss_session* s)
     {
         return;
     }
+#ifdef SESSIOND_NATIVE
+    session_audio_stop(0);
+#endif
     s->phase = SS_LOCKING;
     expect_control(CP_LOCK);
     control_send(CP_LOCK, s->id, 0); /* lost: repeated by resume() */
@@ -1085,6 +1096,12 @@ static void mapped(uint32_t id)
     if (s && s->id == id && (login.phase == LAUNCH_RUNNING || (login.phase == LAUNCH_CHECKING && now < login.deadline)))
     {
         login.phase = LAUNCH_SHOWING;
+#ifdef SESSIOND_NATIVE
+        if (s->phase == SS_RUNNING)
+        {
+            session_audio_activate(s->uid);
+        }
+#endif
         login.deadline = 0;
         event_id("ready", id);
     }
@@ -1229,6 +1246,9 @@ static void compositor_line(const struct cp_message* m)
                 break;
             }
             s->phase = SS_RUNNING;
+#ifdef SESSIOND_NATIVE
+            session_audio_activate(s->uid);
+#endif
             event_id("unlocked", s->id);
             announce("unlocked", s);
             answer_waiting(WAIT_UNLOCK, SS_OK, 0, 0);
@@ -2112,6 +2132,7 @@ static void desktop_step(void)
         launch = (struct pr_launch){
             .program = SESSION_PROGRAM,
             .wayland = dt_wayland(),
+            .audio_fd = audio_fd,
             .name = s->name,
             .home = home,
             .display = display,
@@ -2842,6 +2863,7 @@ int main(int argc, char** argv, char** environment)
     }
     restore(); /* only one process has the socket */
 #ifdef SESSIOND_NATIVE
+    session_audio_init();
     if (dt_open() < 0)
     {
         return 1;

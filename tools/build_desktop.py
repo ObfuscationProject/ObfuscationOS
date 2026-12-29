@@ -69,7 +69,11 @@ DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
                    "wlshot", "wlcalc", "admin", "passwd")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
-NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin",)
+AUDIO = ROOT / "lib/audio"
+AUDIO_CLIENT = [AUDIO / "client.c"]
+AUDIO_PROGRAMS = {"audiod": [ROOT / "apps/audiod" / name for name in ("main.c", "mixer.c", "output.c", "store.c")],
+                  "wavplay": [ROOT / "apps/wavplay/main.c"], "audioctl": [ROOT / "apps/audioctl/main.c"]}
+NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin", *AUDIO_PROGRAMS)
 # What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
 REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill", "fork", "execv", "read", "__read_chk", "write",
                  "time", "sc_start", "sc_read", "sc_stop")
@@ -257,7 +261,10 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     })
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
+    audio = builder.objects("audio-client", AUDIO_CLIENT, gui_flags)
+    core = core + audio
     if sdk is not None:
+        libraries["libokaudio.a"] = builder.archive("libokaudio.a", audio)
         gui_flags = gui_flags + ["-I" + str(sdk / "include"), "-DOK_GUI_SERVER_FRAME", "-DOK_GUI_NATIVE"]
         window = builder.objects("okgui-window", GUI_NATIVE, gui_flags)
     else:
@@ -326,6 +333,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     if sdk is None:
         programs["wlime"] = builder.link("wlime", ime + ime_core, toolkit, system)
     else:
+        for name, sources in AUDIO_PROGRAMS.items():
+            programs[name] = builder.link(name, builder.objects(name, sources, app_flags),
+                                          [] if name == "audiod" else [libraries["libokaudio.a"]], [])
         engine = builder.objects("native-ime", native_ime.ENGINE, app_flags)
         programs["pinyin"] = builder.link("pinyin", engine, toolkit, system)
         if host:
@@ -432,7 +442,9 @@ def launcher_files() -> list[Path]:
 
 def source_hashes(native: bool = False) -> dict:
     if native:
-        files = [*SHOT_CORE, SHOT_MAIN,
+        files = [*SHOT_CORE, SHOT_MAIN, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h",
+                 *[path for sources in AUDIO_PROGRAMS.values() for path in sources],
+                 *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
@@ -445,7 +457,7 @@ def source_hashes(native: bool = False) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],

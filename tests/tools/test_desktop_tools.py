@@ -185,9 +185,9 @@ class BackendTests(unittest.TestCase):
         builder.archive.side_effect = lambda name, objects: name
         trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
         result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
-        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin"})
+        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin", "audiod", "audioctl", "wavplay"})
         self.assertEqual(set(result["libraries"]),
-                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
+                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a", "libokaudio.a"})
         objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
         sources, flags = objects["okgui-window"]
         self.assertEqual(sources, build_desktop.GUI_NATIVE)
@@ -208,8 +208,8 @@ class BackendTests(unittest.TestCase):
         self.assertIn("greeter", objects)
         self.assertIn("tasks", objects)
         for call in builder.link.call_args_list:
-            if call.args[0] == "admin":  # has no window
-                self.assertEqual(call.args[2], [])
+            if call.args[0] in ("admin", "audiod", "audioctl", "wavplay"):  # has no window
+                self.assertEqual(call.args[2], [] if call.args[0] in ("admin", "audiod") else ["libokaudio.a"])
                 continue
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
@@ -323,8 +323,11 @@ class AdmissionTests(unittest.TestCase):
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                builds = {"compositor": None, "desktop": {"programs": ["wlshot"], "files": files}}
-                with self.assertRaisesRegex(SystemExit, "Screenshot"):
+                names = ["wlshot", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                entry = build_desktop.ENTRIES / "screenshot.desktop"
+                sources = {entry.relative_to(ROOT).as_posix(): build_desktop.wl.digest(entry)}
+                builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
+                with self.assertRaisesRegex(SystemExit, "screenshot.desktop"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/share/applications/screenshot.desktop",
@@ -333,6 +336,10 @@ class AdmissionTests(unittest.TestCase):
                     target.parent.mkdir(parents=True)
                     target.write_bytes(data)
                     files[name] = hashlib.sha256(data).hexdigest()
+                for name in names[1:]:
+                    relative = "stage/bin/" + name
+                    (build / relative).write_bytes((build / "stage/bin/wlshot").read_bytes())
+                    files[relative] = files["stage/bin/wlshot"]
                 compositor = "stage/bin/" + stage_rootfs.COMPOSITORS[backend]
                 (build / compositor).write_bytes((build / "stage/bin/wlshot").read_bytes())
                 builds["compositor"] = {"files": {compositor: files["stage/bin/wlshot"]}}
@@ -340,7 +347,8 @@ class AdmissionTests(unittest.TestCase):
                                   side_effect=lambda cmd, check: shutil.copyfile(cmd[-2], cmd[-1])):
                     stage_rootfs.stage_desktop(out, args, builds)
                 self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
-                self.assertEqual((out / "bin/wlshot").stat().st_mode & 0o777, 0o755)
+                for name in names:
+                    self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
 
     def test_input_inventory_is_exact(self):
         for edit in ("missing", "extra", "stale"):

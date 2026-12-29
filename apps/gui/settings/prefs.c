@@ -102,7 +102,7 @@ static void show_page(prefs_app* app, int display)
 {
     gui_ui_pointer_cancel(&app->ui);
     app->display_page = display;
-    app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
+    app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
         app->display->visible = app->password->visible = !display;
     app->sizes->visible = app->apply->visible = app->back->visible = display;
     gui_focus(&app->ui, display ? (app->apply->disabled ? app->back : app->sizes) : app->display);
@@ -143,7 +143,7 @@ static void password_action(gui_widget* widget, int index, void* user)
         prefs_clear_password(app);
         app->password_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
-            app->display->visible = app->password->visible = !open;
+            app->sound->visible = app->display->visible = app->password->visible = !open;
         app->change->visible = app->cancel->visible = open;
         for (int i = 0; i < 3; ++i)
         {
@@ -163,6 +163,107 @@ static void password_action(gui_widget* widget, int index, void* user)
     else
     {
         prefs_password_result(app, app->io.change ? app->io.change(app->io.context, app->secrets) : PW_FAILED);
+    }
+}
+
+static void update_sound(prefs_app* app, enum audio_action action, int value)
+{
+    int selected = app->outputs->selected;
+    const char* name = selected > 0 && selected <= app->audio.count ? app->audio.programs[selected - 1].name : NULL;
+    struct audio_state state = {0};
+    int available = app->io.sound && !app->io.sound(action, name, value, &state);
+    if (action == AUDIO_GET && app->available == available && !memcmp(&state, &app->audio, sizeof state))
+    {
+        return;
+    }
+    int top = app->outputs->top;
+    gui_list_clear(app->outputs);
+    app->outputs->disabled = app->quieter->disabled = app->louder->disabled = app->mute->disabled =
+        app->test->disabled = app->notices->disabled = !available;
+    for (unsigned i = 0; available && i <= state.count; i++)
+    {
+        const struct audio_level* l = i ? &state.programs[i - 1] : &state.master;
+        char line[96];
+        snprintf(
+            line,
+            sizeof line,
+            "%3d%%  %s  %s",
+            l->volume,
+            l->muted ? text(app, "Muted", "静音") : "",
+            i ? l->name : text(app, "Master", "总音量")
+        );
+        if (gui_list_add(app->outputs, line))
+        {
+            break;
+        }
+        if (name && i && !strcmp(name, l->name))
+        {
+            app->outputs->selected = (int)i;
+            app->outputs->top = top < (int)i ? top : (int)i;
+        }
+    }
+    app->audio = state;
+    app->available = available;
+    gui_set_text(
+        app->notices,
+        state.notices ? text(app, "Notices on", "通知音开") : text(app, "Notices off", "通知音关")
+    );
+    gui_set_text(
+        app->status,
+        available ? text(app, "Select an output to adjust its level.", "选择要调整的音量。")
+                  : text(app, "Sound unavailable.", "声音不可用。")
+    );
+    app->ui.dirty = 1;
+}
+
+void prefs_refresh_sound(prefs_app* app)
+{
+    if (app->sound_page)
+    {
+        update_sound(app, AUDIO_GET, 0);
+    }
+}
+
+static void sound_action(gui_widget* widget, int index, void* user)
+{
+    (void)index;
+    prefs_app* app = user;
+    if (widget == app->sound || widget == app->sound_back)
+    {
+        int open = widget == app->sound;
+        gui_ui_pointer_cancel(&app->ui);
+        app->sound_page = open;
+        app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
+            app->sound->visible = app->display->visible = app->password->visible = !open;
+        app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
+            app->notices->visible = app->sound_back->visible = open;
+        if (open)
+        {
+            app->available = -1;
+            prefs_refresh_sound(app);
+        }
+        else
+        {
+            gui_set_text(app->status, text(app, "Changes save at once.", "改动会立即保存。"));
+        }
+        gui_focus(&app->ui, open ? (app->available ? app->outputs : app->sound_back) : app->sound);
+        app->ui.dirty = 1;
+    }
+    else if (widget == app->notices)
+    {
+        update_sound(app, AUDIO_NOTICES, -1);
+    }
+    else if (widget == app->test)
+    {
+        update_sound(app, AUDIO_TEST, 0);
+    }
+    else if (widget == app->mute)
+    {
+        update_sound(app, AUDIO_MUTE, -1);
+    }
+    else
+    {
+        update_sound(app, AUDIO_STEP, widget == app->quieter ? -5 : 5);
     }
 }
 
@@ -309,8 +410,9 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
         return -1;
     }
     int y = app->done->y;
-    app->display = gui_button(ui, left, y, 116, 30, text(app, "Display", "显示器"), page_action, app);
-    app->password = gui_button(ui, left + 128, y, 116, 30, text(app, "Password", "口令"), password_action, app);
+    app->display = gui_button(ui, left, y, 92, 30, text(app, "Display", "显示器"), page_action, app);
+    app->sound = gui_button(ui, left + 100, y, 84, 30, text(app, "Sound", "声音"), sound_action, app);
+    app->password = gui_button(ui, left + 192, y, 108, 30, text(app, "Password", "口令"), password_action, app);
     for (int i = 0; i < 3; ++i)
     {
         app->fields[i] = gui_secret_field(
@@ -347,6 +449,20 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     }
     app->sizes->visible = app->back->visible = app->apply->visible = 0;
     app->sizes->disabled = app->apply->disabled = 1;
+    app->outputs = gui_list(ui, left, SECTION_NAMES + 48, right - left, y - SECTION_NAMES - 104, NULL, app);
+    app->quieter = gui_button(ui, left, y - 44, 64, 30, "-5%", sound_action, app);
+    app->louder = gui_button(ui, left + 72, y - 44, 64, 30, "+5%", sound_action, app);
+    app->mute = gui_button(ui, left + 144, y - 44, 116, 30, text(app, "Mute / on", "静音切换"), sound_action, app);
+    app->test = gui_button(ui, right - 118, y - 44, 118, 30, text(app, "Test sound", "测试声音"), sound_action, app);
+    app->notices = gui_button(ui, right - 140, y, 140, 30, "", sound_action, app);
+    app->sound_back = gui_button(ui, left, y, 96, 30, text(app, "Back", "返回"), sound_action, app);
+    if (!app->sound || !app->outputs || !app->quieter || !app->louder || !app->mute || !app->test || !app->notices
+        || !app->sound_back)
+    {
+        return -1;
+    }
+    app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
+        app->notices->visible = app->sound_back->visible = 0;
     app->apply->primary = 1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
@@ -398,6 +514,11 @@ void prefs_key(prefs_app* app, const gui_key* key)
     {
         prefs_clear_password(app);
         app->quit = 1;
+        return;
+    }
+    if (app->sound_page && key->sym == GUI_KEY_ESCAPE)
+    {
+        sound_action(app->sound_back, 0, app);
         return;
     }
     if (app->password_page && key->sym == GUI_KEY_ESCAPE)
@@ -454,7 +575,19 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
     app->drawn_trial = app->trial - 1;
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    if (app->password_page)
+    if (app->sound_page)
+    {
+        heading(
+            app,
+            canvas,
+            SECTION_NAMES,
+            text(app, "Sound", "声音"),
+            app->available
+                ? text(app, "Virtio output   48 kHz   Stereo   S16LE", "Virtio 输出   48 kHz   立体声   S16LE")
+                : text(app, "No playback device", "无播放设备")
+        );
+    }
+    else if (app->password_page)
     {
         heading(
             app,

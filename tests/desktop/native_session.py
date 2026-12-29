@@ -49,7 +49,7 @@ def main():
                    "wlcalc": desktop.CALC_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
                    "pinyin": desktop.native_ime.ENGINE[0]}
-        assert set(entries) == set(desktop.NATIVE_PROGRAMS) - {"desktop-settings", "admin", "passwd"}
+        assert set(entries) == set(desktop.NATIVE_PROGRAMS) - {"desktop-settings", "admin", "passwd", *desktop.AUDIO_PROGRAMS}
         objects = []
         for name, source in entries.items():
             # Rename only the entry points. Use the same object lists as the individual binaries.

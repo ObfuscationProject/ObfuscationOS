@@ -63,12 +63,13 @@ ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
 # musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-# display and greeter are the system users of apps/login/system_users.h: no
+# System users of apps/login/system_users.h have no
 # password, no home, no shell.
 PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
           "display:x:71:71:display server:/:/bin/false\n"
-          "greeter:x:72:72:login screen:/:/bin/false\n")
-GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
+          "greeter:x:72:72:login screen:/:/bin/false\n"
+          "audio:x:73:73:playback mixer:/:/bin/false\n")
+GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\naudio:x:73:\n"
 # The graphical session's programs, and the gate's stand-in for them.
 SESSION_PROGRAMS = ("compositor", "wlgreeter", "wldesktop")
 SESSION_STAND_IN = "session-stand-in"
@@ -218,7 +219,7 @@ def console_service_config(config: bytes, network: bool) -> bytes:
 
 
 def desktop_service_config(config: bytes, network: bool, backend: str = "wayland") -> bytes:
-    """services-desktop.conf, without netd in an image that has no netd, with the backend's compositor."""
+    """Select the compositor, native mixer and optional network service."""
     line = b"\nservice compositor notify /bin/compositor sessiond 71 71\n"
     if config.count(line) != 1:
         raise SystemExit("the desktop service configuration names no compositor")
@@ -227,6 +228,11 @@ def desktop_service_config(config: bytes, network: bool, backend: str = "wayland
     kept = [line for line in lines if network or not line.startswith(b"service netd ")]
     if len(lines) - len(kept) != (0 if network else 1):
         raise SystemExit("the desktop service configuration names no netd service")
+    mixer = b"service audiod simple /bin/audiod sessiond 73 73"
+    if kept.count(mixer) != 1:
+        raise SystemExit("the desktop service configuration lacks the session mixer")
+    if backend != "native":
+        kept.remove(mixer)
     return b"\n".join(kept)
 
 
