@@ -39,13 +39,17 @@ enum : u32
     trb_disable_slot = 10,
     trb_address_device = 11,
     trb_configure_endpoint = 12,
+    trb_reset_endpoint = 14,
+    trb_stop_endpoint = 15,
+    trb_set_dequeue = 16,
     trb_transfer_event = 32,
     trb_command_completion = 33,
     trb_port_change = 34,
     trb_host_controller = 37,
 };
 
-constexpr u32 code_success = 1, code_short_packet = 13, code_event_ring_full = 21;
+constexpr u32 code_success = 1, code_stall = 6, code_short_packet = 13, code_context_state = 19,
+              code_event_ring_full = 21;
 
 constexpr u32 connected = 1, enabled = 2, reset = 1u << 4, connection_change = 1u << 17, reset_change = 1u << 21;
 constexpr u32 changes = 0x7fu << 17;
@@ -98,10 +102,11 @@ struct Device
     u32 used{};
     usb::Route route{};
     usb::Hub hub{};
-    u8 highest{1}, protocol{};
+    u8 highest{1}, protocol{}, serial{};
     u8 child[15]{};
     Pipe pipes[4]{};
     alignas(4096) u8 bounce[4096]{};
+    alignas(64) u8 answer[128]{}; // A UAS status that comes while data still moves.
     usb::DeviceInfo info{};
     u8 slot{0};
     u8 dci{0};
@@ -221,7 +226,7 @@ public:
             return unwind(Status::io_error("xHCI did not run"));
         }
 
-        running_ = true;
+        running_ = booting_ = true;
         // Only boot drives the same steps to completion in a loop.
         for (usize port = 1; port <= ports_ && !late_; ++port)
         {
@@ -263,6 +268,7 @@ public:
                 break;
             }
         }
+        booting_ = false;
         return Status::success();
     }
 
@@ -308,7 +314,7 @@ public:
     {
         if (phase == ModuleShutdownPhase::stop && (stopped_ || closing_))
         {
-            return disk_stop_;
+            return {};
         }
         if (!running_ || uncertain_)
         {
@@ -342,14 +348,15 @@ public:
                     {
                         closing_ = true;
                     }
-                    else if (auto s = entry.disk->eject(); !s)
+                    else if (!entry.disk->eject() && log_)
                     {
-                        // Quiesce DMA even when a disk refuses its final flush.
-                        disk_stop_ = s;
+                        // A failure here would keep the root from its seal. The disk
+                        // keeps the status, and the storage seal reports it.
+                        log_(context_, "disk flush failed at shutdown");
                     }
                 }
                 // The disk below the filesystem seal keeps the controller until disk_sealed().
-                return closing_ ? disk_stop_ : finish();
+                return closing_ ? Status{} : finish();
         }
         return Status::unsupported();
     }
@@ -661,7 +668,7 @@ private:
             return status;
         }
         stopped_ = true;
-        return disk_stop_;
+        return {};
     }
 
     Status halt_reset()
@@ -817,6 +824,35 @@ private:
         return little(*reinterpret_cast<volatile u32*>(&memory_->events[index].control));
     }
 
+    struct Bulk
+    {
+        u64 trb{};
+        u32 status{};
+        u8 slot{}, dci{};
+
+        u32 code() const
+        {
+            return status >> 24;
+        }
+
+        bool good() const
+        {
+            return code() == code_success || code() == code_short_packet;
+        }
+    };
+
+    Bulk* pending(u64 trb, u32 control)
+    {
+        for (auto& b : bulk_)
+        {
+            if (b.trb && b.trb == trb && b.slot == control >> 24 && b.dci == ((control >> 16) & 31))
+            {
+                return &b;
+            }
+        }
+        return nullptr;
+    }
+
     // A continuously replenished ring must still yield to the seat.
     void process_events()
     {
@@ -871,13 +907,10 @@ private:
                 late_ = 0;
                 scan_ = true;
             }
-            else if (
-                type == trb_transfer_event && io_trb_ && parameter == io_trb_ && (control >> 24) == io_slot_
-                && ((control >> 16) & 31) == io_dci_
-            )
+            else if (auto* bulk = type == trb_transfer_event ? pending(parameter, control) : nullptr)
             {
-                io_status_ = status;
-                io_trb_ = 0;
+                bulk->status = status;
+                bulk->trb = 0;
             }
             else if (
                 type == trb_transfer_event && data_trb_ && parameter == data_trb_ && status >> 24 == code_short_packet
@@ -1053,10 +1086,10 @@ private:
         completion_ = {type};
     }
 
-    void command(Device& device, Step step, u64 parameter, u32 type)
+    void command(Device& device, Step step, u64 parameter, u32 type, u8 endpoint = 0, u32 stream = 0)
     {
-        const auto control = (type << 10) | (u32{device.slot} << 24);
-        begin(device, step, enqueue(memory_->command, parameter, 0, control), trb_command_completion);
+        const auto control = (type << 10) | (u32{endpoint} << 16) | (u32{device.slot} << 24);
+        begin(device, step, enqueue(memory_->command, parameter, stream << 16, control), trb_command_completion);
         ring_doorbell(0, 0);
     }
 
@@ -1534,6 +1567,7 @@ private:
                 device.protocol = device.descriptor[6];
                 device.info.vendor = static_cast<u16>(device.descriptor[8] | device.descriptor[9] << 8);
                 device.info.product = static_cast<u16>(device.descriptor[10] | device.descriptor[11] << 8);
+                device.serial = device.descriptor[16];
                 descriptor(device, Step::header, 2, 9);
                 break;
             case Step::header:
@@ -1664,7 +1698,7 @@ private:
     }
 
     // Synchronous requests run only between class submissions.
-    bool complete(Device& d)
+    bool complete(Device& d, u32 also = code_success)
     {
         wait(
             [&]
@@ -1681,7 +1715,7 @@ private:
         }
         step_ = Step::idle;
         wanted_ = 0;
-        if (!completion_.done || completion_.code != code_success
+        if (!completion_.done || (completion_.code != code_success && completion_.code != also)
             || (completion_.type == trb_transfer_event && short_data_) || !d.live || !present(d))
         {
             reject(d);
@@ -1698,6 +1732,64 @@ private:
         }
         transfer(d, Step::control, setup, n);
         return complete(d);
+    }
+
+    // The endpoint must stop before its ring is emptied: the controller may
+    // still read it. The transfers left on it never run.
+    bool rewind(Device& d, Ring& ring, u8 dci, u32 stop, bool stream = false)
+    {
+        command(d, Step::configure, 0, stop, dci);
+        // An endpoint that has already stopped refuses to stop again.
+        if (!complete(d, stop == trb_stop_endpoint ? code_context_state : code_success))
+        {
+            return false;
+        }
+        init_ring(ring);
+        // Our single stream has ID 1 and a plain transfer ring.
+        command(d, Step::configure, dma(ring.trbs) | (stream ? 3 : 1), trb_set_dequeue, dci, stream);
+        return complete(d);
+    }
+
+    bool clear_halt(Device& d, u8 endpoint)
+    {
+        return request(d, {2, 1, 0, endpoint});
+    }
+
+    // A string that a disk may refuse or cut short without losing its slot.
+    std::string_view serial(Device& d)
+    {
+        serial_used_ = 0;
+        // A second attempt leaves out what may have broken the first.
+        if (!d.serial || attempts_[d.info.port] || !d.live || !present(d) || step_ != Step::idle || late_)
+        {
+            return {};
+        }
+        transfer(d, Step::control, {0x80, 6, static_cast<u16>(0x300 | d.serial), 0x409}, 255);
+        wait(
+            [&]
+            {
+                process_events();
+                return completion_.done;
+            }
+        );
+        if (completion_.done && completion_.code == code_stall)
+        {
+            step_ = Step::idle;
+            wanted_ = 0;
+            rewind(d, d.control, 1, trb_reset_endpoint);
+            return {};
+        }
+        short_data_ = false;
+        if (!complete(d) || d.descriptor[1] != 3)
+        {
+            return {};
+        }
+        for (usize i = 2; i + 1 < d.descriptor[0] && serial_used_ < sizeof(serial_); i += 2)
+        {
+            const auto c = usb::le16(d.descriptor + i);
+            serial_[serial_used_++] = c >= 32 && c <= 126 ? static_cast<char>(c) : '?';
+        }
+        return {serial_, serial_used_};
     }
 
     bool configure(Device& d)
@@ -1903,6 +1995,11 @@ private:
             {
                 return false;
             }
+            const auto name = serial(d);
+            if (!d.live)
+            {
+                return false;
+            }
             clear(d.input);
             copy_slot(d, d);
             usize n = 0;
@@ -1939,7 +2036,7 @@ private:
             entry.generation = d.info.generation;
             entry.disk = nullptr;
             auto* disk = new (entry.storage) Disk{};
-            if (!disk->probe(*this, entry.index, entry.generation, pipes))
+            if (!disk->probe(*this, entry.index, entry.generation, pipes, name))
             {
                 return false;
             }
@@ -2064,52 +2161,113 @@ public:
     usize bulk(usize index, usb::Endpoint ep, std::span<u8> bytes, bool stream, u64 patience)
     {
         auto& d = memory_->devices[index];
-        if (bytes.empty() || bytes.size() > sizeof(d.bounce) || !d.live || !present(d))
+        auto* p = pipe(d, ep);
+        if (!p || bytes.empty() || bytes.size() > sizeof(d.bounce) || !d.live || !present(d))
         {
-            return 0;
+            return usb::bulk_gone;
         }
-        for (auto& p : d.pipes)
-        {
-            if (p.dci == ep.dci())
+        auto& b = bulk_[0];
+        submit(b, d, *p, ep, bytes, d.bounce, stream);
+        wait(
+            [&]
             {
-                if (!ep.in())
-                {
-                    for (usize i = 0; i < bytes.size(); ++i)
-                    {
-                        d.bounce[i] = bytes[i];
-                    }
-                }
-                io_dci_ = p.dci;
-                io_slot_ = d.slot;
-                io_trb_ = enqueue(p.ring, dma(d.bounce), bytes.size(), (trb_normal << 10) | 32 | 4);
-                write32(doorbells_ + 4u * d.slot, (stream ? 65536u : 0) | p.dci);
-                if (!wait(
-                        [&]
-                        {
-                            process_events();
-                            return !io_trb_ || !d.live || !present(d);
-                        },
-                        patience
-                    )
-                    || io_trb_ || (io_status_ >> 24 != code_success && io_status_ >> 24 != code_short_packet)
-                    || (io_status_ & 0xffffff) > bytes.size() || !d.live || !present(d))
-                {
-                    io_trb_ = 0;
-                    reject(d);
-                    return 0;
-                }
-                const auto n = bytes.size() - (io_status_ & 0xffffff);
-                if (ep.in())
-                {
-                    for (usize i = 0; i < n; ++i)
-                    {
-                        bytes[i] = d.bounce[i];
-                    }
-                }
-                return n;
-            }
+                process_events();
+                return !b.trb || !d.live || !present(d);
+            },
+            patience
+        );
+        const auto left = b.status & 0xffffff;
+        if (b.trb || left > bytes.size() || !d.live || !present(d) || (!b.good() && b.code() != code_stall))
+        {
+            return fail(d);
         }
-        return 0;
+        const auto n = receive(ep, bytes, d.bounce, left);
+        if (b.good())
+        {
+            return n;
+        }
+        return rewind(d, p->ring, p->dci, trb_reset_endpoint, stream) && clear_halt(d, ep.address) ? usb::bulk_stalled
+                                                                                                   : fail(d);
+    }
+
+    // The data of one UAS command and the status that ends it, in either order.
+    usb::Exchange exchange(
+        usize index,
+        usb::Endpoint ep,
+        std::span<u8> bytes,
+        usb::Endpoint status,
+        std::span<u8> answer,
+        bool stream,
+        u64 patience
+    )
+    {
+        auto& d = memory_->devices[index];
+        auto *in = pipe(d, status), *p = pipe(d, ep);
+        if (!in || !p || bytes.empty() || bytes.size() > sizeof(d.bounce) || answer.size() > sizeof(d.answer) || !d.live
+            || !present(d))
+        {
+            return {0, usb::bulk_gone};
+        }
+        auto &data = bulk_[0], &end = bulk_[1];
+        submit(end, d, *in, status, answer, d.answer, stream);
+        submit(data, d, *p, ep, bytes, d.bounce, stream);
+        wait(
+            [&]
+            {
+                process_events();
+                return !end.trb || (!data.trb && !data.good()) || !d.live || !present(d);
+            },
+            patience
+        );
+        const auto unread = end.status & 0xffffff;
+        if (end.trb || !end.good() || unread > answer.size() || !d.live || !present(d))
+        {
+            return {0, fail(d)};
+        }
+        // The disk is done. It will never use data that still waits here.
+        if (data.trb && !rewind(d, p->ring, p->dci, trb_stop_endpoint, stream))
+        {
+            return {0, fail(d)};
+        }
+        const auto left = data.status & 0xffffff;
+        const bool moved = !data.trb && data.good();
+        data.trb = 0;
+        if ((moved && left > bytes.size()) || !present(d))
+        {
+            return {0, fail(d)};
+        }
+        return {moved ? receive(ep, bytes, d.bounce, left) : 0, receive(status, answer, d.answer, unread)};
+    }
+
+    // Reset recovery of the Bulk-Only Transport: the class request, then both
+    // endpoints from a clean start on either side of the cable.
+    bool reset_storage(usize index, const usb::Pipes& pipes)
+    {
+        auto& d = memory_->devices[index];
+        if (!request(d, {0x21, 255, 0, pipes.number}))
+        {
+            return false;
+        }
+        clear(d.input);
+        copy_slot(d, d);
+        for (auto ep : {pipes.input, pipes.output})
+        {
+            auto* p = pipe(d, ep);
+            if (!p || !rewind(d, p->ring, p->dci, trb_stop_endpoint) || !clear_halt(d, ep.address))
+            {
+                return false;
+            }
+            // Only an endpoint that is dropped and added loses its data toggle.
+            word(d.input, 0, 0) |= little(1u << p->dci);
+            add_endpoint(d, ep, dma(p->ring.trbs) | 1, false);
+        }
+        return configure(d);
+    }
+
+    // Only the boot can wait for a disk that spins up. Later the seat would stand still.
+    bool pause()
+    {
+        return booting_ && delay_ms(100);
     }
 
     decltype(&native_module_publish_device) publish_{};
@@ -2117,6 +2275,49 @@ public:
     decltype(&native_module_log) log_{};
 
 private:
+    static Pipe* pipe(Device& d, usb::Endpoint ep)
+    {
+        for (auto& p : d.pipes)
+        {
+            if (p.dci && p.dci == ep.dci())
+            {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    void submit(Bulk& b, Device& d, Pipe& p, usb::Endpoint ep, std::span<u8> bytes, u8* bounce, bool stream)
+    {
+        if (!ep.in())
+        {
+            __builtin_memcpy(bounce, bytes.data(), bytes.size());
+        }
+        b = {0, 0, d.slot, p.dci};
+        b.trb = enqueue(p.ring, dma(bounce), static_cast<u32>(bytes.size()), (trb_normal << 10) | 32 | 4);
+        write32(doorbells_ + 4u * d.slot, (stream ? 65536u : 0) | p.dci);
+    }
+
+    static usize receive(usb::Endpoint ep, std::span<u8> bytes, const u8* bounce, usize left)
+    {
+        const auto n = bytes.size() - left;
+        if (ep.in())
+        {
+            __builtin_memcpy(bytes.data(), bounce, n);
+        }
+        return n;
+    }
+
+    usize fail(Device& d)
+    {
+        for (auto& b : bulk_)
+        {
+            b.trb = 0;
+        }
+        reject(d);
+        return usb::bulk_gone;
+    }
+
     using Disk = usb::Disk<Xhci>;
 
     struct Publication
@@ -2140,10 +2341,13 @@ private:
 
     Child children_[64]{};
     usize cursor_{};
-    u64 next_hub_{}, setup_trb_{}, data_trb_{}, io_trb_{};
-    u32 polls_{}, io_status_{};
-    u8 io_dci_{}, io_slot_{}, attempts_[256]{};
-    bool short_data_{}, power_control_{}, controls_published_{}, playback_published_{};
+    u64 next_hub_{}, setup_trb_{}, data_trb_{};
+    Bulk bulk_[2]{};
+    u32 polls_{};
+    u8 attempts_[256]{};
+    char serial_[32]{};
+    usize serial_used_{};
+    bool booting_{}, short_data_{}, power_control_{}, controls_published_{}, playback_published_{};
     usb::Configuration config_{};
     NativeModuleContext context_{};
     std::atomic_flag gate_{};
@@ -2357,7 +2561,7 @@ private:
     u64 late_{0};
     Step late_step_{Step::idle};
     Device* late_device_{nullptr};
-    Status report_failure_{}, disk_stop_{};
+    Status report_failure_{};
 };
 
 Xhci<> host;

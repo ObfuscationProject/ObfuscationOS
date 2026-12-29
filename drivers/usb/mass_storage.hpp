@@ -60,22 +60,143 @@ struct Pipes
 
 using ok::u64;
 
+// What a bulk transfer returns in place of a length. A stalled endpoint already
+// runs again. Without the device nothing does.
+inline constexpr usize bulk_gone = ~usize{} - 1, bulk_stalled = ~usize{};
+
+struct Exchange
+{
+    usize data{}, status{};
+};
+
+struct Sense
+{
+    u8 key{}, code{}, qualifier{};
+
+    // Becoming ready, waiting for a start command or busy with an operation.
+    bool waits() const
+    {
+        return key == 2 && code == 4 && (qualifier == 1 || qualifier == 2 || qualifier == 7);
+    }
+
+    bool parse(const u8* p, usize n)
+    {
+        *this = {};
+        const auto format = n ? p[0] & 0x7f : 0;
+        if ((format == 0x70 || format == 0x71) && n >= 14)
+        {
+            *this = {static_cast<u8>(p[2] & 15), p[12], p[13]};
+        }
+        else if ((format == 0x72 || format == 0x73) && n >= 4)
+        {
+            *this = {static_cast<u8>(p[1] & 15), p[2], p[3]};
+        }
+        return key != 0;
+    }
+};
+
+// The device chose these bytes, and people read them before they erase a disk.
+struct Label
+{
+    char text[40]{};
+    u8 used{};
+
+    void add(std::string_view part, bool tail = false)
+    {
+        while (!part.empty() && (part.back() == ' ' || !part.back()))
+        {
+            part.remove_suffix(1);
+        }
+        while (!part.empty() && part.front() == ' ')
+        {
+            part.remove_prefix(1);
+        }
+        const usize gap = used ? 1 : 0;
+        if (part.empty() || used + gap >= sizeof(text))
+        {
+            return;
+        }
+        const usize room = sizeof(text) - used - gap;
+        if (part.size() > room)
+        {
+            // Serial numbers of one series differ at the end.
+            part = {part.data() + (tail ? part.size() - room : 0), room};
+        }
+        if (gap)
+        {
+            text[used++] = ' ';
+        }
+        for (const char c : part)
+        {
+            text[used++] = c >= 32 && c <= 126 ? c : '?';
+        }
+    }
+
+    std::string_view view() const
+    {
+        return {text, used};
+    }
+};
+
 template <class Bus>
 class Disk final
     : public BlockDriver
     , public ok::driver::BlockDevice
+    , public Medium
 {
     using Status = ok::Status;
 
 public:
+    std::string_view model() const override
+    {
+        return label_.view();
+    }
+
+    Medium* medium() override
+    {
+        return this;
+    }
+
+    Status check() override
+    {
+        Guard lock(*bus_);
+        if (!lock)
+        {
+            return Status::busy();
+        }
+        if (!ready())
+        {
+            return Status::no_device();
+        }
+        const u8 cdb[16]{};
+        const auto status = command(cdb, 6, nullptr, 0, false);
+        return status.code() == ok::StatusCode::no_device ? status : Status{};
+    }
+
+    Status reopen() override
+    {
+        Guard lock(*bus_);
+        if (!lock)
+        {
+            return Status::busy();
+        }
+        if (!present())
+        {
+            return Status::no_device();
+        }
+        const auto status = open();
+        return status.code() == ok::StatusCode::busy ? Status::no_device("medium not ready") : status;
+    }
+
     ok::driver::BlockDevice& device() override
     {
         return *this;
     }
 
+    // After the host's stop this is what the disk's last flush returned.
     Status shutdown_capability() const override
     {
-        return {};
+        return flushed_;
     }
 
     // Only the storage seal asks this. The disk then outlives the host's own
@@ -102,59 +223,23 @@ public:
         return sealed_;
     }
 
-    bool probe(Bus& bus, usize index, u64 generation, Pipes pipes)
+    bool probe(Bus& bus, usize index, u64 generation, Pipes pipes, std::string_view serial = {})
     {
         bus_ = &bus;
         index_ = index;
         generation_ = generation;
         pipes_ = pipes;
         online_ = true;
-        u8 capacity[32]{}, cdb[16]{};
-        if (!command(cdb, 6, nullptr, 0, false))
+        identify(serial);
+        auto status = open();
+        for (unsigned n = 0; status.code() == ok::StatusCode::busy && n < 100 && bus_->pause(); ++n)
         {
-            u8 sense[18]{}, request[16]{3, 0, 0, 0, 18};
-            if (!online_ || !command(request, 6, sense, 18, true))
-            {
-                return false;
-            }
+            status = open();
         }
-        cdb[0] = 0x25;
-        // Unit attention is common immediately after reset.
-        for (unsigned n = 0; n < 3; ++n)
-        {
-            if (command(cdb, 10, capacity, 8, true))
-            {
-                break;
-            }
-            if (n == 2 || !online_)
-            {
-                return false;
-            }
-            u8 sense[18]{}, request[16]{3, 0, 0, 0, 18};
-            if (!command(request, 6, sense, 18, true))
-            {
-                return false;
-            }
-        }
-        u64 last = big(capacity, 4);
-        u64 size = big(capacity + 4, 4);
-        if (last == 0xffffffffu)
-        {
-            u8 read16[16]{0x9e, 0x10};
-            read16[13] = 32;
-            if (!command(read16, 16, capacity, 32, true))
-            {
-                return false;
-            }
-            last = big(capacity, 8);
-            size = big(capacity + 8, 4);
-        }
-        if (!size || size < 512 || size > 4096 || (size & (size - 1)) || last == ~u64{})
-        {
-            return false;
-        }
-        geometry_ = {last + 1, static_cast<u32>(size), true};
-        return present();
+        // An empty reader is a disk too: a card can come later.
+        proven_ = present()
+                  && (status || status.code() == ok::StatusCode::no_device || status.code() == ok::StatusCode::busy);
+        return proven_;
     }
 
     ok::driver::BlockGeometry geometry() const override
@@ -194,13 +279,14 @@ public:
         {
             return Status::busy();
         }
-        if (!online_)
+        if (ready())
         {
-            return {};
-        }
-        if (auto status = sync(); !status)
-        {
-            return status;
+            flushed_ = sync();
+            if (!flushed_ && flushed_.code() != ok::StatusCode::no_device)
+            {
+                return flushed_;
+            }
+            flushed_ = {};
         }
         removed();
         return {};
@@ -209,17 +295,166 @@ public:
 private:
     Status sync()
     {
-        if (!present())
+        if (!ready())
         {
             return Status::no_device();
         }
-        u8 cdb[16]{0x35};
-        return command(cdb, 10, nullptr, 0, false) ? Status{} : Status::io_error();
+        if (uncached_)
+        {
+            return {};
+        }
+        // A write-protected medium has nothing to flush, but it can be gone.
+        const bool writable = geometry_.writable;
+        const u8 cdb[16]{static_cast<u8>(writable ? 0x35 : 0)};
+        const auto status = command(cdb, writable ? 10 : 6, nullptr, 0, false);
+        if (status.code() == ok::StatusCode::unsupported && writable)
+        {
+            uncached_ = true;
+            return {};
+        }
+        return status;
     }
 
     bool present() const
     {
         return online_ && bus_->attached(index_, generation_);
+    }
+
+    bool ready() const
+    {
+        return opened_ && present();
+    }
+
+    // The next card must not see a request that was meant for this one.
+    Status lose()
+    {
+        opened_ = doubt_ = false;
+        return Status::no_device("medium removed or changed");
+    }
+
+    void identify(std::string_view serial)
+    {
+        u8 data[68]{}, cdb[16]{0x12, 0, 0, 0, 36};
+        usize got = 0;
+        if (command(cdb, 6, data, 36, true, &got) && got >= 32)
+        {
+            const auto* text = reinterpret_cast<const char*>(data);
+            label_.add({text + 8, 8});
+            label_.add({text + 16, 16});
+        }
+        // Many sticks do not survive a vital product page, so only UAS is asked.
+        const u8 page[16]{0x12, 1, 0x80, 0, 64};
+        if (pipes_.uas && command(page, 6, data, 64, true, &got) && got > 4 && data[1] == 0x80 && data[3] <= got - 4)
+        {
+            for (usize i = 0; i < data[3]; ++i)
+            {
+                if (data[4 + i] > ' ')
+                {
+                    serial = {reinterpret_cast<const char*>(data) + 4, data[3]};
+                }
+            }
+        }
+        label_.add(serial, true);
+    }
+
+    Status measure(ok::driver::BlockGeometry& out)
+    {
+        u8 capacity[32]{}, cdb[16]{0x25};
+        if (auto status = command(cdb, 10, capacity, 8, true); !status)
+        {
+            return status;
+        }
+        u64 last = big(capacity, 4);
+        u64 size = big(capacity + 4, 4);
+        if (last == 0xffffffffu)
+        {
+            u8 read16[16]{0x9e, 0x10};
+            read16[13] = 32;
+            if (auto status = command(read16, 16, capacity, 32, true); !status)
+            {
+                return status;
+            }
+            last = big(capacity, 8);
+            size = big(capacity + 8, 4);
+        }
+        if (size < 512 || size > 4096 || (size & (size - 1)) || last == ~u64{})
+        {
+            return Status::invalid_argument("disk capacity");
+        }
+        out = {last + 1, static_cast<u32>(size), true};
+        return {};
+    }
+
+    Status open()
+    {
+        opened_ = doubt_ = false;
+        geometry_ = {0, 512, false};
+        const u8 cdb[16]{};
+        const auto status = command(cdb, 6, nullptr, 0, false);
+        if (!online_ || status.code() == ok::StatusCode::no_device || status.code() == ok::StatusCode::busy)
+        {
+            return status;
+        }
+        ok::driver::BlockGeometry found;
+        if (auto measured = measure(found); !measured)
+        {
+            return measured;
+        }
+        // The page list and length that every stick has met before.
+        u8 mode[192]{};
+        const u8 protection[16]{0x1a, 0, 0x3f, 0, sizeof(mode)};
+        usize got = 0;
+        const auto asked = command(protection, 6, mode, sizeof(mode), true, &got);
+        if (!asked && (asked.code() == ok::StatusCode::no_device || asked.code() == ok::StatusCode::busy))
+        {
+            return asked;
+        }
+        found.writable = !asked || got < 3 || !(mode[2] & 0x80);
+        geometry_ = found;
+        opened_ = true;
+        return {};
+    }
+
+    // The disk was reset or not ready for a while. It goes on only with the
+    // medium it had.
+    Status verify()
+    {
+        doubt_ = false;
+        verifying_ = true;
+        const auto status = compare();
+        verifying_ = false;
+        return status;
+    }
+
+    Status compare()
+    {
+        const u8 cdb[16]{};
+        Sense sense;
+        for (unsigned n = 0; n < 4; ++n)
+        {
+            usize moved = 0;
+            if (ask(cdb, 6, nullptr, 0, false, moved, sense) || !online_ || sense.key != 6 || sense.code == 0x28)
+            {
+                break;
+            }
+        }
+        if (!online_ || sense.code == 0x3a || (sense.key == 6 && sense.code == 0x28))
+        {
+            return lose();
+        }
+        if (sense.waits())
+        {
+            doubt_ = true;
+            return Status::busy("disk becoming ready");
+        }
+        ok::driver::BlockGeometry found;
+        if (auto status = measure(found); !status)
+        {
+            doubt_ = opened_;
+            return status;
+        }
+        return found.block_count == geometry_.block_count && found.block_size == geometry_.block_size ? Status{}
+                                                                                                      : lose();
     }
 
     static u64 big(const u8* data, usize length)
@@ -239,9 +474,13 @@ private:
         {
             return Status::busy();
         }
-        if (!present())
+        if (!ready())
         {
             return Status::no_device();
+        }
+        if (in && !geometry_.writable)
+        {
+            return Status::denied("write-protected medium");
         }
         const auto size = geometry_.block_size;
         if (!bytes || bytes % size || bytes > 1024 * 1024 || first >= geometry_.block_count
@@ -269,9 +508,9 @@ private:
                     buffer_[i] = static_cast<u8>(in[at + i]);
                 }
             }
-            if (!command(cdb, wide ? 16 : 10, buffer_, n, out != nullptr))
+            if (auto status = command(cdb, wide ? 16 : 10, buffer_, n, out != nullptr); !status)
             {
-                return Status::io_error();
+                return status;
             }
             if (out)
             {
@@ -286,78 +525,184 @@ private:
         return {};
     }
 
-    bool command(const u8* cdb, u8 length, u8* data, u32 size, bool read)
+    // `received` allows a short answer. Every other command moves all its bytes.
+    Status command(const u8* cdb, u8 length, u8* data, u32 size, bool read, usize* received = nullptr)
     {
-        const auto& p = pipes_;
-        auto send = [&](Endpoint ep, u8* bytes, usize n) -> usize
+        for (unsigned attempt = 0; attempt < 4; ++attempt)
         {
-            if (!present())
+            if (doubt_)
             {
-                return 0;
+                if (auto same = verify(); !same)
+                {
+                    return same;
+                }
             }
-            auto result = bus_->bulk(
-                index_,
-                ep,
-                {bytes, n},
-                p.streams && ep.pipe != 1,
-                geometry_.block_count ? disk_request_ns : disk_probe_ns
-            );
-            if (!result || !present() || result > n)
+            usize moved = 0;
+            Sense sense;
+            const auto status = ask(cdb, length, data, size, read, moved, sense);
+            if (status)
             {
-                removed();
-                return 0;
+                if (received)
+                {
+                    *received = moved;
+                    return {};
+                }
+                return moved == size ? status : Status::io_error("short disk transfer");
             }
-            return result;
-        };
-        auto failed = [&]
+            if (!online_)
+            {
+                return status;
+            }
+            if (sense.code == 0x3a)
+            {
+                return lose();
+            }
+            if (sense.key == 6)
+            {
+                if (sense.code == 0x28 && opened_)
+                {
+                    return lose();
+                }
+                doubt_ = opened_ && !verifying_;
+                continue;
+            }
+            if (sense.waits())
+            {
+                doubt_ = opened_;
+                if (sense.qualifier == 2)
+                {
+                    const u8 start[16]{0x1b, 1, 0, 0, 1};
+                    static_cast<void>(ask(start, 6, nullptr, 0, false, moved, sense));
+                }
+                return Status::busy("disk becoming ready");
+            }
+            return sense.key == 5 && sense.code == 0x20 && !sense.qualifier ? Status::unsupported() : status;
+        }
+        return Status::io_error("disk keeps asking for attention");
+    }
+
+    enum class Reply : u8
+    {
+        good,
+        refused,
+        broken,
+        lost
+    };
+
+    // One command and, when the disk refused it, the reason.
+    Status ask(const u8* cdb, u8 length, u8* data, u32 size, bool read, usize& moved, Sense& sense)
+    {
+        sense = {};
+        moved = 0;
+        auto reply = pipes_.uas ? attached_scsi(cdb, length, data, size, read, moved, sense)
+                                : bulk_only(cdb, length, data, size, read, moved);
+        if (reply == Reply::refused && !pipes_.uas)
+        {
+            u8 bytes[18]{};
+            const u8 request[16]{3, 0, 0, 0, sizeof(bytes)};
+            usize got = 0;
+            const auto answer = bulk_only(request, 6, bytes, sizeof(bytes), true, got);
+            if (answer == Reply::good)
+            {
+                sense.parse(bytes, got);
+            }
+            else if (answer == Reply::lost)
+            {
+                reply = answer;
+            }
+        }
+        if (reply == Reply::lost)
         {
             removed();
-            return false;
-        };
-        u8 header[32]{}, response[64]{};
-        auto payload = [&] { return !size || send(read ? p.input : p.output, data, size) == size; };
-        if (p.uas)
-        {
-            header[0] = header[3] = 1;
-            for (usize i = 0; i < length; ++i)
-            {
-                header[16 + i] = cdb[i];
-            }
-            if (send(p.command, header, 32) != 32)
-            {
-                return failed();
-            }
-            if (size && !p.streams)
-            {
-                const auto got = send(p.status, response, sizeof(response));
-                if (got < 4 || big(response + 2, 2) != 1)
-                {
-                    return failed();
-                }
-                if (response[0] == 3 && got >= 16 && response[6])
-                {
-                    return false;
-                }
-                if (got != 4 || response[0] != (read ? 6 : 7))
-                {
-                    return failed();
-                }
-            }
-            if (!payload())
-            {
-                return failed();
-            }
-            const auto got = send(p.status, response, sizeof(response));
-            if (got < 16 || response[0] != 3 || big(response + 2, 2) != 1 || big(response + 14, 2) > got - 16)
-            {
-                return failed();
-            }
-            return !response[6] && !response[7];
+            return Status::no_device();
         }
-        header[0] = 0x55;
-        header[1] = 0x53;
-        header[2] = 0x42;
-        header[3] = 0x43;
+        // A recovered error is a warning about a command that worked.
+        if (reply == Reply::good || (sense.key == 1 && moved == size))
+        {
+            return {};
+        }
+        return Status::io_error();
+    }
+
+    u64 patience() const
+    {
+        return proven_ ? disk_request_ns : disk_probe_ns;
+    }
+
+    usize send(Endpoint ep, u8* bytes, usize n)
+    {
+        if (!present())
+        {
+            return bulk_gone;
+        }
+        const auto result = bus_->bulk(index_, ep, {bytes, n}, pipes_.streams && ep.pipe != 1, patience());
+        return !present() || (result > n && result != bulk_stalled) ? bulk_gone : result;
+    }
+
+    Reply attached_scsi(const u8* cdb, u8 length, u8* data, u32 size, bool read, usize& moved, Sense& sense)
+    {
+        const auto& p = pipes_;
+        u8 header[32]{1, 0, 0, 1}, response[112]{};
+        for (usize i = 0; i < length; ++i)
+        {
+            header[16 + i] = cdb[i];
+        }
+        if (send(p.command, header, 32) != 32)
+        {
+            return Reply::lost;
+        }
+        usize got = 0;
+        if (size && !p.streams)
+        {
+            got = send(p.status, response, sizeof(response));
+            if (got > sizeof(response) || got < 4 || big(response + 2, 2) != 1
+                || (response[0] != 3 && (got != 4 || response[0] != (read ? 6 : 7))))
+            {
+                return Reply::lost;
+            }
+        }
+        if (response[0] != 3)
+        {
+            if (size)
+            {
+                // A disk that fails skips the rest of the data, so listen for both.
+                const auto both = present() ? bus_->exchange(
+                                                  index_,
+                                                  read ? p.input : p.output,
+                                                  {data, size},
+                                                  p.status,
+                                                  response,
+                                                  p.streams,
+                                                  patience()
+                                              )
+                                            : Exchange{0, bulk_gone};
+                moved = both.data;
+                got = present() ? both.status : bulk_gone;
+            }
+            else
+            {
+                got = send(p.status, response, sizeof(response));
+            }
+        }
+        if (got > sizeof(response) || got < 16 || moved > size || response[0] != 3 || big(response + 2, 2) != 1)
+        {
+            return Reply::lost;
+        }
+        const auto held = big(response + 14, 2);
+        sense.parse(response + 16, held < got - 16 ? held : got - 16);
+        return response[6] || response[7] ? Reply::refused : Reply::good;
+    }
+
+    // Bulk-Only Transport, 5.3.4 and 6.7.
+    Reply reset()
+    {
+        return present() && bus_->reset_storage(index_, pipes_) && present() ? Reply::broken : Reply::lost;
+    }
+
+    Reply bulk_only(const u8* cdb, u8 length, u8* data, u32 size, bool read, usize& moved)
+    {
+        const auto& p = pipes_;
+        u8 header[31]{0x55, 0x53, 0x42, 0x43}, response[13]{};
         ++tag_;
         auto t = tag_, s = size;
         for (unsigned i = 0; i < 4; ++i)
@@ -373,28 +718,47 @@ private:
         {
             header[15 + i] = cdb[i];
         }
-        if (send(p.command, header, 31) != 31)
+        if (const auto sent = send(p.command, header, sizeof(header)); sent != sizeof(header))
         {
-            return failed();
+            return sent == bulk_gone ? Reply::lost : reset();
         }
-        const auto moved = size ? send(read ? p.input : p.output, data, size) : 0;
-        if (send(p.status, response, 13) != 13 || big(response, 4) != 0x55534253
-            || big(response + 4, 4) != big(header + 4, 4) || response[12] > 1)
+        const auto got = size ? send(read ? p.input : p.output, data, size) : 0;
+        if (got == bulk_gone)
         {
-            return failed();
+            return Reply::lost;
+        }
+        auto answer = send(p.status, response, sizeof(response));
+        if (answer == bulk_stalled)
+        {
+            answer = send(p.status, response, sizeof(response));
+        }
+        if (answer == bulk_gone)
+        {
+            return Reply::lost;
         }
         const auto residue = le16(response + 8) + (u32{le16(response + 10)} << 16);
-        if (residue > size)
+        if (answer != sizeof(response) || big(response, 4) != 0x55534253 || big(response + 4, 4) != big(header + 4, 4)
+            || response[12] > 1 || residue > size)
         {
-            return failed();
+            return reset();
         }
-        return response[12] == 0 && !residue && moved == size;
+        // A stalled data phase counts as far as the disk admits to it.
+        moved = got != bulk_stalled ? got : residue ? size - residue : 0;
+        if (moved > size - residue)
+        {
+            moved = size - residue;
+        }
+        return response[12] ? Reply::refused : Reply::good;
     }
 
     Bus* bus_{};
     usize index_{};
     u64 generation_{};
-    bool online_{};
+    // Attached, with the medium that its users know, and still to be compared.
+    bool online_{}, opened_{}, doubt_{};
+    bool verifying_{}, proven_{}, uncached_{};
+    Status flushed_{};
+    Label label_{};
     mutable bool sealed_{};
     u32 tag_{};
     Pipes pipes_{};
