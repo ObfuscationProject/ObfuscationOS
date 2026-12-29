@@ -31,7 +31,7 @@ typedef struct editor_request
     char path[512];
     char* data;
     size_t length;
-    int save, error;
+    int save, save_as, confirmed, error;
     uint64_t number;
     gui_document* target;
 } editor_request;
@@ -69,7 +69,10 @@ typedef struct editor
     char refused[160];
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
-    char path[512], open_armed[512], path_before[512];
+    char path[512], open_armed[512], path_before[512], folder[512];
+    int save_as, new_armed, replace_armed;
+    unsigned replace_revision;
+    gui_document* replacement;
     char* data;
     size_t length, capacity, caret;
     size_t measured_caret;

@@ -6,11 +6,15 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from test_native_user_registry import ROOT, User, Users, bind, flags, record, registry
 from test_native_accounts import Account
+
+sys.path.insert(0, str(ROOT / 'tools'))
+import stage_rootfs  # noqa: E402
 
 EMPTY = registry()
 ALICE = record()
@@ -55,7 +59,7 @@ class UsersStoreTests(unittest.TestCase):
         cls.lib.account_test_options.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_int,
             ctypes.c_int, ctypes.c_int, ctypes.c_int]
         cls.lib.ok_users_store_open.argtypes = [ctypes.POINTER(Store), ctypes.c_char_p]
-        for name in ('close', 'recover'):
+        for name in ('close', 'recover', 'confirm'):
             getattr(cls.lib, 'ok_users_store_' + name).argtypes = [ctypes.POINTER(Store)]
         for name in ('add', 'stage_add', 'rotate'):
             getattr(cls.lib, 'ok_users_store_' + name).argtypes = [ctypes.POINTER(Store), ctypes.POINTER(User)]
@@ -116,6 +120,46 @@ class UsersStoreTests(unittest.TestCase):
         size = self.lib.ok_users_encode(ctypes.byref(users), output, 4096)
         self.assertGreater(size, 0)
         return output.raw[:size]
+
+    def test_public_names_follow_only_confirmed_records(self):
+        self.reset(BASE, ADDED)
+        store = self.open()
+        passwd, group = self.db.parent / 'passwd', self.db.parent / 'group'
+        passwd.symlink_to('users.db')
+        self.assertEqual(self.lib.ok_users_store_confirm(ctypes.byref(store)), 0)
+        self.assertEqual(self.db.read_bytes(), BASE)
+        self.assertFalse(passwd.is_symlink())
+        self.assertEqual(passwd.read_text(), stage_rootfs.PASSWD +
+                         'alice:x:1000:1000::/home/alice:/bin/sh\nbob:x:1002:1002::/home/bob:/bin/sh\n')
+        self.assertEqual(group.read_text(), stage_rootfs.GROUP + 'alice:x:1000:\nbob:x:1002:\n')
+        with passwd.open() as previous:
+            self.lib.account_test_options(7, 11, 0, 0, 0, 0)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
+            self.assertNotIn('carol', previous.read())
+        self.assertIn('carol:x:1001:1001::/home/carol:/bin/sh\n', passwd.read_text())
+        self.assertIn('carol:x:1001:\n', group.read_text())
+        for path in (passwd, group):
+            self.assertEqual(path.stat().st_mode & 0o7777, 0o644)
+        self.close(store)
+
+    def test_publication_failure_is_repaired_on_confirm(self):
+        self.reset(BASE, ADDED)
+        store = self.open()
+        self.lib.account_test_fault(0, errno.EIO)
+        self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
+        trace = self.lib.account_test_trace().splitlines()
+        self.close(store)
+        for operation in (b'write:.passwd.tmp', b'sync:.group.tmp', b'rename:passwd', b'rename:group'):
+            self.reset(BASE, ADDED)
+            store = self.open()
+            self.lib.account_test_fault(trace.index(operation) + 1, errno.EIO)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
+            self.assertEqual(self.db.read_bytes(), ADDED)
+            self.assertFalse((self.db.parent / ('group' if b'group' in operation else 'passwd')).exists())
+            self.assertEqual(self.lib.ok_users_store_confirm(ctypes.byref(store)), 0)
+            for name in ('passwd', 'group'):
+                self.assertIn('carol:x:1001:', (self.db.parent / name).read_text())
+            self.close(store)
 
     def test_short_draft_leaves_the_registry_readable(self):
         self.reset(BASE)
@@ -489,7 +533,8 @@ class UsersStoreTests(unittest.TestCase):
             self.assertEqual(store.ready, int(not fault))
             if not fault:
                 self.assertEqual([op for op in self.lib.account_test_trace().splitlines() if op.startswith(b'sync:')],
-                                 [b'sync:users.db', b'sync:etc'])
+                                 [b'sync:users.db', b'sync:etc', b'sync:.passwd.tmp', b'sync:etc',
+                                  b'sync:.group.tmp', b'sync:etc'])
             self.close(store)
 
     def test_inspection_does_not_sync_but_add_and_recovery_require_it(self):
@@ -554,6 +599,8 @@ class UsersStoreTests(unittest.TestCase):
             method = getattr(self.lib, 'ok_users_store_' + operation)
             self.assertEqual(method(ctypes.byref(store), ctypes.byref(user)), 0)
             operations = self.lib.account_test_trace().decode().splitlines()
+            # Derived file failures after the commit are covered separately.
+            operations = operations[:operations.index('openat:passwd')]
             self.close(store)
             for point, event in enumerate(operations, 1):
                 with self.subTest(operation=operation, point=point, event=event):
@@ -574,6 +621,8 @@ class UsersStoreTests(unittest.TestCase):
             self.lib.account_test_fault(0, errno.EIO)
             self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
             operations = self.lib.account_test_trace().decode().splitlines()
+            # Derived file failures after the commit are covered separately.
+            operations = operations[:operations.index('openat:passwd')]
             self.close(store)
             for point, event in enumerate(operations, 1):
                 with self.subTest(after=after, point=point, event=event):

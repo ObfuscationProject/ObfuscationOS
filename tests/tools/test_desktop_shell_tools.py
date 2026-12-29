@@ -60,6 +60,13 @@ class EntryTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_native_ci_runs_standalone_gate(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        native = workflow.split("\n  desktop-native:")[1].split("\n  desktop-guest:")[0]
+        self.assertIn("python3 -B scripts/test_desktop_shell.py", native)
+        self.assertIn("--out build/desktop/gate-shell", native)
+        self.assertIn("build/desktop/gate-shell", native.split("actions/upload-artifact")[-1])
+
     def test_icons_are_generated(self):
         done = subprocess.run([sys.executable, "-B", str(ROOT / "tools/desktop/icons.py"), "--check"],
                               capture_output=True, text=True)

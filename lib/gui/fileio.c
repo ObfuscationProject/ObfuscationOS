@@ -316,7 +316,7 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
         }
         else
         {
-            if (link)
+            if (link || !data)
             {
                 int pin = -1;
                 error = writable(parent, doc->leaf, &doc->identity, &pin);
@@ -325,7 +325,7 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
                     close(pin);
                 }
             }
-            if (!error)
+            if (!error && data)
             {
                 error = read_fd(doc->pin, limit, data, length, 0, 0);
             }
@@ -343,6 +343,11 @@ static int document_open(gui_document** out, const char* path, size_t limit, cha
 int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length)
 {
     return document_open(out, path, limit, data, length, 0);
+}
+
+int gui_document_prepare(gui_document** out, const char* path)
+{
+    return document_open(out, path, 0, NULL, NULL, 0);
 }
 
 int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length)

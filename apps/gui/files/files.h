@@ -22,6 +22,15 @@ typedef struct files_entry
     unsigned long long size;
 } files_entry;
 
+enum files_program
+{
+    FILES_NONE,
+    FILES_EDITOR,
+    FILES_VIEWER
+};
+
+enum files_program files_program_for(const char* path);
+
 typedef struct files_io
 {
     /* Each returns 0 or an errno value. list() gives a malloc'd array. */
@@ -30,7 +39,7 @@ typedef struct files_io
     int (*rename)(void* context, const char* from, const char* to);
     int (*remove)(void* context, const char* path, int directory);
     int (*mkdir)(void* context, const char* path);
-    /* Open a file in the editor (a separate process). */
+    /* Open a file with its associated program (a separate process). */
     int (*open)(void* context, const char* path);
     void* context;
     gui_io_queue queue;

@@ -138,7 +138,7 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator and Screenshot. Click an entry or
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot and Help. Click an entry or
    choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
@@ -159,6 +159,28 @@ Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The lock screen follows those choices. The login
 screen uses the system settings. Change its language with
 `admin desktop-settings locale zh` (or `en`).
+
+## Quick guide
+
+Open **Help** in the launcher to read this page in your desktop language.
+
+<!-- guide -->
+Desktop quick guide
+
+Open Desktop to start a program. Click its panel button to minimise or restore it.
+
+In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.
+
+In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
+
+Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
+
+Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.
+
+Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
+
+Press Ctrl+Q to close this guide.
+<!-- /guide -->
 
 ## Change your password
 
@@ -201,6 +223,12 @@ degrees. In degrees, `sin(30)` gives `0.5`. Choose **HEX**, type
 opens the bitwise keypad. F2 changes keypad and F4 cycles modes.
 [Calculator details](DESKTOP_APPS.md#wlcalc-appsguicalc) cover precision
 and limits.
+
+### Recover a terminal
+
+Run `stty -a` to inspect the terminal and `stty sane` to restore line
+editing and echo. Type `reset` and press Enter to reset the full screen
+and leave alternate-screen mode. If Enter does nothing, try Ctrl+J.
 
 ## The administrator
 

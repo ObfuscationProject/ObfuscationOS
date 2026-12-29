@@ -10,6 +10,8 @@
 #define gui_window_run run_window
 #include "../../apps/gui/files/main.c"
 #undef main
+#include <sys/wait.h>
+
 #include <assert.h>
 
 static int refuse_row, exits;
@@ -93,6 +95,16 @@ int __wrap_gui_list_add(gui_widget* widget, const char* text)
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    struct app programs = {.editor = "/bin/false", .viewer = "./missing-viewer"};
+    assert(real_open(&programs, "/notes.txt.gz") == ENOENT);
+    assert(real_open(&programs, "/photo.PnG") == ENOENT);
+    programs.viewer = "/bin/true";
+    int status;
+    assert(!real_open(&programs, "/photo.JPEG") && wait(&status) > 0 && WIFEXITED(status) && !WEXITSTATUS(status));
+    assert(
+        !real_open(&programs, "/pics.jpg/file.MD") && wait(&status) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 1
+    );
+    assert(files_program_for("/README") == FILES_EDITOR);
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static files_app app;
     files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename};

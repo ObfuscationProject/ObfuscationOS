@@ -16,7 +16,7 @@
  *   focus, and when the focused client creates its data device. An offer is
  *   dead once the source is replaced or destroyed, or the client loses the
  *   focus (the protocol's rule): receiving from it gives end of file.
- * - The data never passes through the compositor. wl_data_offer.receive
+ * - The session keeps one copy for when the owner exits. While live, receive
  *   hands the client's descriptor to the source with wl_data_source.send and
  *   closes the compositor's copy, so a source that stalls or dies delays
  *   only the client that waits for it, which needs its own deadline.
@@ -31,6 +31,9 @@
 #define _GNU_SOURCE
 #include "compositor.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -48,6 +51,12 @@ struct comp_data_source
     struct wl_list offers;            /* comp_data_offer.link */
     char* types[COMP_SELECTION_TYPES];
     int type_count;
+#ifndef OK_WAYLAND_BRIDGE
+    struct wl_event_source *watch, *timer;
+    int fd, saved_type;
+    unsigned char* bytes;
+    size_t offset, length;
+#endif
     int used;        /* passed to set_selection or start_drag */
     int actions_set; /* set_actions: a drag-and-drop source */
 };
@@ -73,6 +82,145 @@ static pid_t pid_of(struct wl_client* client)
         wl_client_get_credentials(client, &pid, NULL, NULL);
     }
     return pid;
+}
+
+#ifndef OK_WAYLAND_BRIDGE
+/* A single bounded snapshot per session. The live source still serves its own offers. */
+#define CLIP_LIMIT (1U << 20)
+
+static void stop_transfer(struct comp_data_source* source)
+{
+    if (source->watch)
+    {
+        wl_event_source_remove(source->watch);
+        close(source->fd);
+        source->watch = NULL;
+    }
+    if (source->timer)
+    {
+        wl_event_source_remove(source->timer);
+        source->timer = NULL;
+    }
+}
+
+static int timeout(void* data)
+{
+    struct comp_data_source* source = data;
+    stop_transfer(source);
+    return 0;
+}
+
+static int transfer(int fd, uint32_t mask, void* data)
+{
+    (void)mask;
+    struct comp_data_source* source = data;
+    for (;;)
+    {
+        ssize_t n;
+        if (source->resource)
+        {
+            n = read(fd, source->bytes + source->offset, CLIP_LIMIT + 1 - source->offset);
+            if (!n)
+            {
+                source->length = source->offset;
+            }
+        }
+        else
+        {
+            n = write(fd, source->bytes + source->offset, source->length - source->offset);
+        }
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0 && errno == EAGAIN)
+        {
+            return 0;
+        }
+        if (n <= 0)
+        {
+            break;
+        }
+        source->offset += (size_t)n;
+        if (source->offset > CLIP_LIMIT || (!source->resource && source->offset == source->length))
+        {
+            break;
+        }
+    }
+    stop_transfer(source);
+    return 0;
+}
+
+static void start_transfer(struct comp_data_source* source, struct wl_client* client, int fd, uint32_t mask)
+{
+    struct wl_event_loop* loop = wl_display_get_event_loop(wl_client_get_display(client));
+    struct stat status;
+    int flags = fcntl(fd, F_GETFL);
+    if (source->watch || flags < 0 || fstat(fd, &status) || !S_ISFIFO(status.st_mode)
+        || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0
+        || !(source->watch = wl_event_loop_add_fd(loop, fd, mask, transfer, source)))
+    {
+        close(fd);
+        return;
+    }
+    source->fd = fd;
+    source->offset = 0;
+    source->timer = wl_event_loop_add_timer(loop, timeout, source);
+    if (!source->timer || wl_event_source_timer_update(source->timer, 5000) < 0)
+    {
+        stop_transfer(source);
+    }
+}
+
+static void remember(struct comp_data_source* source)
+{
+    for (int i = 0; i < source->type_count; ++i)
+    {
+        const char* type = source->types[i];
+        if (strcmp(type, "text/plain;charset=utf-8") && strcmp(type, "UTF8_STRING") && strcmp(type, "text/plain")
+            && strcmp(type, "image/png"))
+        {
+            continue;
+        }
+        int pipefd[2];
+        if (!(source->bytes = malloc(CLIP_LIMIT + 1)) || pipe2(pipefd, O_CLOEXEC))
+        {
+            return;
+        }
+        source->saved_type = i;
+        start_transfer(source, wl_resource_get_client(source->resource), pipefd[0], WL_EVENT_READABLE);
+        if (source->watch)
+        {
+            wl_data_source_send_send(source->resource, type, pipefd[1]);
+        }
+        close(pipefd[1]);
+        return;
+    }
+}
+#endif
+
+static void free_source(struct comp_data_source* source)
+{
+    for (int index = 0; index < source->type_count; ++index)
+    {
+        free(source->types[index]);
+    }
+    free(source);
+}
+
+static void detach(struct comp_data_source* source)
+{
+    source->selection = NULL;
+#ifndef OK_WAYLAND_BRIDGE
+    stop_transfer(source);
+    free(source->bytes);
+    source->bytes = NULL;
+    source->length = 0;
+#endif
+    if (!source->resource)
+    {
+        free_source(source);
+    }
 }
 
 /* wl_data_offer */
@@ -128,13 +276,15 @@ static void offer_receive(struct wl_client* client, struct wl_resource* resource
     }
     else
     {
-#ifdef OK_WAYLAND_BRIDGE
         if (!source->resource)
         {
+#ifdef OK_WAYLAND_BRIDGE
             bridge_receive(client, type, fd);
+#else
+            start_transfer(source, client, fd, WL_EVENT_WRITABLE);
+#endif
             return;
         }
-#endif
         wl_data_source_send_send(source->resource, type, fd);
     }
     /* A receive that is not passed on ends with the closed descriptor. */
@@ -239,8 +389,11 @@ static void replace_source(struct comp_selection* selection, struct comp_data_so
     if (previous)
     {
         kill_offers(selection);
-        previous->selection = NULL;
-        wl_data_source_send_cancelled(previous->resource);
+        if (previous->resource)
+        {
+            wl_data_source_send_cancelled(previous->resource);
+        }
+        detach(previous);
     }
     selection->source = source;
     if (source)
@@ -248,6 +401,12 @@ static void replace_source(struct comp_selection* selection, struct comp_data_so
         source->selection = selection;
     }
     offer_to_focus(selection);
+#ifndef OK_WAYLAND_BRIDGE
+    if (source)
+    {
+        remember(source);
+    }
+#endif
 }
 
 #ifdef OK_WAYLAND_BRIDGE
@@ -289,16 +448,35 @@ static void source_resource_destroyed(struct wl_resource* resource)
     wl_list_for_each_safe(offer, next, &source->offers, link) offer_kill(offer);
     if (selection && selection->source == source)
     {
-        /* The owner destroyed it, disconnected or died. */
+#ifndef OK_WAYLAND_BRIDGE
+        /* EOF and disconnect can arrive on the same dispatch. */
+        if (source->watch)
+        {
+            transfer(source->fd, 0, source);
+        }
+        if (source->length)
+        {
+            source->resource = NULL;
+            char* type = source->types[source->saved_type];
+            for (int i = 0; i < source->type_count; ++i)
+            {
+                if (i != source->saved_type)
+                {
+                    free(source->types[i]);
+                }
+            }
+            source->types[0] = type;
+            source->type_count = 1;
+            offer_to_focus(selection);
+            return;
+        }
+#endif
+        detach(source);
         selection->source = NULL;
         comp_log("OK_COMPOSITOR selection=cleared reason=source-gone\n");
         offer_to_focus(selection);
     }
-    for (int index = 0; index < source->type_count; ++index)
-    {
-        free(source->types[index]);
-    }
-    free(source);
+    free_source(source);
 }
 
 static void source_offer(struct wl_client* client, struct wl_resource* resource, const char* type)
@@ -556,7 +734,7 @@ void comp_selection_fini(struct comp_selection* selection)
     if (selection->source)
     {
         kill_offers(selection);
-        selection->source->selection = NULL;
+        detach(selection->source);
         selection->source = NULL;
     }
     wl_resource_for_each_safe(device, next, &selection->devices)

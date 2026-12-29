@@ -148,8 +148,10 @@ an undelivered error, and only the latest requester gets the result.
 On both backends a paste finishes at its original field before later
 input or Close can run. Wayland keeps polling the display and transfer
 descriptors while later input stays queued. The receive deadline is five
-seconds from the request, including a slow trickle of bytes. The last copy goes with
-its program. The native service keeps its own copy.
+seconds from the request, including a slow trickle of bytes. The native window service and the
+Wayland compositor keep the last item in the session after the copying
+window closes. The clipboard is hidden during lock and discarded at logout.
+There is no history. On Wayland only bytes supplied by the source can be kept.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
 past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
@@ -350,8 +352,8 @@ Documents up to and including 1 MiB can be saved and reopened. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
-`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
-15 px: a File menu (Save, Reload, Find, Replace, Go to line, Quit), a path field with Open, the text in
+`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide`, 560x400 at
+15 px: a File menu (Save, Reload, Find, Replace, Go to line, Save As, New, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
 document shows a warning. Only a fresh Ctrl+Q after the warning frame
@@ -363,6 +365,16 @@ whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
+- Ctrl+N starts an untitled document. Repeat New to discard unsaved edits.
+  Ctrl+S on an untitled document and Ctrl+Shift+S on any document switch the
+  path field to Save As. It starts in the previous file's folder. Enter saves
+  and Esc cancels. If the name exists, confirm with another Enter after the
+  warning appears. The writer checks the same pinned destination, permissions
+  and link rules as Save. Only success changes the document's save path.
+- Help in the launcher runs `wledit --guide`. The build extracts the quick
+  guide from [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide)
+  and checks its Chinese translation in `apps/gui/editor/guide.zh.tsv`.
+  The editor opens the matching plain text in `/usr/share/desktop-apps`.
 - Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
   match from the current selection or caret, wrapping if needed. Tab from
   Find reaches the replacement. Enter there or **Replace** changes one
@@ -392,8 +404,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   saved message. Esc acknowledges the error and cancels a waiting close.
   One input method replacement either applies both the deletion and the
   insertion or leaves the text intact.
-  If the open fails, typed or pasted text remains available to copy and Save stays
-  unavailable until a document opens. Edits to the path field survive
+  If the open fails, typed or pasted text remains available to copy or save under another name. Edits to the path field survive
   completion without changing the document's save path.
   With unsaved changes, repeat Open
   or Reload for the same path to discard them. Editing cancels confirmation
@@ -508,9 +519,12 @@ keys it does not use go back.
 `wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] [DIRECTORY]`,
 560x420: a path field with Up, the directory as a list (folders first, then
 names in byte order, file sizes), a name field and Open, Copy, Rename,
-Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
-navigates, a file starts `wledit FILE` as another client of the same
-compositor), Backspace goes to the parent, F5 copies the selection to the
+Delete and Folder buttons, and a status line. Enter opens a folder or starts a
+client on the same desktop. Files recognises common text, source and
+configuration suffixes, plus README, LICENSE and Makefile, and runs
+`wledit FILE`. For PNG, JPEG, BMP, GIF, WebP and PPM it runs `/bin/wlview FILE`
+when installed. Matching ignores case. For other names or a missing program
+the status line says there is no program. Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses

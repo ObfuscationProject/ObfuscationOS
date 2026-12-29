@@ -3,8 +3,8 @@
  *
  *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] [DIRECTORY]
  *
- * Lists a directory (folders first), opens folders, opens files in the editor
- * (a separate wledit process on the same compositor), copies a file to the
+ * Lists a directory (folders first), opens folders, opens text and pictures
+ * in separate programs on the same compositor, copies a file to the
  * name in the name field (a durable write: temporary, fsync, link,
  * directory fsync), renames to that name, makes a folder of that name and
  * deletes the selection after a second Delete. Every change syncs its
@@ -54,7 +54,7 @@ struct app
     files_app files;
     gui_file_job job;
     gui_window* window;
-    const char *editor, *font_dir;
+    const char *editor, *viewer, *font_dir;
     unsigned events, drawn_events;
     size_t drawn_count;
     int drawn_selected;
@@ -202,7 +202,16 @@ static int real_mkdir(void* context, const char* path)
 static int real_open(void* context, const char* path)
 {
     struct app* app = context;
-    if (strlen(path) >= EDITOR_PATH_MAX)
+    enum files_program program = files_program_for(path);
+    int picture = program == FILES_VIEWER;
+    const char* executable = picture ? app->viewer : app->editor;
+    struct stat status;
+    if (program == FILES_NONE || stat(executable, &status) || !S_ISREG(status.st_mode) || access(executable, X_OK))
+    {
+        report_pair("open", path, NULL, ENOENT);
+        return ENOENT;
+    }
+    if (!picture && strlen(path) >= EDITOR_PATH_MAX)
     {
         report_pair("open", path, NULL, ENAMETOOLONG);
         return ENAMETOOLONG;
@@ -216,9 +225,9 @@ static int real_open(void* context, const char* path)
     else if (child == 0)
     {
         char* with_fonts[] = {(char*)"wledit", (char*)"--font-dir", (char*)app->font_dir, (char*)path, NULL};
-        char* plain[] = {(char*)"wledit", (char*)path, NULL};
+        char* plain[] = {picture ? (char*)"wlview" : (char*)"wledit", (char*)path, NULL};
         signal(SIGPIPE, SIG_DFL);
-        execv(app->editor, app->font_dir ? with_fonts : plain);
+        execv(executable, !picture && app->font_dir ? with_fonts : plain);
         _exit(127);
     }
     report_pair("open", path, NULL, error);
@@ -479,6 +488,7 @@ int main(int argc, char** argv)
     int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = "/", *selection = NULL;
     app.editor = "/bin/wledit";
+    app.viewer = "/bin/wlview";
     for (int index = 1; index < argc; ++index)
     {
         if (!strcmp(argv[index], "--size") && index + 1 < argc)

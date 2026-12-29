@@ -335,6 +335,86 @@ int ok_users_store_cancel_add(struct ok_users_store* store)
     return 0;
 }
 
+static int names_match(int directory, const char* name, const unsigned char* data, size_t size)
+{
+    struct stat info;
+    int fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    int match = !fstat(fd, &info) && S_ISREG(info.st_mode) && !info.st_uid && !info.st_gid && info.st_nlink == 1
+                && (info.st_mode & 07777) == 0644 && info.st_size == (off_t)size;
+    while (match && size)
+    {
+        unsigned char buffer[128];
+        ssize_t n = read(fd, buffer, size < sizeof(buffer) ? size : sizeof(buffer));
+        if (n <= 0 || memcmp(buffer, data, (size_t)n))
+        {
+            match = 0;
+            break;
+        }
+        size -= (size_t)n;
+        data += n;
+    }
+    close(fd);
+    return match;
+}
+
+/* Never update a public inode in place. Readers may still hold it across a rename. */
+static void publish_names(int directory, const char* name, const char* draft, const unsigned char* data, size_t size)
+{
+    if (names_match(directory, name, data, size))
+    {
+        return;
+    }
+    if (unlinkat(directory, draft, 0) < 0 && errno != ENOENT)
+    {
+        return;
+    }
+    int fd = openat(directory, draft, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0)
+    {
+        return;
+    }
+    struct stat info;
+    int failed = fstat(fd, &info) < 0 || protected_file(&info) < 0;
+    while (!failed && size)
+    {
+        ssize_t n = write(fd, data, size);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n <= 0)
+        {
+            failed = 1;
+            break;
+        }
+        data += n;
+        size -= (size_t)n;
+    }
+    failed = failed || fchmod(fd, 0644) < 0 || ok_sync_persistent(fd) < 0;
+    if (close(fd) < 0 || failed || renameat(directory, draft, directory, name) < 0)
+    {
+        (void)unlinkat(directory, draft, 0);
+        return;
+    }
+    (void)ok_sync_persistent(directory);
+}
+
+/* The lock still covers the confirmed database. Cache failures cannot undo its commit. */
+static void refresh_names(struct ok_users_store* store)
+{
+    int saved = errno;
+    size_t size = ok_users_names(&store->observed, store->bytes, 0);
+    publish_names(store->directory, "passwd", ".passwd.tmp", store->bytes, size);
+    size = ok_users_names(&store->observed, store->bytes, 1);
+    publish_names(store->directory, "group", ".group.tmp", store->bytes, size);
+    ok_password_clear(store->bytes, sizeof(store->bytes));
+    errno = saved;
+}
+
 static int publish(struct ok_users_store* store)
 {
     int result;
@@ -363,6 +443,7 @@ static int publish(struct ok_users_store* store)
     store->recovering = 0;
     store->recovery_kind = OK_USERS_NO_CHANGE;
     store->change_index = 0;
+    refresh_names(store);
     return 0;
 uncertain:
     store->ready = 0;
@@ -383,6 +464,7 @@ int ok_users_store_confirm(struct ok_users_store* store)
         store->ready = 0;
         return -1;
     }
+    refresh_names(store);
     return 0;
 }
 

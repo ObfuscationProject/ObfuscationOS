@@ -135,6 +135,7 @@ current settings resolve it, with its kind.
 | terminal | app | 终端 / Terminal | 超级装端 / Fauxminal | 超级终端 (HyperTerminal) with 装, "to put on airs"; "Fauxminal" = faux + terminal. |
 | editor | app | 文本编辑器 / Text Editor | 被忘录 / Forgetpad | 备忘录 (memo) turned into 被忘录, "a record of what was forgotten"; "Forgetpad" = forget + notepad. |
 | files | app | 文件管理器 / Files | 文件瞒家 / Fibs | 文件管家 (file butler) with 瞒, "to hide"; "Fibs" is "files" with small lies in it. |
+| help | app | 帮助 / Help | 帮帮忙 / Help Desk | 帮帮忙 asks for a hand. The desktop has its own help desk. |
 | settings | app | 设置 / Settings | 空治中心 / Upsettings | 控制中心 (control centre) as 空治, "rule by nothing"; "Upsettings": settings that upset. |
 | tasks | app | 任务管理器 / Task Manager | 任误管理器 / Task Mangler | 任务管理器 with 误, "mistake"; "Task Mangler" for Task Manager. |
 | calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | Proposed, awaiting the owner’s decision. 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |

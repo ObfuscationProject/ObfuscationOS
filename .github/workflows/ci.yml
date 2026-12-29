@@ -528,7 +528,7 @@ jobs:
   desktop-native:
     needs: [kernel-sdk, ports, desktop-assets, desktop-reference]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 115
     strategy:
       fail-fast: false
       matrix:
@@ -599,6 +599,12 @@ jobs:
             --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b distro_image
           xmake -y -b rootfs-desktop
+      - name: Standalone desktop shell gate in QEMU
+        if: matrix.arch == 'x86_64'
+        run: |
+          python3 -B scripts/test_desktop_shell.py --arch "$ARCH" --qemu "$TOOLCHAIN/bin/qemu-system-x86_64" \
+            --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
+            --reference build/desktop/reference --out build/desktop/gate-shell --timeout 1800
       - name: Desktop workflow gate in QEMU
         # The image that ships, from power on to shut down, a second boot and
         # the recovery of every desktop service.
@@ -619,6 +625,7 @@ jobs:
             build/desktop/*/manifest.json
             build/desktop/*/build.log
             build/desktop/host-native/commands.log
+            build/desktop/gate-shell
             build/desktop/gate-workflow
   desktop-guest:
     needs: [kernel-sdk, ports, desktop-assets, desktop-reference]

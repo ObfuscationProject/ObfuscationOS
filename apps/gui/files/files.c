@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* Status texts and paths are cut to their buffers on purpose. */
 #if defined(__GNUC__) && !defined(__clang__)
@@ -407,6 +408,38 @@ static void go_up(files_app* app)
     files_chdir(app, parent);
 }
 
+enum files_program files_program_for(const char* path)
+{
+    static const char* const text[] = {".txt", ".md",   ".log", ".conf", ".cfg", ".ini",  ".csv",    ".tsv", ".json",
+                                       ".xml", ".html", ".css", ".c",    ".cc",  ".cpp",  ".h",      ".hpp", ".sh",
+                                       ".py",  ".lua",  ".js",  ".yaml", ".yml", ".toml", ".desktop"};
+    static const char* const pictures[] = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp", ".ppm"};
+    const char* slash = strrchr(path, '/');
+    const char* name = slash ? slash + 1 : path;
+    const char* extension = strrchr(name, '.');
+    if (!extension)
+    {
+        return !strcasecmp(name, "README") || !strcasecmp(name, "LICENSE") || !strcasecmp(name, "Makefile")
+                   ? FILES_EDITOR
+                   : FILES_NONE;
+    }
+    for (size_t i = 0; i < sizeof(text) / sizeof(*text); ++i)
+    {
+        if (!strcasecmp(extension, text[i]))
+        {
+            return FILES_EDITOR;
+        }
+    }
+    for (size_t i = 0; i < sizeof(pictures) / sizeof(*pictures); ++i)
+    {
+        if (!strcasecmp(extension, pictures[i]))
+        {
+            return FILES_VIEWER;
+        }
+    }
+    return FILES_NONE;
+}
+
 static void open_selected(files_app* app)
 {
     if (app->pending)
@@ -430,19 +463,25 @@ static void open_selected(files_app* app)
         files_chdir(app, path);
         return;
     }
-    int error = app->io.open(app->io.context, path);
-    if (error)
+    enum files_program program = files_program_for(path);
+    int error = program == FILES_NONE ? ENOENT : app->io.open(app->io.context, path);
+    if (error == ENOENT)
+    {
+        snprintf(message, sizeof(message), gui_text("No program for %s", "没有可打开 %s 的程序"), entry->name);
+    }
+    else if (error)
+    {
+        snprintf(message, sizeof(message), gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"), error);
+    }
+    else
     {
         snprintf(
             message,
             sizeof(message),
-            gui_text("Cannot open the editor (errno %d)", "无法打开编辑器（错误 %d）"),
-            error
+            program == FILES_VIEWER ? gui_text("Opened %s in the picture viewer", "已在图片查看器中打开 %s")
+                                    : gui_text("Opened %s in the editor", "已在编辑器中打开 %s"),
+            entry->name
         );
-    }
-    else
-    {
-        snprintf(message, sizeof(message), gui_text("Opened %s in the editor", "已在编辑器中打开 %s"), entry->name);
     }
     set_message(app, message);
 }

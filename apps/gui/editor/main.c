@@ -1,13 +1,13 @@
 /*
  * wledit: the desktop text editor (WT3.3), a Wayland client on okgui.
  *
- *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH
+ *   wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide
  *
  * Opens PATH (a missing file is a new document), edits UTF-8 text and saves
  * durably: the document goes to a new temporary file in the same directory,
  * which is written, fsync'ed and closed, published at the resolved destination, and then the
  * directory is fsync'ed; success is reported only after all of that. Keys:
- * Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
+ * Ctrl+N new, Ctrl+Shift+S save as, Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
  * unsaved changes), F10 the File menu, Tab moves the focus. The mouse and
  * Shift with the arrows, Home, End and the page keys select; Ctrl+A, C, X, V
  * use the clipboard; Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z does it again.
@@ -79,7 +79,20 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
 static int real_save(void* context, const char* path, const char* data, size_t length)
 {
     editor* ed = context;
-    return gui_document_save(ed->target, path, data, length);
+    editor_request* request = &ed->request;
+    if (!request->save_as)
+    {
+        return gui_document_save(ed->target, path, data, length);
+    }
+    if (!request->confirmed)
+    {
+        int error = gui_document_prepare(&request->target, path);
+        if (error != ENOENT)
+        {
+            return error ? error : EEXIST;
+        }
+    }
+    return gui_document_save(request->target, path, data, length);
 }
 
 static void report_file(const editor_request* request)
@@ -91,7 +104,10 @@ static void report_file(const editor_request* request)
     const char* buffer = request->data;
     if (request->save)
     {
-        gui_operation_error("OK_EDIT", "save", error);
+        if (!(request->save_as && !request->confirmed && error == EEXIST))
+        {
+            gui_operation_error("OK_EDIT", "save", error);
+        }
         gui_report(
             "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
             path_hex,
@@ -384,19 +400,23 @@ int main(int argc, char** argv)
         {
             font_dir = argv[++index];
         }
+        else if (!strcmp(argv[index], "--guide") && !path)
+        {
+            path = gui_text("/usr/share/desktop-apps/guide-en.txt", "/usr/share/desktop-apps/guide-zh.txt");
+        }
         else if (argv[index][0] != '-' && !path)
         {
             path = argv[index];
         }
         else
         {
-            fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH\n");
+            fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n");
             return 2;
         }
     }
     if (!path || strlen(path) >= 500)
     {
-        fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH\n");
+        fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n");
         return 2;
     }
     const char* name = gui_display_name("editor", "Text Editor");

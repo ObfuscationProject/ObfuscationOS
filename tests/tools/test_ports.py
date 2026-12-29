@@ -85,7 +85,7 @@ class PortsFrameworkTests(unittest.TestCase):
         requested = ports.config_lines(fragment.read_text())
         self.assertIn("CONFIG_FEATURE_EDITING_HISTORY=128", requested)
         self.assertIn("CONFIG_LAST_SUPPORTED_WCHAR=0", requested)
-        for symbol in ("BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
+        for symbol in ("STTY", "RESET", "BC", "DC", "BZIP2", "ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
                        "FEATURE_EDITING_WINCH", "FEATURE_EDITING_FANCY_PROMPT", "FEATURE_TAB_COMPLETION",
                        "UNICODE_SUPPORT", "UNICODE_USING_LOCALE", "UNICODE_WIDE_WCHARS",
                        "UNICODE_COMBINING_WCHARS", "VI", "FEATURE_VI_COLON", "FEATURE_VI_SEARCH",

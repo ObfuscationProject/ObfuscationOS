@@ -58,6 +58,19 @@ class PinTests(unittest.TestCase):
 
 
 class FontSetTests(unittest.TestCase):
+    def test_guide_pages(self):
+        pages = build_desktop.guide_pages()
+        self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
+        self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
+        for native in (True, False):
+            sources = build_desktop.source_hashes(native)
+            for path in (build_desktop.GUIDE, build_desktop.GUIDE_ZH):
+                self.assertIn(str(path.relative_to(ROOT)), sources)
+        glyphs = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
+        for page in pages.values():
+            self.assertFalse({ord(c) for c in page if c != "\n"} - glyphs)
+
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
         latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
