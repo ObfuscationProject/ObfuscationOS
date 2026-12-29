@@ -280,15 +280,17 @@ static void test_entries(const char* directory)
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
     CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
-    int screenshot = 0;
+    int screenshot = 0, calculators = 0;
     for (int index = 0; index < count; ++index)
     {
         screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
+        calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
         CHECK(gui_icon_find(all[index].icon) >= 0);
         CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
         CHECK(!index || all[index].order >= all[index - 1].order);
     }
     CHECK(screenshot == 1);
+    CHECK(calculators == 1);
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
@@ -989,7 +991,8 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_menu_size(&menu, &width, &height);
     CHECK(
         dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == (count % 3 ? -1 : count - 1)
-        && dk_menu_hit(&menu, 2, 2) == -1 && dk_menu_hit(&menu, 20, height) == -1
+        && dk_menu_hit(&menu, 20, height - 30) == (count - 1) / 3 * 3 && dk_menu_hit(&menu, 2, 2) == -1
+        && dk_menu_hit(&menu, 20, height) == -1
     );
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);

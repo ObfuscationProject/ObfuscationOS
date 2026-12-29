@@ -16,6 +16,7 @@ First boot
   administrator  `admin` in the terminal: a wrong password, then the right one;
              the command's exit status; a root shell; a client that is ended
              restores its terminal and takes its command along
+  calculator  evaluate a decimal expression and check its window against the reference
   password   Settings changes the first user's password, passwd changes it
              again. The old password must fail at unlock
   fetch      in the terminal, a file from the HTTP server by name; a word of
@@ -40,9 +41,9 @@ Second boot, same disk
 
 On the host debugfs reads the document and the fetched file. The pointer
 is the same tablet as in the launcher. Every frame
-of the greeter, the desktop and the editor is drawn again by the hosted
-reference and compared by digest; the editor's window and the login screens
-also by pixel in a screendump. The candidate window is only pictured here
+of the greeter, desktop, calculator and editor is drawn again by the hosted
+reference and compared by digest. The calculator and editor windows and
+login screens are also checked pixel by pixel in a screendump. The candidate window is only pictured here
 (scripts/test_input_method.py compares it). No password may appear on
 the serial console.
 """
@@ -421,6 +422,26 @@ def screenshot(g: Guest) -> dict:
     return {"frames": replay["frames"], "picture": name, "copied": int(saved[4])}
 
 
+def calculator(g: Guest) -> dict:
+    started(g, "calc", "OK_CALC")
+    for key, shift in ds.key_strokes("0.1+0.2\n"):
+        g.tap(key, "shift" if shift else None, ("OK_CALC ev=", 4 if shift else 2))
+    g.expect_since("OK_CALC ready", r"^OK_CALC frame=\d+ events=\d+ result=0\.3 error=0 base=0 history=1 ",
+                   "the sum of 0.1 and 0.2")
+    g.move(g.mode[0] // 2, 5)
+    report, dump = window_picture(g, "calculator", "OK_CALC")
+    script, summary = ds.app_script(report, "OK_CALC")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "calculator")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"calculator replay: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "calc")
+    differing = ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y)
+    if differing:
+        raise RuntimeError(f"calculator differs from the reference in {differing} pixels")
+    closed(g, "OK_CALC")
+    return {"frames": replay["frames"], "last": summary["frames"][-1]}
+
+
 def editor_window(g: Guest, name: str) -> dict:
     """The newest editor's frames again on the host, and its window's pixels."""
     g.move(g.mode[0] // 2, 5)  # onto the panel
@@ -767,7 +788,7 @@ def first_session(step) -> None:
     step("network", network)
     step("screenshot", screenshot)
     step("clock", lambda g: {"shown": clock(g, g.offset)})
-    for name, action in (("administrator", administrator), ("password", password),
+    for name, action in (("administrator", administrator), ("calculator", calculator), ("password", password),
                          ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("fault", fault), ("lock", lock),
                          ("ordinary-account", ordinary_account), ("reset-password", reset_password),
                          ("ordinary", ordinary), ("shut-down", again)):
@@ -792,6 +813,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    apps.FAILURES += (b"OK_CALC fail=",)
     apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),

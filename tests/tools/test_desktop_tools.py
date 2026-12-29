@@ -214,6 +214,13 @@ class BackendTests(unittest.TestCase):
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
 
+    def test_calculator_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlcalc", programs)
+            sources = build_desktop.source_hashes(native)
+            for source in (*build_desktop.CALC_CORE, build_desktop.CALC_MAIN, build_desktop.ENTRIES / "calc.desktop"):
+                self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
     def test_wayland_default(self):
         builder = Mock()
         builder.objects.side_effect = lambda group, sources, flags: sources
@@ -277,7 +284,7 @@ class BackendTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
-    def build(self, directory: Path, **changes) -> tuple[Path, str]:
+    def build(self, directory: Path, *, launchers=False, **changes) -> tuple[Path, str]:
         stage = directory / "stage/bin"
         stage.mkdir(parents=True)
         files = {}
@@ -285,6 +292,13 @@ class AdmissionTests(unittest.TestCase):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
+        if launchers:
+            entries = stage.parent / "share/applications"
+            entries.mkdir(parents=True)
+            for launcher in build_desktop.launcher_files():
+                target = entries / launcher.name
+                target.write_bytes(launcher.read_bytes())
+                files[target.relative_to(directory).as_posix()] = build_desktop.wl.digest(target)
         if changes.get("backend") == "native":
             dictionary = stage.parent / "share/okgui/pinyin.dat"
             dictionary.parent.mkdir(parents=True)
@@ -385,6 +399,28 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/bin/wlterm").write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
+
+    def test_calculator_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, digest = self.build(root / "desktop", launchers=True)
+            manifest = build_desktop.admit(build, digest, "x86_64")
+            self.assertIn("wlcalc", manifest["programs"])
+            out = root / "image"
+            (out / "bin").mkdir(parents=True)
+            args = SimpleNamespace(desktop_build=build, desktop_backend="wayland", objcopy="objcopy")
+
+            def strip(command, check):
+                self.assertEqual(command[:2], ["objcopy", "--strip-all"])
+                Path(command[3]).write_bytes(Path(command[2]).read_bytes())
+
+            with patch.object(stage_rootfs.subprocess, "run", side_effect=strip):
+                stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            del manifest["files"]["stage/share/applications/calc.desktop"]
+            with self.assertRaisesRegex(SystemExit, "calc.desktop"):
+                stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            self.assertEqual((out / "bin/wlcalc").stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wlcalc", (out / "usr/share/applications/calc.desktop").read_text())
 
     def test_stale_session_programs(self):
         for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c", "apps/session/appearance.h"):
@@ -601,6 +637,15 @@ class MarkerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ds.app_script(ready + broken, "OK_TASKS")
 
+    def test_calc_script(self):
+        text = ("OK_CALC ready window=580x390 font=14 mode=math language=1 title=6162\n"
+                "OK_CALC ev=1 key=28 mods=0 pressed=1\n"
+                "OK_CALC frame=1 events=1 result=0.3 error=0 base=0 history=1 focus=1 digest=0x00000011\n")
+        script, summary = ds.app_script(text, "OK_CALC")
+        self.assertEqual(script, ["calc 580 390 14 6162", "language 1", "key 28 0 1", "frame 1 1 00000011 1"])
+        self.assertEqual(summary["frames"][0]["state"], "result=0.3 error=0 base=0 history=1")
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
     def test_tasks_script(self):
         text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
                 "OK_TASKS ev=1 sample=54203120\n"
@@ -654,6 +699,7 @@ class RegistryTests(unittest.TestCase):
                          "screenshot",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
+        self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
         # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0010);

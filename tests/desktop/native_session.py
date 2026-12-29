@@ -46,6 +46,7 @@ def main():
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
                    "wlshot": desktop.SHOT_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
+                   "wlcalc": desktop.CALC_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
                    "pinyin": desktop.native_ime.ENGINE[0]}
         assert set(entries) == set(desktop.NATIVE_PROGRAMS) - {"desktop-settings", "admin", "passwd"}
