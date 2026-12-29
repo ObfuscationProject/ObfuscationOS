@@ -284,8 +284,9 @@ standalone Wayland backend keeps its own keyboard handling.
   and Escape to close. The native toolkit also handles volume down,
   volume up and mute keys in the focused window. Window v3 sends these
   keys to the focused client, so other toolkits may handle them differently.
-  The panel checks the mixer every five seconds, or every second with
-  Settings open. Opening the volume slider also requests current levels.
+  The panel subscribes to master changes. If a subscription fails it
+  checks every five seconds, or every second with Settings open.
+  Opening the volume slider also requests current levels.
 - **Launcher** merges the image's `/usr/share/applications` with
   [store launcher entries](PACKAGES.md#store-launcher-entries) in numeric
   order, then by ID. Each page holds up to nine programs at 640×480 and
@@ -344,16 +345,17 @@ standalone Wayland backend keeps its own keyboard handling.
 The shell watches the system and user settings in their parent directories
 on both backends. A replacement or write triggers a settings read and an
 appearance report if needed. Queue overflow also triggers a fresh read.
-The shell checks network metadata every five seconds, or every second
-while Settings is open. Only settings files without a working watch use
-that interval. If the package watch fails, the open menu uses it too.
+The shell also watches the network report and the time zone.
+Without a working watch it checks every five seconds, or every second
+while Settings is open. If the package watch fails, the open menu uses
+that interval too.
 It reads a changed network report even if the size stayed the same.
 The shell stops at a complete set of interface, method, address and
 gateway lines. A report without all four is read to the end within 4 KiB.
 The shell and greeter load language, name style and wallpaper from the
 same settings snapshot on each refresh.
 The next clock minute, notice expiry and close deadline can wake the
-shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
+shell sooner. See the [hosted idle measurements](qualification/IDLE_WAKEUPS.md).
 
 ### Notifications
 

@@ -953,6 +953,10 @@ static void leave(struct terminal* terminal)
     {
         hangup(terminal);
     }
+    else
+    {
+        schedule(terminal, 50);
+    }
 }
 
 static int confirm_close(struct terminal* terminal, const gui_key* key)
@@ -1089,8 +1093,12 @@ static int collect_child(struct terminal* terminal)
     if (terminal->child > 0)
     {
         int status = 0;
-        pid_t done = waitpid(terminal->child, &status, WNOHANG);
-        if (!done || (done < 0 && errno == EINTR))
+        pid_t done;
+        do
+        {
+            done = waitpid(terminal->child, &status, WNOHANG);
+        } while (done < 0 && errno == EINTR);
+        if (!done)
         {
             return 0;
         }
@@ -1137,7 +1145,9 @@ static void hangup(struct terminal* terminal)
     terminal->queue_length = terminal->queue_done = 0;
     terminal->retry_ms = 0;
     reset_field(terminal);
-    schedule(terminal, 50);
+    /* SIGCHLD still wakes us after the last slave closes. Only an
+     * explicit close has a deadline for a child that ignores SIGHUP. */
+    schedule(terminal, terminal->leaving ? 50 : 0);
     reap_child(terminal);
 }
 
@@ -1160,7 +1170,9 @@ static void child_signal(int number)
 {
     (void)number;
     int saved = errno;
-    (void)!write(child_pipe[1], "", 1);
+    while (write(child_pipe[1], "", 1) < 0 && errno == EINTR)
+    {
+    }
     errno = saved;
 }
 
@@ -1170,6 +1182,11 @@ static void child_ended(struct terminal* terminal)
 {
     if (!collect_child(terminal))
     {
+        return;
+    }
+    if (terminal->master < 0)
+    {
+        reap_child(terminal);
         return;
     }
     for (int turn = 0; turn < LAST_READS && terminal->master >= 0; ++turn)
@@ -2129,7 +2146,7 @@ static void tab_timer(void* user)
                 strcpy(t->picture.title, t->term.title);
             }
         }
-        again |= t->pending_frame || t->retry_ms || t->master < 0;
+        again |= t->pending_frame || t->retry_ms || t->leaving;
     }
     if (!again)
     {

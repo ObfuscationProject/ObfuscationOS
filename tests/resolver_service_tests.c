@@ -512,6 +512,8 @@ static int t_clock(clockid_t id, struct timespec* value)
     return 0;
 }
 
+#include "idle_clock.h"
+
 static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     if (daemon_poll_stop == 2)
@@ -525,6 +527,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
     if (daemon_poll_stop)
     {
         assert(timeout == -1 && fds->events == POLLIN);
+        advance(idle_quiet(timeout));
         errno = EIO;
         return -1;
     }

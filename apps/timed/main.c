@@ -1,3 +1,4 @@
+#include "../lib/child_events.h"
 #include "../lib/publish.h"
 #include "../lib/server_wait.h"
 #include "../lib/startup.h"
@@ -11,6 +12,7 @@
 #include <stdio.h>
 
 static pid_t sync_pid;
+static int sync_events = -1;
 static const char sync_path[] = "/run/timed.sync";
 
 static void sync_status(const char* state)
@@ -65,6 +67,8 @@ static int configure(const struct ts_request* request)
     {
         return -1;
     }
+    /* Readiness is level triggered, including an exit before this open. */
+    sync_events = child_events_open();
     sync_status("pending");
     return 0;
 }
@@ -106,26 +110,23 @@ int main(int argc, char** argv, char** environment)
             pid_t ended = waitpid(sync_pid, &status, WNOHANG);
             if (ended == sync_pid || (ended < 0 && errno != EINTR))
             {
+                if (sync_events >= 0)
+                {
+                    close(sync_events);
+                    sync_events = -1;
+                }
                 sync_status(ended > 0 && WIFEXITED(status) && !WEXITSTATUS(status) ? "ok" : "failed");
                 sync_pid = 0;
             }
-            else if (!step && server.client.fd < 0)
-            {
-                struct pollfd wait = {.fd = server.listener, .events = POLLIN};
-                if (poll(&wait, 1, 200) < 0 && errno != EINTR)
-                {
-                    server_backoff(50);
-                }
-                continue;
-            }
         }
-        if (server_wait(
+        if (server_wait_with_child(
                 step,
                 server.listener,
                 server.client.fd,
                 server.client.reply.size != 0,
                 &server.client.deadline,
-                ts_clock
+                ts_clock,
+                sync_pid > 0 ? &sync_events : 0
             )
             < 0)
         {
@@ -134,6 +135,10 @@ int main(int argc, char** argv, char** environment)
     }
 done:
     perror("timed");
+    if (sync_events >= 0)
+    {
+        close(sync_events);
+    }
     ts_server_close(&server);
     return 1;
 }

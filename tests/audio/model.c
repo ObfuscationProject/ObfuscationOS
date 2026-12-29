@@ -1,5 +1,6 @@
 /* The real protocol loop, with a device that consumes one period per tick. */
 #include <ok/uapi/audio.h>
+#include "../idle_clock.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -42,6 +43,7 @@ static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
         if (idle_pass++ == 1)
         {
             assert(count == 2 && timeout == -1 && fds[1].events == POLLIN);
+            idle_quiet(timeout);
             fds[0].revents = POLLIN;
         }
         else
@@ -585,6 +587,38 @@ static void backpressure(void)
     assert(!blocked(&s, c) && other->count == 1);
 }
 
+static void panel_watch(void)
+{
+    static struct server s;
+    for (int i = 0; i < CLIENTS; ++i)
+    {
+        s.clients[i].fd = -1;
+    }
+    mix_init(&s.mix, NULL);
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    struct client* panel = s.clients;
+    panel->fd = pair[0];
+    struct audio_request request = {.version = AUDIO_VERSION, .action = AUDIO_WATCH, .serial = 1};
+    assert(write(pair[1], &request, sizeof request) == sizeof request);
+    assert(!step_client(&s, panel, POLLIN, 1) && panel->watching);
+    while (panel->replying)
+    {
+        assert(!step_client(&s, panel, POLLOUT, 2));
+    }
+    struct audio_reply snapshot;
+    assert(read(pair[1], &snapshot, sizeof snapshot) == sizeof snapshot && !snapshot.error);
+    assert(snapshot.state.master.volume == s.mix.prefs.master.volume);
+    idle_quiet(timeout_ms(&s, 2));
+    action(&s.mix, AUDIO_VOLUME, 40, "player");
+    notify_panel(&s);
+    assert(panel->fd >= 0);
+    action(&s.mix, AUDIO_MUTE, -1, "");
+    notify_panel(&s);
+    assert(panel->fd < 0 && !read(pair[1], &snapshot, sizeof snapshot));
+    close(pair[1]);
+}
+
 static void protocol(void)
 {
     static struct server s;
@@ -663,6 +697,7 @@ int main(int argc, char** argv)
         idle();
         persistence();
         backpressure();
+        panel_watch();
         protocol();
         return 0;
     }

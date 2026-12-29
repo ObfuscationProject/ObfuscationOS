@@ -78,8 +78,9 @@ loss clears the IPv4 configuration and restores any image fallback.
 Taking the interface down or changing the policy closes the old transport
 and restarts acquisition.
 
-Netd samples the carrier once per second, so a shorter interruption can
-pass unseen. When the cable is back it asks for the held address again
+Without route multicast netd samples the carrier once per second, so a
+shorter interruption can pass unseen. When the cable is back it asks
+for the held address again
 (RFC 2131 INIT-REBOOT). A refusal, or no answer to `dhcp-attempts`
 requests, starts a new acquisition at once. Without a lease the DHCP
 retry follows at once instead of after its pause. The kernel solicits
@@ -87,8 +88,10 @@ routers itself; IPv6 routes, name servers and preferred addresses that no
 router repeats within 15 seconds go away. This needs a driver that reports
 its carrier: the wired drivers and virtio-net do.
 
-Netd checks the link and IPv6 snapshots about once per second and only
-rewrites changed files. It interleaves DHCP and advertised recursive
+Netd refreshes stable IPv6 snapshots every five seconds and only
+rewrites changed files. Link changes and route notifications trigger
+earlier refreshes. See [Idle wakeups](IDLE_WAKEUPS.md) for fallbacks.
+It interleaves DHCP and advertised recursive
 servers in the three resolver slots, removing duplicates. Manual DNS
 replaces automatic servers. A regular administrator-supplied
 `/etc/resolv.conf` retains priority over the generated file.

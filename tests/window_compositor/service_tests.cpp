@@ -3,6 +3,7 @@
 #include <ok/uapi/input.h>
 #include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
+#include "../idle_clock.h"
 
 #define SHOT_SOCKET "screenshot.sock"
 #define GUI_DISPLAY_SOCKET "display.sock"
@@ -482,9 +483,9 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         {
             if (!registration)
             {
-                // A quiet minute with only the manager and the listeners.
-                assert(timeout == -1 && frames == 1);
-                elapsed += 60000;
+                // A quiet ten minutes with only the manager and the listeners.
+                elapsed += idle_quiet(timeout);
+                assert(frames == 1);
             }
             assert(count > 2);
             register_user();

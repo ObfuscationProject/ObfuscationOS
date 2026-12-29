@@ -63,6 +63,9 @@ The kernel has no device event channel to user space, so hot changes are
 seen by the next rescan (`interval-ms`, default 500): a PTY pair allocated
 or released, a CPU taken offline or online through
 `/sys/devices/system/cpu/cpuN/online`, a seat device attached.
+For the eight permanent character nodes, a matching directory name and
+inode let devd reuse the published metadata. Mutable devices still require
+a lookup every pass. See [Idle wakeups](qualification/IDLE_WAKEUPS.md).
 
 `devctl list` prints the snapshot; `devctl wait GENERATION [MS]` waits until
 the generation exceeds GENERATION (a client's change notification without a

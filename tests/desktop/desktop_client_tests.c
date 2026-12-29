@@ -29,7 +29,14 @@ static int model_peer(int fd, int level, int option, void* value, socklen_t* siz
 #define gui_shell_watch test_watch
 #define gui_shell_unwatch test_unwatch
 #define sc_start test_start
+#include "../../lib/audio/protocol.h"
+#undef AUDIO_GRANT
+#define AUDIO_GRANT "grant"
+#define audio_watch model_mixer
+static int subscriptions;
+static int model_mixer(struct audio_state* state);
 #include "../../lib/netproto/include/netproto/netproto.h"
+#include "../idle_clock.h"
 #include "desktop.h"
 
 #include <assert.h>
@@ -250,7 +257,7 @@ static void remote_actions(void)
     static struct desktop d;
     dk_entry entry = {0};
     d.entries = &entry;
-    d.key_listener = d.key_fd = -1;
+    d.key_listener = d.key_fd = d.mixer = -1;
     d.spaces.count = 2;
     toplevel(&d, 12, getpid() + 1, GUI_TOPLEVEL_ACTIVATED, "one", "First");
     toplevel(&d, 13, getpid(), 0, "two", "Second");
@@ -300,7 +307,7 @@ static struct desktop* action_model(void)
     memset(&d, 0, sizeof(d));
     memset(entries, 0, sizeof(entries));
     d.entries = entries;
-    d.key_listener = d.key_fd = d.control = -1;
+    d.key_listener = d.key_fd = d.control = d.mixer = -1;
     d.fonts = desktop.fonts;
     d.refresh_due = ms + 60000;
     d.spaces.count = 2;
@@ -836,11 +843,20 @@ static void net_file(const char* content)
     assert(f && fputs(content, f) >= 0 && !fclose(f) && !rename("next", "state"));
 }
 
+static int model_mixer(struct audio_state* state)
+{
+    state->master.volume = ++subscriptions == 1 ? 40 : 50;
+    return open(AUDIO_GRANT, O_RDONLY);
+}
+
 static void idle(struct desktop* d)
 {
     memset(d->surfaces, 0, sizeof(d->surfaces));
     memset(redraws, 0, sizeof(redraws));
     d->net_path = "state";
+    assert(!setenv(AUDIO_CHANNEL, "-1", 1));
+    FILE* grant = fopen(AUDIO_GRANT, "w");
+    assert(grant && !fclose(grant));
     net_file("address 192.0.2.1\n");
     tick(d);
     assert(reads == 1 && d->panel.net == DK_NET_UP);
@@ -850,16 +866,18 @@ static void idle(struct desktop* d)
     d->surfaces[SURFACE_PANEL].layer = (gui_layer*)((char*)d + SURFACE_PANEL);
     d->surfaces[SURFACE_BACKGROUND].layer = (gui_layer*)d;
     d->surfaces[SURFACE_BACKGROUND].shown = 1;
-    unsigned wakes = 0;
-    while (ms < 600000)
+    assert(d->watches[NETWORK].fd >= 0 && d->watches[TIME_ZONE].fd >= 0);
+    struct idle_clock idle = {0};
+    while (idle_wait(&idle, interval))
     {
-        assert(interval > 0 && interval <= 5000);
-        ms += interval;
+        ms = (unsigned)idle.elapsed;
         tick(d);
-        assert(++wakes <= 120);
     }
-    assert(wakes == 120 && clock_frames == 10 && reads == 1);
+    assert(idle.wakes == 10 && clock_frames == 10 && reads == 1);
     assert(!redraws[SURFACE_PANEL] && !redraws[SURFACE_BACKGROUND]);
+    assert(d->mixer >= 0 && subscriptions == 1 && d->panel.volume == 40);
+    ready(d, d->mixer, POLLHUP);
+    assert(d->mixer >= 0 && subscriptions == 2 && d->panel.volume == 50);
     /* An open Settings window is watched closely, and only then. */
     toplevel(d, 90, 0, 0, "org.obfuscationos.settings", "Settings");
     assert(interval == 1);
@@ -868,21 +886,37 @@ static void idle(struct desktop* d)
     toplevel_removed(d, 90);
     ms += 1000;
     tick(d);
-    assert(interval == 5000);
+    assert(interval == 59000);
     memset(redraws, 0, sizeof(redraws));
-    printf("idle seconds=600 wakes=%u clock=%d network_reads=%d background=0\n", wakes, clock_frames, reads - 1);
+    printf("idle seconds=600 wakes=%d clock=%d network_reads=%d background=0\n", idle.wakes, clock_frames, reads - 1);
     net_file("address 192.0.2.2\n");
-    ms += 5000;
-    tick(d);
+    ready(d, d->watches[NETWORK].fd, POLLIN);
     assert(reads == 2 && !strcmp(d->net.address, "192.0.2.2") && !redraws[SURFACE_PANEL]);
+    /* A lost watch and a refused reattach restore the old metadata check. */
+    ms += 4000;
+    deny_watch = 1;
+    ready(d, d->watches[NETWORK].fd, POLLHUP);
+    assert(d->watches[NETWORK].fd < 0 && interval == 5000);
+    struct idle_clock fallback = {0};
+    while (idle_wait(&fallback, interval))
+    {
+        ms += interval;
+        tick(d);
+    }
+    assert(fallback.wakes == 120 && clock_frames == 20 && reads == 3);
+    assert(!unlink(AUDIO_GRANT));
+    ready(d, d->mixer, POLLHUP);
+    assert(d->mixer < 0 && !d->panel.sound);
+    unsetenv(AUDIO_CHANNEL);
+    memset(redraws, 0, sizeof(redraws));
     net_file("interface eth0\n");
-    wall_offset += 48; /* a second to the next minute */
+    wall_offset += 49; /* a second to the next minute */
     ms += 5000;
     tick(d);
     assert(d->panel.net == DK_NET_WAIT && redraws[SURFACE_PANEL] == 1 && interval == 1000);
     ms += 1000;
     tick(d);
-    assert(clock_frames == 11 && reads == 3 && interval == 4000);
+    assert(clock_frames == 21 && reads == 4 && interval == 4000);
     notify(d, "Network", "test");
     ms += 4000;
     tick(d);
@@ -898,6 +932,9 @@ static void idle(struct desktop* d)
     ms += 5000;
     tick(d);
     assert(d->net.state == DK_NET_UP && !strcmp(d->net.address, "192.0.2.3"));
+    deny_watch = 0;
+    stop_watch(d, &d->watches[TIME_ZONE]);
+    stop_watch(d, &d->watches[USER_SETTINGS]);
     unlink("state");
 }
 
@@ -1329,6 +1366,7 @@ int main(int argc, char** argv)
     write_settings("locale = en\n");
     gui_names_load(NULL, NULL);
     struct desktop* d = &desktop;
+    d->mixer = -1;
     for (int i = 0; i < WATCH_COUNT; i++)
     {
         d->watches[i].fd = -1;

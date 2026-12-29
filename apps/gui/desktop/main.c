@@ -120,6 +120,8 @@ enum
     SYSTEM_SETTINGS,
     USER_SETTINGS,
     STORE,
+    NETWORK,
+    TIME_ZONE,
     WATCH_COUNT
 };
 
@@ -178,7 +180,7 @@ struct desktop
     pg_table programs;
 #endif
     const char* input_method;
-    int im_listen, im_fd;
+    int im_listen, im_fd, mixer;
     char im_path[108], im_line[96];
     size_t im_used;
     struct file_stamp settings[2];
@@ -266,10 +268,38 @@ static int sound_granted(void)
     return getenv(AUDIO_CHANNEL) && !stat(AUDIO_GRANT, &st);
 }
 
+static void stop_mixer_watch(struct desktop* d)
+{
+    gui_shell_unwatch(d->shell, d->mixer);
+    close(d->mixer);
+    d->mixer = -1;
+}
+
 static void sound(struct desktop* d, enum audio_action action, int value)
 {
     struct audio_state state = {0};
-    int available = sound_granted() && !audio_control(action, NULL, value, &state);
+    int available = sound_granted();
+    if (available && action == AUDIO_GET && d->mixer < 0 && (d->mixer = audio_watch(&state)) >= 0)
+    {
+        if (gui_shell_watch(d->shell, d->mixer, POLLIN))
+        {
+            close(d->mixer);
+            d->mixer = -1;
+        }
+    }
+    else if (available)
+    {
+        available = !audio_control(action, NULL, value, &state);
+    }
+    if (!available && d->mixer >= 0)
+    {
+        stop_mixer_watch(d);
+    }
+    if (d->mixer < 0 && getenv(AUDIO_CHANNEL) && d->refresh_due == UINT64_MAX)
+    {
+        d->refresh_due = gui_now_ms() + REFRESH_MS;
+        schedule(d);
+    }
     if (available != d->panel.sound || state.master.volume != d->panel.volume || state.master.muted != d->panel.muted)
     {
         d->panel.sound = available;
@@ -760,6 +790,11 @@ static void open_popup(struct desktop* d, int kind)
     if (open_surface(d, kind, &options))
     {
         close_popups(d);
+    }
+    else if (kind == SURFACE_MENU && d->store_root && d->watches[STORE].fd < 0)
+    {
+        d->refresh_due = gui_now_ms();
+        schedule(d);
     }
 }
 
@@ -2424,16 +2459,27 @@ static void read_settings(struct desktop* d)
             continue;
         }
         const char* path = i == SYSTEM_SETTINGS ? GUI_SETTINGS : own;
+        watch_file(d, i, path);
         if (stamp_changed(&d->settings[i], path))
         {
             changed = 1;
-            watch_file(d, i, path);
         }
     }
     if (changed)
     {
         apply_settings(d);
     }
+}
+
+static int needs_refresh(const struct desktop* d)
+{
+    return (getenv(AUDIO_CHANNEL) && d->mixer < 0) || d->appearance.fd >= 0 || (d->session && !d->reported[0])
+           || d->watches[NETWORK].fd < 0 || d->net_stamp.size <= 0 || d->watches[TIME_ZONE].fd < 0
+           || d->watches[USER_SETTINGS].fd < 0
+           || (d->watches[SYSTEM_SETTINGS].fd < 0 && !getenv("OKGUI_SETTINGS")
+               && strcmp(gui_settings_path(), GUI_SETTINGS))
+           || (d->store_root && d->watches[STORE].fd < 0 && d->surfaces[SURFACE_MENU].layer)
+           || (d->surfaces[SURFACE_BACKGROUND].layer && !d->surfaces[SURFACE_BACKGROUND].shown);
 }
 
 /* Also covers idle locks. A slow reply must never hold up a power request. */
@@ -2457,9 +2503,13 @@ static void report_appearance(struct desktop* d)
         }
     }
     char look[SS_LOOK_SIZE] = {'0' + gui_names_locale(), '0' + gui_names_style(), '0' + d->wallpaper, 0};
-    if (strcmp(look, d->reported) && !sc_start(&d->appearance, d->sessiond, SC_APPEARANCE, look, d->session, NULL, 0))
+    if (strcmp(look, d->reported))
     {
-        memcpy(d->reported, look, sizeof(look));
+        d->reported[0] = 0;
+        if (!sc_start(&d->appearance, d->sessiond, SC_APPEARANCE, look, d->session, NULL, 0))
+        {
+            memcpy(d->reported, look, sizeof(look));
+        }
     }
 }
 
@@ -2523,7 +2573,7 @@ static void tick(void* user)
     }
     if (d->space_due && ms >= d->space_due)
     {
-        d->space_due = ms + 60000;
+        d->space_due = 0;
         struct statvfs fs;
         if (!statvfs("/", &fs))
         {
@@ -2559,6 +2609,10 @@ static void tick(void* user)
         }
     }
 #endif
+    if (d->watches[TIME_ZONE].fd < 0 && ms >= d->refresh_due)
+    {
+        watch_file(d, TIME_ZONE, TS_ZONE_PATH);
+    }
     time_t now = time(NULL);
     struct tm local;
     int minutes;
@@ -2572,6 +2626,10 @@ static void tick(void* user)
         localtime_r(&now, &local);
     }
     d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
+    if (!d->space_due || d->space_due > d->minute_due)
+    {
+        d->space_due = d->minute_due;
+    }
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
 #ifdef OK_GUI_NATIVE
@@ -2594,12 +2652,21 @@ static void tick(void* user)
     }
     if (ms >= d->refresh_due)
     {
-        d->refresh_due = ms + (settings_open(d) ? SETTINGS_REFRESH_MS : REFRESH_MS);
-        sound(d, AUDIO_GET, 0);
+        if (d->mixer < 0)
+        {
+            sound(d, AUDIO_GET, 0);
+        }
         read_settings(d);
         report_appearance(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
-        read_net(d);
+        if (d->watches[NETWORK].fd < 0 || d->net_stamp.size <= 0)
+        {
+            if (d->watches[NETWORK].fd < 0)
+            {
+                watch_file(d, NETWORK, d->net_path);
+            }
+            read_net(d);
+        }
         if (d->store_root && d->watches[STORE].fd < 0 && d->surfaces[SURFACE_MENU].layer)
         {
             refresh_menu(d);
@@ -2608,6 +2675,7 @@ static void tick(void* user)
         {
             gui_layer_redraw(background->layer); /* there may be room for it by now */
         }
+        d->refresh_due = settings_open(d) ? ms + SETTINGS_REFRESH_MS : needs_refresh(d) ? ms + REFRESH_MS : UINT64_MAX;
     }
     if (d->surfaces[SURFACE_NOTICE].layer && d->notice_due && ms >= d->notice_due)
     {
@@ -2620,6 +2688,12 @@ static void tick(void* user)
 static void ready(void* user, int fd, short revents)
 {
     struct desktop* d = user;
+    if (fd == d->mixer)
+    {
+        stop_mixer_watch(d);
+        sound(d, AUDIO_GET, 0);
+        return;
+    }
 #ifdef OK_GUI_NATIVE
     if (fd == d->key_listener)
     {
@@ -2650,12 +2724,26 @@ static void ready(void* user, int fd, short revents)
             {
                 watch_store(d);
             }
+            else if (i == NETWORK || i == TIME_ZONE)
+            {
+                watch_file(d, i, i == NETWORK ? d->net_path : TS_ZONE_PATH);
+            }
             else
             {
                 watch_file(d, i, i == SYSTEM_SETTINGS ? GUI_SETTINGS : gui_settings_path());
             }
         }
-        if (changes && i == STORE)
+        if (changes && i == NETWORK)
+        {
+            /* Same length and timestamp can still mean different bytes. */
+            d->net_stamp.size = -1;
+            read_net(d);
+        }
+        else if (changes && i == TIME_ZONE)
+        {
+            tick(d);
+        }
+        else if (changes && i == STORE)
         {
             if (d->store_loaded)
             {
@@ -2666,6 +2754,11 @@ static void ready(void* user, int fd, short revents)
         {
             apply_settings(d);
             report_appearance(d);
+        }
+        if (changes && needs_refresh(d) && d->refresh_due == UINT64_MAX)
+        {
+            d->refresh_due = gui_now_ms() + REFRESH_MS;
+            schedule(d);
         }
         return;
     }
@@ -2784,7 +2877,7 @@ int main(int argc, char** argv)
     d.sessiond = SC_PATH;
     d.net_path = "/run/netd/state";
     d.input_method = INPUT_METHOD;
-    d.appearance.fd = d.call.fd = d.im_fd = d.im_listen = -1;
+    d.appearance.fd = d.call.fd = d.im_fd = d.im_listen = d.mixer = -1;
     for (int index = 1; index < argc; ++index)
     {
         const char** target = !strcmp(argv[index], "--sessiond")       ? &d.sessiond
@@ -2903,6 +2996,12 @@ int main(int argc, char** argv)
     {
         return fail("surfaces");
     }
+    /* The first wallpaper may need a retry after the startup tick. */
+    if (d.refresh_due == UINT64_MAX)
+    {
+        d.refresh_due = gui_now_ms() + REFRESH_MS;
+        schedule(&d);
+    }
     gui_report(
         "OK_DESKTOP ready output=%dx%d entries=%d skipped=%d session=%u\n",
         width,
@@ -2971,6 +3070,10 @@ int main(int argc, char** argv)
     for (int i = 0; i < WATCH_COUNT; ++i)
     {
         stop_watch(&d, &d.watches[i]);
+    }
+    if (d.mixer >= 0)
+    {
+        stop_mixer_watch(&d);
     }
     gui_shell_close(d.shell);
     for (int index = 0; index < SURFACES; ++index)

@@ -12,12 +12,17 @@
 
 enum
 {
+    AUDIO_WATCH = 8,
     AUDIO_OPEN = 16,
     AUDIO_DATA,
     AUDIO_DRAIN,
     AUDIO_FRAMES = 960,
     AUDIO_BYTES = 3840
 };
+
+/* A snapshot and a one-shot watch on the same connection. Close and
+ * subscribe again on readability or hangup (master changed or service lost). */
+int audio_watch(struct audio_state* state);
 
 struct audio_grant
 {

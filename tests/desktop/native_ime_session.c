@@ -2,6 +2,7 @@
 #define main pinyin_main
 #include "../../apps/gui/ime/native_main.c"
 #undef main
+#include "../idle_clock.h"
 #include "native_ime_dict.h"
 
 #include <fcntl.h>
@@ -244,7 +245,7 @@ static void idle(void)
     {
         fds[i].fd = -1;
     }
-    assert(wait_time(1000, 0, 0, &panel, fds, streams, admitted) == -1);
+    idle_quiet(wait_time(1000, 0, 0, &panel, fds, streams, admitted));
     assert(wait_time(1000, 0, 1, &panel, fds, streams, admitted) == SAVE_MS);
     assert(wait_time(1000, 1400, 0, &panel, fds, streams, admitted) == 400);
     panel.fd = -1;
@@ -281,7 +282,9 @@ int main(void)
     ++learn.entries[0].count;
     learn.changed = 1;
     words_save(&words, &learn);
-    words_collect(&words, &learn, 1);
+    struct pollfd done = {.fd = words.completion[0], .events = POLLIN};
+    assert(poll(&done, 1, 5000) == 1 && (done.revents & POLLHUP));
+    words_collect(&words, &learn, 0);
     assert(!words.running && learn.changed);
     size_t size;
     char* data;

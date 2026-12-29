@@ -104,7 +104,8 @@ class NetprotoHosted(unittest.TestCase):
         static = Path(self.temp.name) / "static.conf"
         static.write_text("dhcp no\naddress 192.0.2.9/24\n")
         for scene, chosen in (("bad-router", config), ("bad-route", config), ("host", config), ("refused", fallback),
-                              ("ignored", fallback), ("static", static), ("boot", config), ("replug", config)):
+                              ("ignored", fallback), ("static", static), ("boot", config), ("replug", config),
+                              ("idle", static), ("watch", static)):
             with self.subTest(scene=scene):
                 subprocess.run([binary, "--scene", scene, "-c", chosen], check=True, timeout=8, capture_output=True)
 
@@ -113,7 +114,7 @@ class NetprotoHosted(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_control_tests.c"),
                         "-o", str(binary)], check=True)
         for case in ("boot", "retry", "dhcp", "disconnected", "short", "expired", "probe", "probe-short", "offline",
-                     "policy", "broken", "online"):
+                     "policy", "broken", "online", "offline-watch", "policy-watch"):
             with self.subTest(case=case):
                 subprocess.run([binary, case], check=True, timeout=8)
 

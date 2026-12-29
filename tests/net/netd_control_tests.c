@@ -1,6 +1,9 @@
 /* A silent DHCP server, a simulated interface and a connected control client. */
 #include "../../apps/net/net.c"
 #include "../../apps/net/netcfg.h"
+#include "../idle_clock.h"
+
+#include <sys/inotify.h>
 
 #include <assert.h>
 #include <stdlib.h>
@@ -14,6 +17,14 @@ static struct netcfg_view view = {.up = 1, .running = 1, .have_mac = 1};
 static int pair[2], retry, to_dhcp, short_reply, expired, attempts, closed, published;
 static uint64_t elapsed;
 static int probing, offline, policy, broken, staged, removed, opened;
+static int watched, changes[2], parents;
+
+static int add_watch(int fd, const char* path, unsigned mask)
+{
+    assert(fd == changes[0] && !strcmp(path, parents ? "/etc/okgui" : "/etc"));
+    assert((mask & IN_MOVED_TO) && (mask & IN_DELETE));
+    return ++parents;
+}
 
 static int profile(const char* path, char* bytes, size_t* size)
 {
@@ -64,13 +75,31 @@ static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
 {
     if (policy)
     {
+        if (watched)
+        {
+            assert(parents == 2 && count == 4 && entries[3].fd == changes[0] && !elapsed && timeout == 1000);
+            elapsed = 50;
+            struct inotify_event event = {.wd = 1, .mask = IN_MOVED_TO};
+            assert(write(changes[1], &event, sizeof event) == sizeof event);
+            entries[3].revents = POLLIN;
+            return 1;
+        }
         elapsed += (unsigned)timeout;
         assert(elapsed < 10000);
         return 0;
     }
     if (offline && !view.have_address)
     {
-        assert(entries[0].fd == -1 && count == 2 && !published);
+        assert(entries[0].fd == -1 && count == (watched ? 4u : 2u) && !published);
+        if (watched)
+        {
+            assert(parents == 2 && entries[3].fd == changes[0]);
+            idle_quiet(timeout);
+        }
+        else
+        {
+            assert(timeout == 1000);
+        }
         entries[1].revents = POLLIN;
         return 1;
     }
@@ -181,7 +210,7 @@ static int link_file(const char* target, const char* path)
 static int rename_file(const char* from, const char* to)
 {
     (void)from;
-    assert(policy && staged && elapsed >= 2000 && !strcmp(to, NET_RESOLV_DYNAMIC));
+    assert(policy && staged && elapsed == (watched ? 50u : 2000u) && !strcmp(to, NET_RESOLV_DYNAMIC));
     exit(0);
 }
 
@@ -189,7 +218,7 @@ static int policy_file(const char* path, struct stat* info)
 {
     if (!strcmp(path, NET_POLICY_PATH) ? policy || broken : offline)
     {
-        *info = (struct stat){.st_ino = elapsed < 2000 ? 1 : 2};
+        *info = (struct stat){.st_ino = elapsed < (watched ? 50u : 2000u) ? 1 : 2};
         return 0;
     }
     errno = ENOENT;
@@ -223,7 +252,9 @@ static int sync_directory(int fd)
 #define fsync sync_directory
 #define unlink remove_file
 #define geteuid() 0
-#define socket(domain, type, protocol) ((domain) == AF_UNIX ? CONTROL : UDP)
+#define inotify_init1(flags) (watched ? changes[0] : -1)
+#define inotify_add_watch add_watch
+#define socket(domain, type, protocol) ((domain) == AF_NETLINK ? -1 : (domain) == AF_UNIX ? CONTROL : UDP)
 #define net_set_nonblocking(fd) 0
 #define setsockopt(fd, level, option, value, size) ((void)(value), 0)
 #define bind(fd, address, size) 0
@@ -254,8 +285,10 @@ int main(int argc, char** argv)
         return 0;
     }
     retry = !strcmp(argv[1], "retry");
-    offline = !strcmp(argv[1], "offline");
-    policy = !strcmp(argv[1], "policy");
+    watched = !strcmp(argv[1], "offline-watch") || !strcmp(argv[1], "policy-watch");
+    assert(!watched || !pipe(changes));
+    offline = !strcmp(argv[1], "offline") || !strcmp(argv[1], "offline-watch");
+    policy = !strcmp(argv[1], "policy") || !strcmp(argv[1], "policy-watch");
     broken = !strcmp(argv[1], "broken");
     if (retry || to_dhcp || offline || policy || broken || !strcmp(argv[1], "boot"))
     {

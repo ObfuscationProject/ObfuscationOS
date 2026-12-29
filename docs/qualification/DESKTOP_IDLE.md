@@ -1,5 +1,8 @@
 # Desktop idle work in the hosted models
 
+These are the earlier measurements. See [Idle wakeups](IDLE_WAKEUPS.md)
+for the ABI 108 service loops, mixer subscription and current shell counts.
+
 `tests/desktop/desktop_client_tests.c` advances a model clock by the
 shell's requested wait. The run starts on a minute boundary with a
 presented wallpaper and a stable network report. Counts exclude startup.

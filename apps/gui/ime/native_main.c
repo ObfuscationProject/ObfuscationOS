@@ -42,6 +42,7 @@ struct words
     const ime_dict* dict;
     pthread_t thread;
     atomic_int finished;
+    int completion[2];
     int running, error;
 };
 
@@ -82,6 +83,11 @@ static void* words_run(void* context)
     struct words* words = context;
     words->error = ime_store_save(&words->store, &words->copy, words->dict);
     atomic_store_explicit(&words->finished, 1, memory_order_release);
+    if (words->completion[1] >= 0)
+    {
+        /* POLLHUP also covers a save that finished before poll began. */
+        close(words->completion[1]);
+    }
     return NULL;
 }
 
@@ -90,6 +96,10 @@ static void words_collect(struct words* words, ime_learn* learn, int wait)
     if (words->running && (wait || atomic_load_explicit(&words->finished, memory_order_acquire)))
     {
         pthread_join(words->thread, NULL);
+        if (words->completion[0] >= 0)
+        {
+            close(words->completion[0]);
+        }
         words->running = 0;
         words_result(words, learn, words->copy.count, words->error);
     }
@@ -111,6 +121,10 @@ static void words_save(struct words* words, ime_learn* learn)
     words->copy = *learn;
     words->copy.entries = entries;
     atomic_store_explicit(&words->finished, 0, memory_order_relaxed);
+    if (pipe2(words->completion, O_CLOEXEC | O_NONBLOCK))
+    {
+        words->completion[0] = words->completion[1] = -1;
+    }
     sigset_t all, before;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &before); /* the handler has to wake the event loop */
@@ -119,6 +133,11 @@ static void words_save(struct words* words, ime_learn* learn)
     if (words->running)
     {
         learn->changed = 0;
+    }
+    else if (words->completion[0] >= 0)
+    {
+        close(words->completion[0]);
+        close(words->completion[1]);
     }
 }
 
@@ -191,7 +210,7 @@ static int serve(struct ime_service* service, int listener, struct words* words)
 {
     static struct ime_stream streams[STREAMS];
     int64_t admitted[STREAMS] = {0};
-    struct pollfd fds[STREAMS + 4];
+    struct pollfd fds[STREAMS + 5];
     for (int i = 0; i < STREAMS; ++i)
     {
         fds[i] = (struct pollfd){.fd = -1, .events = POLLIN};
@@ -224,11 +243,13 @@ static int serve(struct ime_service* service, int listener, struct words* words)
         }
         ime_indicator_sync(&panel, mode, (uint64_t)now);
         fds[STREAMS + 2] = (struct pollfd){.fd = panel.fd, .events = POLLIN};
-        int timeout = wait_time(now, save, words->running, &panel, fds, streams, admitted);
+        int completion = words->running ? words->completion[0] : -1;
+        fds[STREAMS + 4] = (struct pollfd){.fd = completion, .events = POLLIN};
+        int timeout = wait_time(now, save, words->running && completion < 0, &panel, fds, streams, admitted);
 #ifndef OK_IME_HEADLESS
         timeout = ti_popup_timeout(&service->popup, timeout);
 #endif
-        if (poll(fds, STREAMS + 4, timeout) < 0)
+        if (poll(fds, STREAMS + 5, timeout) < 0)
         {
             if (errno == EINTR)
             {

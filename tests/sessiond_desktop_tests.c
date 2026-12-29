@@ -2,6 +2,8 @@
  * kernel, the programs' starts and the clock are stand-ins; the channels to
  * the programs are real. scope=model: no kernel, no guest. */
 #define _GNU_SOURCE
+#include "idle_clock.h"
+
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -584,6 +586,9 @@ static void test_session(void)
     CHECK(starts == before && no_engine);
 
     /* One deadline for ten idle minutes, with no intermediate polls. */
+    struct idle_clock idle = {0};
+    CHECK(idle_wait(&idle, dt_timeout(-1, session.active)));
+    CHECK(idle.elapsed == IDLE_MS && idle.wakes == 1);
     CHECK(dt_timeout(-1, now) == (int)(session.active + 600000 - now));
     CHECK(dt_timeout(300, now) == 300);
 

@@ -53,8 +53,9 @@ The panel reloads the record to follow changes without a restart. This
 setting has no seasonal transitions and lasts until reboot.
 
 OKT1 SYNC asks for a single /bin/sntp -a 1 run with the configured server.
-Only one can run at a time. While it runs, timed checks for exit every
-200 ms when otherwise idle. The two controls answer OKT1 OK or OKT1 ERROR
+Only one can run at a time. Timed polls child exit readiness alongside
+its listener or client. A missing or failed child descriptor restores
+200 ms checks. The two controls answer OKT1 OK or OKT1 ERROR
 on a single line. For SYNC, OK means started. /run/timed.sync records
 pending, ok or failed. Before notifying PID 1 that it is ready, a new
 timed instance marks a pending result as
