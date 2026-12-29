@@ -63,7 +63,8 @@ selected-user scheduler records while the prelinked OS extension renders and han
 the windows in kernel service context. This GUI path does not execute those ELF
 instructions in an isolated address space, and the Terminal window is not the native
 `oksh` process. Native console user execution through `/init` is a separate runtime
-path. A user GUI drawing ABI and loadable executable GUI extensions remain future work.
+path. The current desktop uses the [native window interface](WINDOW_COMPOSITOR.md)
+or [Wayland](COMPOSITOR.md). Neither backend uses these fixture launch records.
 
 ## Build
 

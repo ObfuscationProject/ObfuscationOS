@@ -26,9 +26,9 @@ parser share the format name, version and filename suffix in
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |
-| Recovery image | `xmake recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
+| Recovery image | `xmake -b recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
 | Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery and live installation images |
-| [Desktop installation](INSTALLING.md) | `xmake setup_image` (`OS_SETUP_TARGET`) | live desktop and native helper |
+| [Desktop installation](INSTALLING.md) | `xmake -b setup_image` (`OS_SETUP_TARGET`) | live desktop and native helper |
 | Guest mke2fs and e2fsck | `ports/e2fsprogs` (`tools/ports.py` configure recipe) | recovery image |
 
 `pkg` is built like the network programs: through `tools/musl_cc.py` against
@@ -277,18 +277,21 @@ The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
 Use `-r DIR` for an explicit local repository. The first remote update
 requires an operator-supplied HTTP directory. No server is built in.
 
-Anyone may run `search`, `list`, `info`, `verify` and `--records catalog`. The rest changes the
-system and is the administrator's: in the terminal of an ordinary account put
-[`admin`](ADMIN.md) in front, as in `admin pkg install tool`.
+Anyone may run `search`, `list`, `info`, `verify` and `--records catalog`.
+Use [admin](ADMIN.md) for changes from an ordinary account. Substitute a
+real package name for `tool` and set `URL` to the HTTP directory.
 
 ```sh
 pkg search
-pkg install tool
-pkg -r "$URL" update
+admin pkg install tool
+admin pkg -r "$URL" update
 pkg search tool
-pkg upgrade
-pkg update
+admin pkg upgrade
+admin pkg update
 ```
+
+`update` fetches the signed index. `upgrade` changes installed packages.
+These commands do not replace the base OS.
 
 `pkg verify [NAME]` returns 0 for a complete match. If permissions prevent
 a full check, it lists the unreadable entries and returns 3. Run
@@ -680,4 +683,5 @@ rescue tree get neither.
   active repositories, HTTPS in `pkg` and automatic revocation.
 - The console recovery installer still formats the whole disk. The
   [graphical installer](INSTALLING.md) can also use or create a partition.
-- A run-time mount after formatting (install takes a reboot).
+- The console installer needs a reboot after formatting. For removable
+  data volumes, use [Disks](DESKTOP_APPS.md#wldisks-appsguidisks).

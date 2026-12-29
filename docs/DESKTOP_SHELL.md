@@ -54,9 +54,8 @@ asks each listed window to close once. Desktop keeps dispatching input
 but blocks launches while asking, waiting and requesting teardown.
 Until enumeration completes, or after overflow, the window count is
 unknown. The panel and direct children cannot establish session membership.
-Until the session manager can check a session job, the process count is
-unknown even with an empty panel. When the last window closes, or after
-five seconds, a separate warning offers Force exit with Cancel selected.
+The shell has no count of all processes in the session. When the last
+window closes, or after five seconds, a separate warning offers Force exit with Cancel selected.
 Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 On native connections, the toolkit defers presentation callbacks and the
@@ -66,14 +65,15 @@ warning and older Ctrl+Shift+Q presses from closing a busy terminal tab.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
 On native desktops the root session service owns the programs. A shell
-requests launches, lock and explicit logout on its private stream.
+requests launches, lock, logout, restart and shutdown on its private stream.
 The manager checks the observed desktop, shell PID and generation
 before forwarding a launch or accepting a session action. Programs
 start with the account's credentials and environment. Retiring the
 shell or losing its stream leaves them running. After explicit logout
 the manager retries END_DESKTOP while display retirement is pending,
 then the owner stops and reaps its application children. A failed lock
-leaves the session alive. Native power control is unavailable.
+leaves the session alive. For Restart and Shut down, `sessiond` checks
+the shell request and starts the power sequence through PID 1.
 
 On Wayland sessiond accepts ordinary logout and power requests for a graphical
 session only from its leader. A lock greeter must unlock first.
@@ -106,8 +106,9 @@ that dies ends its session; `sessiond` sees to both.
 | `names.c` | settings of the system and of the user (below); `gui_text(en, zh)` picks a string by the locale |
 
 A password field (`GUI_SECRET`) draws dots, takes no input method, and offers
-nothing to the clipboard. The keyboard defaults to US. First start also offers UK ASCII punctuation. A password takes
-1–128 ASCII bytes. Extra keystrokes count as overflow and prevent enrolment,
+nothing to the clipboard. The keyboard defaults to US. First start after installation
+also offers UK ASCII punctuation. A password takes 1–128 printable ASCII
+bytes. Extra keystrokes count as overflow and prevent enrolment,
 login and unlocking. Backspace removes excess characters first. Ctrl+U
 clears the field. A first account name takes 1–31 characters, starting with
 `a-z` or `_`, followed by `a-z`, `0-9`, `_` or `-`.
@@ -210,8 +211,8 @@ and Escape cancels. In the volume popup, Tab moves the focus ring between
 mute and the slider.
 
 Terminal, Files and Settings start pinned. Right-click a program in the
-launcher or press Shift+F10 on it to pin or unpin it. The program menu
-moves a pin left or right. The shell edits the saved order under the settings
+launcher or press Shift+F10 to open its menu. Use the menu to pin or
+unpin it or to move a pin left or right. The shell edits the saved order under the settings
 lock and closes an open program list when its pin order changes.
 Up to nine launcher IDs are stored as
 `pin1` through `pin9` in the user's settings. Super+1 through Super+9
@@ -220,7 +221,7 @@ desktop. Narrow panels leave room for the task list. Super+P still lists
 all pins. Hover over a task for 350 ms to see its picture. The clock opens
 a calendar. The arrows browse months and the highlighted day is today.
 
-Files, Text Editor and Image Viewer each remember three recent paths in
+Files, Text Editor and Picture Viewer each remember three recent paths in
 the user's runtime directory. The list drops duplicate paths and stays out
 of the settings file. A `NATIVE_DOCUMENT` message on the private shell
 stream selects one of those readers by ID. Sessiond passes an absolute
@@ -277,7 +278,8 @@ standalone Wayland backend keeps its own keyboard handling.
   (`OKPANEL1`, hidden without an engine), the speaker, the network (`/run/netd/state`,
   with an interface lookup if unavailable), date and time and the power button.
   Click Network for the first address and router of each family. Settings
-  lists additional addresses and routers. A down link clears the indicator.
+  lists additional addresses and routers. A down or unplugged link
+  shows the offline icon even if addresses remain configured.
 - **Speaker** shows a disabled icon without an active mixer. Click to
   open the volume slider, middle-click to toggle mute or scroll over it
   for five-point steps. In the popup use Left/Right, Enter for mute
@@ -486,7 +488,7 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   at once.
 - A key pressed after a click on the launcher or the power button, but before
   the menu is shown, does not reach the menu.
-- Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
+- Where the kernel cannot read a hardware clock (ppc and loongarch64) the panel and the greeter
   show the time the kernel starts from, the root file system's last write,
   until the clock is set. With networking, `admin sntp SERVER` sets it from a
   reachable NTP host; `admin sntp` is enough if DHCP supplied one.

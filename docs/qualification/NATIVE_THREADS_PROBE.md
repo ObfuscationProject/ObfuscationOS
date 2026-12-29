@@ -14,8 +14,10 @@ separate forked group exits its leader before a surviving peer writes through
 shared descriptors and supplies the final group status. Two runs surround a
 fresh native pipeline and verify user pages/object allocations return to baseline.
 
-`tools/qualify_native_threads.py` consumes only an exact architecture/mode SDK27
-and pinned matching-mode musl sysroot. It snapshots OS sources, builds a fresh
+This was an SDK27 probe. The retained runner now uses common admission
+but [records a stale ABI](README.md#using-an-old-test-recipe).
+`tools/qualify_native_threads.py` checks the SDK architecture and mode
+and the pinned musl sysroot. It snapshots OS sources, builds a fresh
 consumer and probe, retains compiler dependencies and raw QEMU serial, and
 validates the original serial boundaries again after termination. A complete
 failure diagnostic is retained before QEMU is stopped. All failures keep their

@@ -5,16 +5,19 @@ external drivers and compatibility code, external kernel extensions, and the
 user-space desktop. ObfuscationKernel owns core kernel mechanisms, native interfaces,
 boot/runtime code, the window service and the low-level debug GUI.
 
-Start with [how the system runs](docs/ARCHITECTURE.md), the
+For the test release, start with the [user guide](docs/USER_GUIDE.md).
+The release ZIP runs in QEMU. The [live installer](docs/INSTALLING.md) uses
+a separate kernel and writable volume. Neither volume boots by itself.
+
+For development, start with [how the system runs](docs/ARCHITECTURE.md), the
 [documentation index](docs/README.md) or [contributing](CONTRIBUTING.md).
 
 The [worktree implementation plan](docs/PLAN.md) and the [decision records](docs/decisions/README.md)
 describe how work is organised; the generated [capability matrix](docs/plans/STATUS.md)
 is the per-requirement state.
-The [complete workstation implementation plan](docs/plans/README.md) describes
-the proposed path to a user-space desktop, POSIX.1-2024, musl, modern/full-scope
-ext4, IPv4/IPv6 networking and supervised services on all ten profiles. It is a
-design and acceptance roadmap; the sections below describe current support.
+[Workstation milestones](docs/plans/README.md) record the original goals
+and acceptance criteria. See the [system map](docs/ARCHITECTURE.md)
+for the implemented desktop, filesystems, networking and services.
 
 ## Wired Ethernet
 
@@ -29,7 +32,8 @@ To build and package a static musl program outside this repository, use the
 [application SDK](docs/APP_SDK.md). The [oksdk tutorial](docs/SDK_TUTORIAL.md)
 builds and signs a bilingual native window in C and C++. The [examples](examples/app-sdk) build a
 command and a native desktop window from an exported SDK. OS maintainers
-produce it with `xmake app-sdk` for each architecture and build mode.
+produce it with `xmake app-sdk` for each architecture and build mode. See the
+[interface contract](docs/SDK_INTERFACE.md) and [AppKit](docs/APPKIT.md).
 
 ## Independent kernel SDK
 
@@ -41,7 +45,7 @@ cd ../ObfuscationKernel
 xmake f -y -a x86_64 -m debug
 xmake -y -b kernel-sdk
 cd ../ObfuscationOS
-xmake f -y -a x86_64 -m debug
+xmake f -y -a x86_64 -m debug --kernel_sdk=../ObfuscationKernel/build/sdk/x86_64/debug
 xmake -y -b kernel-sdk-check
 xmake -y -b distro_image
 ```
@@ -56,7 +60,7 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI108, UAPI0.24.0, manifest schema1,
+The current consumer requires native module ABI 108, UAPI 0.24.0, manifest schema 1,
 window interface version 3 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
@@ -141,11 +145,13 @@ xmake -y -b rootfs-release
 xmake -y -b linux-driver-compat
 ```
 
-The images are rootfs profiles: `rootfs-ext4` stages every program and
-test (`build/<arch>/<mode>/rootfs`) into the journalled ext4 image the kernel
+The images are rootfs profiles: `rootfs-ext4` packs the configured full tree (`build/<arch>/<mode>/rootfs`) into the journalled ext4 image the kernel
 mounts with its durable writer, `rootfs-ext4-legacy` stages the same tree into
 the non-journalled format, `rootfs-simplefs` packs the okcrt-only rescue tree
-and `rootfs-release` omits the acceptance programs (non-journalled). With
+and `rootfs-release` omits the acceptance programs (non-journalled).
+The graphical targets are separate. Use `rootfs-desktop` for development,
+`rootfs-product` for the [release disk](docs/RELEASES.md) and
+`setup_image` for the live pair. With
 `--userland_build` and `--vim_build` the musl images include BusyBox for
 the shell and utilities and Vim for console and Terminal editing on all ten
 architectures. See [ports](ports/README.md) for both manifest pins.
@@ -193,9 +199,9 @@ compiler target and GCC version. This avoids silently mixing C++ object ABIs.
 
 The release product stages `init-login.elf` as `/init`. It reads
 `/etc/services.conf` from [the desktop service configuration](config/services-desktop.conf)
-and starts an independent serial console login through `getty`. On the
-graphical side, `devd` prepares the devices before `seatd`, `sessiond` and
-the compositor start in order. `admind` runs commands as the administrator
+and starts an independent serial console login through `getty`. `devd` applies device policy
+while `seatd` starts independently. `sessiond` needs both. PID 1 then starts
+the compositor and, on native windows, `audiod`. `admind` runs commands as the administrator
 for [`admin`](docs/ADMIN.md). The greeter handles enrolment and login
 before the desktop session starts. BusyBox supplies the shell and utilities. Vim is the system editor.
 The product omits startup acceptance programs.
@@ -225,18 +231,21 @@ requires playback UAPI v1 alongside global UAPI 0.24.0. Sound hardware
 is optional. See [Virtio playback](docs/qualification/AUDIO_PLAYBACK.md)
 for maintenance image and capture checks.
 
-A supported clean ext4
-disk is mounted before native startup, so `/init` and applications execute from
+An eligible ext4 volume is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
 MIPS/MIPS64 PCI and ppce500 PPC PCI. The [storage modules](docs/STORAGE.md)
-also support NVMe and AHCI disks on profiles with PCI bus 0 access.
+also support NVMe, AHCI and USB mass storage on the six PCI profiles.
+Boot checks whole disks and Linux data partitions. The durable desktop
+root can also host one [removable volume](docs/STORAGE.md#removable-media)
+at a time under `/media/DISK`. Use **Disks** to mount and eject it.
 Select `--storage=nvme` or `--storage=ahci` on the distro and desktop
 QEMU tasks. A [release desktop](docs/RELEASES.md)
 embeds only drivers and stops if the disk cannot supply a usable ext4 root.
 Development images keep the archive rescue root when no supported disk is present.
 
-In development images, supported FAT32/exFAT whole-volume media mounts at `/media` beneath the archive
-root, with file read/write, create/delete and directory operations. See
+When a development boot retains the archive root, a supported whole-volume
+FAT32 or exFAT disk can mount at `/media`. It supports reads, writes,
+creation, deletion and directory operations. See
 [FAT data media](docs/FAT_MEDIA.md) for fixed permissions, supported geometry,
 limits and the native QEMU/fsck test runner.
 
@@ -248,6 +257,7 @@ See [storage](docs/STORAGE.md) and [driver](docs/VIRTIO_BLOCK.md).
 ```sh
 xmake qemu-distro --fs=simplefs
 xmake qemu-distro --fs=ext4
+# After configuring the graphical builds in docs/RUNNING_THE_DESKTOP.md
 xmake qemu-desktop
 ```
 
@@ -270,7 +280,7 @@ xmake qemu-distro --fs=simplefs --require-native --timeout=90
 ```
 
 The native option also requires real timer preemption and the init/POSIX/pipeline
-acceptance marker. Default GUI smoke tests keep their original narrower scope.
+acceptance marker. The frozen renderer has its own test image.
 Here `scope=hardware` identifies executed QEMU guest instructions and device
 transactions; physical machines and hardware SMP are separate validation work.
 See the Kernel SDK provider's `docs/NATIVE_EXECUTION.md` for syscall limits and

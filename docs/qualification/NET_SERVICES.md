@@ -26,10 +26,14 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 | --- | --- |
 | `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf` with the system override in `/etc/net.user`. Configures IPv4 through DHCP or a static policy. Probes leases, declines conflicts, renews at T1 and rebinds at T2. Applies saved IPv6 addresses, routers and privacy settings on supported kernels. Publishes both families in `/run/netd/state` and DNS servers in `/run/netd/resolv.conf`. `-1` exits after configuration and `-n N` after N renewals. |
 | `resolve [-4\|-6] [-s SERVER] NAME...` | Checks literals and hosts before DNS. Queries A and AAAA concurrently over IPv4 and IPv6. Refreshes advertised recursive servers and orders destinations using RFC 6724. Reports CNAME chains, NXDOMAIN and NODATA. |
-| `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
+| `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query. Use `-n` to measure without setting the clock. Setting `CLOCK_REALTIME` requires administrator rights. The server defaults to netd's `ntp`. |
 | `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | Shows link attributes, IPv4, IPv6 addresses and flags, advertised routes and recursive servers with remaining lifetimes. Changes through interface ioctls require root and apply to IPv4 addresses and routes or link state. Older kernels retain the UDP source address fallback. |
 | `ip [-4\|-6] probe ADDRESS PORT` | Tests a numeric destination with a three-second TCP connect deadline. |
 | `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll and staggered connection attempts across families, Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. The output and private sibling path (directory prefix plus nine bytes) must fit 255 bytes. A private sibling directory holds the download until HTTP 200, complete framing, digest, fsync and close succeed. New files use 0600. Replacing a regular file preserves its ordinary permission bits (0777 mask), even with a restrictive umask. Other destination types are refused. |
+
+Settings uses a separate [configuration invocation](astra-net6os.md#network-configuration)
+of `netd --configure` through the administrator service. It writes a saved
+policy. The service command above runs the client.
 
 The library is pure functions over caller buffers (no system calls,
 allocation, floating point or stdio): DHCPv4 messages and the RFC 2131
@@ -56,19 +60,20 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
   stages `config/netd-product.conf` and gets its NTP server from DHCP.
   The rescue tree stays okcrt-only, and the console login product, whose
   admission is an exact inventory, refuses them. Default images are unchanged.
-- **Fixture**: `xmake net-services-fixture-image` is the `net_probe`
+- **Fixture**: `xmake -b net-services-fixture-image` is the `net_probe`
   distribution with the programs (debug sections stripped) and
   `/etc/netd.conf` in its rescue root, without `/etc/resolv.conf`
   (`tools/package_net_services_fixture.py`).
   With wired modules enabled the fixture also builds a one-connection
   [test listener](WIRED_NICS.md) from the pinned build's musl inputs.
   This program stays out of distribution roots.
-- **DHCP fixture**: `xmake net-services-dhcp-fixture-image` is the same
+- **DHCP fixture**: `xmake -b net-services-dhcp-fixture-image` is the same
   fixture built with `OS_NET_DHCP`: the extension activates the link without
   IPv4 (`fixtures/net-services-dhcp/distro`), the kernel link probe checks the
   link and IPv6 only, and netd must acquire and apply the address.
-- Graphical network images supervise netd. The console login product
-  keeps its existing okcrt resolver.
+- Graphical images and console-only `rootfs-desktop` images supervise
+  netd when built with networking. The separate native console-login
+  product keeps its local okcrt resolver and excludes netd.
 
 ## DHCP-acquired addressing (module ABI 84)
 
@@ -87,8 +92,8 @@ configuration and the DHCP transport") lifts all of them: root binds port
 without it), datagrams leave from 0.0.0.0 while the interface has no
 address, blocking UDP sends work, and the Linux interface and routing
 ioctls (`SIOCSIFADDR`, `SIOCSIFNETMASK`, `SIOCSIFFLAGS`, `SIOCADDRT`,
-`SIOCDELRT` and their reads) configure the interface for root. The SDK
-admission requires ABI 84 and refuses 83 and 85.
+`SIOCDELRT` and their reads) configure the interface for root. The validator for that run
+required ABI 84 and refused 83 and 85.
 
 - netd's transport is a UDP socket bound to 0.0.0.0:68 with `SO_BROADCAST`.
   DISCOVER and REQUEST set the BROADCAST flag, so the server broadcasts its
@@ -329,7 +334,7 @@ Receipts: ObfuscationEvidence
 `device-matrix-ppc-rerun`, `hosted`) and
 `receipts/ObfuscationKernel@0940a47/feat/net-config/`.
 
-## Not yet
+## Limits
 
 - One IPv4 address per interface. The IPv4 view cannot enumerate arbitrary
   routes added by hand. The IPv6 route dump is read-only.

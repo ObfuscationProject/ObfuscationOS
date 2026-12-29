@@ -103,7 +103,7 @@ and are listed in the receipt.
 ### Restack onto module ABI 89
 
 The branch was merged with OS main (drivers-as-modules, ABI 87) and
-`feat/display-input-drivers` (ABI 88) and requires SDK module ABI 89 from
+`feat/display-input-drivers` (ABI 88) and required SDK module ABI 89 from
 kernel `feat/shared-loader-support`, which carries display-input's ABI 88 and
 bumps to 89. Rerun at OS `0292b8c` and kernel `1423d77` (UAPI 0.17.0), the
 shared musl builds and probes rebuilt against the new SDKs: ten of ten

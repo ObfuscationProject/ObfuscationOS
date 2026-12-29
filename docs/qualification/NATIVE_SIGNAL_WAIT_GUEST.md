@@ -1,10 +1,14 @@
 # Private synchronous signal wait guest
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tests/musl/native_signal_wait.c` exercises the exported Debug Kernel SDK's
 Linux `rt_sigtimedwait`, explicit time64 variants and `rt_sigsuspend`, together
 with the pinned musl 1.2.5 wrappers. The OS qualifier builds an SDK-only consumer;
 it does not compile kernel sources. These private probes preserve all ten
-kernel profiles and do not change the four-profile distribution matrix.
+kernel profiles.
 
 The guest has 32 timed-receive and 17 suspend scenarios. Raw admission tests
 exercise mandatory set size, inaccessible input, timeout validation precedence,

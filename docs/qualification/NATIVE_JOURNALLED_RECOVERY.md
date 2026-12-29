@@ -1,6 +1,10 @@
 # Native journalled chmod recovery fixtures
 
-These SDK30-only fixtures qualify the bounded regular-inode side mount described
+The SDK30 results below predate the current durable root.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original SDK30 fixtures covered the bounded regular-inode side mount described
 in [NATIVE_JOURNALLED_MODE.md](NATIVE_JOURNALLED_MODE.md). They do not change the
 default distribution root. Native execution, independent Linux execution and
 offline transcript/disk checks are distinct evidence layers.
@@ -61,8 +65,8 @@ is made about interruption during this recovery campaign itself.
 
 The original cut campaign covers twenty whole-completion boundaries on x86_64,
 i386 and big-endian MIPS. Recovery and clean-remount campaigns use those retained
-cuts. Normal chmod execution covers all ten Kernel architecture profiles; the
-supported distribution userland matrix remains four profiles.
+cuts. Normal chmod execution covered all ten kernel profiles. The distribution
+had four userland profiles at the time.
 
 These are software transport-completion cuts. They do not simulate volatile cache
 loss, torn writes, write reordering or physical power failure. The current

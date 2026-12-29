@@ -20,11 +20,12 @@ root. Without ext4, a supported whole FAT32 or exFAT volume can supply
 `OK_BOOT_DISK name=NAME partition=N` identifies the selection. Zero means
 the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
 `source=nvme`, `source=ahci` or `source=usb`. The boot inventory in `/run/disks` feeds
-[devd](DEVICE_MANAGER.md). It exposes no raw access on ordinary images.
+[devd](DEVICE_MANAGER.md). Reading the inventory grants no raw disk access.
 
 | Disk | Example | Stable key |
 | --- | --- | --- |
-| Virtio | `vda` | Original single Virtio device |
+| Virtio | `vda` | First Virtio disk |
+| Virtio (setup only) | `vdb` | Second Virtio disk, available as a target |
 | NVMe | `nvme32n7` | PCI slot × 8 + function, then namespace ID |
 | AHCI | `sata40p2` | PCI slot × 8 + function, then zero-based port |
 | USB | `usb0` | Host slot, allocated in ascending LUN address order within each device |
@@ -156,8 +157,8 @@ refusal is a failed flush.
 ### Filesystem support
 
 The SDK with `ok/fs/volume.hpp` supplies `mount_volume` for FAT32, exFAT,
-read-only ISO 9660 and ext4. SDK 107 uses the existing FAT and ext4
-providers directly. Its FAT formats use 512-byte sectors on the partition
+read-only ISO 9660 and ext4. Without that header the OS calls the FAT and ext4
+providers directly and cannot mount ISO images. The FAT formats use 512-byte sectors on the partition
 view and at most 262144 data clusters. FAT32 needs at least 65525 data
 clusters. The worker requires the exFAT capability for exFAT operations.
 Media ext4 uses the bounded non-journalled profile with 4 KiB blocks,

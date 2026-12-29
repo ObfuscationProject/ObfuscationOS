@@ -29,7 +29,7 @@ flowchart TD
     B["Machine loads kernel.bin"] --> K["SDK boot code and kernel + OS boot extension"]
     K --> A["Embedded boot archive"]
     A --> M["Kernel module loader and device probes"]
-    M --> D["Virtio disk, ext4 root and runtime mounts"]
+    M --> D["Disk selection, ext4 root and runtime mounts"]
     D --> I["/init (PID 1)"]
     I --> P["pkg recover"]
     P -->|success| G["Service graph"]
@@ -40,7 +40,7 @@ flowchart TD
     S --> L["sessiond"]
     V --> L
     L --> W["window-compositor"]
-    L --> A["audiod"]
+    L --> Mx["audiod"]
     L --> U["wlgreeter"]
     U -->|login request| L
     L -->|authenticated| H["wldesktop, pinyin and applications"]
@@ -102,9 +102,16 @@ A volume with a journal selects the durable ordered writer with replay and
 orphan recovery. A volume without one uses the legacy writer. Mount errors
 do not switch writers. The boot layer supplies page memory and registers
 commit-by-age housekeeping for the durable root. Save and sync before power
-off. Replay cannot recover edits still in a process. Without a supported disk,
-a development boot can retain the archive. In that configuration a supported
-whole-volume FAT32 or exFAT disk can appear at `/media`.
+off. Replay cannot recover edits still in a process.
+
+The [setup image](INSTALLING.md) pairs `setup/kernel.bin` with the
+128 MiB `rootfs.setup.img`. Its tagged live volume holds a packed 64 MiB
+desktop seed. Both live and installed trees add the independent root service
+`setupd` to the graph. Only the live session gets the installer launcher.
+The release ZIP uses a separate build without these setup markers.
+
+If a development boot finds no supported root it can retain the archive.
+A supported whole-volume FAT32 or exFAT disk can then appear at `/media`.
 
 * `/bin` holds commands and services. BusyBox applets can displace overlapping
   native tools into `/rescue`. Desktop assets and launcher entries live under
@@ -167,8 +174,8 @@ Socket paths here use local Unix streams.
 
 With native control enabled, [service-ctl](../apps/service-ctl/main.c)
 uses [OK_INIT_CONTROL 1](../apps/init/native_control_protocol.h) on
-`/run/init.sock`. PID 1 checks peer credentials for restart, quiesce and
-power requests. The panel first asks windows to close. Sessiond handles the
+`/run/init.sock`. PID 1 checks peer credentials for start, stop, restart, quiesce and
+power requests. The native panel can ask windows to close before leaving the session. Sessiond handles the
 confirmed session operation and passes power requests to PID 1. If poweroff
 is unsupported it can request halt. [Control](../apps/init/native_control.c)
 prepares a kernel power token before shutdown. PID 1 stops the graph, drains
@@ -297,10 +304,15 @@ can lose its unsaved state. Other clients and the shell can continue.
 
 | Program and source | What it uses | Models in [tests/desktop](../tests/desktop) |
 | --- | --- | --- |
-| [Files](../apps/gui/files/main.c), [Text Editor](../apps/gui/editor), [Picture Viewer](../apps/gui/viewer) | Files forks and executes `wledit` or `wlviewer` with a path. They use the user's file permissions. [File I/O](../lib/gui/fileio.c) handles checked reads and saves. Help uses the same editor with `--guide` and a language-specific installed file. | `files_client_tests.c`, `editor_client_tests.c`, `viewer_tests.c`, `fileio_tests.c` |
+| [Files](../apps/gui/files/main.c), [Text Editor](../apps/gui/editor), [Picture Viewer](../apps/gui/viewer) | Files starts `wledit`, `wllogs` or `wlviewer` according to the file and the reader preferences. They use the user's file permissions. [File I/O](../lib/gui/fileio.c) handles checked reads and saves. Help uses the same editor with `--guide` and a language-specific installed file. | `files_client_tests.c`, `editor_client_tests.c`, `viewer_tests.c`, `fileio_tests.c` |
 | [Settings](../apps/gui/settings) | Saves appearance choices through [names and settings](NAMING.md). Password, network, display and sound changes use the corresponding services. | `password_tests.c`, `desktop_client_tests.c` |
-| [Task Manager](../apps/gui/taskmgr/main.c) and [Logs](../apps/gui/logs) | Task Manager samples `/proc` and can signal permitted targets with TERM or KILL. Logs reads accessible files and decodes system records. A user can lack access to the system log. | `proc_read_tests.c`, `task_client_tests.c`, `logs_client_tests.c` |
+| [Task Manager](../apps/gui/taskmgr/main.c) and [Logs](../apps/gui/logs) | Task Manager samples `/proc` and can send STOP, CONT, TERM or KILL to permitted targets. Its Services page uses the administrator service for changes. Logs reads accessible files and decodes system records. A user can lack access to the system log. | `proc_read_tests.c`, `task_client_tests.c`, `logs_client_tests.c` |
 | [Calculator](../apps/gui/calc) | Evaluates expressions in the client. | `calc_tests.c` |
+
+[Disks](../apps/gui/disks) uses the same worker as `diskctl` through
+[admind](ADMIN.md#disk-requests). [About](../apps/gui/about) reads
+`/etc/os-release`. See the [launcher commands](DESKTOP_APPS.md#launcher-commands)
+for the complete set of ordinary image entries.
 
 See [desktop shell](DESKTOP_SHELL.md), [applications](DESKTOP_APPS.md) and
 [frame and capture protocols](WINDOW_COMPOSITOR.md). Model checks live in
@@ -374,7 +386,7 @@ storage setup. A retained device reference constrains unloading and shutdown.
 | [compat/linux](../compat/linux/README.md) | Hosted PCI adapter and ABI snapshot models. No Linux driver loader or running service. | `tests/compat/`, `tests/run_compat_tests.py` |
 
 The kernel supplies sockets and the network stack. The distribution
-extension connects it to the selected wired NIC or Virtio. A graphical network build enables
+extension connects it to the selected [wired NIC](qualification/WIRED_NICS.md) or Virtio. A graphical network build enables
 `OS_NET_DHCP`. [netd](../apps/net/netd.c) uses UDP port 68 and Linux
 interface ioctls for lease probing, IPv4 addresses and classless routes.
 It merges DHCP and live IPv6 router data into `/run/netd/state` and

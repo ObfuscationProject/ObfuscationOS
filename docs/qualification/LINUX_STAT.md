@@ -1,6 +1,10 @@
 # Linux stat user qualification
 
-SDK21 candidate; native UAPI remains 0.6.0. The Kernel contract is
+The Linux reference checks and the old SDK guest build are separate.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original candidate used SDK21 with native UAPI 0.6.0. Its kernel contract is
 `ObfuscationKernel/docs/LINUX_STAT.md`. This fixture belongs to ObfuscationOS and
 links only the exact exported architecture/mode/compiler SDK. It never builds
 Kernel source from an OS build.

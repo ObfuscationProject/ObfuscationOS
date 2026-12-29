@@ -74,6 +74,7 @@ hosted run. Jobs on different branches of the workflow overlap.
 | `distro` | 3 profiles | 8–20 |
 | `ports` | x86_64, arm32 | 4–8 |
 | `musl-userland` | x86_64 with packages, arm32 | 15–30, 6–12 |
+| `store-packages` | 10 profiles, guest checks on x86_64 and arm32 | no estimate |
 | `desktop-assets` | 1 | 3–8 |
 | `desktop-host` | 1 | 8–20 |
 | `desktop-reference` | native, Wayland | 4–10 |
@@ -101,14 +102,14 @@ xmake -y -b distro_image
 xmake -y -b linux-driver-compat
 xmake -y -b rootfs-simplefs
 xmake -y -b rootfs-ext4
-xmake qemu-distro --fs=simplefs --require-native --timeout=30
+xmake qemu-distro --fs=simplefs --require-native --timeout=90
 ```
 
 CI requires the OS-owned distribution completion marker, actual native timer
 preemption, and the debug init/POSIX/external-pipeline acceptance marker in QEMU.
 It also boots a real Virtio-backed ext4 root twice, saves and synchronizes a note,
 reads it after restart, and checks the disk with `e2fsck` and `debugfs`. This
-uses the explicitly supported non-journalled ext4 format; it does not establish
+uses the journalled `rootfs-ext4` image. It does not establish
 crash consistency or physical hardware support. The local architecture matrix
 contains ten native profiles; the CI fast lane runs x86_64, arm32 and ppc, with
 the ext4 persistence check on x86_64 only. On ppc, `qemu-distro --require-native`
@@ -121,9 +122,9 @@ job-control probe on its own `/dev/ptmx` pairs
 without the startup acceptance that `--require-native` left on, so the image
 it boots reaches the maintenance shell directly and does not repeat the
 acceptance boot.
-CI leaves `native_console_login` unset (auto): only the journalled product
-image runs getty and login, and CI builds no journalled image, so every image
-it boots keeps the maintenance console. The login lane, `xmake
+The maintenance boots use `oksh`. The journalled desktop jobs run
+`getty` and graphical login. The Linux-activated `rootfs-ext4-journalled`
+console profile is a separate target. The login lane, `xmake
 getty-login-test`, is not part of CI because it needs the pinned Linux
 journal-activation image, which hosted runners do not have; it runs locally
 ([GETTY_LOGIN](qualification/GETTY_LOGIN.md)).
@@ -155,8 +156,9 @@ okcrt lane only.
 
 ## Optional store
 
-`store-packages` cross-builds the five [store recipes](STORE.md) in
-`tools/build_store.py` on all ten profiles. PACE has a separate builder.
+`store-packages` runs all [store recipes](STORE.md) offered for each target by
+`tools/build_store.py` across all ten profiles. TinyCC is profile-specific.
+PACE has a separate builder.
 It caches SysToolchain and the archive inputs and rechecks the pins on
 each run. The x86_64 and arm32 jobs reuse the verified SDK and ports
 artifacts. Each package gets a fresh copy of the ext4 image for
@@ -187,9 +189,10 @@ the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_desktop_workflow.py` in QEMU. It also runs the sanitized
 [window compositor model and the guest gate](WINDOW_COMPOSITOR.md).
 `desktop-native` (the same two profiles) builds the window compositor and the
-desktop for the kernel's windows, runs the native programs' model tests under
-ASan and UBSan, and works through the image that ships with
-`scripts/test_desktop_workflow.py`. `desktop-guest` does that for the Wayland image.
+desktop for the kernel's windows. Both profiles run
+`scripts/test_desktop_workflow.py` on the debug native desktop image.
+Only x86_64 runs the native application models under ASan and UBSan
+and the standalone `scripts/test_desktop_shell.py` gate.
 The native job also publishes the [application SDK](APP_SDK.md) as
 `app-sdk-<arch>-debug` with its archive checksum. It unpacks the archive
 outside the checkout and verifies the pinned manifest. It builds the bundled
@@ -207,9 +210,9 @@ for the reason `musl-userland` cannot.
 
 ## Local coverage
 
-`distro-test` still builds ext4 images on MIPS/MIPS64/PPC but explicitly skips
-their native ext4 boot check until those platforms have a block transport.
-Broader packaging checks remain available through `xmake distro-test`. The model
+Unless given `--no-qemu`, `xmake distro-test` boots both SimpleFS and
+ext4 on the selected profile, including mips, mips64 and ppc.
+Debug boots request native acceptance for both. The model
 tests retain their separate scope; their boot markers alone do not prove native
 execution. Native execution does not imply hardware SMP or runtime module loading.
 `qemu_distro.py --smp N` (`xmake qemu-distro --smp=N`) boots N vCPUs and also

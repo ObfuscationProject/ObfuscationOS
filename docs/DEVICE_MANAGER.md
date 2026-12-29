@@ -44,7 +44,7 @@ END
 record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
 `dev=unreported`; nodes are identified by path, type and inode.
 
-In the desktop manifest devd starts immediately after the independent console.
+In the desktop manifest devd, seatd and the console start independently.
 After a successful policy change it verifies the owner, group, mode and inode
 before publishing the updated entry. The next scan therefore sees no change
 from devd's own work. A failed verification lookup, a partial correction
@@ -76,10 +76,16 @@ device available on every profile.
 
 ```text
 OK_DEVD_CONFIG 1
-node /dev/seat0 0 0 0600      # owner, group, octal mode a node should have
-load virtio-rng                # ask the kernel loader for /lib/modules/NAME.okmod at startup
-interval-ms 250                # rescan interval, 100..10000
+node /dev/seat0 71 71 0600
+interval-ms 250
 ```
+
+This is a syntax example. Keep the [full policy](../config/devd-desktop.conf)
+on a desktop. Each node rule gives path, UID, GID and octal mode.
+`interval-ms` accepts 100 through 10000. A line such as `load virtio-rng`
+requests a module at startup. The desktop uses no load rules.
+Use printable ASCII and end every line with LF. A comment starts with
+`#` in the first column. Trailing comments make a rule invalid.
 
 The file is optional; when present it must be a root-owned regular file not
 writable by group or others, and any malformed line refuses the whole file
@@ -126,6 +132,4 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
 - A user-space attach request for a device a module published after boot
   (today only the boot glue calls `attach_module_scanout/input`), and native
   routing of `OK_SYS_LOAD_MODULE` (the native runtime answers ENOSYS), before
-  devd can start driver modules on demand. Kernel `fix/module-load-credentials`
-  (unmerged) adds the credential check the table handler lacked: an effective
-  root only, EPERM otherwise.
+  devd can start driver modules on demand. The desktop relies on boot-time loading.

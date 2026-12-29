@@ -1,13 +1,9 @@
 # Workspace GUI (renderer fixture)
 
-This page describes the [frozen kernel extension](../GUI.md). For the
-installed desktop see the [handbook](../RUNNING_THE_DESKTOP.md#quick-guide). Its
-applications use the [shared palette](../../lib/gui/theme.h) and [AppKit](../APPKIT.md).
-
-The distribution uses the [desktop applications](../DESKTOP_APPS.md) and
-shared `lib/gui/theme.h` palette. See the [quick guide](../RUNNING_THE_DESKTOP.md#quick-guide)
-for Terminal and Text Editor. The following describes the frozen renderer
-fixture from [decision 0002](../decisions/0002-desktop-moves-to-user-space.md).
+This page covers the [frozen renderer](../GUI.md) from
+[decision 0002](../decisions/0002-desktop-moves-to-user-space.md).
+For the installed desktop see the [user guide](../USER_GUIDE.md)
+and the [desktop applications](../DESKTOP_APPS.md).
 
 ## Renderer fixture
 

@@ -5,6 +5,31 @@ Use a screen of at least 1024 × 768. The live drive must be writable. Back up
 the destination before starting. Disconnect drives you do not need, especially
 if two have the same model and size.
 
+## Try the installer in QEMU
+
+For x86_64 on Linux, make a new, empty folder. Copy `start.sh` from the
+matching x86_64 release into it. Copy the [live pair](#building-and-checking-the-media)
+there as `kernel.bin` (the setup kernel) and `disk.img` (a writable copy
+of `rootfs.setup.img`). Keep the distribution kernel elsewhere.
+
+Run these commands in the new folder. They create a blank 256 MiB target
+and attach it as a second Virtio disk. Stop if either command fails.
+
+```sh
+dd if=/dev/zero of=target.img bs=1M count=256 oflag=excl &&
+  sh ./start.sh -no-reboot \
+    -drive file=target.img,format=raw,if=none,id=targetdisk \
+    -device virtio-blk-pci,drive=targetdisk
+```
+
+Check for `vdb` at 256 MiB. Leave `vda` alone. Follow the steps below.
+**Restart** exits this machine. In another empty folder put `start.sh`,
+the distribution kernel as `kernel.bin` and a copy of the verified
+`target.img` as `disk.img`. Run `sh ./start.sh` there.
+
+Avoid `-snapshot`. The developer launcher's `--extra-disk`, `--usb-storage`
+and `--usb-uas` also use temporary writes for those disks.
+
 ## Install from the live desktop
 
 1. Start the supplied installation kernel with the live drive attached.
@@ -19,7 +44,7 @@ if two have the same model and size.
    Virtio disks show the device type in place of a hardware model.
 4. Choose how to use the space. Allow **128 MiB** for the system.
 
-   - **Whole disk** replaces all partitions and data with a GPT and one
+   - Choosing the whole disk replaces all partitions and data with a GPT and one
      Linux partition. Use a drive of at least **130 MiB** for the partition
      and the space around it. This also works on a blank drive.
    - **Empty** uses an existing writable Linux data partition. The installer
@@ -54,8 +79,8 @@ Ctrl+Q closes the installer while no installation is running.
 
 Remove the live drive and its setup kernel. Keep the installed disk first
 among the system disks. The distribution kernel looks for Virtio, then NVMe,
-then AHCI. On a disk with several installed systems, it opens the most
-recently installed one. A restart may close the virtual machine.
+then AHCI, then USB. On the selected partitioned disk it prefers the newest
+completed installation. A restart may close the virtual machine.
 
 Use the **matching architecture and build**. Keep a backup of the original
 images. In a separate unpacked release directory, use the installed whole
@@ -92,22 +117,22 @@ The launcher supplies the following boot settings and the desktop devices.
 | mips64 | `qemu-system-mips64` | `-M malta -cpu MIPS64R2-generic -kernel kernel.bin` |
 | ppc | `qemu-system-ppc` | `-M ppce500 -cpu e500v2_v22 -smp 1 -accel tcg,thread=single -kernel kernel.bin` with QEMU 10.2 or later |
 
-**Firmware boot** is unavailable. No profile needs an MBR boot partition
+The system drive cannot boot by itself. No profile needs an MBR boot partition
 on the system drive. Both x86 releases use a separate BIOS disk built with
-the SDK's `boot/boot16.bin`. An x86_64 UEFI option would need a PE/COFF
-loader such as `EFI/BOOT/BOOTX64.EFI`, a supported kernel handoff and an
-EFI System Partition for that loader. The release and SDK supply no such
-loader or handoff. Copying `kernel.bin` to a FAT partition will not boot it.
+the SDK's `boot/boot16.bin`. There is no UEFI loader or supported UEFI
+handoff in this build. Copying `kernel.bin` to a FAT partition will not boot it.
 
 ## First start
 
 Select the language and keyboard for the installed desktop. Choose UTC,
 Beijing, Tokyo or London for the desktop clock, then choose a background.
-The installer on the live drive keeps its own choices separate.
+The first two backgrounds, **Ink mountains** and **Light paper**, appear
+as **Night hills** and **Paper** in Settings. The live drive keeps its
+own choices separate.
 
 Enter your account name and a password twice. A name has 1–31 characters,
 starts with a lower-case English letter or underscore, and can also contain
-digits and hyphens. Choose a name other than `root` or a service name.
+digits and hyphens. Avoid `root`, `display`, `greeter` and `audio`.
 The password takes 1–128 printable ASCII characters. Use a long password
 you can remember. **The administrator account `root` starts with the same
 password.** Keep it private. See [accounts](native-users.md) to change it.
@@ -115,17 +140,19 @@ password.** Keep it private. See [accounts](native-users.md) to change it.
 If the image includes networking, **Use DHCP** lets the network service try
 to configure the wired connection automatically. **Skip network** finishes
 without enabling that service. An image without the service offers only
-the skip option. You can use the desktop offline. On an image with the
-service, an administrator can enable it later by removing
-`/etc/okgui/offline`. Once the account has been saved, the desktop opens.
+the skip option. You can work offline. To enable automatic networking
+later on an image with the service, open **Settings → Network**. Leave
+the IPv4 address and router blank. Choose **Save**, type the administrator
+password and choose **Save network**. Check **Status**.
 
 ## If something goes wrong
 
-- **Too small, in use or unavailable** — select a different destination.
-  Check connections and choose **Rescan**. The list comes from the drives
+- **Too small**, **In use** or **Unavailable** — select a different destination.
+  Check connections and choose **Rescan** on the destination page or
+  **Scan again** after failure. The list comes from the drives
   detected at startup. Restart the live system after attaching new hardware.
 - **Image check failed** — make a fresh live drive from a trusted build.
-  **Write or verification failed** — check the connection and the drive,
+  **Write failed.** or **Verification failed.** — check the connection and the drive,
   then run the installer again. Do not boot an unverified installation.
 - **Power lost during installation** — boot the live system. A destination
   marked **Unfinished** can be selected again. Review and confirm it again
@@ -154,7 +181,8 @@ mips and ppc requires the **entire target disk** to be smaller than 2 GiB.
 Follow the [desktop build instructions](RUNNING_THE_DESKTOP.md) for the
 matching exported SDK, architecture, build mode and compiler ABI. Rebuild
 the desktop clients, storage modules and optional network services from
-the same revision. Use the durable root writer and native PID1 control.
+the same revision. Enable `--desktop_session=y`, the durable root writer and native PID1
+control. Leave startup acceptance off.
 Use the ordinary desktop manifest pins, including the public package seed
 for a release build. Both the native and Wayland desktop builds include
 the shared setup code.
@@ -165,8 +193,9 @@ xmake -b distro_image
 ```
 
 For a debug x86_64 build, set `B=build/x86_64/debug`. The live pair is
-`$B/setup/kernel.bin` and `$B/rootfs.setup.img` (128 MiB). The installed
-system uses `$B/distro/kernel.bin`. Keep `$B/setup.desktop.img` for the
+`$B/setup/kernel.bin` and `$B/rootfs.setup.img` (128 MiB). The desktop
+tree must fit the 64 MiB seed before packing it into the live volume.
+The installed system uses `$B/distro/kernel.bin`. Keep `$B/setup.desktop.img` for the
 independent readback check. Use a fresh writable copy of the live medium
 for each user. The live desktop is a shared, passwordless installation
 session. Run only trusted programs there.

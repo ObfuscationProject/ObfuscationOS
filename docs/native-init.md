@@ -38,7 +38,11 @@ needs a journalled ext4 root: enrollment and password changes are published
 with the kernel's persistent sync, which only an ordered-data journalled mount
 provides.
 
-Console login is on by default for the product image (see the pts pair limit
+The native console-login product uses an exact inventory with resolved
+and no netd. A console-only `rootfs-desktop` can add netd to the same
+base manifest. See [service manifests](PERSISTENT_SERVICES.md).
+
+Console login is on by default for the native login product (see the pts pair limit
 under "getty, login and the pts" below for the availability risk this
 carries). The graphical release always runs getty on the console and its
 drivers-only boot archive has no console service. For the separate native
@@ -46,7 +50,7 @@ images, `native_console_login` chooses where login runs.
 
 | Value | Login runs on | Everything else |
 |---|---|---|
-| unset (default, shown as `auto`) | the journalled product image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the native full and rescue trees and their simplefs, plain ext4 and rescue archive images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
+| unset (default, shown as `auto`) | the native login image (`rootfs-ext4-journalled`, `rootfs.login.ext4-journalled.img`), packed from its own tree `build/<arch>/<mode>/rootfs-login` | the native full and rescue trees and their simplefs, plain ext4 and rescue archive images keep the maintenance `service console simple /bin/oksh -`; with startup acceptance (`native_init_acceptance`, `native_vm_acceptance`, `native_udp_probe`, which `qemu-distro --require-native` selects) or a managed/service-graph PID1, the journalled image keeps it too |
 | `y` | every tree and image | startup acceptance and alternative PID1s are refused, and `qemu-distro` accepts only `--fs=ext4-journalled --interactive` |
 | `n` | nothing | the journalled image is the maintenance `rootfs.ext4-journalled.img` |
 
@@ -193,7 +197,7 @@ A missing leaf selects the corresponding compiled console fallback. Unsafe
 or malformed configuration retains PID1 in a diagnostic hold.
 The native
 metadata adapter checks the fields supported by native stat. Device identity
-and timestamp mutation checks require a future native stat contract.
+and timestamp mutation checks are outside that adapter.
 
 Each service has its own child identity, generation, exec channel and restart
 state. Failed pipe/fork allocation and exited services use the shared

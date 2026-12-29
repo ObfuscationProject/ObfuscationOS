@@ -1,12 +1,14 @@
 # Documentation
 
-Start with the desktop handbook for everyday tasks. For a change to the OS,
+Start with the user guide for everyday tasks. For a change to the OS,
 read the architecture tour and contributing guide first. Each entry below
 links to one document. Design decisions and dated test notes describe
 their own scope. Check the implementation before relying on an old limit.
 
 ## Users
 
+- [User guide for the test release](USER_GUIDE.md)
+- [Live installer, first start and boot images](INSTALLING.md)
 - [Desktop handbook, setup, controls and recovery](RUNNING_THE_DESKTOP.md#quick-guide)
 - [Administrator commands and password changes](ADMIN.md)
 - [Optional programs and their installation checks](STORE.md)
@@ -18,6 +20,9 @@ their own scope. Check the implementation before relying on an old limit.
 
 ## Application developers
 
+- [Write and sign a bilingual window](SDK_TUTORIAL.md)
+- [Application interface and compatibility checks](SDK_INTERFACE.md)
+- [AppKit controls, drawing and events](APPKIT.md)
 - [Building a command or a window with the exported application SDK](APP_SDK.md)
 - [GUI library, applications, text rendering and test tools](DESKTOP_APPS.md)
 - [English and Chinese names and the registry](NAMING.md)
@@ -25,12 +30,14 @@ their own scope. Check the implementation before relying on an old limit.
 - [Native text fields, pinyin and the input method protocol](NATIVE_IME.md)
 - [Running Wayland clients on native windows](../apps/wayland-bridge/README.md)
 - [Package format, signed repositories, installer and rollback](PACKAGES.md)
+- [utf8proc licence](../ports/utf8proc/LICENSE.md)
 - [Source pins, recipes and cross builds](../ports/README.md)
 - [Interactive shell and utility patches](../ports/busybox/patches/README.md)
 - [C++ headers for the desktop text build](../tools/desktop/cxx/README.md)
 
 ## System developers
 
+- [Startup sequence, measurement and memory](STARTUP.md)
 - [Boot, services, privileges and failure handling](ARCHITECTURE.md)
 - [Making and checking a change](../CONTRIBUTING.md)
 - [Repository overview and build options](../README.md)
@@ -129,6 +136,11 @@ their own scope. Check the implementation before relying on an old limit.
 ### Qualification notes by subject
 
 - [Reading per-slice qualification records](qualification/README.md)
+- [AppKit frame comparison](qualification/APPKIT.md)
+- [Native window handling](qualification/NATIVE_DESKTOP.md)
+- [PC devices and USB checks](qualification/PC_DEVICES.md)
+- [PCI Ethernet drivers](qualification/WIRED_NICS.md)
+- [Network settings, DHCP and IPv6](qualification/astra-net6os.md)
 - [Virtio playback](qualification/AUDIO_PLAYBACK.md)
 - [Guest clock drift against the host](qualification/CLOCK_DRIFT.md)
 - [Compositor qualification](qualification/COMPOSITOR.md)
