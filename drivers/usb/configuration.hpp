@@ -279,7 +279,11 @@ struct Hub
             return false;
         }
         ports = bytes[2];
-        if (bytes[0] != (super ? 12 : 7 + 2 * ((ports + 8) / 8)) || bytes.size() < bytes[0])
+        // One removable bit for each port and the hub. The power mask after it is
+        // obsolete and all ones, and some hubs give it fewer bytes than the bits need.
+        const u8 removable = (ports + 8) / 8;
+        const bool sized = super ? bytes[0] == 12 : bytes[0] >= 7 + removable && bytes[0] <= 7 + 2 * removable;
+        if (!sized || bytes.size() < bytes[0])
         {
             return false;
         }

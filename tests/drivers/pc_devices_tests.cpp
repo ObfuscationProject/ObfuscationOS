@@ -66,6 +66,11 @@ void descriptors()
     assert(!h.child(b, 4, 1, Speed::full, Speed::low, a));
     high[2] = 255;
     assert(!h.decode(high, Speed::high, 2));
+    // Eight ports need two bytes of removable bits. One byte of power mask is enough.
+    u8 eight[]{10, 41, 8, 10, 0, 1, 0, 0, 0, 255};
+    assert(h.decode(eight, Speed::full, 0) && h.ports == 8 && !h.multi);
+    eight[0] = 8;
+    assert(!h.decode(eight, Speed::full, 0));
     u8 ss[]{12, 42, 8, 0, 0, 1, 0, 0, 0, 0, 0, 0};
     assert(h.decode(ss, Speed::super, 3) && !h.multi);
     assert(!h.decode({ss, 11}, Speed::super, 3));
