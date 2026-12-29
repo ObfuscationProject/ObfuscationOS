@@ -35,7 +35,7 @@ def expected(frame: int) -> tuple[int, int]:
     return left, right
 
 
-def compare_wav(path: Path) -> int:
+def compare_wav(path: Path, gain: float = 1) -> int:
     """Compare every tone frame. The host can insert silence at either end."""
     with wave.open(str(path), "rb") as wav:
         if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getcomptype()) != (48000, 2, 2, "NONE"):
@@ -51,6 +51,7 @@ def compare_wav(path: Path) -> int:
                 if start is not None:
                     index = offset - start
                     lref, rref = expected(index) if index < TONE_FRAMES else (0, 0)
+                    lref, rref = lref * gain, rref * gain
                     # A host mixer can round once through floating point.
                     if abs(left - lref) > 1 or abs(right - rref) > 1:
                         raise ValueError(f"frame {index}: got {(left, right)}, expected {(lref, rref)}")

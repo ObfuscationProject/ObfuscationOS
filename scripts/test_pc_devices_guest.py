@@ -75,7 +75,11 @@ def main() -> int:
     command, marker = machine(args)
     serial, start = run(command, args, marker)
     verify(serial, start, args.arch, args.device, marker)
-    offset = f" offset={compare_wav(args.out / 'playback.wav')}" if args.backend == "wav" else ""
+    offset = ""
+    if args.backend == "wav":
+        # QEMU plays the 0 dB of its USB feature unit at 240/255 of full scale.
+        gain = 240 / 255 if args.device == "usb-audio" else 1
+        offset = f" offset={compare_wav(args.out / 'playback.wav', gain)}"
     print("PASS scope=guest", args.arch, args.device, args.backend + offset)
     return 0
 
