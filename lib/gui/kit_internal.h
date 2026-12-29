@@ -45,7 +45,7 @@ struct ak_app
     gui_font_data* fonts;
     gui_window* window;
     ak_view views[GUI_MAX_WIDGETS];
-    ak_view *dialog, *restore, *grab;
+    ak_view *dialog, *restore, *grab, *escape;
     int down_x, down_y, down_value, dragged;
     struct kit_timer timers[KIT_TIMERS];
 

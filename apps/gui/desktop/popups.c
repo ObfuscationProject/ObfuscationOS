@@ -78,6 +78,12 @@ int dk_menu_hit(const dk_menu* menu, int x, int y)
     return index < menu->count ? index : -1;
 }
 
+static const char* program_name(void* context, int row)
+{
+    dk_menu* menu = context;
+    return dk_entry_name(&menu->entries[row]);
+}
+
 int dk_menu_key(dk_menu* menu, const gui_key* key)
 {
     int next = menu->selected;
@@ -85,12 +91,20 @@ int dk_menu_key(dk_menu* menu, const gui_key* key)
     {
         return 0;
     }
+    if (key->sym != GUI_KEY_CHAR || key->utf8[0] != ' ')
+    {
+        int match = gui_prefix_key(&menu->prefix, key, next, menu->count, program_name, menu);
+        if (match >= 0)
+        {
+            menu->selected = match;
+        }
+    }
     switch (key->sym)
     {
         case GUI_KEY_ESCAPE:
             return -1;
         case GUI_KEY_ENTER:
-            return menu->selected < menu->count ? 1 : 0;
+            return key->pressed == 1 && menu->selected < menu->count;
         case GUI_KEY_LEFT:
             --next;
             break;
@@ -117,7 +131,7 @@ int dk_menu_key(dk_menu* menu, const gui_key* key)
             next = menu->count - 1;
             break;
         case GUI_KEY_CHAR:
-            return key->utf8[0] == ' ' && menu->selected < menu->count ? 1 : 0;
+            return key->pressed == 1 && key->utf8[0] == ' ' && menu->selected < menu->count;
         default:
             return 0;
     }
@@ -163,7 +177,7 @@ void dk_menu_draw(const dk_menu* menu, const dk_fonts* fonts, gui_canvas* canvas
     card(canvas, OK_THEME_PAPER, OK_THEME_INK);
     if (!menu->count)
     {
-        const char* none = gui_text("No programs are installed.", "还没有安装程序。");
+        const char* none = gui_text("No programs found. Esc to close.", "未找到程序。按 Esc 关闭。");
         gui_draw_text(
             canvas,
             fonts->ui,
@@ -273,10 +287,22 @@ int dk_power_hit(int x, int y)
     return x >= 8 && x < 172 && y >= 8 && y < 8 + DK_POWERS * ROW ? (y - 8) / ROW : -1;
 }
 
+static const char* power_name(void* context, int row)
+{
+    (void)context;
+    return power_label(row);
+}
+
 int dk_power_key(dk_powermenu* menu, const gui_key* key)
 {
     if (!key->pressed)
     {
+        return 0;
+    }
+    int match = gui_prefix_key(&menu->prefix, key, menu->selected, DK_POWERS, power_name, NULL);
+    if (match >= 0)
+    {
+        menu->selected = match;
         return 0;
     }
     switch (key->sym)
@@ -284,9 +310,17 @@ int dk_power_key(dk_powermenu* menu, const gui_key* key)
         case GUI_KEY_ESCAPE:
             return -1;
         case GUI_KEY_ENTER:
-            return 1;
+            return key->pressed == 1;
         case GUI_KEY_CHAR:
-            return key->utf8[0] == ' ';
+            return key->pressed == 1 && key->utf8[0] == ' ';
+        case GUI_KEY_HOME:
+        case GUI_KEY_PAGE_UP:
+            menu->selected = 0;
+            break;
+        case GUI_KEY_END:
+        case GUI_KEY_PAGE_DOWN:
+            menu->selected = DK_POWERS - 1;
+            break;
         case GUI_KEY_UP:
             menu->selected = (menu->selected + DK_POWERS - 1) % DK_POWERS;
             break;

@@ -265,6 +265,7 @@ int viewer_init(viewer* v, gui_chrome* chrome, int width, int height)
         }
     }
     resize(v, width, height);
+    gui_focus(&v->ui, &v->ui.widgets[FIT]);
     return 0;
 }
 
@@ -299,6 +300,16 @@ void viewer_key(viewer* v, const gui_key* key)
             return;
         default:
             break;
+    }
+    if (key->pressed != 1 || key->sym != GUI_KEY_CHAR)
+    {
+        gui_ui_key(&v->ui, key);
+        return;
+    }
+    if ((key->mods & (GUI_MOD_ALT | GUI_MOD_SUPER))
+        || ((key->mods & GUI_MOD_CTRL) && key->utf8[0] != 'q' && key->utf8[0] != 'Q'))
+    {
+        return;
     }
     switch (key->utf8[0])
     {

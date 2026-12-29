@@ -477,7 +477,7 @@ static void request_shot(struct desktop* d, int mode)
             int error = submit(d, NATIVE_RUN, i, mode);
             if (error)
             {
-                program_failed(d, i, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+                program_failed(d, i, error);
             }
             return;
         }
@@ -667,7 +667,7 @@ static void sheet_action(struct desktop* d, int index)
                 int error = submit(d, NATIVE_DOCUMENT, entry, 0);
                 if (error)
                 {
-                    program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+                    program_failed(d, entry, error);
                 }
             }
             break;
@@ -694,6 +694,12 @@ static void sheet_action(struct desktop* d, int index)
     }
 }
 
+static const char* choice_name(void* context, int row)
+{
+    dk_sheet* sheet = context;
+    return sheet->rows[row].label;
+}
+
 static void sheet_key(struct desktop* d, const gui_key* key)
 {
     if (!key->pressed)
@@ -702,6 +708,26 @@ static void sheet_key(struct desktop* d, const gui_key* key)
     }
     dk_sheet* s = &d->sheet;
     int count = s->kind == DK_DATE ? 2 : s->count;
+    if (s->kind == DK_SWITCH
+        && (key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN
+            || key->sym == GUI_KEY_TAB))
+    {
+        int back = key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_UP
+                   || (key->sym == GUI_KEY_TAB && (key->mods & GUI_MOD_SHIFT));
+        int next = dk_cycle(&d->panel, &d->spaces, s->target, back ? -1 : 1);
+        if (next >= 0)
+        {
+            preview_task(d, next, -1, d->local_switch);
+        }
+        return;
+    }
+    int match = gui_prefix_key(&s->prefix, key, s->selected, s->count, choice_name, s);
+    if (match >= 0)
+    {
+        s->selected = match;
+        gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
+        return;
+    }
     int step = 0;
     switch (key->sym)
     {
@@ -729,7 +755,7 @@ static void sheet_key(struct desktop* d, const gui_key* key)
             s->selected = 0;
             break;
         case GUI_KEY_END:
-            s->selected = count - 1;
+            s->selected = count ? count - 1 : 0;
             break;
         case GUI_KEY_PAGE_UP:
             step = -DK_ROWS;
@@ -747,7 +773,15 @@ static void sheet_key(struct desktop* d, const gui_key* key)
     }
     if (count)
     {
-        s->selected = (s->selected + step % count + count) % count;
+        if (key->sym == GUI_KEY_PAGE_DOWN || key->sym == GUI_KEY_PAGE_UP)
+        {
+            int to = s->selected + step;
+            s->selected = to < 0 ? 0 : to >= count ? count - 1 : to;
+        }
+        else
+        {
+            s->selected = (s->selected + step % count + count) % count;
+        }
         gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
     }
 }

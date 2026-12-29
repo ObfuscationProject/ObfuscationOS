@@ -46,6 +46,7 @@ struct setup
 {
     enum page page;
     int first, network, submitted, focus, show_log, saved, error, clipped;
+    gui_prefix prefix;
     unsigned stage, percent, count, selected, top;
     struct setup_request prefs, request;
     struct setup_reply* rows;

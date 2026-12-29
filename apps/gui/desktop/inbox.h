@@ -124,7 +124,15 @@ void dk_inbox_draw(const dk_inbox* box, const dk_fonts* fonts, gui_canvas* canva
     int first = box->selected / DK_VISIBLE * DK_VISIBLE;
     if (!box->count)
     {
-        dk_draw_cut(canvas, fonts->ui, 16, 86, 330, gui_text("No notifications", "没有通知"), OK_THEME_MUTED);
+        dk_draw_cut(
+            canvas,
+            fonts->ui,
+            16,
+            86,
+            330,
+            gui_text("No messages yet. Esc to close.", "暂时没有消息。按 Esc 关闭。"),
+            OK_THEME_MUTED
+        );
     }
     for (int i = first; i < box->count && i < first + DK_VISIBLE; i++)
     {

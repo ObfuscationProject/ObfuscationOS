@@ -304,7 +304,10 @@ static void test_network_layout(void)
     assert(list->item_count == 6);
     assert(strstr(list->items[0], "Checking") && strstr(list->items[1], "Duplicate"));
     assert(strstr(list->items[2], "applied") && strstr(list->items[3], "unavailable"));
-    assert(strstr(list->items[4], "SIOCADDRT=ENETUNREACH") && strstr(list->items[5], "on"));
+    assert(
+        strstr(list->items[4], "router") && !strstr(list->items[4], "101") && !strstr(list->items[4], "SIOCADDRT")
+        && strstr(list->items[5], "on")
+    );
     assert(app->values[2]->y + app->values[2]->height < app->cancel->y);
     prefs_free(app);
 }

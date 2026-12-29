@@ -204,7 +204,7 @@ class PasswordClients(unittest.TestCase):
         for flags in ([], ["-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]):
             model = self.program.with_name("settings")
             subprocess.run([*self.cc, *flags, "tests/desktop/password_tests.c", "apps/gui/settings/prefs.c",
-                            "lib/gui/widget.c", "lib/gui/preedit.c", "lib/gui/utf8.c", "lib/gui/edit.c",
+                            "lib/gui/widget.c", "lib/gui/keymap.c", "lib/gui/preedit.c", "lib/gui/utf8.c", "lib/gui/edit.c",
                             "lib/gui/wallpaper.c", "-o", model], cwd=ROOT, check=True)
             subprocess.run([model], cwd=model.parent, check=True, timeout=10)
 

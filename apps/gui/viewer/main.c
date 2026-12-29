@@ -76,7 +76,7 @@ static void start(app* a, int advance, int direction)
     /* Never fall back to decoding on the window thread. */
     if (a->queue.submit(a->queue.context, (gui_io_work){.run = decode, .data = r}))
     {
-        a->view.message = gui_text("Cannot start decoder", "无法开始解码");
+        a->view.message = gui_text("Cannot load picture. Try Next.", "无法加载图片。请试试下一张。");
     }
     gui_window_redraw(a->chrome.window);
 }
@@ -140,7 +140,7 @@ static void completed(app* a)
     {
         if (!r->advance)
         {
-            v->message = gui_text("No other pictures", "没有其他图片");
+            v->message = gui_text("No other pictures. Open one in Files.", "没有其他图片。请从文件管理器打开图片。");
             /* The picture stays, so its animation does too. */
             animate(a, r->picture.delay_ms);
         }

@@ -708,7 +708,7 @@ class ReadTests(unittest.TestCase):
 
     def test_greeter_memory(self):
         self.run_model("tests/desktop/greeter_memory_tests.c", "-Iapps/gui/greeter", "-Iapps/gui/session",
-                       "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c",
+                       "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c", "lib/gui/keymap.c",
                        "lib/gui/secret.c", "lib/gui/names.c", "lib/gui/fileio.c", "lib/gui/icons.c",
                        "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
 
@@ -732,7 +732,7 @@ class ReadTests(unittest.TestCase):
 
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
-                       "apps/gui/terminal/view.c", "apps/gui/terminal/search.c", "lib/gui/find.c", "lib/gui/widget.c",
+                       "apps/gui/terminal/view.c", "apps/gui/terminal/search.c", "lib/gui/find.c", "lib/gui/widget.c", "lib/gui/keymap.c",
                        "lib/gui/names.c", "lib/gui/icons.c", "lib/gui/fileio.c", "lib/gui/preedit.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
 
 

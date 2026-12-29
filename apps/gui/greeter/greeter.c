@@ -988,6 +988,10 @@ void gr_key(gr_app* app, const gui_key* key)
         else
         {
             clear_secrets(app);
+            if (app->mode == GR_LOCK && app->secret_field)
+            {
+                gui_focus(&app->ui, app->secret_field);
+            }
             app->message = GR_NOTHING;
             app->ui.dirty = 1;
         }

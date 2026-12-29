@@ -139,6 +139,11 @@ static void layout(void)
     assert(ak_focus(demo.toast) == EINVAL);
 }
 
+static void escaped(ak_view* button, int value, void* user)
+{
+    ++*(int*)user;
+}
+
 static void pane_order(const char* fonts)
 {
     ak_app* app = NULL;
@@ -165,6 +170,28 @@ static void pane_order(const char* fonts)
     assert(!gui_ui_wheel(&app->ui, 240, 10, 1));
     assert(!ak_enable(list, 1));
     assert(gui_ui_wheel(&app->ui, 240, 10, 1) && list->w->top == 3);
+    int calls = 0;
+    ak_view* cancel;
+    assert(!ak_add(app, AK_BUTTON, area, "Cancel", escaped, &calls, &cancel));
+    assert(ak_escape(field) == EINVAL && !ak_escape(cancel));
+    gui_key esc = {.pressed = 1, .sym = GUI_KEY_ESCAPE};
+    ak_show(cancel, 0);
+    kit_key(app, &esc);
+    ak_show(cancel, 1);
+    ak_enable(cancel, 0);
+    kit_key(app, &esc);
+    ak_enable(cancel, 1);
+    kit_key(app, &esc);
+    esc.pressed = 2;
+    kit_key(app, &esc);
+    assert(calls == 1);
+    ak_view* tree;
+    assert(!ak_add(app, AK_TREE, area, "", NULL, NULL, &tree));
+    assert(!ak_append(tree, 0, "first") && !ak_append(tree, 1, "hidden") && !ak_append(tree, 0, "last"));
+    assert(!ak_focus(tree));
+    kit_key(app, &(gui_key){.pressed = 1, .sym = GUI_KEY_RIGHT});
+    kit_key(app, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = "l"});
+    assert(ak_value(tree) == 2);
     ak_destroy(app);
 }
 
@@ -705,9 +732,50 @@ static void files(ak_app* app, const char* fonts)
     assert(ak_notify(app, "Ready") == EAGAIN);
 }
 
+static int release_error;
+
+static int release_data(const char* path, size_t limit, char** data, size_t* length)
+{
+    assert(!strcmp(path, "/etc/os-release") && limit == 4096);
+    if (release_error)
+    {
+        return release_error;
+    }
+    *data = strdup("\n");
+    *length = 1;
+    return 0;
+}
+
+#define ak_read release_data
+#define main about_main
+#include "../../apps/gui/about/main.c"
+#undef main
+#undef ak_read
+
+static void about(const char* fonts)
+{
+    for (int missing = 0; missing < 2; ++missing)
+    {
+        ak_app* app;
+        release_error = missing ? ENOENT : 0;
+        assert(!ak_create(&app, "org.obfuscationos.about", fonts) && !build(app));
+        assert(ak_focused(app) == app->escape);
+        kit_key(app, &(gui_key){.pressed = 1, .sym = GUI_KEY_TAB, .mods = GUI_MOD_SHIFT});
+        gui_widget* list = gui_focused(&app->ui);
+        assert(list->item_count == 1 && strstr(list->items[0], gui_text("Reopen", "重新打开")));
+        app->window = (gui_window*)app;
+        kit_key(app, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
+        assert(quit);
+        quit = 0;
+        app->window = NULL;
+        ak_destroy(app);
+    }
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    about(argv[1]);
     pane_order(argv[1]);
     owner = pthread_self();
     char path[512];

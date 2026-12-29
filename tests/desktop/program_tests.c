@@ -342,7 +342,19 @@ static void editing(gui_fontset* fonts)
     press(&ed, 17, GUI_MOD_CTRL);
     assert(ed.tab_count == 1 && ed.dirty);
     press(&ed, 18, GUI_MOD_CTRL);
-    press(&ed, 2, 0);
+    gui_text_state state;
+    assert(ed.recent_open && !editor_text_state(&ed, &state));
+    press(&ed, 107, 0);
+    assert(ed.recent_open && ed.recent_selected > 0);
+    press(&ed, 15, 0);
+    assert(!ed.recent_selected);
+    press(&ed, 15, GUI_MOD_SHIFT);
+    press(&ed, 20, 0);
+    assert(!ed.recent_selected);
+    press(&ed, 1, 0);
+    assert(!ed.recent_open && ed.tab_count == 1);
+    press(&ed, 18, GUI_MOD_CTRL);
+    press(&ed, 28, 0);
     assert(ed.tab_count == 2 && ed.caret == caret && !strcmp(ed.path, "test.cpp"));
     editor_request_quit(&ed);
     assert(!ed.quit && ed.dirty);
@@ -753,8 +765,19 @@ static void link_question(const char* fonts, int mouse)
         output(&t.term, "\r\033]8;;");
         output(&t.term, uri);
         output(&t.term, "\007X\033]8;;\007");
-        pointer_button(&t, x, y, 0x110, 1);
-        pointer_button(&t, x, y, 0x110, 0);
+        if (i == 1)
+        {
+            terminal_press(&t, 50, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+            terminal_press(&t, 102, 0);
+            assert(t.marking && t.select.from.col == 0 && t.select.to.col == 1);
+            terminal_press(&t, 28, 0);
+            assert(!t.marking);
+        }
+        else
+        {
+            pointer_button(&t, x, y, 0x110, 1);
+            pointer_button(&t, x, y, 0x110, 0);
+        }
         assert(!copies);
         quiet(fds[0]);
         if (i == 1)
@@ -793,6 +816,30 @@ static void link_question(const char* fonts, int mouse)
         quiet(fds[0]);
     }
     assert(!strcmp(copied, uri));
+    output(&t.term, "\rabc中");
+    terminal_press(&t, 50, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    terminal_press(&t, 105, 0);
+    assert(t.marking && t.select.from.col == 3 && t.select.to.col == 5);
+    key(&t, &(gui_key){.pressed = 2, .sym = GUI_KEY_ENTER});
+    assert(t.marking && copies == 1);
+    terminal_press(&t, 102, GUI_MOD_SHIFT);
+    terminal_press(&t, 46, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    assert(!t.marking && !strcmp(copied, "abc中"));
+    int prior = copies;
+    key(&t, &(gui_key){.pressed = 2, .sym = GUI_KEY_CHAR, .mods = GUI_MOD_CTRL | GUI_MOD_SHIFT, .utf8 = "C"});
+    assert(copies == prior);
+    terminal_press(&t, 50, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    terminal_press(&t, 1, 0);
+    quiet(fds[0]);
+    assert(!t.marking && term_select_empty(&t.select));
+    terminal_press(&t, 50, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    terminal_press(&t, 109, 0);
+    terminal_press(&t, 107, 0);
+    assert(t.point.col == t.term.cols - 1 && t.point.line == (long long)t.term.history_total + t.term.rows - 1);
+    terminal_press(&t, 104, 0);
+    assert(t.point.line >= (long long)t.term.history_total - t.term.history_count);
+    focus(&t, 0);
+    assert(!t.marking && term_select_empty(&t.select));
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
     free(pixels);
     close(fds[0]);
@@ -919,6 +966,17 @@ static void callbacks(const char* fonts)
     free(pixels);
     terminal_press(&t, 1, 0);
     assert(!t.asking);
+    close_request(&t);
+    terminal_press(&t, 28, 0);
+    assert(!t.asking);
+    quiet(slave);
+    int original_size = t.font_size;
+    terminal_press(&t, 13, GUI_MOD_CTRL);
+    assert(t.font_size == original_size + 1);
+    key(&t, &(gui_key){.pressed = 2, .mods = GUI_MOD_CTRL, .code = 13, .sym = GUI_KEY_CHAR, .utf8 = "="});
+    assert(t.font_size == original_size + 1);
+    terminal_press(&t, 12, GUI_MOD_CTRL);
+    assert(t.font_size == original_size);
     terminal_press(&t, 20, confirm);
     struct terminal* second = tabs.active;
     assert(tabs.count == 2 && second != &t && second->shell && second->child > 0);

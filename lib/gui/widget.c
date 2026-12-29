@@ -267,6 +267,7 @@ void gui_focus(gui_ui* ui, gui_widget* widget)
     int index = index_of(ui, widget);
     if (index != ui->focus)
     {
+        ui->prefix.text[0] = 0;
         ui->focus = index;
         ui->dirty = 1;
         gui_ui_text_reset(ui);
@@ -503,6 +504,18 @@ static void draw_rows(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int fo
     int height = row_height(ui);
     int rows = menu ? widget->item_count : kit_visible_rows(widget);
     gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 4, widget->height - 4);
+    if (!widget->item_count && widget->empty_text)
+    {
+        gui_draw_text(
+            canvas,
+            ui->fonts,
+            widget->x + PADDING,
+            baseline_in(ui, widget->y + 2, height),
+            widget->empty_text,
+            strlen(widget->empty_text),
+            ui->dark ? OK_THEME_PAPER_HI : GUI_TEXT_SECONDARY
+        );
+    }
     for (int row = 0; row < rows && widget->top + row < widget->item_count - widget->hidden_rows; ++row)
     {
         int item = widget->top + row;
@@ -807,6 +820,7 @@ static void close_menu(gui_ui* ui)
 {
     if (ui->menu_open >= 0)
     {
+        ui->prefix.text[0] = 0;
         ui->widgets[ui->menu_open].visible = 0;
         ui->menu_open = -1;
         ui->dirty = 1;
@@ -815,6 +829,7 @@ static void close_menu(gui_ui* ui)
 
 static void open_menu(gui_ui* ui, gui_widget* menu)
 {
+    ui->prefix.text[0] = 0;
     menu->visible = 1;
     menu->selected = 0;
     ui->menu_open = index_of(ui, menu);
@@ -1298,10 +1313,27 @@ static void keep_visible(gui_widget* widget, int rows)
     }
 }
 
+void gui_list_restore(gui_widget* list, int row, int top)
+{
+    int count = list->item_count - list->hidden_rows;
+    int rows = kit_visible_rows(list);
+    list->selected = !count || row < 0 ? 0 : row < count ? row : count - 1;
+    list->top = top < 0 || count <= rows ? 0 : top < count - rows ? top : count - rows;
+    keep_visible(list, rows);
+    list->ui->dirty = 1;
+}
+
+static const char* row_name(void* context, int row)
+{
+    gui_widget* list = context;
+    return list->row_name ? list->row_name(list->user, row) : list->items[row];
+}
+
 static int rows_key(gui_widget* widget, const gui_key* key, int rows)
 {
     int count = widget->item_count - widget->hidden_rows;
     int before = widget->selected, top = widget->top;
+    int match = gui_prefix_key(&widget->ui->prefix, key, before, count, row_name, widget);
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -1329,7 +1361,12 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
             }
             return 1;
         default:
-            return 0;
+            if (match < 0)
+            {
+                return 0;
+            }
+            widget->selected = match;
+            break;
     }
     if (widget->selected >= count)
     {
@@ -1342,6 +1379,69 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
     keep_visible(widget, rows);
     widget->ui->dirty |= before != widget->selected || top != widget->top;
     return 1;
+}
+
+void gui_answer_key(gui_ui* ui, const gui_key* key, gui_widget* const* answers, int count)
+{
+    if (key->pressed != 1 || ui->reserved || count <= 0)
+    {
+        return;
+    }
+    int i = 0;
+    while (i < count && gui_focused(ui) != answers[i])
+    {
+        ++i;
+    }
+    if (i == count)
+    {
+        gui_focus(ui, answers[0]);
+        return;
+    }
+    int step = key->sym == GUI_KEY_TAB                                 ? (key->mods & GUI_MOD_SHIFT ? -1 : 1)
+               : key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_UP    ? -1
+               : key->sym == GUI_KEY_RIGHT || key->sym == GUI_KEY_DOWN ? 1
+                                                                       : 0;
+    if (step)
+    {
+        gui_focus(ui, answers[(i + step + count) % count]);
+    }
+    else if (key->sym == GUI_KEY_ENTER || (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' '))
+    {
+        gui_ui_key(ui, key);
+    }
+}
+
+/* Move along a shared row or column, skipping unavailable buttons. */
+static int button_arrow(gui_ui* ui, gui_widget* from, int sym)
+{
+    int horizontal = sym == GUI_KEY_LEFT || sym == GUI_KEY_RIGHT;
+    if (!horizontal && sym != GUI_KEY_UP && sym != GUI_KEY_DOWN)
+    {
+        return 0;
+    }
+    int direction = sym == GUI_KEY_LEFT || sym == GUI_KEY_UP ? -1 : 1;
+    gui_widget* next = NULL;
+    int distance = 0;
+    for (int i = 0; i < ui->count; ++i)
+    {
+        gui_widget* w = &ui->widgets[i];
+        if (w->kind != GUI_BUTTON || w->disabled || !w->visible || !w->focusable
+            || (horizontal ? w->y != from->y : w->x != from->x))
+        {
+            continue;
+        }
+        int d = direction * (horizontal ? w->x - from->x : w->y - from->y);
+        if (d > 0 && (!next || d < distance))
+        {
+            next = w;
+            distance = d;
+        }
+    }
+    if (next)
+    {
+        gui_focus(ui, next);
+    }
+    return next != NULL;
 }
 
 int gui_ui_key(gui_ui* ui, const gui_key* key)
@@ -1368,7 +1468,24 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
         }
         if (!ui->menu_pending)
         {
-            rows_key(menu, key, menu->item_count);
+            if (key->sym == GUI_KEY_TAB && menu->item_count)
+            {
+                int count = menu->item_count;
+                menu->selected = (menu->selected + count + (key->mods & GUI_MOD_SHIFT ? -1 : 1)) % count;
+                ui->prefix.text[0] = 0;
+                ui->dirty = 1;
+            }
+            else if (key->sym == GUI_KEY_CHAR && key->utf8[0] == ' ')
+            {
+                if (key->pressed == 1 && menu->item_count)
+                {
+                    activate(ui, menu, menu->selected);
+                }
+            }
+            else
+            {
+                rows_key(menu, key, menu->item_count);
+            }
         }
         return 1; /* an open menu takes every key */
     }
@@ -1378,7 +1495,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
         return 1;
     }
     gui_widget* widget = gui_focused(ui);
-    if (!widget)
+    if (!widget || !widget->visible || widget->disabled)
     {
         return 0;
     }
@@ -1390,6 +1507,10 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             {
                 activate(ui, widget, 0);
                 used = 1;
+            }
+            else
+            {
+                used = button_arrow(ui, widget, key->sym);
             }
             break;
         case GUI_ENTRY:
@@ -1435,6 +1556,12 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
                 used = 1;
                 switch (key->sym)
                 {
+                    case GUI_KEY_HOME:
+                        gui_scroll_to(widget, 0);
+                        break;
+                    case GUI_KEY_END:
+                        gui_scroll_to(widget, widget->content_height);
+                        break;
                     case GUI_KEY_UP:
                         gui_scroll_to(widget, widget->offset - line);
                         break;

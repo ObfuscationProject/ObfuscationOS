@@ -125,6 +125,8 @@ static void changes(struct packages* p)
     {
         click(p, p->all);
         assert(p->page == REVIEW && p->total == 2 && p->download == 400 && p->space == 1000);
+        assert(gui_focused(&p->ui) == p->cancel);
+        key(p, 15);
         key(p, 28);
         assert(p->page == PASSWORD);
         key(p, 30);
@@ -385,16 +387,28 @@ static void test(const char* dir, int zh)
     key(&p, 1);
     wiped(&p);
     assert(p.page == BROWSE && !p.submit);
+    assert(gui_focused(&p.ui) == p.change);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .mods = GUI_MOD_CTRL, .utf8 = "f"});
     key(&p, 15);
     key(&p, 106);
     assert(p.tabs->selected == 1 && p.list->item_count == 1 && p.remove->visible);
     click(&p, p.remove);
     assert(p.page == REVIEW && !p.space && !p.download);
-    key(&p, 1);
+    key(&p, 28);
+    assert(p.page == BROWSE && gui_focused(&p.ui) == p.remove);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .mods = GUI_MOD_CTRL, .utf8 = "f"});
     key(&p, 19);
     assert(!strcmp(p.search->text, "r") && p.list->item_count == 1);
     key(&p, 44);
     assert(!p.list->item_count && !p.remove->visible);
+    key(&p, 28);
+    assert(gui_focused(&p.ui) == p.search);
+    packages_draw(&p, &c);
+    key(&p, 1);
+    key(&p, 108);
+    assert(gui_focused(&p.ui) == p.list && !p.search->length && !p.list->selected);
+    packages_key(&p, &(gui_key){.sym = GUI_KEY_F5, .pressed = 2});
+    assert(p.page == BROWSE);
     changes(&p);
     assert(!p.online->visible);
     record(&p, "OK_PKG_ERROR reason=signature");

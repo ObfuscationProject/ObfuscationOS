@@ -148,6 +148,10 @@ static void rebuild(logs_app* app, int follow)
         app->visible[app->shown++] = i;
     }
     gui_widget* text = app->text;
+    text->empty_text = app->shown ? NULL
+                       : app->line_count
+                           ? gui_text("No matching lines. Esc clears the filter.", "没有匹配行。按 Esc 清除筛选。")
+                           : gui_text("Log is empty. Ctrl+R to reload.", "日志为空。按 Ctrl+R 刷新。");
     text->content_height = app->shown * line_height(app) + 2 * PAD;
     gui_scroll_to(text, follow || !bar->count ? text->content_height : 0);
     if (bar->mode)
@@ -347,8 +351,8 @@ static void refreshed(void* context, int start_error)
         snprintf(
             status,
             sizeof(status),
-            gui_text("Cannot read log (errno %d)", "无法读取日志（错误 %d）"),
-            start_error
+            "%s",
+            gui_text("Cannot read log. Ctrl+R to retry.", "无法读取日志。按 Ctrl+R 重试。")
         );
         set_label(app->status, status);
         unavailable(app, "read", start_error);
@@ -367,9 +371,8 @@ static void refreshed(void* context, int start_error)
             snprintf(
                 status,
                 sizeof(status),
-                gui_text("%s: read failed (errno %d)", "%s：读取失败（错误 %d）"),
-                source->paths[index],
-                error
+                gui_text("%s: read failed. Ctrl+R to retry.", "%s：读取失败。按 Ctrl+R 重试。"),
+                source->label
             );
             set_label(app->status, status);
             unavailable(app, "read", error);
@@ -385,7 +388,7 @@ static void refreshed(void* context, int start_error)
             status,
             sizeof(status),
             gui_text("%s  %llu bytes  %d lines%s", "%s  %llu 字节  %d 行%s"),
-            app->path,
+            source->label,
             size,
             app->line_count,
             app->follow ? gui_text("  following", "  跟随中") : ""
@@ -405,8 +408,8 @@ static void refreshed(void* context, int start_error)
             sizeof(status),
             "%s",
             gui_text(
-                "Kernel log unavailable: no /dev/kmsg or /proc/kmsg, and /tmp/kernel.log is not readable here",
-                "没有内核日志：没有 /dev/kmsg 和 /proc/kmsg，/tmp/kernel.log 也读不了"
+                "Kernel log unavailable. Choose another source or press Ctrl+R.",
+                "内核日志不可用。请选择其他来源或按 Ctrl+R 重试。"
             )
         );
     }
@@ -415,9 +418,10 @@ static void refreshed(void* context, int start_error)
         snprintf(
             status,
             sizeof(status),
-            r->errors[0] == EACCES ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
-                                   : gui_text("%s: not present", "%s：不存在"),
-            source->paths[0]
+            r->errors[0] == EACCES
+                ? gui_text("Only the administrator may read %s", "只有管理员能读取 %s")
+                : gui_text("%s: not present. Choose another source.", "%s：不存在。请选择其他来源。"),
+            source->label
         );
     }
     set_label(app->status, status);
@@ -476,6 +480,19 @@ static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int 
 {
     logs_app* app = user;
     int height = line_height(app), ascent = gui_fontset_ascent(app->fonts);
+    if (!app->shown && app->known_size && !app->error)
+    {
+        const char* hint = scroll->empty_text;
+        gui_draw_text(
+            canvas,
+            app->fonts,
+            origin_x + PAD,
+            origin_y + PAD + ascent,
+            hint,
+            strlen(hint),
+            GUI_TEXT_SECONDARY
+        );
+    }
     int first = (scroll->offset - PAD) / height - 1;
     for (int line = first < 0 ? 0 : first; line < app->shown; ++line)
     {

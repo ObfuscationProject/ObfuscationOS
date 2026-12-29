@@ -35,17 +35,39 @@ static void pages(void)
     {
         struct setup_reply row =
             {.event = TARGET, .value = i, .state = i == 5 ? AVAILABLE : BUSY, .target = "vdb-2", .ticket = {7}};
+        if (i == 2)
+        {
+            strcpy(row.target, "usb");
+        }
         setup_reply(&a, &row);
     }
     reply(&a, LISTED);
     assert(a.page == DISKS && a.selected == 5 && a.top == 2);
+    a.focus = CHOICE + 2;
+    key(&a, GUI_KEY_DOWN);
+    assert(a.selected == 3 && a.focus == CHOICE + 3);
+    key(&a, GUI_KEY_HOME);
+    assert(!a.selected && !a.top && a.focus == CHOICE);
+    key(&a, GUI_KEY_PAGE_DOWN);
+    assert(a.selected == VISIBLE && a.focus == CHOICE + VISIBLE);
+    key(&a, GUI_KEY_PAGE_UP);
+    assert(!a.selected);
+    setup_key(&a, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .utf8 = "U"});
+    assert(a.selected == 2);
+    key(&a, GUI_KEY_END);
+    assert(a.selected == 5 && a.top == 2);
     key(&a, GUI_KEY_UP);
     key(&a, GUI_KEY_ENTER);
     assert(a.page == DISKS);
     key(&a, GUI_KEY_DOWN);
     key(&a, GUI_KEY_ENTER);
     assert(a.page == REVIEW && a.focus == FIELD && !setup_matches(&a));
+    a.focus = BACK;
+    key(&a, GUI_KEY_MODIFIER);
+    setup_key(&a, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 2});
+    assert(a.focus == BACK && a.page == REVIEW);
     strcpy(a.typed, "vdb-1");
+    a.focus = FIELD;
     key(&a, GUI_KEY_ENTER);
     assert(!a.request.kind && !a.error && a.focus == FIELD);
     setup_action(&a, NEXT);
@@ -73,6 +95,11 @@ static void pages(void)
     assert(setup_open(&a) && a.saved == -1);
     key(&a, GUI_KEY_ENTER);
     assert(a.page == SCAN && !a.lines && !a.stage && !a.percent);
+    reply(&a, LISTED);
+    assert(a.page == FAILED && a.error == LISTED && a.lines == 1);
+    assert(strstr(a.log[0], "重新扫描"));
+    a.prefs.language = 0;
+    assert(strstr(setup_event_text(&a, LISTED), "scan again"));
     a.page = PROGRESS;
     reply(&a, COMPLETE);
     assert(a.page == DONE);

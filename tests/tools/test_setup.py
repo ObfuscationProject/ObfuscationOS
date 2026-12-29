@@ -196,7 +196,7 @@ class SetupTests(unittest.TestCase):
             else:
                 if pictures:
                     self.fail("set OK_TEST_DESKTOP_HOST to render setup pictures")
-                flags.append("-DSETUP_NO_FONTS")
+                flags.extend(["-DSETUP_NO_FONTS", "lib/gui/names.c", "lib/gui/fileio.c"])
             subprocess.run([*CC, "tests/setup/pages.c", "apps/gui/installer/flow.c", "apps/gui/installer/client.c",
                             "apps/gui/installer/view.c", "lib/gui/keymap.c", *flags, "-o", binary], cwd=ROOT, check=True)
             subprocess.run(args, env=dict(os.environ, HOME=scratch), check=True, timeout=45)

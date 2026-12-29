@@ -155,9 +155,10 @@ static void network_status6(gui_widget* status, const char* key, const char* val
     }
     else if (!strcmp(key, "error6"))
     {
-        char row[128];
-        snprintf(row, sizeof(row), "%s   %.80s", gui_text("IPv6 error", "IPv6 错误"), value);
-        gui_list_add(status, row);
+        gui_list_add(
+            status,
+            gui_text("IPv6 failed. Check the address and router.", "IPv6 设置失败。请检查地址和路由器。")
+        );
     }
     else if (!strcmp(key, "ipv6"))
     {
@@ -218,7 +219,7 @@ static void network_read(void* context, prefs_network* policy, gui_widget* statu
         }
         free(data);
     }
-    int top = status->top;
+    int top = status->top, selected = status->selected;
     gui_list_clear(status);
     if (!gui_read_file("/run/netd/state", 8192, &data, &size))
     {
@@ -266,11 +267,11 @@ static void network_read(void* context, prefs_network* policy, gui_widget* statu
     }
     if (!status->item_count)
     {
-        gui_list_add(status, gui_text("No address yet", "尚无地址"));
+        gui_list_add(status, gui_text("No address yet. Check the connection.", "尚无地址。请检查网络连接。"));
     }
-    if (!policy && top < status->item_count)
+    if (!policy)
     {
-        status->top = top;
+        gui_list_restore(status, selected, top);
     }
 }
 

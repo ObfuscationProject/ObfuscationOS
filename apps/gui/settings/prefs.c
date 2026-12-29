@@ -30,9 +30,9 @@ static int save_status(prefs_app* app, int error)
     {
         const char* format =
             error < 0
-                ? text(app, "Changed, but directory sync failed (errno %d).", "已更改，但目录同步失败（错误 %d）。")
-                : text(app, "Not saved (errno %d).", "没有保存（错误 %d）。");
-        snprintf(line, sizeof(line), format, error < 0 ? -error : error);
+                ? gui_text("Changed, but may be lost after restart. Try again.", "已更改，但重启后可能丢失。请重试。")
+                : gui_text("Not saved. Check space and access.", "未保存。请检查空间和权限。");
+        snprintf(line, sizeof(line), "%s", format);
     }
     else
     {
@@ -513,6 +513,12 @@ static void password_action(gui_widget* widget, int index, void* user)
     }
 }
 
+static const char* output_name(void* user, int row)
+{
+    prefs_app* app = user;
+    return row ? app->audio.programs[row - 1].name : gui_text("Master", "总音量");
+}
+
 static void update_sound(prefs_app* app, enum audio_action action, int value)
 {
     int selected = app->outputs->selected;
@@ -554,8 +560,21 @@ static void update_sound(prefs_app* app, enum audio_action action, int value)
         if (name && i && !strcmp(name, l->name))
         {
             app->outputs->selected = (int)i;
-            app->outputs->top = top < (int)i ? top : (int)i;
         }
+    }
+    /* A disappearing stream must never redirect its controls to Master. */
+    int gone = app->outputs->selected < 0;
+    if (!gone)
+    {
+        gui_list_restore(app->outputs, app->outputs->selected, top);
+    }
+    if (!available || !app->outputs->item_count)
+    {
+        gui_focus(&app->ui, app->sound_back);
+    }
+    else if (gone && selected >= 0)
+    {
+        gui_focus(&app->ui, app->outputs);
     }
     app->audio = state;
     app->available = available;
@@ -662,8 +681,10 @@ void prefs_display(prefs_app* app, const gui_display* output)
     {
         selected = (int)output->active;
     }
-    if (!app->output.count || output->active != app->output.active || output->suggested != app->output.suggested)
+    if (app->output.count != output->count || output->active != app->output.active
+        || output->suggested != app->output.suggested)
     {
+        int top = app->sizes->top;
         gui_list_clear(app->sizes);
         for (unsigned i = 0; i < output->count; ++i)
         {
@@ -682,8 +703,12 @@ void prefs_display(prefs_app* app, const gui_display* output)
                 break;
             }
         }
+        gui_list_restore(app->sizes, selected, top);
     }
-    app->sizes->selected = selected;
+    else if (trial != was_trial)
+    {
+        gui_list_restore(app->sizes, selected, app->sizes->top);
+    }
     if (trial && (!was_trial || app->output.active != output->active))
     {
         ++app->trial;
@@ -698,10 +723,10 @@ void prefs_display(prefs_app* app, const gui_display* output)
     {
         return;
     }
-    if (trial != was_trial || busy)
+    if (trial != was_trial || busy || !output->count)
     {
         gui_ui_pointer_cancel(&app->ui);
-        gui_focus(&app->ui, trial || busy ? app->back : app->sizes);
+        gui_focus(&app->ui, trial || busy || !output->count ? app->back : app->sizes);
     }
     app->ui.dirty = 1;
 }
@@ -898,6 +923,11 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     app->names->selected = 1;
     app->status->visible = 0; /* drawn in the status bar */
     gui_set_text(app->status, text(app, "Changes save at once.", "改动会立即保存。"));
+    app->net_status->empty_text = gui_text("No network data. Reopen Status.", "暂无网络信息。请重新打开状态页。");
+    app->pages->empty_text = gui_text("No information available. Go back and retry.", "暂无信息。请返回后重试。");
+    app->outputs->row_name = output_name;
+    app->outputs->empty_text = gui_text("No outputs. Check the sound device.", "没有输出。请检查音频设备。");
+    app->sizes->empty_text = gui_text("No sizes available. Go back and retry.", "没有可用尺寸。请返回后重试。");
     gui_focus(ui, app->names);
     return 0;
 }
@@ -960,7 +990,8 @@ void prefs_key(prefs_app* app, const gui_key* key)
     {
         return;
     }
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && (key->utf8[0] == 'q' || key->utf8[0] == 'Q'))
+    if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR
+        && (key->utf8[0] == 'q' || key->utf8[0] == 'Q'))
     {
         prefs_clear_password(app);
         app->quit = 1;

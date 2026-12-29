@@ -79,7 +79,7 @@ typedef struct editor
     syntax code;
     int gutter;
     struct editor_buffer* buffers[EDITOR_TABS];
-    int tab, tab_count, recent_open, closing_tab;
+    int tab, tab_count, recent_open, recent_selected, closing_tab;
     editor_position recent[EDITOR_RECENT];
     size_t view_start;
     gui_fontset* fonts;

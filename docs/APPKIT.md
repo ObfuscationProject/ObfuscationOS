@@ -49,6 +49,7 @@ Never serialise them or allocate an opaque handle yourself.
 | `ak_enable` | Enable or disable a focusable view. Disabling or hiding a view clears its focus and cancels its own press or drag. A press, selection drag or row drag on another view continues. |
 | `ak_focus` | Focus a visible enabled interactive view. The first eligible view starts focused. Tab and Shift+Tab wrap through creation order, skipping hidden, disabled and passive views. |
 | `ak_focused` | Return the focused view, active modal dialog or NULL. |
+| `ak_escape` | Assign a button to Escape. A fresh press invokes it while it is visible and enabled. Open menus, dialogs, toasts and drag cancellation take precedence. |
 | `ak_primary` | Set or clear a button's primary accent and bold caption. |
 
 ## Content and actions

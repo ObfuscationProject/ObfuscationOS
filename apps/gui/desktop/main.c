@@ -758,6 +758,7 @@ static void open_popup(struct desktop* d, int kind)
         options.width = 374;
         options.height = 346;
         d->inbox.selected = 0;
+        d->inbox.prefix.text[0] = 0;
         d->fault_count = 0;
         d->panel.unread = 0;
         panel_changed(d);
@@ -773,7 +774,7 @@ static void open_popup(struct desktop* d, int kind)
     }
     else if (kind == SURFACE_POWER)
     {
-        d->power.selected = 0;
+        d->power = (dk_powermenu){0};
         options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT;
         dk_power_size(&options.width, &options.height);
         set_open(d, DK_HIT_POWER);
@@ -935,9 +936,8 @@ static void launch_busy(struct desktop* d)
 }
 #endif
 
-static void program_failed(struct desktop* d, int entry, const char* en, const char* zh, int code)
+static void program_failed(struct desktop* d, int entry, int code)
 {
-    char body[160];
 #ifdef OK_GUI_NATIVE
     if (code == EBUSY && launching(d))
     {
@@ -949,7 +949,8 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
     {
         return;
     }
-    snprintf(body, sizeof(body), gui_names_locale() == GUI_LOCALE_ZH ? zh : en, code);
+    const char* body = code == ENOENT ? gui_text("Program missing. Check Packages.", "找不到程序。请检查软件包。")
+                                      : gui_text("Could not start. Try again.", "无法启动。请重试。");
     notify(
         d,
         entry == INPUT_METHOD_ENTRY ? gui_text("Input method", "输入法") : dk_entry_name(&d->entries[entry]),
@@ -1035,7 +1036,7 @@ static void start_at(struct desktop* d, int entry, const char* path)
     int error = submit(d, path ? NATIVE_DOCUMENT : NATIVE_RUN, entry, 0);
     if (error)
     {
-        program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+        program_failed(d, entry, error);
     }
 #else
     char buffer[256], *argv[16] = {(char*)d->input_method};
@@ -1056,7 +1057,7 @@ static void start_at(struct desktop* d, int entry, const char* path)
         gui_message("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
         if (!child)
         {
-            program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+            program_failed(d, entry, error);
         }
     }
 #endif
@@ -1081,7 +1082,7 @@ static int started(struct desktop* d, int fd, int entry, pid_t pid)
     }
     if (error)
     {
-        program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+        program_failed(d, entry, error);
     }
     return !error;
 }
@@ -1218,7 +1219,7 @@ static void session_reply(struct desktop* d)
     {
         if (reply != '+')
         {
-            program_failed(d, d->entry, "It did not start (error %d).", "没有启动（错误 %d）。", EIO);
+            program_failed(d, d->entry, EIO);
         }
         gui_report("OK_DESKTOP start=%s result=%d\n", program_id(d, d->entry), reply == '+' ? 0 : EIO);
         if (d->lock_queued)
@@ -1408,6 +1409,12 @@ static void menu_open_entry(struct desktop* d, int entry)
     start_program(d, entry);
 }
 
+static const char* notice_name(void* context, int row)
+{
+    dk_inbox* inbox = context;
+    return inbox->items[row].notice.title;
+}
+
 static void inbox_action(struct desktop* d, int action)
 {
     dk_inbox* box = &d->inbox;
@@ -1430,6 +1437,22 @@ static void inbox_action(struct desktop* d, int action)
         if (action == GUI_KEY_DOWN && box->selected + 1 < box->count)
         {
             ++box->selected;
+        }
+        if (action == GUI_KEY_HOME)
+        {
+            box->selected = 0;
+        }
+        if (action == GUI_KEY_END)
+        {
+            box->selected = box->count - 1;
+        }
+        if (action == GUI_KEY_PAGE_UP)
+        {
+            box->selected = box->selected < DK_VISIBLE ? 0 : box->selected - DK_VISIBLE;
+        }
+        if (action == GUI_KEY_PAGE_DOWN)
+        {
+            box->selected = box->selected + DK_VISIBLE < box->count ? box->selected + DK_VISIBLE : box->count - 1;
         }
         if (action == GUI_KEY_DELETE)
         {
@@ -1465,8 +1488,37 @@ static void surface_key(void* user, const gui_key* key)
     }
     if (s->kind == SURFACE_INBOX)
     {
-        if (key->pressed && (key->pressed == 1 || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN)
-            && (key->sym != GUI_KEY_CHAR || key->utf8[0] == 'd' || key->utf8[0] == 'D'))
+        if (!key->pressed)
+        {
+            return;
+        }
+        dk_inbox* box = &d->inbox;
+        if (key->sym == GUI_KEY_CHAR && (key->utf8[0] == 'd' || key->utf8[0] == 'D'))
+        {
+            box->prefix.text[0] = 0;
+            if (key->pressed == 1 && !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT | GUI_MOD_SUPER)))
+            {
+                inbox_action(d, GUI_KEY_CHAR);
+            }
+            return;
+        }
+        int match = gui_prefix_key(&box->prefix, key, box->selected, box->count, notice_name, box);
+        if (match >= 0)
+        {
+            box->selected = match;
+            gui_layer_redraw(s->layer);
+        }
+        else if (key->sym == GUI_KEY_TAB && d->inbox.count)
+        {
+            int n = d->inbox.count;
+            d->inbox.selected = (d->inbox.selected + (key->mods & GUI_MOD_SHIFT ? n - 1 : 1)) % n;
+            gui_layer_redraw(s->layer);
+        }
+        else if (
+            key->sym != GUI_KEY_CHAR
+            && (key->pressed == 1 || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_PAGE_UP
+                || key->sym == GUI_KEY_PAGE_DOWN)
+        )
         {
             inbox_action(d, key->sym);
         }

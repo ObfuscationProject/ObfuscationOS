@@ -57,11 +57,13 @@ static int send_signal(void* context, long pid, unsigned long long start, int nu
     return 0;
 }
 
+static int service_count = 2;
+
 static int services(void* context, struct nc_status rows[NC_SERVICES])
 {
     rows[0] = (struct nc_status){.service = "timed", .phase = "ready", .pid = 7};
     rows[1] = (struct nc_status){.service = "netd", .phase = "stopped"};
-    return 2;
+    return service_count;
 }
 
 static enum pw_result control(void* context, const char* command, const gui_secret* secret)
@@ -199,6 +201,14 @@ static void processes(void)
     assert(app.waiting && !app.secret.length && !strcmp(sent, NC_PREFIX "START netd"));
     tasks_control_result(&app, PW_DENIED);
     assert(!app.authorizing && !app.waiting && app.services);
+    gui_focus(&app.ui, app.start);
+    service_count = 1;
+    tasks_refresh_services(&app);
+    assert(!app.service_list->selected && gui_focused(&app.ui) == app.service_list);
+    service_count = 0;
+    tasks_refresh_services(&app);
+    assert(app.service_list->empty_text && app.start->disabled && app.stop->disabled);
+    service_count = 2;
     tasks_key(&app, &escape);
     assert(!app.services);
     tasks_free(&app);

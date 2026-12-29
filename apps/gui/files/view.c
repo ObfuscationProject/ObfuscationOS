@@ -267,6 +267,11 @@ void files_controls(files_app* app)
     app->copy_button->disabled = app->rename_button->disabled = app->folder_button->disabled =
         trash || app->preview->visible;
     app->delete_button->disabled = app->open_button->disabled = app->preview->visible;
+    gui_widget* focus = gui_focused(&app->ui);
+    if (focus && (!focus->visible || focus->disabled))
+    {
+        gui_focus(&app->ui, app->preview->visible ? app->preview : app->list);
+    }
     if (app->places.count)
     {
         int same = app->sidebar->item_count == app->places.count;
@@ -396,9 +401,21 @@ int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const fil
     return 0;
 }
 
+static const char* file_name(void* context, int row)
+{
+    files_app* app = context;
+    return app->entries[row].name;
+}
+
 static int navigation(files_app* app, const gui_key* key)
 {
     int at = app->list->selected, cols = files_columns(app);
+    int match = gui_prefix_key(&app->ui.prefix, key, at, (int)app->count, file_name, app);
+    if (match >= 0)
+    {
+        choose_row(app, match, 0);
+        return 1;
+    }
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -481,6 +498,13 @@ void files_key(files_app* app, const gui_key* key)
     }
     if (app->conflict)
     {
+        if (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT | GUI_MOD_SUPER))
+        {
+            return;
+        }
+        gui_widget* answers[] =
+            {app->cancel_button, app->choices[0], app->choices[1], app->choices[2], app->choices[3]};
+        gui_answer_key(&app->ui, key, answers, 5);
         if (ch == 'a')
         {
             app->all ^= 1;
@@ -610,6 +634,17 @@ void files_key(files_app* app, const gui_key* key)
     }
     if (list)
     {
+        if ((app->empty_question || app->purge.count) && key->sym == GUI_KEY_ENTER)
+        {
+            files_message(app, "");
+            return;
+        }
+        if (ch == ' ')
+        {
+            app->ui.prefix.text[0] = 0;
+            choose_row(app, app->list->selected, GUI_MOD_CTRL);
+            return;
+        }
         if (navigation(app, key))
         {
             return;
@@ -617,11 +652,6 @@ void files_key(files_app* app, const gui_key* key)
         if (key->sym == GUI_KEY_DELETE)
         {
             files_command(app, TRASH);
-            return;
-        }
-        if (ch == ' ')
-        {
-            choose_row(app, app->list->selected, GUI_MOD_CTRL);
             return;
         }
     }
@@ -965,7 +995,7 @@ void files_draw(files_app* app, gui_canvas* canvas)
     app->list->item_count = 0;
     gui_ui_draw(&app->ui, canvas);
     app->list->item_count = count;
-    if (app->list->visible)
+    if (count && app->list->visible)
     {
         contents(app, canvas);
     }

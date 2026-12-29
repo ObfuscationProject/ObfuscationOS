@@ -200,6 +200,7 @@ typedef struct dk_sheet
     uint32_t target;
     struct tm date;
     char heading[128], program[32], owner[25];
+    gui_prefix prefix;
     dk_choice rows[DK_MAX_TASKS + 24];
 } dk_sheet;
 
@@ -214,6 +215,7 @@ typedef struct dk_menu
 { /* the launcher's grid */
     const dk_entry* entries;
     int count, selected;
+    gui_prefix prefix;
 } dk_menu;
 
 void dk_menu_size(const dk_menu* menu, int* width, int* height);
@@ -239,6 +241,7 @@ void dk_volume_focus(gui_canvas* canvas, int mute);
 
 typedef struct dk_powermenu
 {
+    gui_prefix prefix;
     int selected;
 } dk_powermenu;
 
@@ -293,6 +296,7 @@ typedef struct dk_item
 typedef struct dk_inbox
 {
     dk_item items[DK_NOTICES];
+    gui_prefix prefix;
     int count, selected, quiet;
     uint64_t since;
     unsigned posted;

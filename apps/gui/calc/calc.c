@@ -320,12 +320,12 @@ static void insert(calculator* c, const char* text)
 static void action(gui_widget* w, int index, void* user)
 {
     calculator* c = user;
-    gui_focus(&c->ui, c->entry);
     if (c->warning && (w == c->copy || w == c->paste))
     {
         if (w == c->copy)
         {
             dismiss(c);
+            gui_focus(&c->ui, c->entry);
         }
         else if (c->shown == c->warning)
         {
@@ -333,6 +333,7 @@ static void action(gui_widget* w, int index, void* user)
         }
         return;
     }
+    gui_focus(&c->ui, c->entry);
     dismiss(c);
     if (w == c->entry)
     {
@@ -436,6 +437,7 @@ void calc_close(void* state)
     else if (!c->warning)
     {
         c->warning = ++c->serial;
+        gui_focus(&c->ui, c->copy);
         gui_ui_pointer_cancel(&c->ui);
         gui_set_text(c->copy, c->zh ? "保留" : "Keep");
         gui_set_text(c->paste, c->zh ? "放弃" : "Discard");
@@ -446,6 +448,20 @@ void calc_close(void* state)
 void calc_key(void* state, const gui_key* key)
 {
     calculator* c = state;
+    if (c->warning && key->pressed && !(key->sym == GUI_KEY_CHAR && key->code == 16 && (key->mods & GUI_MOD_CTRL)))
+    {
+        if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1)
+        {
+            dismiss(c);
+            gui_focus(&c->ui, c->entry);
+        }
+        else
+        {
+            gui_widget* answers[] = {c->copy, c->paste};
+            gui_answer_key(&c->ui, key, answers, 2);
+        }
+        return;
+    }
     if (key->pressed && key->sym == GUI_KEY_NONE && !(key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))
         && ((key->code >= 71 && key->code <= 83) || key->code == 98))
     {
@@ -478,6 +494,10 @@ void calc_key(void* state, const gui_key* key)
     if (key->sym == GUI_KEY_ESCAPE)
     {
         gui_focus(&c->ui, c->entry);
+        return;
+    }
+    if (key->pressed != 1 && (key->sym >= GUI_KEY_F1 || (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))))
+    {
         return;
     }
     if (key->sym == GUI_KEY_F2)
@@ -622,6 +642,7 @@ int calc_init(calculator* c, gui_fontset* fonts, gui_chrome* chrome, int width, 
     {
         return -1;
     }
+    c->list->empty_text = gui_text("Enter a sum first", "请先计算");
     /* Loading a complete history line must never keep part of the old expression. */
     char* buffer = realloc(c->entry->text, GUI_ENTRY_LIMIT + 1);
     if (!buffer)

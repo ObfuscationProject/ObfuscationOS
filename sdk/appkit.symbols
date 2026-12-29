@@ -11,6 +11,7 @@ ak_copy
 ak_create
 ak_destroy
 ak_enable
+ak_escape
 ak_focus
 ak_focused
 ak_load

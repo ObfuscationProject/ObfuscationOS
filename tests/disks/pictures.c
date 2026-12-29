@@ -54,6 +54,11 @@ int main(int argc, char** argv)
         picture(&d, zh ? NULL : argv[2], "disks");
         assert(!ak_focus(d.actions[DISK_FAT32]));
         kit_key(d.app, &enter);
+        assert(d.review == DISK_FAT32 && !ak_focus(d.erase));
+        kit_key(d.app, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
+        assert(!d.review && !d.busy && ak_focused(d.app) == d.list);
+        assert(!ak_focus(d.actions[DISK_FAT32]));
+        kit_key(d.app, &enter);
         assert(d.review == DISK_FAT32 && ak_focused(d.app) == d.cancel);
         picture(&d, zh ? argv[2] : NULL, "disks-review-zh");
         kit_key(d.app, &(gui_key){.pressed = 2, .sym = GUI_KEY_ENTER});

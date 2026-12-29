@@ -35,9 +35,10 @@ void tasks_refresh_services(tasks_app* app)
     {
         strcpy(selected, app->service[list->selected].service);
     }
-    int top = list->top;
+    int top = list->top, previous = list->selected;
     app->service_count = app->io.services ? app->io.services(app->io.context, app->service) : -1;
     gui_list_clear(list);
+    list->selected = previous;
     for (int i = 0; i < app->service_count; i++)
     {
         struct nc_status* row = &app->service[i];
@@ -57,10 +58,17 @@ void tasks_refresh_services(tasks_app* app)
         if (!strcmp(row->service, selected))
         {
             list->selected = i;
-            list->top = top < i ? top : i;
         }
     }
-    app->start->disabled = app->stop->disabled = app->service_count <= 0;
+    app->service_count = list->item_count;
+    gui_list_restore(list, list->selected, top);
+    app->start->disabled = app->stop->disabled = !list->item_count;
+    if (selected[0] && (!list->item_count || strcmp(app->service[list->selected].service, selected)))
+    {
+        gui_focus(&app->ui, list);
+    }
+    list->empty_text =
+        gui_text("No services listed. Go back and reopen Services.", "没有服务信息。请返回并重新打开服务。");
     if (app->service_count <= 0)
     {
         gui_set_text(app->status, gui_text("Service status unavailable.", "无法获取服务状态。"));

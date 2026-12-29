@@ -54,7 +54,7 @@ class Mixer(unittest.TestCase):
                  "-Ilib/gui", "-Iapps/gui/session", "-Wno-unused-parameter"]
         subprocess.run([*flags, "-fsyntax-only", "apps/gui/desktop/main.c", "apps/gui/settings/wlsettings.c",
                         "lib/gui/native/input.c"], check=True, cwd=ROOT)
-        gui = ["names", "fileio", "wallpaper", "widget", "utf8", "preedit", "edit", "secret", "report"]
+        gui = ["names", "fileio", "wallpaper", "widget", "keymap", "utf8", "preedit", "edit", "secret", "report"]
         subprocess.run([*flags, "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                         "tests/audio/controls.c", "apps/audiod/mixer.c", "apps/gui/desktop/panel.c",
                         "apps/gui/desktop/popups.c", "apps/gui/settings/prefs.c", "apps/passwd/client.c",
