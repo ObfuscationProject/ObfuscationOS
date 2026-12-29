@@ -191,7 +191,8 @@ void shot_draw(void* user, gui_canvas* c)
             break;
         case UNAVAILABLE:
             message = gui_text("No picture available", "无法获取截图");
-            status = gui_text("Open Screenshot from the native launcher", "请从原生桌面启动截图");
+            status = v->expired ? gui_text("The request expired. Open Screenshot again.", "请求已过期，请重新打开截图")
+                                : gui_text("Open Screenshot from the native launcher", "请从原生桌面启动截图");
             break;
         case DISCARD:
             message = gui_text("Discard the unsaved picture?", "丢弃未保存的图片？");

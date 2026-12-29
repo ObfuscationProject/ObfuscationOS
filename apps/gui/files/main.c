@@ -204,7 +204,7 @@ static int real_mkdir(void* context, const char* path)
 /* Check the complete UTF-8 document, including a sequence split by a read. */
 static int probe_file(const char* path)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
     if (fd < 0)
     {
         return errno;

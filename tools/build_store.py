@@ -269,8 +269,8 @@ def build(args):
         inputs += TLS_INPUTS
     if args.name == "neovim":
         # Generators must not load host site modules or a user's init script.
-        env.pop("LUA_INIT", None)
-        env.update(LUA_PATH="", LUA_CPATH="")
+        b.log.env.pop("LUA_INIT", None)
+        b.log.env.update(LUA_PATH="", LUA_CPATH="")
         inputs += [*build_neovim.INPUTS, ROOT / "tools/package_seed.py"]
     names = ports.order(descriptors, [args.name])
     manifest.update(name=args.name + "-package", version=port["version"],
@@ -286,7 +286,7 @@ def build(args):
                 archives /= "nvim"
             sources[name] = unpack(descriptors[name], archives, out)
             for patch in descriptors[name]["build"].get("patches", []):
-                log.run(["patch", "-p1", "--forward", "--batch", "--fuzz=0", "--no-backup-if-mismatch",
+                b.log.run(["patch", "-p1", "--forward", "--batch", "--fuzz=0", "--no-backup-if-mismatch",
                          "-i", ports.PORTS / name / patch], sources[name])
         source = sources.pop(args.name)
         files = RECIPES[args.name][0](b, source, **sources)
@@ -294,7 +294,7 @@ def build(args):
         manifest["package"] = package(out, port, args.arch, files)
         if args.name == "neovim":
             package_path = out / manifest["package"]["file"]
-            manifest["package"]["producer"] = package_seed.producer(package_path, profile, manifest["archives"],
+            manifest["package"]["producer"] = package_seed.producer(package_path, b.profile, manifest["archives"],
                                                                      args.archives)
         manifest["status"] = "built-not-executed"
     except (OSError, ValueError, tarfile.TarError, SystemExit) as error:

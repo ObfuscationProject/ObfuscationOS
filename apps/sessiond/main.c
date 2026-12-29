@@ -1145,7 +1145,13 @@ static void compositor_line(const struct cp_message* m)
             }
             if (s && login.phase == LAUNCH_CHECKING)
             {
-                if (m->kind == CP_STATUS_REPLY && m->active == id && now < login.deadline)
+#ifdef SESSIOND_NATIVE
+                /* The answer comes from this process, so ask for the shell itself. */
+                const int answering = dt_serving();
+#else
+                const int answering = 1;
+#endif
+                if (answering && m->kind == CP_STATUS_REPLY && m->active == id && now < login.deadline)
                 {
                     /* The desktop is still answering while it draws its first frame. */
                     login.phase = LAUNCH_RUNNING;

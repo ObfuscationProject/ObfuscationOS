@@ -112,6 +112,9 @@ static void test_probe(void)
     text[4096] = 'x';
     assert(kind(text, 8192) == ENOTSUP);
     assert(probe_file(".") == ENOTSUP && probe_file("missing") == ENOENT);
+    /* A link opens what it names, as in the editor. */
+    assert(!gui_durable_create("named.txt", "text\n", 5) && !symlink("named.txt", "link.txt"));
+    assert(!probe_file("link.txt") && !unlink("named.txt") && probe_file("link.txt") == ENOENT && !unlink("link.txt"));
 }
 
 int main(int argc, char** argv)

@@ -810,7 +810,7 @@ def first_session(step) -> None:
     step("desktop", lambda g: gate.desktop(g, 1))
     step("network", network)
     step("screenshot", screenshot)
-    step("clock", lambda g: {"rtc": False} if g.args.arch in NO_RTC else {"shown": clock(g, g.offset)})
+    step("clock", lambda g: {"shown": clock(g, g.offset)})
     for name, action in (("administrator", administrator), ("calculator", calculator), ("viewer", picture_viewer), ("password", password),
                          ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("fault", fault), ("lock", lock),
                          ("ordinary-account", ordinary_account), ("reset-password", reset_password),

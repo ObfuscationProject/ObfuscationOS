@@ -322,8 +322,8 @@ the 32 px client title bar in the height on Wayland. The default font is
   digit's decimal exponent ranges from −999 to 999. Literals accept
   exponent notation such as `1.2e-7`. Integer powers use decimal
   multiplication and reciprocal, with exponents up to nine digits.
-  `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `ln` (natural),
-  `log` (base ten) and fractional powers use double precision and
+  `sqrt` has the same precision. `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `ln` (natural), `log` (base ten) and fractional powers use double precision and
   return up to 15 significant digits. These are approximations. Accuracy
   drops near singularities and for large angles. Trigonometric inputs in
   radians must have magnitude below 10^13. Tangent reports an error

@@ -57,7 +57,15 @@ static void expressions(void)
     check("sin(30)+cos(60)+tan(45)", 0, 1, "2");
     check("asin(1)+acos(0)+atan(1)", 0, 1, "225");
     check("sqrt(4)+ln(e)+log(1000)", 0, 0, "6");
-    check("sqrt(2)", 0, 0, "1.4142135623731");
+    check("sqrt(2)", 0, 0, "1.414213562373095048801688724209698");
+    check("sqrt(2)^2", 0, 0, "2");
+    check("sqrt(152415787532388367501905199875019052100)", 0, 0, "12345678901234567890");
+    check("sqrt(0)+sqrt(1e-200)", 0, 0, "1e-100");
+    check("asin(0.9999999999999999)", 0, 1, "89.9999991897153");
+    check("asin(-0.99999999999999999999)", 0, 1, "-89.9999999918972");
+    check("asin(1)", 0, 1, "90");
+    invalid("exp(1)", 0, CALC_SYNTAX);
+    invalid("abs(-1)", 0, CALC_SYNTAX);
     check("not 0", 16, 0, "FFFFFFFFFFFFFFFF");
     check("FF and (A xor 8) or 1", 16, 0, "3");
     check("0x80 >> 4", 10, 0, "8");

@@ -404,11 +404,12 @@ static int shell_up(uint32_t id, pid_t* pid)
     dt_shell_started(*pid, pair[0], now); /* its 'R' was read by the session machine */
     CHECK(role[0].pid == (uint32_t)*pid && role[0].desktop == dt_desktop() && heard(pair[1]) == 'G');
     step(&launch);
-    CHECK(!starts); /* nothing else before the shell serves */
+    CHECK(!starts);                                                    /* nothing else before the shell serves */
+    CHECK(request(CP_STATUS, id, 0, 1).active == id && !dt_serving()); /* so the session's start has an end */
     say(pair[1], 'S');
     step(&launch);
     CHECK(
-        shell.phase == SERVING && starts == 1 && !strcmp(child.program, INPUT_METHOD_PROGRAM)
+        dt_serving() && starts == 1 && !strcmp(child.program, INPUT_METHOD_PROGRAM)
         && !strcmp(child.channel, "OK_IME_START_FD")
     );
     CHECK(!dt_event(now, 600, &m)); /* no picture yet */

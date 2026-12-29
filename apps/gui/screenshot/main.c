@@ -525,6 +525,7 @@ int main(int argc, char** argv)
     if (!status && app.confirmed)
     {
         int failed = capture(&app);
+        app.view.expired = failed;
         close(app.channel);
         app.channel = -1;
         if (failed || app.mode == SHOT_AREA)

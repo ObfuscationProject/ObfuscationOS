@@ -188,8 +188,34 @@ static void trig(struct parser* p, const char* name, decimal* a, double radian)
     approximate(p, a, (turns & 2 ? -sign : sign) * (turns % 2 ? cos(x) : sin(x)));
 }
 
+/* Two Newton steps take the double's 15 digits past the 40 of a decimal. */
+static void root(struct parser* p, decimal* a, double x)
+{
+    const decimal square = *a, half = constant("0.5");
+    approximate(p, a, x);
+    for (int step = 0; step < 2 && a->sign && !p->error; ++step)
+    {
+        decimal other = square;
+        if (!dec_binary(&other, '/', a) || !dec_binary(a, '+', &other) || !dec_binary(a, '*', &half))
+        {
+            p->error = CALC_RANGE;
+        }
+    }
+}
+
 static void function(struct parser* p, const char* name, decimal* a)
 {
+    static const char* const names[] = {"sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "ln", "log"};
+    size_t known = 0;
+    while (known < sizeof(names) / sizeof(names[0]) && strcmp(name, names[known]))
+    {
+        ++known;
+    }
+    if (known == sizeof(names) / sizeof(names[0]))
+    {
+        p->error = CALC_SYNTAX;
+        return;
+    }
     double radian = acos(-1.0) / 180;
     if (!strcmp(name, "sin") || !strcmp(name, "cos") || !strcmp(name, "tan"))
     {
@@ -204,7 +230,8 @@ static void function(struct parser* p, const char* name, decimal* a)
     double result;
     if (!strcmp(name, "sqrt") && x >= 0)
     {
-        result = sqrt(x);
+        root(p, a, sqrt(x));
+        return;
     }
     else if ((!strcmp(name, "ln") || !strcmp(name, "log")) && x > 0)
     {
@@ -234,6 +261,14 @@ static void function(struct parser* p, const char* name, decimal* a)
             decimal delta = one;
             dec_binary(&delta, '-', a);
             result = 2 * asin(sqrt(real(p, &delta) / 2));
+        }
+        else if (!strcmp(name, "asin") && fabs(x) > 0.5)
+        {
+            /* Near 1 a double has lost the distance to 1, which decides the angle. */
+            decimal delta = one, size = *a;
+            size.sign = 1;
+            dec_binary(&delta, '-', &size);
+            result = copysign(acos(0.0) - 2 * asin(sqrt(real(p, &delta) / 2)), x);
         }
         else
         {

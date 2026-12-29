@@ -45,7 +45,7 @@ static void decode(void* context)
     r->bytes = NULL;
     size_t n = 0;
     r->result =
-        gui_read_regular(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || image_decode(&r->picture, r->bytes, n) ? -1 : 1;
+        gui_read_file(r->path, IMAGE_FILE_LIMIT, &r->bytes, &n) || image_decode(&r->picture, r->bytes, n) ? -1 : 1;
     if (!r->picture.animation)
     {
         free(r->bytes);

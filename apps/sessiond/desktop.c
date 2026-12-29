@@ -401,6 +401,11 @@ int dt_exited(pid_t pid, int status, uint64_t now)
     return 1;
 }
 
+int dt_serving(void)
+{
+    return shell.phase == SERVING;
+}
+
 pid_t dt_shell(void)
 {
     return shell.pid;

@@ -419,7 +419,9 @@ and best effort. A missing or busy logger cannot hold up the desktop.
    and returns `failed`. The greeter goes
    when the session's first surface is shown (`EVENT ready`). After five minutes
    without that event, sessiond keeps the greeter while checking `STATUS`.
-   A matching active ID with `ready=0` starts another five-minute interval.
+   A matching active ID with `ready=0` starts another five-minute interval,
+   on the native desktop only while the shell itself is serving. A shell that
+   never gets that far ends the session.
    A missing session or an unanswered check ends the session and restores
    the login greeter. Every
    reconnect also restores a missed first map from the active ID and

@@ -39,7 +39,7 @@ struct shot_view
     struct shot_image image;
     gui_rect preview, before;
     int anchor_x, anchor_y, dragging;
-    int width, copied, closing;
+    int width, copied, closing, expired;
     gui_widget* action;
 };
 
