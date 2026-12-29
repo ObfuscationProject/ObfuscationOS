@@ -7,12 +7,12 @@ delivers keys to its Wayland clients and does not enroll their fields here.
 
 ## Interface and session startup
 
-The SDK must export module ABI 105, UAPI 0.23.0, window interface version 3
+The SDK must export module ABI 106, UAPI 0.23.0, window interface version 3
 and scene-aware display presentation. Every connection uses CONNECT version 3
 and the same 56-byte event, including the full 64-bit field. A version
 mismatch fails startup. Native desktop and window compositor build manifests
 record `kernel_sdk_abi` and `window_version`. Admission requires the two
-integer values 105 and 3. Direct input remains available without a running engine.
+integer values 106 and 3. Direct input remains available without a running engine.
 
 `sessiond` starts the engine as a member of the session it belongs to, with
 the shell and the user's programs ([Native windows](SEAT_SESSION.md#native-windows)).

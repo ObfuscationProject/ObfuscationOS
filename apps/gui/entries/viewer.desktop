@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=viewer
+EXEC=/bin/wlviewer /usr/share/desktop-apps/ridge.ppm
+NAME_KEY=viewer
+ORDER=80

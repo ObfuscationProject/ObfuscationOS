@@ -46,6 +46,7 @@ struct app
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
     int on_display_page;
+    unsigned char secret_keys[32]; /* pressed on the password page and still down */
 };
 
 static int fail(const char* step)
@@ -170,7 +171,18 @@ static void text_edit(void* user, const gui_text_edit* edit)
 static void key(void* user, const gui_key* key_event)
 {
     struct app* app = user;
-    if (!app->prefs.password_page)
+    unsigned code = key_event->code % (8 * sizeof(app->secret_keys));
+    unsigned char *held = &app->secret_keys[code / 8], bit = (unsigned char)(1u << code % 8);
+    if (app->prefs.password_page && key_event->pressed)
+    {
+        *held |= bit;
+    }
+    int secret = app->prefs.password_page || (*held & bit);
+    if (!key_event->pressed)
+    {
+        *held &= (unsigned char)~bit;
+    }
+    if (!secret)
     {
         gui_report(
             "OK_PREFS ev=%u key=%u mods=%u pressed=%d\n",

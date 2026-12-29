@@ -156,6 +156,13 @@ def stage_vim(out: Path, build: Path, manifest: dict) -> None:
 def stage_desktop(out: Path, args, builds: dict) -> None:
     """Strip the remaining symbols from the verified desktop programs and
     stage their data under /usr/share (docs/DESKTOP_APPS.md)."""
+    desktop = builds["desktop"]
+    if desktop:
+        for source, digest in desktop["sources"].items():
+            if source.startswith("apps/gui/entries/") and source.endswith(".desktop"):
+                entry = "stage/share/applications/" + Path(source).name
+                if desktop["files"].get(entry) != digest:
+                    raise SystemExit(f"missing or changed desktop launcher: {entry}")
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):

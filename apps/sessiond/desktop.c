@@ -2,6 +2,7 @@
 
 #include <ok/syscall.h>
 #include "../gui/session/native.h"
+#include "../gui/session/shot.h"
 #include "../lib/poll_deadline.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
@@ -494,6 +495,37 @@ static void answer(int accepted)
     }
 }
 
+/* Connect as the manager. A second copy of the program cannot acquire this channel. */
+static int screenshot_channel(void)
+{
+    struct ok_window_desktop_info info;
+    if (shell.phase != SERVING || session.uid < OK_USER_FIRST_UID || !session.shown || session.asked || session.locked
+        || !look(session.desktop, &info) || info.uid != session.uid || info.shell_pid != (uint32_t)shell.pid
+        || (info.flags
+            & (OK_WINDOW_DESKTOP_SHOWN | OK_WINDOW_DESKTOP_GREETER | OK_WINDOW_DESKTOP_LOCKED
+               | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_BLANKED))
+               != OK_WINDOW_DESKTOP_SHOWN)
+    {
+        return -1;
+    }
+    struct ok_sockaddr_un address = {.family = OK_AF_UNIX};
+    memcpy(address.path, SHOT_SOCKET, sizeof(SHOT_SOCKET));
+    struct ok_ucred peer;
+    struct shot_grant grant = {.desktop = session.desktop, .uid = session.uid};
+    int fd = st_socket();
+    if (fd < 0)
+    {
+        return -1;
+    }
+    if (fd < 3 || ok_connect(fd, &address, (ok_socklen_t)(2 + sizeof(SHOT_SOCKET))) < 0 || st_peer(fd, &peer) < 0
+        || peer.uid != OK_SYSTEM_DISPLAY_UID || st_send(fd, &grant, sizeof(grant)) != sizeof(grant))
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 /* The words of an entry, separated by single spaces. */
 static int run(const struct pr_launch* like, uint64_t now)
 {
@@ -538,12 +570,32 @@ static int run(const struct pr_launch* like, uint64_t now)
             return -1;
         }
     }
+    launch.shot_fd = 0;
+    char mode[] = "0";
+    if (!strcmp(words[0], SHOT_PROGRAM))
+    {
+        if (count != 1 || ask.message.shot > SHOT_AREA || like->uid != session.uid
+            || (launch.shot_fd = screenshot_channel()) < 0)
+        {
+            return -1;
+        }
+        if (ask.message.shot)
+        {
+            mode[0] += ask.message.shot;
+            words[1] = mode;
+            words[2] = 0;
+        }
+    }
     for (unsigned i = 0; i < APPLICATIONS; ++i)
     {
         struct application* app = &session.apps[i];
         if (!app->pid)
         {
             pid_t pid = pr_add(PR_DESKTOP, &launch, &ask.start_fd);
+            if (launch.shot_fd > 0)
+            {
+                close(launch.shot_fd);
+            }
             if (pid < 0)
             {
                 return -1;
@@ -554,6 +606,10 @@ static int run(const struct pr_launch* like, uint64_t now)
             ask.deadline = now + START_MS;
             return 0;
         }
+    }
+    if (launch.shot_fd > 0)
+    {
+        close(launch.shot_fd);
     }
     return -1;
 }
@@ -668,7 +724,7 @@ static void users_step(uint64_t now)
         }
         return;
     }
-    if (!session.shown || !session.desktop || now < users.retry)
+    if (!session.shown || session.asked || !session.desktop || now < users.retry)
     {
         return;
     }
@@ -872,6 +928,8 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
                 {
                     return failed(m, "lock");
                 }
+                /* Revoke even a delayed capture if a blank substitutes for the greeter frame. */
+                users_close(now);
                 session.asked = 1;
                 session.locked = 0;
             }
@@ -883,6 +941,7 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
                 return failed(m, "show");
             }
             session.asked = session.locked = 0;
+            users.retry = now;
             session.active = now;
             session.idle_check = 0;
             return 1;
@@ -1125,7 +1184,7 @@ int dt_timeout(int timeout, uint64_t now)
     {
         timeout = poll_until(timeout, now, session.idle_check);
     }
-    if (session.shown && users.fd < 0)
+    if (session.shown && !session.asked && users.fd < 0)
     {
         timeout = poll_until(timeout, now, users.retry);
     }

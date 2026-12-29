@@ -219,6 +219,7 @@ pid_t pr_add(enum pr_session which, const struct pr_launch* launch, int* exec_fd
 {
     int pair[2];
     CHECK(which == PR_DESKTOP);
+    CHECK((launch->shot_fd >= 3) == !strcmp(launch->program, SHOT_PROGRAM));
     if (start_error)
     {
         errno = start_error;
@@ -294,7 +295,7 @@ int ok_listen(int fd, int backlog)
 }
 
 /* The compositor's list of owners. */
-static int owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
+static int pending_fd = -1, shot_peer = -1, owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
 
 static int log_peer = -1;
 
@@ -318,18 +319,23 @@ int st_socket(void)
         pending = pair[1];
         return pair[0];
     }
-    if (owner_fd >= 0)
-    {
-        close(owner_fd);
-    }
-    owner_fd = pair[1];
+    pending_fd = pair[1];
     return pair[0];
 }
 
 int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
 {
     (void)fd;
-    CHECK(!strcmp(address->path, USERS_PATH) && size == 2 + sizeof(USERS_PATH));
+    int* peer = !strcmp(address->path, USERS_PATH) ? &owner_fd : &shot_peer;
+    if (*peer >= 0)
+    {
+        close(*peer);
+    }
+    *peer = pending_fd;
+    CHECK(
+        (!strcmp(address->path, USERS_PATH) && size == 2 + sizeof(USERS_PATH))
+        || (!strcmp(address->path, SHOT_SOCKET) && size == 2 + sizeof(SHOT_SOCKET))
+    );
     return 0;
 }
 
@@ -462,6 +468,28 @@ static void test_session(void)
     CHECK(read(owner_fd, update, sizeof(update)) == sizeof(update));
     CHECK(update[0] == 1 && update[1] == dt_desktop() && update[2] == 1000);
 
+    struct ok_window_desktop_info* shown = find(dt_desktop());
+    CHECK(screenshot_channel() < 0);
+    shown->flags |= OK_WINDOW_DESKTOP_SHOWN;
+    shown->flags |= OK_WINDOW_DESKTOP_GREETER;
+    CHECK(screenshot_channel() < 0);
+    shown->flags &= ~OK_WINDOW_DESKTOP_GREETER;
+    shown->flags |= OK_WINDOW_DESKTOP_LOCK_PENDING;
+    CHECK(screenshot_channel() < 0);
+    shown->flags &= ~OK_WINDOW_DESKTOP_LOCK_PENDING;
+    shown->uid++;
+    CHECK(screenshot_channel() < 0);
+    shown->uid--;
+    shown->shell_pid++;
+    CHECK(screenshot_channel() < 0);
+    shown->shell_pid--;
+    session.locked = 1;
+    CHECK(screenshot_channel() < 0);
+    session.locked = 0;
+    session.uid = shown->uid = OK_SYSTEM_GREETER_UID;
+    CHECK(screenshot_channel() < 0);
+    session.uid = shown->uid = 1000;
+
     /* The input method gets its role only once its image is there. */
     int engine_fd = child.far;
     pid_t engine_pid = child.pid;
@@ -585,6 +613,18 @@ static void test_session(void)
         command(channel, NATIVE_RUN, bad[i]);
         CHECK(heard(channel) == '-' && starts == before);
     }
+    command(channel, NATIVE_RUN, SHOT_PROGRAM " 1");
+    CHECK(heard(channel) == '-' && starts == before);
+    command(channel, NATIVE_RUN, SHOT_PROGRAM);
+    CHECK(starts == before + 1 && !strcmp(child.program, SHOT_PROGRAM) && child.arguments == 1);
+    struct shot_grant grant;
+    CHECK(read(shot_peer, &grant, sizeof(grant)) == sizeof(grant));
+    CHECK(grant.desktop == dt_desktop() && grant.uid == 1000 && read(shot_peer, &grant, sizeof(grant)) == 0);
+    close(shot_peer);
+    shot_peer = -1;
+    close(child.far);
+    step(&launch);
+    CHECK(heard(channel) == '+');
     command(channel, 77, "");
     CHECK(heard(channel) == '-');
 
@@ -607,6 +647,7 @@ static void test_session(void)
     refuse_lock = 0;
     command(channel, NATIVE_LOCK, "");
     request(CP_LOCK, 1, 0, 0);
+    CHECK(screenshot_channel() < 0 && users.fd < 0);
     event(OK_WINDOW_EVENT_LOCKED, dt_desktop() + 1); /* another desktop's */
     step(0);
     request(CP_LOCK, 1, 0, 0);
@@ -637,6 +678,7 @@ static void test_session(void)
     CHECK(starts == before && !dt_event(now, 1, &m)); /* no idle lock of a locked session */
     CHECK(request(CP_UNLOCK, 1, 0, 1).kind == CP_OK && shown_desktop == dt_desktop() && !locked_desktop);
     step(&launch);
+    CHECK(read(owner_fd, update, sizeof(update)) == sizeof(update) && update[1] == dt_desktop());
     CHECK(
         starts == before + 1 && !strcmp(child.program, "/bin/wldesktop") && !strcmp(child.channel, "OK_SHELL_START_FD")
         && kernel.count == 2

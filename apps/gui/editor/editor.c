@@ -1200,11 +1200,11 @@ static void unit_at(const editor* ed, int clicks, size_t offset, size_t* from, s
     *from = *to = offset;
     if (clicks == 2)
     {
-        gui_word_at(ed->data, ed->length, offset, from, to);
-        if (*to && pair_at(ed, *to - 1))
-        {
-            ++*to;
-        }
+        /* Only the line: a word never takes the line end along. */
+        size_t start = line_start(ed, offset);
+        gui_word_at(ed->data + start, line_end(ed, offset) - start, offset - start, from, to);
+        *from += start;
+        *to += start;
     }
     else if (clicks >= 3)
     {
@@ -1507,7 +1507,8 @@ static void loaded(void* context, int start_error)
     }
     ed->text->offset = 0;
     keep_caret_visible(ed);
-    if (!keep_path)
+    const gui_widget* focused = gui_focused(&ed->ui);
+    if (!keep_path || !focused || !focused->visible) /* the find bar's fields are gone */
     {
         gui_focus(&ed->ui, ed->text);
     }
@@ -1800,6 +1801,15 @@ static void replace_matches(editor* ed, int all)
     after_change(ed);
 }
 
+/* The caret can leave the current match by a click. */
+static int on_match(const editor* ed)
+{
+    const gui_find* bar = &ed->find;
+    size_t from, to;
+    editor_selection(ed, &from, &to);
+    return bar->count && from == bar->offsets[bar->current] && to == from + bar->pattern.length;
+}
+
 static void find_action(void* user, enum gui_find_action action)
 {
     editor* ed = user;
@@ -1837,7 +1847,14 @@ static void find_action(void* user, enum gui_find_action action)
         {
             return;
         }
-        replace_matches(ed, action == GUI_FIND_ALL);
+        if (action == GUI_FIND_ONE && !on_match(ed))
+        {
+            index_matches(ed); /* show what the next press replaces */
+        }
+        else
+        {
+            replace_matches(ed, action == GUI_FIND_ALL);
+        }
         if (action == GUI_FIND_ALL)
         {
             return;
@@ -1845,7 +1862,15 @@ static void find_action(void* user, enum gui_find_action action)
     }
     else
     {
-        gui_find_step(bar, action == GUI_FIND_PREVIOUS ? -1 : 1);
+        int moved = !on_match(ed);
+        if (moved)
+        {
+            index_matches(ed); /* the first match from the caret on */
+        }
+        if (!moved || action == GUI_FIND_PREVIOUS)
+        {
+            gui_find_step(bar, action == GUI_FIND_PREVIOUS ? -1 : 1);
+        }
     }
     if (bar->count)
     {

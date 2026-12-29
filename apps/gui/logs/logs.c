@@ -288,6 +288,44 @@ static void read_source(void* context)
     }
 }
 
+/* The same log, longer: whoever stepped back to a match stays on it. Its line
+ * may have moved up, because old lines drop off the front. */
+static void reload(logs_app* app)
+{
+    gui_find* bar = &app->find;
+    logs_request* r = &app->request;
+    int keep = bar->mode && bar->count && !strcmp(app->path, r->source.paths[r->index])
+               && (!app->follow || bar->current + 1 < bar->count);
+    size_t place = keep ? bar->offsets[bar->current] : 0, column = place % LINE_BYTES;
+    int row = (int)(place / LINE_BYTES), scroll = app->text->offset - row * line_height(app);
+    char line[LINE_BYTES];
+    if (keep)
+    {
+        snprintf(line, sizeof(line), "%s", app->lines[app->visible[row]]);
+    }
+    load(app, r->data, r->length, r->source.decode);
+    rebuild(app, 1);
+    if (!keep || !bar->count)
+    {
+        return;
+    }
+    size_t at = bar->count;
+    while (at)
+    {
+        size_t found = bar->offsets[--at];
+        int now = (int)(found / LINE_BYTES);
+        if (now <= row && found % LINE_BYTES == column && !strcmp(app->lines[app->visible[now]], line))
+        {
+            row = now;
+            break;
+        }
+    }
+    /* Without a hit `at` is the oldest match left. */
+    bar->current = at;
+    gui_scroll_to(app->text, scroll + row * line_height(app));
+    gui_find_count(bar);
+}
+
 static void refreshed(void* context, int start_error)
 {
     logs_app* app = context;
@@ -338,12 +376,11 @@ static void refreshed(void* context, int start_error)
             return;
         }
         app->error = 0;
+        reload(app);
+        free(r->data);
         snprintf(app->path, sizeof(app->path), "%s", source->paths[index]);
         app->size = size;
         app->known_size = 1;
-        load(app, r->data, r->length, source->decode);
-        free(r->data);
-        rebuild(app, 1);
         snprintf(
             status,
             sizeof(status),

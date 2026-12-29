@@ -43,7 +43,7 @@ Use
 ---
 
 - "Desktop" at the left of the panel opens the programs: Terminal, Files, Text
-  Editor, Settings, Task Manager and Logs.
+  Editor, Settings, Task Manager, Logs and Picture Viewer.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - The button at the right of the panel locks, logs out, restarts and shuts down.

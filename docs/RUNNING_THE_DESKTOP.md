@@ -141,8 +141,9 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
-   choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot and
+   Picture Viewer. Click an entry or choose one with the arrow keys and Enter. Every window has
+   a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
    power button, which locks, logs out, restarts or shuts down. Log out, restart
@@ -152,9 +153,13 @@ console switches to the login prompt automatically.
    turn the page with Page Up and Page Down. The engine learns what is chosen.
 5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
    Ctrl+Shift+V. Double-click selects a word.
-6. **A program that hangs**: open Task Manager, choose it, press Delete. It is
+6. **Pictures**: open one in Files. PNG, JPEG, GIF, BMP, PGM and PPM files open
+   in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
+   The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
+   the folder's other pictures, R rotates the view, F fits, 1 is actual size.
+7. **A program that hangs**: open Task Manager, choose it, press Delete. It is
    asked to end first; if it does not, the same button ends it by force.
-7. **Shut down from the panel.** The machine writes everything to its disk and
+8. **Shut down from the panel.** The machine writes everything to its disk and
    the window closes. Closing the window is like pulling the plug: the file system
    recovers, but what was not saved is lost.
 
@@ -186,6 +191,36 @@ clears the fields too. In Terminal, Ctrl+C cancels a prompt.
 The next unlock or login needs the new password. Changing yours leaves
 the administrator's password unchanged. If a save was interrupted, try
 the new password at login to finish it.
+
+### Screenshots
+
+On the native desktop, open **Screenshot** (截图) from the launcher. Choose
+Whole screen, Active window or Rectangle and optionally In 3 seconds.
+Click Capture or press Enter. With the launcher or chooser focused, Print
+takes the screen immediately, Alt+Print takes the active window and
+Shift+Print starts a rectangle. These keys cannot reach the shell while an
+ordinary application has focus. Capture is unavailable at login, on the
+lock screen and in the Wayland build.
+
+Drag on the preview or use arrows to move and Shift+arrows to resize.
+Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.
+The message names the PNG in `~/Pictures`. Choose **Show in Files** to
+locate it. When automatic copy needs a new press, choose **Copy PNG**.
+The clipboard holds images up to 1 MiB.
+
+### Calculator
+
+Open **Calculator** (计算器) from the panel or run `wlcalc`. Type
+`0.1+0.2` and press Enter to get `0.3`. Try `Ans*10000`. The display
+shows `3,000` and Ctrl+C copies `3000`. Ctrl+V pastes an expression.
+Click a history row or use Up and Down to bring it back.
+
+Choose **Fn** for scientific functions. F3 switches between radians and
+degrees. In degrees, `sin(30)` gives `0.5`. Choose **HEX**, type
+`FF and F` and press Enter. Choosing **DEC** now shows `15`. **Bits**
+opens the bitwise keypad. F2 changes keypad and F4 cycles modes.
+[Calculator details](DESKTOP_APPS.md#wlcalc-appsguicalc) cover precision
+and limits.
 
 ## The administrator
 
@@ -226,5 +261,8 @@ account name and its current password.
 
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
 [DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
-`scripts/test_desktop_workflow.py` does everything on this page by itself, on
-all ten architectures ([results](qualification/DESKTOP_SESSION.md)).
+`scripts/test_desktop_workflow.py` exercises the desktop on all ten
+architectures. Its Screenshot step compares the chooser against the
+reference. On native windows it also checks a whole-screen save, Show in
+Files and the PNG on disk after shutdown. Check the shortcuts, window
+crop, delay, lock and rectangle controls separately.
