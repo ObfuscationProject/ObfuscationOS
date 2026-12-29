@@ -4,6 +4,26 @@ The x86_64 debug Kernel SDK at module ABI 107 passed the export model.
 The C and C++ consumer checks, gallery event replay, application frame
 comparison and rootfs staging model are hosted checks. No guest ran.
 
+## Input and painting regressions
+
+The review used the desktop Noto subsets with a scripted window. Each
+new case was first run in isolation with the corresponding repair absent.
+The assertions failed with the earlier sources. The corrected gallery and
+calculator passed together with the C++ consumer and SDK interface checks.
+
+| Hosted check | What it exercises |
+| --- | --- |
+| `field_arrows`, `fallback_order` | Left, Right and Shift across Latin, Chinese, Hebrew and digits. Visual glyph order across font changes in both base directions, including full-width digits. |
+| `field_reset`, `toast_expiry`, `reserved_field` | Replacing a selected field with its own string. A toast deadline and unrelated view changes between input method reservation and commit. |
+| `held_button`, `held_selection`, `held_row` | A press or drag survives changes to a different control. Hiding or disabling the control that owns the gesture cancels it. |
+| `row_edges`, `menu_edges`, `calc_tests` | A scrolled list's last drawn pixel, blank strip and borders, menu borders and calculator history recall. |
+| `tab_edges`, `tree_indent`, `divider_grab`, `overlay_text` | Uneven tab widths, nested disclosure marks, vertical and horizontal divider motion, and pixel placement of RTL messages. |
+| `pictures` | The example painter with a 402-pixel clip, a 400-pixel image and a single-row panorama. Padded source storage makes a read past the logical last row visible in the destination without reading outside the allocation. |
+
+The named gallery cases live in `tests/desktop/appkit_tests.c`. Hebrew
+checks cover cluster order and movement with the stock fallback glyphs.
+Check legibility and input method placement with covering fonts in a guest.
+
 ## Native content frames
 
 The comparison used the pre-conversion and current Calculator and Settings
@@ -45,6 +65,8 @@ In the native guest install from a trusted test repository and launch
 Welcome from the menu. Check About, Calculator entry and history, Settings
 navigation and the gallery in both themes. Exercise focus, cancellation,
 clipboard transfer between windows, input method composition, drag, scaling
-and reduced motion. Reopen a saved note, browse two pictures, and test UDP
+and reduced motion. Switch to RTL, type `版本3发布` and check both arrows
+across the digit. Try a native menu border and leave a toast to expire
+during composition. Reopen a saved note, browse two pictures, and test UDP
 echo success and timeout while interacting with the window. Close during a
 pending request. Verify and remove the packages.

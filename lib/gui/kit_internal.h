@@ -46,7 +46,7 @@ struct ak_app
     gui_window* window;
     ak_view views[GUI_MAX_WIDGETS];
     ak_view *dialog, *restore, *grab;
-    int down_x, down_y, row, dragged;
+    int down_x, down_y, down_value, dragged;
     struct kit_timer timers[KIT_TIMERS];
 
     struct
@@ -64,6 +64,7 @@ struct ak_app
 
 void kit_changed(ak_app* app);
 void kit_font_style(gui_fontset* fonts, int dark, int rtl);
+size_t kit_text_step(const gui_widget* field, int step, int extend);
 void kit_key(ak_app* app, const gui_key* key);
 void kit_pointer(ak_app* app, int x, int y, int pressed);
 void kit_motion(ak_app* app, int x, int y);

@@ -17,11 +17,7 @@ static int rows(const gui_widget* w)
 
 static void reveal(gui_widget* w)
 {
-    int count = (w->height - 4) / gui_row_height(w->ui);
-    if (count < 1)
-    {
-        count = 1;
-    }
+    int count = kit_visible_rows(w);
     if (w->selected >= w->top + count)
     {
         w->top = w->selected - count + 1;
@@ -190,6 +186,11 @@ static void flatten(ak_view* v, int selected)
     reveal(w);
 }
 
+static int disclosure(const ak_view* v, int item)
+{
+    return 8 + v->branches[item].depth * 16;
+}
+
 static void draw_row(gui_widget* w, gui_canvas* c, int row, int y, int baseline, uint32_t ink)
 {
     ak_view* v = w->user;
@@ -198,11 +199,8 @@ static void draw_row(gui_widget* w, gui_canvas* c, int row, int y, int baseline,
     int rtl = w->ui->rtl;
     if (v->kind == AK_TREE)
     {
-        int x = w->x + 8 + v->branches[item].depth * 16;
-        if (rtl)
-        {
-            x = w->x + w->width - 8 - v->branches[item].depth * 16;
-        }
+        int inset = disclosure(v, item);
+        int x = rtl ? w->x + w->width - inset : w->x + inset;
         if (parent(v, item))
         {
             gui_draw_text(c, w->ui->fonts, x - (rtl ? 12 : 0), baseline, v->branches[item].closed ? "+" : "-", 1, ink);
@@ -304,7 +302,8 @@ static void overlay(ak_view* v, gui_canvas* c)
     int line = gui_fontset_line_height(fonts);
     int baseline = y + (height - (toast ? 0 : 40) - line) / 2 + gui_fontset_ascent(fonts);
     gui_canvas_clip(c, x + 10, y + 2, width - 20, height - 4);
-    gui_draw_text(c, fonts, x + 12, baseline, w->text, w->length, dark ? OK_THEME_PAPER_HI : GUI_TEXT);
+    int text_x = w->ui->rtl ? x + width - 12 - gui_text_width(fonts, w->text, w->length) : x + 12;
+    gui_draw_text(c, fonts, text_x, baseline, w->text, w->length, dark ? OK_THEME_PAPER_HI : GUI_TEXT);
     gui_canvas_unclip(c);
     if (toast)
     {
@@ -530,7 +529,10 @@ int ak_focus(ak_view* v)
 static void inactive(ak_view* v)
 {
     gui_ui* ui = v->w->ui;
-    kit_cancel(v->app);
+    if (v->app->grab == v || v->w->pressed || ui->drag == v->w - ui->widgets)
+    {
+        kit_cancel(v->app);
+    }
     if (v->menu && v->menu->w->visible)
     {
         gui_menu_toggle(ui, v->menu->w);
@@ -553,7 +555,7 @@ int ak_show(ak_view* v, int visible)
     }
     ak_app* app = v->app;
     gui_ui* ui = &app->ui;
-    if (ui->reserved)
+    if (ui->reserved && (ui->reserved == v->w || v->kind == AK_DIALOG))
     {
         return EBUSY;
     }
@@ -608,7 +610,7 @@ int ak_enable(ak_view* v, int enabled)
     {
         return EINVAL;
     }
-    if (v->w->ui->reserved)
+    if (v->w->ui->reserved == v->w)
     {
         return EBUSY;
     }
@@ -646,7 +648,7 @@ int ak_set_text(ak_view* v, const char* text)
     {
         return EBUSY;
     }
-    if (text != v->w->text && gui_set_text(v->w, text))
+    if (gui_set_text(v->w, text))
     {
         return ENOMEM;
     }
@@ -902,11 +904,8 @@ void kit_key(ak_app* app, const gui_key* k)
         return;
     }
     int sym = k->sym;
-    int step = (sym == GUI_KEY_RIGHT) - (sym == GUI_KEY_LEFT);
-    if (ui->rtl)
-    {
-        step = -step;
-    }
+    int visual = (sym == GUI_KEY_RIGHT) - (sym == GUI_KEY_LEFT);
+    int step = ui->rtl ? -visual : visual;
     ak_view* v = ak_focused(app);
     if (ui->menu_open >= 0)
     {
@@ -954,9 +953,8 @@ void kit_key(ak_app* app, const gui_key* k)
     }
     else if (v && v->kind == AK_FIELD && step)
     {
-        gui_key key = *k;
-        key.sym = step < 0 ? GUI_KEY_LEFT : GUI_KEY_RIGHT;
-        gui_ui_key(ui, &key);
+        int extend = !!(k->mods & GUI_MOD_SHIFT);
+        kit_entry_move(v->w, kit_text_step(v->w, visual, extend), extend);
     }
     else
     {
@@ -1004,9 +1002,10 @@ void kit_motion(ak_app* app, int x, int y)
         int travel = v->w->width - 32;
         if (travel > 0)
         {
-            int64_t pos = (int64_t)x - v->w->x - 16;
-            int value = pos < 0 ? 0 : pos >= travel ? 100 : (int)(100 * pos / travel);
-            split_to(v, v->w->ui->rtl ? 100 - value : value);
+            /* Preserve the grab point and the initial percentage across rounding. */
+            int64_t delta = (int64_t)x - app->down_x;
+            int change = delta <= -travel ? -100 : delta >= travel ? 100 : (int)(100 * delta / travel);
+            split_to(v, app->down_value + (v->w->ui->rtl ? -change : change));
         }
     }
     else if (v && v->w->kind == GUI_LIST)
@@ -1079,7 +1078,7 @@ void kit_pointer(ak_app* app, int x, int y, int pressed)
         ak_view* target = hit(app, x, y);
         if (moved && target && target->drop)
         {
-            target->drop(target, held, app->row, target->receiver);
+            target->drop(target, held, app->down_value, target->receiver);
         }
         return;
     }
@@ -1099,19 +1098,22 @@ void kit_pointer(ak_app* app, int x, int y, int pressed)
         {
             ak_focus(v);
             app->grab = v;
+            app->down_x = x;
+            app->down_value = v->value;
             return;
         }
         if (v && v->w->kind == GUI_LIST)
         {
             gui_widget* w = v->w;
             gui_focus(ui, w);
-            int row = w->top + (y - w->y - 2) / gui_row_height(ui);
-            if (y >= w->y + 2 && y < w->y + w->height - 2 && row < rows(w))
+            int row = kit_row_at(w, x, y);
+            if (row >= 0)
             {
                 w->selected = row;
                 int item = original(v, row);
-                int inset = ui->rtl ? w->x + w->width - x : x - w->x;
-                if (v->kind == AK_TREE && parent(v, item) && inset < 24 + v->branches[item].depth * 16)
+                int inset = ui->rtl ? w->x + w->width - 1 - x : x - w->x;
+                if (v->kind == AK_TREE && parent(v, item) && inset >= disclosure(v, item)
+                    && inset < disclosure(v, item) + 16)
                 {
                     branch_key(v, v->branches[item].closed);
                 }
@@ -1122,7 +1124,7 @@ void kit_pointer(ak_app* app, int x, int y, int pressed)
                 else
                 {
                     app->grab = v;
-                    app->row = item;
+                    app->down_value = item;
                     app->down_x = x;
                     app->down_y = y;
                 }

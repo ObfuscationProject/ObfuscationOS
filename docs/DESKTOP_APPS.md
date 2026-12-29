@@ -357,8 +357,9 @@ the 32 px client title bar in the height on Wayland. The default font is
   The display groups decimal thousands with commas. Input and copied
   results use a dot and no grouping. Full-width ASCII, ideographic space,
   minus (−), × and ÷ work in typed, pasted and committed text.
-- The last 24 successes stay in this window. Click a row or use Up and
-  Down in the entry to restore its expression, mode and result. An ellipsis
+- The last 24 successes stay in this window. Click a visible row or use Up
+  and Down in the entry to restore its expression, mode and result. Clicking
+  the space below the rows leaves the expression unchanged. An ellipsis
   marks a shortened row. Recall restores the complete value. Enter
   evaluates it again with the current `Ans`. Math and programmer modes
   have separate last answers. Errors leave them alone. Closing with

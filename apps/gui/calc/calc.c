@@ -194,7 +194,7 @@ static void recall(calculator* c, int index)
     replace(c, row->line);
     show(c, row->value);
     c->recalled = c->list->selected = index;
-    int visible = (c->list->height - 4) / gui_row_height(&c->ui);
+    int visible = kit_visible_rows(c->list);
     if (index < c->list->top || index >= c->list->top + visible)
     {
         c->list->top = index < c->list->top ? index : index - visible + 1;
@@ -568,9 +568,9 @@ void calc_button(void* state, int x, int y, unsigned button, int pressed)
         {
             c->solved = 0;
         }
-        if (w == c->list && x >= w->x && x < w->x + w->width && y >= w->y + 2 && y < w->y + w->height - 2)
+        if (w == c->list)
         {
-            recall(c, w->top + (y - w->y - 2) / gui_row_height(&c->ui));
+            recall(c, kit_row_at(w, x, y));
         }
     }
 }

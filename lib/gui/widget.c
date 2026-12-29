@@ -288,10 +288,22 @@ int gui_row_height(gui_ui* ui)
     return row_height(ui);
 }
 
-static int visible_rows(gui_widget* widget)
+int kit_visible_rows(const gui_widget* widget)
 {
     int rows = (widget->height - 4) / row_height(widget->ui);
     return rows > 0 ? rows : 1;
+}
+
+int kit_row_at(const gui_widget* widget, int x, int y)
+{
+    if (x < widget->x + 2 || x >= widget->x + widget->width - 2 || y < widget->y + 2
+        || y >= widget->y + widget->height - 2)
+    {
+        return -1;
+    }
+    int row = (y - widget->y - 2) / row_height(widget->ui);
+    int item = widget->top + row;
+    return row < kit_visible_rows(widget) && item < widget->item_count - widget->hidden_rows ? item : -1;
 }
 
 void gui_scroll_to(gui_widget* scroll, int offset)
@@ -489,7 +501,7 @@ static void draw_secret(gui_widget* widget, gui_canvas* canvas, int focused)
 static void draw_rows(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int focused, int menu)
 {
     int height = row_height(ui);
-    int rows = menu ? widget->item_count : visible_rows(widget);
+    int rows = menu ? widget->item_count : kit_visible_rows(widget);
     gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 4, widget->height - 4);
     for (int row = 0; row < rows && widget->top + row < widget->item_count - widget->hidden_rows; ++row)
     {
@@ -528,6 +540,26 @@ static void draw_rows(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int fo
     gui_canvas_unclip(canvas);
 }
 
+static int segment_inset(int focused)
+{
+    return focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL;
+}
+
+static int segment_at(const gui_widget* widget, int x, int focused)
+{
+    int inset = segment_inset(focused);
+    int inner = widget->width - 2 * inset;
+    if (inner <= 0)
+    {
+        return -1;
+    }
+    int offset = x - widget->x - inset;
+    offset = offset < 0 ? 0 : offset >= inner ? inner - 1 : offset;
+    /* Invert the rounded-down segment boundaries, including uneven widths. */
+    int item = (int)(((int64_t)(offset + 1) * widget->item_count - 1) / inner);
+    return widget->ui->rtl ? widget->item_count - 1 - item : item;
+}
+
 static void draw_segmented(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, int focused)
 {
     control_box(canvas, widget, 0, 0, ui->dark ? OK_THEME_DAI : OK_THEME_PAPER_HI, focused, OK_THEME_SHADOW_BUTTON);
@@ -535,7 +567,7 @@ static void draw_segmented(gui_ui* ui, gui_widget* widget, gui_canvas* canvas, i
     {
         return;
     }
-    int inset = focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL;
+    int inset = segment_inset(focused);
     int inner = widget->width - 2 * inset;
     for (int i = 0; i < widget->item_count; ++i)
     {
@@ -895,7 +927,7 @@ static int entry_replace(gui_widget* widget, const char* text, size_t length)
 
 /* Moves the caret; with `extend` the selection follows it from where it
  * was, else it ends. */
-static void entry_move(gui_widget* widget, size_t caret, int extend)
+void kit_entry_move(gui_widget* widget, size_t caret, int extend)
 {
     if (extend && !widget->marked)
     {
@@ -980,24 +1012,24 @@ static int entry_key(gui_widget* widget, const gui_key* key)
             entry_replace(widget, "", 0);
             return 1;
         case GUI_KEY_LEFT:
-            entry_move(
+            kit_entry_move(
                 widget,
                 from != to && !extend ? from : gui_cluster_previous(widget->text, widget->length, widget->caret),
                 extend
             );
             return 1;
         case GUI_KEY_RIGHT:
-            entry_move(
+            kit_entry_move(
                 widget,
                 from != to && !extend ? to : gui_cluster_next(widget->text, widget->length, widget->caret),
                 extend
             );
             return 1;
         case GUI_KEY_HOME:
-            entry_move(widget, 0, extend);
+            kit_entry_move(widget, 0, extend);
             return 1;
         case GUI_KEY_END:
-            entry_move(widget, widget->length, extend);
+            kit_entry_move(widget, widget->length, extend);
             return 1;
         case GUI_KEY_ENTER:
             activate(widget->ui, widget, 0);
@@ -1375,7 +1407,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             }
             break;
         case GUI_LIST:
-            used = rows_key(widget, key, visible_rows(widget));
+            used = rows_key(widget, key, kit_visible_rows(widget));
             break;
         case GUI_SEGMENTED:
         {
@@ -1514,8 +1546,8 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         }
         if (inside(menu, x, y))
         {
-            int item = (y - menu->y - 2) / row_height(ui);
-            if (item >= 0 && item < menu->item_count)
+            int item = kit_row_at(menu, x, y);
+            if (item >= 0)
             {
                 menu->selected = item;
                 activate(ui, menu, item);
@@ -1547,6 +1579,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
             }
             return 1;
         }
+        int was_focused = ui->focus == index;
         if (widget->focusable)
         {
             gui_focus(ui, widget);
@@ -1563,8 +1596,8 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
                 break;
             case GUI_LIST:
             {
-                int item = widget->top + (y - widget->y - 2) / row_height(ui);
-                if (item >= 0 && item < widget->item_count - widget->hidden_rows)
+                int item = kit_row_at(widget, x, y);
+                if (item >= 0)
                 {
                     widget->selected = item;
                 }
@@ -1573,11 +1606,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
             case GUI_SEGMENTED:
                 if (widget->item_count)
                 {
-                    int item = (x - widget->x) * widget->item_count / widget->width;
-                    if (ui->rtl)
-                    {
-                        item = widget->item_count - 1 - item;
-                    }
+                    int item = segment_at(widget, x, was_focused);
                     if (item >= 0 && item < widget->item_count && item != widget->selected)
                     {
                         widget->selected = item;
@@ -1622,7 +1651,7 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
         }
         if (widget->kind == GUI_LIST)
         {
-            int limit = widget->item_count - widget->hidden_rows - visible_rows(widget);
+            int limit = widget->item_count - widget->hidden_rows - kit_visible_rows(widget);
             int top = widget->top;
             widget->top += steps * 3;
             if (widget->top > limit)

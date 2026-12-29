@@ -12,7 +12,13 @@ struct browser
     image picture;
 };
 
-static void paint(ak_view* area, gui_canvas* canvas, int x, int y, void* user)
+static int scaled_height(const image* im, int width)
+{
+    int height = (int)(im->rows * width / im->cols);
+    return height > 0 ? height : 1;
+}
+
+static void paint_picture(ak_view* area, gui_canvas* canvas, int x, int y, void* user)
 {
     image* im = user;
     if (!im->pixels)
@@ -20,11 +26,13 @@ static void paint(ak_view* area, gui_canvas* canvas, int x, int y, void* user)
         return;
     }
     int width = ak_bounds(area).width - 12;
-    int height = (int)(im->rows * width / im->cols);
-    for (int py = canvas->clip_y0; py < canvas->clip_y1 && py - y < height; py++)
+    int height = scaled_height(im, width);
+    int left = canvas->clip_x0 > x ? canvas->clip_x0 : x;
+    int top = canvas->clip_y0 > y ? canvas->clip_y0 : y;
+    for (int py = top; py < canvas->clip_y1 && py - y < height; py++)
     {
         unsigned row = (unsigned)(((uint64_t)(py - y) * im->rows) / height);
-        for (int px = canvas->clip_x0; px < canvas->clip_x1; px++)
+        for (int px = left; px < canvas->clip_x1 && px - x < width; px++)
         {
             unsigned col = (unsigned)(px - x) * im->cols / width;
             canvas->pixels[py * canvas->stride + px] = im->pixels[row * im->cols + col] & 0xffffffu;
@@ -52,10 +60,10 @@ static void browse(ak_view* sender, int value, void* user)
     }
     else
     {
-        height = (int)(b->picture.rows * 400 / b->picture.cols);
+        height = scaled_height(&b->picture, ak_bounds(b->area).width - 12);
     }
     ak_set_text(b->title, path);
-    ak_content(b->area, height, paint, &b->picture);
+    ak_content(b->area, height, paint_picture, &b->picture);
     ak_set_value(b->area, 0);
 }
 

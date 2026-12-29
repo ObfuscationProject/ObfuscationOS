@@ -46,7 +46,7 @@ Never serialise them or allocate an opaque handle yourself.
 | `ak_place` | Change a view's bounds. This also places its attached menu or panes. Menus follow their anchor. |
 | `ak_bounds` | Return the current rectangle in window coordinates. |
 | `ak_show` | Show or hide a view. A dialog opens modally and restores previous focus on dismissal when still eligible. A second dialog returns `EBUSY`. Toasts and dialogs start hidden. Menus open from their button. |
-| `ak_enable` | Enable or disable a focusable view. Disabling or hiding clears its focus and cancels a press. |
+| `ak_enable` | Enable or disable a focusable view. Disabling or hiding a view clears its focus and cancels its own press or drag. A press, selection drag or row drag on another view continues. |
 | `ak_focus` | Focus a visible enabled interactive view. The first eligible view starts focused. Tab and Shift+Tab wrap through creation order, skipping hidden, disabled and passive views. |
 | `ak_focused` | Return the focused view, active modal dialog or NULL. |
 | `ak_primary` | Set or clear a button's primary accent and bold caption. |
@@ -59,7 +59,7 @@ redraw without activating the control. All rows and choices start at zero.
 
 | Function | Contract |
 | --- | --- |
-| `ak_set_text` | Copy a caption or replace the single-line field contents and put the caret at the end. At most 4096 UTF-8 bytes. |
+| `ak_set_text` | Copy a caption or replace the single-line field contents. Replacement clears the selection and puts the caret at the end, even when passed the field's own `ak_text` result. At most 4096 UTF-8 bytes. |
 | `ak_text` | Borrow the NUL-terminated caption or field contents until the next edit, replacement or destruction. |
 | `ak_append` | Copy one list, tab, menu, table or tree row. Maximum 4096 rows and 4096 bytes per row. Depth must be zero except in a tree. Table cells are separated by tabs. The first row sets the column count, from 1 to 32. |
 | `ak_clear` | Remove all rows, reset scrolling and selection and close the menu if open. |
@@ -78,18 +78,31 @@ redraw without activating the control. All rows and choices start at zero.
 | `AK_BUTTON` | Click and release inside, Enter or Space activates with 0. With a menu, click an item or use arrows and Enter. Escape dismisses. |
 | `AK_FIELD` | Click to position, drag to select, double-click for a word, triple-click for the line. Use arrows, Shift, Home, End, Backspace, Delete and Ctrl+A/C/X/V. Enter activates with 0. Native input method composition, reservation and commit use the focused field. Newlines in pasted text become spaces. |
 | `AK_LIST`, `AK_TABLE` | Click to select. Use Up, Down, Home, End, Page Up or Page Down. Wheel scrolls. Enter and double-click activate the selected row. Each table cell clips independently. |
-| `AK_TREE` | List navigation plus Left to collapse or move to the parent, Right to expand or enter the first child. Click the disclosure mark to toggle. Supply preorder depths 0–31, starting at 0 and increasing by at most one per row. |
+| `AK_TREE` | List navigation plus Left to collapse or move to the parent, Right to expand or enter the first child. Click the disclosure mark to toggle. Clicking its leading indentation selects the row without toggling. Supply preorder depths 0–31, starting at 0 and increasing by at most one per row. |
 | `AK_TABS` | Click or press Left or Right to select and activate. Show the relevant page in the callback. |
 | `AK_SCROLL` | Click to focus. Scroll by wheel, Up, Down, Page Up or Page Down. |
-| `AK_SPLIT` | Drag the divider or use Left, Right, Home and End. A change reports the new percentage. |
+| `AK_SPLIT` | Drag the divider or use Left, Right, Home and End. Horizontal movement is relative to the point grabbed. A change reports the new percentage. |
 | `AK_DIALOG` | Minimum 160 by 80. Click Cancel or OK, switch with Tab or arrows, confirm with Enter or Space. Escape or a window close answers Cancel. Reports 0 or 1 after dismissal. |
 | `AK_TOAST` | Click or press Escape to dismiss with 0. Use a one-shot timer for automatic dismissal. |
 
-Directional text stays in logical UTF-8 order. AppKit shapes script runs
-with HarfBuzz and maps visual glyph edges back to cluster boundaries.
-`AK_RTL` reverses run order, aligns text to the right and mirrors tab, tree
-and pane navigation. Neutrals inherit the current direction and decimal
-digits stay together. This is a limited single-line model without full
+Click targets follow the painted rows and tab divisions. A border or the
+space below the last drawn row cannot select, activate or start dragging
+a list, table, tree or menu item.
+
+While the input method has reserved a commit, changing focus, opening a
+dialog, hiding or disabling the reserved field and replacing field text
+return `EBUSY`. Other views can still change visibility or enabled state.
+A timer can dismiss a toast while the field waits for its commit.
+
+Directional text stays in logical UTF-8 order. AppKit shapes text with
+HarfBuzz. Field arrows move to the next distinct visual caret position.
+Shift extends the selection and an unmodified arrow collapses it to the
+endpoint on that side. `AK_RTL` places directional runs from right to left,
+right-aligns text including dialog and toast messages, and mirrors tab,
+tree and pane navigation. A font change within a run preserves its
+direction. For example, `版本3发布` reads left to right under either style.
+Neutrals inherit the current direction and decimal digits stay together,
+including full-width digits. This is a limited single-line model without full
 Unicode bidirectional embedding or isolate resolution. The stock Latin
 and CJK subsets lack many Arabic and Hebrew glyphs. Supply covering faces
 under the same filenames in a custom font directory for those scripts.

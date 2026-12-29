@@ -58,7 +58,7 @@ package in `build/records`.
 | --- | --- |
 | `sdk-welcome` | Windowed hello and a packaged launcher. Start a project with `welcome.c`, `sdk-welcome.desktop` and its target in `xmake.lua`. |
 | `sdk-notes` | Type a single-line note. Enter saves it privately. Close and reopen to load it. |
-| `sdk-pictures` | Pass picture paths as arguments. Browse with Previous and Next and scroll tall images. Without arguments it opens the desktop's ridge sample. The example shows the first frame in file orientation. |
+| `sdk-pictures` | Pass picture paths as arguments. Browse with Previous and Next and scroll tall images. Without arguments it opens the desktop's ridge sample. The example scales the first frame in file orientation to 400 pixels wide and at least one pixel high. Its painter samples only the intersection of the scaled image and the scroll clip. |
 | `sdk-network` | Send Hello to a UDP echo service on loopback port 7070. The UI stays responsive. A missing service produces a failure label. |
 | `sdk-gallery` | Switch Light and Dark, open Options and try all controls. Drag rows to progress. Show a dialog and dismiss its toast. |
 | `sdk-hello`, `sdk-button` | Earlier console and low-level okgui examples. |
