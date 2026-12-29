@@ -3,7 +3,7 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
+`wlfiles`, the picture viewer `wlviewer`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -60,13 +60,14 @@ requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank. On pointer leave, windows and shell
 layers cancel presses and drags without invoking a release action.
 
-Editor, Files and Logs each allow one filesystem request at a time.
+Editor, Files, Picture Viewer and Logs each allow one filesystem request at a time.
 A musl thread works on a snapshot and closes a pipe when it finishes.
 Both window backends watch the pipe with `gui_window_watch`. Only the
 window thread installs a result or changes widgets. The first frame,
 input and close can proceed during a read, directory listing, copy or
 sync. If the pipe, watch or thread cannot be created, the window
 thread does the work immediately. It may block until the disk answers.
+Picture Viewer reports an error instead, because a decode takes longer.
 Both paths report the same completion. Closing can interrupt reads
 and listings. During a save or a Files change the window stays open
 and shows that it is waiting for disk. Repeating Close keeps waiting.
@@ -400,12 +401,12 @@ keys it does not use go back.
 
 ## wlfiles (apps/gui/files)
 
-`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]`,
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [DIRECTORY]`,
 560x420: a path field with Up, the directory as a list (folders first, then
 names in byte order, file sizes), a name field and Open, Copy, Rename,
 Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
-navigates, a file starts `wledit FILE` as another client of the same
-compositor), Backspace goes to the parent, F5 copies the selection to the
+navigates, a picture starts `wlviewer FILE` and a text `wledit FILE` as
+another client of the same compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
@@ -425,7 +426,72 @@ started. A refresh keeps later edits to the name and path fields and
 follows a newly selected entry by name if it still exists. Delete still
 requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
-`files_io` carries the list, copy, rename, remove, mkdir and open calls.
+`files_io` carries the list, copy, rename, remove, mkdir, probe and open calls.
+
+Open looks at the content, never at the name's ending. The worker reads the
+file: a picture's signature selects the viewer, valid UTF-8 without control
+characters (tab, line ends and form feed are allowed) the editor. For
+anything else Files says that the file is neither text nor a supported
+picture. Text above the editor's 1 MiB reports an error.
+
+## wlviewer (apps/gui/viewer)
+
+`wlviewer [--size WxH] [--font-dir DIR] [PICTURE]`, 560x400: buttons for the
+previous and next picture, fit, actual size, zoom and rotation, the picture,
+and a status line with its size, the zoom and the name. Without an argument it
+shows the first picture of the current directory. The launcher opens the
+sample `/usr/share/desktop-apps/ridge.ppm`.
+
+| Action | Keys | Mouse |
+| --- | --- | --- |
+| Previous, next picture of the folder, by name and round the ends | Page Up, Page Down | Prev, Next |
+| Fit to window | F or 0 | Fit |
+| Actual size | 1 | 1:1 |
+| Zoom | + and - | the wheel, at the pointer; + and − |
+| Rotate a quarter turn, in the view only | R | Rotate |
+| Move | arrow keys | drag |
+| Close | Escape or Ctrl+Q | the frame |
+
+Formats, all recognized by content:
+
+- PNG: every colour type and depth, interlaced, transparency, `eXIf`.
+  Checksums must match.
+- JPEG: baseline and progressive Huffman coding with 8-bit samples; grey,
+  YCbCr, RGB, CMYK and YCCK; EXIF orientation. No arithmetic coding and no
+  embedded colour profiles.
+- GIF: 87a and 89a, interlaced, transparency, animation with its repeat count.
+  Delays below 20 ms become 100 ms, as browsers do. A single frame is never
+  repeated.
+- BMP: 1 to 32 bits per pixel, bit fields. No run-length encoding.
+- PGM and PPM: text and binary, up to 16 bits per sample.
+
+Limits: 16 MiB per file, 64 Mi pixels (67,108,864, for example 8192x8192) and
+16384 pixels per side. A larger picture is refused before any pixel memory is
+allocated. A picture above 2 Mi pixels is reduced by 2, 4 or 8 while it is
+decoded and marked *Preview* in the status line; 1:1 then enlarges the preview
+to the original size. Colours are averaged, but GIF frames take one sample per
+cell, so that frames that change only a part stay aligned. The reduced picture
+takes at most 8 MiB and the sums another 16 MiB while decoding. A GIF may keep
+a second and a third copy, for its frames and for "restore to previous". JPEG
+is decoded one block row at a time in all of its at most 64 scans, so a
+progressive picture needs no more memory than a baseline one.
+
+The decoders are this project's own, in `lib/image`: five formats in about
+1900 lines without a dependency, where libpng, zlib, a JPEG and a GIF library
+would be four ports on ten profiles that all want whole pictures in memory or
+a second reduction step. They read bytes only, so byte order and alignment do not
+matter, and allocate only after the dimensions were checked.
+
+Reading and decoding run on the worker. The window answers meanwhile; a second
+Previous or Next waits for the running decode. Closing does not wait: the
+worker only reads and ends with the process. A damaged file shows an error and
+Next goes on from it.
+
+`tests/desktop/image_tests.py` generates PNGs with its own filters and
+interlacing, JPEGs from Java ImageIO, GIF, BMP and PNM files with their
+expected pixels, truncates and mutates them (PNG also behind a corrected
+checksum) and feeds them to `tests/desktop/image_tests.c`.
+`tests/desktop/viewer_tests.c` drives the real `main.c` with its worker.
 
 ## wllogs (apps/gui/logs)
 
@@ -576,7 +642,8 @@ even the input method's `--trace` requires the marker. Ordinary failures can
 still log an operation and an error without paths, program IDs or payloads.
 Treat test transcripts as private user data. Hex encoding preserves the original content.
 
-Editor, Files and Logs report `async` after `ready`. A worker result
+Editor, Files and Logs report `async` after `ready`. Picture Viewer reports
+one `tick` per picture or frame it installed, and the harness supplies the bytes. A worker result
 takes effect at the numbered `complete` event following its file records.
 Replay can therefore draw a pending operation and apply intervening input
 in order. Older reports apply file results synchronously.
@@ -609,7 +676,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 ## Native programs
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
-build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
+build time for `wlterm`, `wlfiles`, `wlviewer`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
@@ -650,7 +717,7 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The six application windows set minimum dimensions for their initial
+  The seven application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
@@ -706,7 +773,7 @@ Its popups use that connection and its poll loop.
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request
 records, delayed releases, refused presents, resize, focus, clipboard and
-lost connections. `tests/desktop/repaint_native.c` runs all eight programs
+lost connections. `tests/desktop/repaint_native.c` runs all nine programs
 from main through their actual native backend on a model of the node.
 It compares both each shared picture and the screen updated by the
 submitted damage with a complete draw. The models exercise neither kernel

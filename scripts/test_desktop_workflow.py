@@ -19,6 +19,7 @@ First boot
              the terminal's output is copied
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
              closed, opened again from the launcher
+  viewer     open the sample, rotate it, check actual size and fit against the hosted renderer
   runaway    the task manager finds a busy loop and ends it
   lock       while locked, a program of the session that starts and maps a
              window is offered no clipboard and the greeter pastes nothing; a
@@ -394,6 +395,28 @@ def chinese(g: Guest) -> dict:
     return opened(g, "reopened")
 
 
+def picture_viewer(g: Guest) -> dict:
+    started(g, "viewer", "OK_VIEWER")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* image=16x12 turns=0 ", "the ridge picture")
+    g.tap("r")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 ", "a quarter turn")
+    g.tap("1")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=65536 ", "actual size")
+    g.tap("f")
+    g.expect_since("OK_VIEWER ready", r"^OK_VIEWER frame=.* turns=1 zoom=([1-9]\d{5,}) ", "fit to window")
+    g.move(g.mode[0] // 2, 5)
+    report, dump = window_picture(g, "viewer", "OK_VIEWER")
+    script, summary = ds.viewer_script(report, (ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "viewer")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"viewer replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "viewer")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("picture viewer differs from its reference")
+    closed(g, "OK_VIEWER")
+    return {"frames": replay["frames"], "last": summary["frames"][-1]}
+
+
 def tasks_state(g: Guest) -> dict:
     found = re.findall(r"OK_TASKS frame=\d+ events=(\d+) tasks=(\d+) shown=(\d+) selected=(\d+) step=(\d+) ",
                        g.since("OK_TASKS ready"))
@@ -713,6 +736,7 @@ def main() -> int:
             step("network", network)
             if args.arch not in NO_RTC:
                 step("clock", lambda g: {"shown": clock(g, g.offset)})
+            step("viewer", picture_viewer)
             for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
                                  ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
                 step(name, action)

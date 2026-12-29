@@ -602,6 +602,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
+                         "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})

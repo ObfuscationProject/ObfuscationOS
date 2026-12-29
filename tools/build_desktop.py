@@ -67,6 +67,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
+                   "wlviewer",
                    "admin")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin",)
@@ -92,6 +93,10 @@ TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
+IMAGE_PROBE = ROOT / "lib/image/probe.c"
+IMAGE = [ROOT / "lib/image" / name for name in ("image.c", "inflate.c", "png.c", "jpeg.c", "gif.c")]
+VIEWER_CORE = [ROOT / "apps/gui/viewer/viewer.c"]
+VIEWER_MAIN = ROOT / "apps/gui/viewer/main.c"
 FILES_CORE = [ROOT / "apps/gui/files/files.c"]
 FILES_MAIN = ROOT / "apps/gui/files/main.c"
 LOGS_CORE = [ROOT / "apps/gui/logs/logs.c"]
@@ -123,6 +128,8 @@ HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/display_client.h", ROOT / "li
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
            ROOT / "apps/gui/desktop/programs.h",
+           ROOT / "apps/gui/viewer/viewer.h",
+           *[ROOT / "lib/image" / name for name in ("image.h", "internal.h", "inflate.h")],
            *[ROOT / "apps/gui/ime" / name for name in ("dict.h", "learn.h", "engine.h", "panel.h", "store.h", "indicator.h")]]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
 # libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
@@ -255,13 +262,18 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                   *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
                                  gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
-    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
+    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui/viewer")] + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
                                                                          "greeter", "desktop", "ime")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
     terminal = builder.objects("terminal", [TERMINAL_MAIN], app_flags)
     editor = builder.objects("editor", [EDITOR_MAIN], app_flags)
-    files_core = builder.objects("files-core", FILES_CORE, app_flags)
+    probe = builder.objects("image-probe", [IMAGE_PROBE], app_flags)
+    image = builder.objects("image", IMAGE, app_flags)
+    viewer_model = builder.objects("viewer-core", VIEWER_CORE, app_flags) + image
+    viewer_core = viewer_model + probe
+    viewer = builder.objects("viewer", [VIEWER_MAIN], app_flags)
+    files_core = builder.objects("files-core", FILES_CORE, app_flags) + probe
     logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
@@ -292,6 +304,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlterm": builder.link("wlterm", terminal + terminal_core, toolkit, system),
         "wledit": builder.link("wledit", editor + editor_core, toolkit, system),
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
+        "wlviewer": builder.link("wlviewer", viewer + viewer_core, toolkit, system),
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
     }
@@ -319,8 +332,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
         programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
                                               headless, ["-lm", "-Wl,--wrap=malloc", "-Wl,--wrap=FT_Set_Pixel_Sizes"])
-        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
-                                             headless, ["-lm"])
+        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core
+                                             + viewer_model, headless, ["-lm"])
         shell_tests = builder.objects("shell-tests", SHELL_TESTS, app_flags)
         shell_models = core + greeter_core + shell_core
         # The other Wayland client files each stand in for the display server.
@@ -339,6 +352,10 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         files_test = builder.objects("files-client", [ROOT / "tests/desktop/files_client_tests.c"], app_flags)
         programs["files_client_tests"] = builder.link("files_client_tests", files_test + files_core, toolkit,
                                                       [*system, "-Wl,--wrap=gui_list_add"])
+        viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
+        programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)
+        image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)
+        programs["image_tests"] = builder.link("image_tests", image_test + image + probe, [], system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
@@ -357,6 +374,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         wraps = [f"-Wl,--wrap={name}" for name in wrapped]
         for name, objects in (("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
                               ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
+                              ("wlviewer", viewer + viewer_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
                               ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
             programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
@@ -385,7 +403,8 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 
 def source_hashes(native: bool = False) -> dict:
     if native:
-        files = [*GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
+        files = [*VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
+                 *GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
@@ -396,7 +415,8 @@ def source_hashes(native: bool = False) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
+             *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],

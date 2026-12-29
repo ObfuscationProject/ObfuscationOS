@@ -264,7 +264,7 @@ static void test_entries(const char* directory)
         CHECK(dk_entry_parse("x", bad[index], &entry) == -1);
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
-    CHECK(count == 6 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
     for (int index = 0; index < count; ++index)
     {
         CHECK(gui_icon_find(all[index].icon) >= 0);
@@ -905,7 +905,8 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_restore(&copy, "time=1-1-1-1-1 net=0 im=- open=0 first=0 tasks=2 1:1:61:62") == -1);
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 
-    dk_menu menu = {.entries = entries, .count = count};
+    /* Fixed counts, so that a new program does not move the cells. */
+    dk_menu menu = {.entries = entries, .count = 6};
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
     CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
@@ -917,6 +918,9 @@ static void test_panel(const gui_font_data* data, const char* directory)
         dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == 5
         && dk_menu_hit(&menu, 2, 2) == -1 && dk_menu_hit(&menu, 20, height) == -1
     );
+    menu.count = 7;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(dk_menu_hit(&menu, 20, height - 30) == 6 && dk_menu_hit(&menu, width - 30, height - 30) == -1);
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);

@@ -30,11 +30,14 @@ typedef struct files_io
     int (*rename)(void* context, const char* from, const char* to);
     int (*remove)(void* context, const char* path, int directory);
     int (*mkdir)(void* context, const char* path);
-    /* Open a file in the editor (a separate process). */
+    /* Probe on the worker, launch the selected application after the join. */
+    int (*probe)(const char* path);
     int (*open)(void* context, const char* path);
     void* context;
     gui_io_queue queue;
 } files_io;
+
+#define FILES_PICTURE (-1) /* Text returns zero, failures return errno. */
 
 enum files_operation
 {
@@ -42,7 +45,8 @@ enum files_operation
     FILES_COPY,
     FILES_RENAME,
     FILES_MKDIR,
-    FILES_REMOVE
+    FILES_REMOVE,
+    FILES_OPEN
 };
 
 typedef struct files_request

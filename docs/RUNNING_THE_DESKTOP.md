@@ -138,8 +138,8 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
-   choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Picture Viewer.
+   Click an entry or choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
    power button, which locks, logs out, restarts or shuts down. Log out, restart
@@ -149,9 +149,13 @@ console switches to the login prompt automatically.
    turn the page with Page Up and Page Down. The engine learns what is chosen.
 5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
    Ctrl+Shift+V. Double-click selects a word.
-6. **A program that hangs**: open Task Manager, choose it, press Delete. It is
+6. **Pictures**: open one in Files. PNG, JPEG, GIF, BMP, PGM and PPM files open
+   in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
+   The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
+   the folder's other pictures, R rotates the view, F fits, 1 is actual size.
+7. **A program that hangs**: open Task Manager, choose it, press Delete. It is
    asked to end first; if it does not, the same button ends it by force.
-7. **Shut down from the panel.** The machine writes everything to its disk and
+8. **Shut down from the panel.** The machine writes everything to its disk and
    the window closes. Closing the window is like pulling the plug: the file system
    recovers, but what was not saved is lost.
 

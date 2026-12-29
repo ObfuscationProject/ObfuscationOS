@@ -30,6 +30,7 @@ tests and the reference renderer with the host compilers
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
              through Ctrl+O; every frame replayed by the reference;
+  viewer     image format and mutation tests, controls and reference frames
   ime        unit tests of the pinyin engine (tests/desktop/ime_tests.c), then
              wlime with the editor and the terminal in one session: a sentence
              composed in the editor with its candidate window at the caret, a
@@ -39,7 +40,7 @@ tests and the reference renderer with the host compilers
              restart, damaged ones included.
 
 With --backend native --kernel-sdk DIR instead of --scanner, run the native
-service model, program and shell unit tests and all eight repaint comparisons.
+service model, program and shell unit tests and all repaint comparisons.
 The native programs use their actual backend on the hosted service.
 
 With --sanitize everything is built with ASan and UBSan. No guest and no
@@ -351,7 +352,10 @@ def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dic
     show the reference's last frame."""
     session.settle(marker=marker + " frame=")
     text = session.text()
-    script, summary = ds.app_script(text, marker)
+    if marker == "OK_VIEWER":
+        script, summary = ds.viewer_script(text, (tools["share"] / "desktop-apps/ridge.ppm").read_bytes())
+    else:
+        script, summary = ds.app_script(text, marker)
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: replay failed: {replay['output']}")
@@ -624,6 +628,27 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     if code != 0:
         raise AssertionError(f"files session ended with {code}")
     return {"checkpoint": checkpoint, "title": title}
+
+
+def scenario_viewer(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    work.mkdir(parents=True)
+    picture = work / "picture.txt"
+    picture.write_bytes((tools["share"] / "desktop-apps/ridge.ppm").read_bytes())
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wlviewer"), "--font-dir",
+                      str(tools["fonts"]), str(picture)], env)
+    session.until(lambda t: "image=16x12" in t, "the picture")
+    session.tap("r")
+    session.tap("1")
+    session.until(lambda t: "turns=1 zoom=65536" in t, "actual size")
+    session.tap("f")
+    session.tap("equal")
+    session.drag((320, 240), (360, 260))
+    checkpoint = app_checkpoint(session, tools, "OK_VIEWER", "viewer")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_VIEWER exit=0" in t, "the viewer's exit")
+    if session.finish():
+        raise AssertionError("viewer session failed")
+    return {"checkpoint": checkpoint}
 
 
 def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
@@ -1069,6 +1094,8 @@ def main() -> int:
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "viewer_tests"), str(tools["fonts"]), str(tools["share"] / "desktop-apps/ridge.ppm")], log, cwd=out)
+        run([sys.executable, str(ROOT / "tests/desktop/image_tests.py"), str(tools["bin"] / "image_tests")], log, cwd=out)
         programs = repaint_programs.APPLICATIONS
         if native:
             scratch = out / "shell"
@@ -1108,10 +1135,12 @@ def main() -> int:
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
+        result["results"]["viewer"] = scenario_viewer(out / "viewer", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
         chinese = out / "chinese.conf"
         chinese.write_text("locale = zh\n")
-        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs)):
+        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs),
+                               ("viewer", scenario_viewer)):
             result["results"][f"{name}-zh"] = scenario(out / f"{name}-zh", compositor, tools,
                                                        dict(env, OKGUI_SETTINGS=str(chinese)))
             if not all(" language=1 " in path.read_text(errors="replace")
