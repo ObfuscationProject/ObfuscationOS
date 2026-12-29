@@ -212,7 +212,10 @@ public:
                 write(0x4a, u16{0});
                 write(0x58, u16{0x8000});
                 write(0x5a, u16{1});
-                write(0x5c, u8{2});
+                // Some controllers stop reading commands after RINTCNT responses until
+                // the response flag is cleared, and raise it only with this enable.
+                // INTCTL stays zero, so no interrupt leaves the function.
+                write(0x5c, u8{3});
                 write(0x4c, u8{2});
                 const auto codecs = read_reg<u16>(14);
                 for (u8 i = 0; i < 15; ++i)

@@ -10,7 +10,7 @@ namespace
 {
 using namespace ok;
 alignas(128) u8 registers[1024]{};
-unsigned charges{}, publications{};
+unsigned charges{}, publications{}, answered{};
 bool master{}, stuck{}, wrong_source{}, stall{};
 u64 now{};
 
@@ -31,7 +31,8 @@ void store(usize offset, T value)
 
 void respond(u16 wp)
 {
-    if (!master || stall || !(registers[0x4c] & 2))
+    // The controller answers RINTCNT commands, then waits for the flag to be cleared.
+    if (!master || stall || !(registers[0x4c] & 2) || answered == reg<u16>(0x5a))
     {
         return;
     }
@@ -83,6 +84,11 @@ void respond(u16 wp)
     u32 answer[2]{os::drivers::virtio::little(result), os::drivers::virtio::little(wrong_source ? 1u : 0u)};
     std::memcpy(rirb + 8 * wp, answer, 8);
     store(0x58, wp);
+    assert(!reg<u32>(0x20));
+    if (++answered == reg<u16>(0x5a) && (registers[0x5c] & 1))
+    {
+        registers[0x5d] |= 1;
+    }
 }
 } // namespace
 
@@ -92,6 +98,10 @@ template <>
 void write<ok::u32>(uptr ptr, ok::u32 value)
 {
     auto offset = ptr - reinterpret_cast<uptr>(registers);
+    if (offset == 8 && !(value & 1))
+    {
+        answered = 0;
+    }
     if (offset != 8 || !stuck)
     {
         store(offset, value);
@@ -115,6 +125,10 @@ void write<ok::u8>(uptr ptr, ok::u8 value)
     auto offset = ptr - reinterpret_cast<uptr>(registers);
     if (offset == 0x5d || offset == 0x83 || offset == 0xa3)
     {
+        if (offset == 0x5d && (registers[offset] & value & 1))
+        {
+            answered = 0;
+        }
         registers[offset] &= ~value;
     }
     else
