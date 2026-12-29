@@ -345,3 +345,13 @@ int image_decode(image* out, const void* bytes, size_t n)
     raster_finish(&r);
     return 0;
 }
+
+int image_icon(image* out, const void* bytes, size_t size, unsigned side)
+{
+    const byte* p = bytes;
+    if (!p || size < 33 || image_probe(p, size) != IMAGE_PNG || be32(p + 16) > side || be32(p + 20) > side)
+    {
+        return -1;
+    }
+    return image_decode(out, p, size);
+}

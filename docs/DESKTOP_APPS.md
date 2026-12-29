@@ -303,7 +303,16 @@ rows. A confirmed change uses [admind](ADMIN.md) and a private PTY.
 A timer services the socket and output in bounded chunks. After EXIT the
 window drains pending records, checks the completed package count and
 rereads the catalogue. A lost command or service leaves the window usable.
-Close during a change offers to stay or close after completion.
+The client retains unsent RUN bytes across timer turns, including a full
+128-package review. It distinguishes a busy service, a rejected password
+and a command failure after authentication. Cancelling a review restores
+the catalogue warning. Close when done exits only after a successful exit
+and all expected completions. A failure leaves the result in the window.
+The Repair action uses the same review and password path to run
+`pkg --records recover`. Only that action counts recovery as completion.
+Search folds ASCII letters in all fields. The window preserves UTF-8 in
+descriptions and licence labels and substitutes `?` for invalid bytes
+and controls.
 
 The hosted `packages_tests` exercises both languages, review, password
 clearing, the protocol with a model peer, partial records and interrupted

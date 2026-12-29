@@ -145,7 +145,9 @@ console switches to the login prompt automatically.
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Package Manager and Help. Click an entry or choose one with the arrow keys and Enter. Every window has
+   Picture Viewer, Package Manager and Help. Click Previous or Next, scroll
+   or use Page Up and Page Down to change pages. Click an entry or choose
+   one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
@@ -237,7 +239,7 @@ The clipboard holds images up to 1 MiB.
 
 Open **Package Manager** (软件包管理器) or run `wlpkg`. Choose Available,
 Installed or Updates. Search filters names, descriptions, commands and
-notice paths. Select a row for details. Tab moves between controls,
+notice paths, ignoring case for ASCII letters. Select a row for details. Tab moves between controls,
 Left and Right change tabs, Down moves from search to the list and
 Enter on a row focuses the scrollable details. Ctrl+F returns to search.
 
@@ -253,10 +255,13 @@ names, versions and extra space. Each package shows whether it is local
 or how many bytes it needs to download. Continue asks for the
 administrator’s password. Esc cancels. Stop safely can wait for a transfer
 or the current transaction. Completed changes stay in place.
-Ctrl+Q during a change offers to close when it finishes.
+Ctrl+Q during a change offers to close after success. If it fails, the
+window stays open with the result. If an interrupted change prevents
+loading the list, choose Repair and confirm with the administrator’s
+password to finish or undo that change.
 
-Run installed commands by name in Terminal. The launcher reads entries
-from the desktop image. Logging in again does not add store commands.
+Run installed commands by name in Terminal. Packages that declare launcher
+entries also appear in the menu. Reopen the menu to see changes immediately.
 
 ### Calculator
 

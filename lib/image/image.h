@@ -29,6 +29,8 @@ typedef struct image
 enum image_type image_probe(const void* bytes, size_t size);
 /* The caller keeps the input alive until image_free. Returns zero on success. */
 int image_decode(image* out, const void* bytes, size_t size);
+/* Check the PNG dimensions before allocating a raster. */
+int image_icon(image* out, const void* bytes, size_t size, unsigned side);
 /* Next frame, end, or malformed animation (1, 0, -1). */
 int image_next(image* out);
 void image_free(image* out);

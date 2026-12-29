@@ -1003,6 +1003,17 @@ static void test_panel(const gui_font_data* data, const char* directory)
     menu.count = 7;
     dk_menu_size(&menu, &width, &height);
     CHECK(dk_menu_hit(&menu, 20, height - 30) == 6 && dk_menu_hit(&menu, width - 30, height - 30) == -1);
+    menu.count = 128;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(width + 8 <= 640 && height + OK_THEME_PANEL_HEIGHT + 6 <= 480);
+    gui_key end = press(107, 0), page_up = press(104, 0), page_down = press(109, 0);
+    CHECK(!dk_menu_key(&menu, &end) && menu.selected == 127 && dk_menu_hit(&menu, 140, 22) == 127);
+    CHECK(dk_menu_hit(&menu, 260, 22) < 0 && dk_menu_hit(&menu, 20, height - 30) < 0);
+    CHECK(!dk_menu_key(&menu, &page_up) && menu.selected == 117);
+    CHECK(!dk_menu_key(&menu, &page_down) && menu.selected == 126);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, 20, height - 30)) && menu.selected == 117);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, width - 30, height - 30)) && menu.selected == 126);
+    CHECK(!dk_menu_page(&menu, 1));
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);

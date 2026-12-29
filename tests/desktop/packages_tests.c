@@ -13,7 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int server, uid, killed;
+static int server, uid, killed, busy, limited;
+static size_t room;
 
 int __wrap_connect(int fd, const struct sockaddr* address, socklen_t length)
 {
@@ -29,6 +30,26 @@ int __wrap_connect(int fd, const struct sockaddr* address, socklen_t length)
 ssize_t __wrap_send(int fd, const void* data, size_t size, int flags)
 {
     assert(flags == MSG_NOSIGNAL);
+    if (busy)
+    {
+        const char reply[] = "OKADMIN1 ERROR code=busy\n";
+        assert(write(server, reply, sizeof(reply) - 1) == sizeof(reply) - 1);
+        errno = EPIPE;
+        return -1;
+    }
+    if (limited)
+    {
+        if (!room)
+        {
+            errno = EAGAIN;
+            return -1;
+        }
+        if (size > room)
+        {
+            size = room;
+        }
+        room -= size;
+    }
     return write(fd, data, size);
 }
 
@@ -148,6 +169,8 @@ static void changes(struct packages* p)
                 assert(
                     !strcmp(args[5], "upgrade") && !strcmp(args[6], "tool=1:1:abc") && !strcmp(args[7], "edit=2:0:def")
                 );
+                record(p, "OK_PKG op=recover action=back txn=switch name=test version=1");
+                assert(!p->done);
                 send_text(job.slave, "noise\r\nOK_PKG_PROG");
                 assert(!pkg_poll(&job, p, packages_record, p));
                 send_text(job.slave, "RESS phase=download name=tool\r\nOK_PKG op=upgrade name=tool\n");
@@ -166,6 +189,8 @@ static void changes(struct packages* p)
                 close(job.master);
                 job.master = pipefd[0];
                 assert(!pkg_poll(&job, p, packages_record, p));
+                packages_close(p);
+                click(p, p->accept);
                 send_text(server, "OKADMIN1 EXIT status=137\n");
                 assert(pkg_poll(&job, p, packages_record, p) == -1);
                 packages_finish(p, 1);
@@ -196,6 +221,102 @@ static void changes(struct packages* p)
     }
 }
 
+static void protocol(struct packages* p, gui_canvas* canvas, int zh)
+{
+    struct pkg_job job = {.fd = -1, .master = -1, .slave = -1};
+    record(p, "OK_PKG_ERROR reason=recover");
+    packages_finish(p, 1);
+    assert(!p->count && p->repair->visible);
+    for (busy = 1; busy >= 0; --busy)
+    {
+        click(p, p->repair);
+        assert(p->page == REVIEW && p->total == 1);
+        packages_draw(p, canvas);
+        click(p, p->accept);
+        key(p, 30);
+        key(p, 28);
+        assert(p->submit);
+        p->submit = 0;
+        assert(!pkg_auth(&job, &p->password));
+        wiped(p);
+        packages_page(p, AUTHORIZING);
+        if (busy)
+        {
+            assert(pkg_poll(&job, p, packages_record, p) < 0 && p->error && strstr(p->error, zh ? "正忙" : "busy"));
+            packages_page(p, BROWSE);
+        }
+        else
+        {
+            char buf[AD_LINE];
+            struct ad_message m;
+            ssize_t size = read(server, buf, sizeof(buf));
+            assert(size > 0 && !ad_parse(buf, (size_t)size, &m) && m.kind == AD_AUTH);
+            send_text(server, "OKADMIN1 OK\n");
+            assert(!pkg_poll(&job, p, packages_record, p) && p->page == CHANGING && !p->cancel->visible);
+            size = read(server, buf, sizeof(buf));
+            static const char args[] = "/\0\0/bin/pkg\0--records\0recover";
+            assert(size > (ssize_t)sizeof(args) && !memcmp(buf + size - sizeof(args), args, sizeof(args)));
+            record(p, "OK_PKG op=recover state=clean");
+            assert(p->done == 1);
+            packages_finish(p, 0);
+        }
+        close(server);
+        pkg_dispose(&job);
+    }
+    busy = 0;
+    for (int i = 0; i < 128; ++i)
+    {
+        record(p, update);
+        snprintf(p->items[i].token, sizeof(p->items[i].token), "tool%03d=1:1:%0115d", i, i);
+    }
+    record(p, end);
+    packages_finish(p, 0);
+    assert(!p->repair->visible);
+    for (int fail = 1; fail >= 0; --fail)
+    {
+        click(p, p->all);
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        job.fd = pair[0];
+        send_text(pair[1], "OKADMIN1 OK\n");
+        packages_page(p, AUTHORIZING);
+        if (fail)
+        {
+            ++p->total;
+            assert(pkg_poll(&job, p, packages_record, p) < 0 && p->page == CHANGING && p->error);
+            packages_page(p, BROWSE);
+        }
+        else
+        {
+            limited = 1;
+            room = 4096;
+            char buf[AD_BYTES + AD_LINE];
+            size_t used = 0;
+            do
+            {
+                assert(!pkg_poll(&job, p, packages_record, p));
+                assert(!pkg_poll(&job, p, packages_record, p));
+                ssize_t n = read(pair[1], buf + used, sizeof(buf) - used);
+                assert(n > 0 && n <= 4096);
+                used += (size_t)n;
+                room = 4096;
+            } while (job.pending);
+            limited = 0;
+            char *lf = memchr(buf, '\n', used), *args[AD_STRINGS + 1];
+            struct ad_message m;
+            assert(used > 3 * 4096 && lf && !ad_parse(buf, (size_t)(lf - buf + 1), &m) && m.kind == AD_RUN);
+            assert(lf + 1 + m.bytes == buf + used && ad_strings(lf + 1, m.bytes, args) == 134);
+            for (int i = 0; i < 128; ++i)
+            {
+                assert(!strcmp(args[6 + i], p->items[i].token));
+            }
+            packages_finish(p, 1);
+        }
+        close(pair[1]);
+        pkg_dispose(&job);
+    }
+}
+
 static void test(const char* dir, int zh)
 {
     gui_names_configure(GUI_NAMES_PLAIN, zh ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
@@ -206,6 +327,29 @@ static void test(const char* dir, int zh)
     gui_canvas c;
     static uint32_t pixels[620 * (GUI_CONTENT_Y + 408)];
     gui_canvas_init(&c, pixels, 620, GUI_CONTENT_Y + 408, 620);
+    record(&p, "OK_PKG_ERROR reason=index");
+    record(
+        &p,
+        "OK_PKG_ITEM kind=install name=mixed version=1 token=t size=1 download=0 entries=1 summary=e4b8ad4162ff007fc3 "
+        "license=ff"
+    );
+    record(&p, end);
+    packages_finish(&p, 0);
+    assert(p.count == 1 && !strcmp(p.items[0].summary, "中Ab????") && !strcmp(p.items[0].license, "?"));
+    const char* warning = p.error;
+    assert(warning);
+    gui_set_text(p.search, "aB");
+    packages_filter(&p);
+    assert(p.list->item_count == 1);
+    click(&p, p.change);
+    click(&p, p.accept);
+    key(&p, 28);
+    assert(p.error && p.error != warning);
+    key(&p, 1);
+    assert(p.error == warning);
+    gui_set_text(p.search, "");
+    key(&p, 63);
+    protocol(&p, &c, zh);
     record(&p, "OK_PKG_SOURCE download=33280 space=66560");
     record(&p, installed);
     record(&p, "OK_PKG_ADD command=runme");
@@ -259,6 +403,7 @@ static void test(const char* dir, int zh)
     record(&p, end);
     packages_finish(&p, 0);
     assert(!p.count && p.error && !p.remove->visible);
+    p.error = NULL;
     p.total = 1;
     p.done = p.stop = 0;
     packages_page(&p, CHANGING);
@@ -267,6 +412,19 @@ static void test(const char* dir, int zh)
     packages_close(&p);
     click(&p, p.accept);
     assert(p.closing && !p.quit);
+    packages_finish(&p, 0);
+    assert(!p.quit && p.result && p.reload);
+    packages_page(&p, CHANGING);
+    record(&p, "OK_PKG op=install name=one");
+    record(&p, "OK_PKG_ERROR reason=launcher");
+    packages_finish(&p, 0);
+    assert(!p.quit && strstr(p.result, zh ? "启动器" : "Launcher"));
+    record(&p, "OK_PKG_ERROR reason=index");
+    record(&p, end);
+    packages_finish(&p, 0);
+    assert(p.error == p.result && p.catalog_error && p.catalog_error != p.error);
+    p.error = NULL;
+    packages_page(&p, CHANGING);
     packages_finish(&p, 0);
     assert(p.quit);
     packages_free(&p);

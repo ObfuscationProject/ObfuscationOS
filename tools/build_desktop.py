@@ -129,7 +129,9 @@ TASKS_MAIN = ROOT / "apps/gui/taskmgr/main.c"
 SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
 GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
 GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
-SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c")]
+SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c", "store.c")]
+SHELL_CORE += [ROOT / "lib/okpkg/src" / name for name in ("format.c", "text.c")]
+SHELL_CORE += [ROOT / "lib/netproto/src/sha256.c"]
 SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.c")]
 # The input method (docs/DESKTOP_APPS.md).
 IME_CORE = [ROOT / "apps/gui/ime" / name for name in ("dict.c", "learn.c", "engine.c", "panel.c", "store.c", "indicator.c")]
@@ -142,6 +144,7 @@ NAMES = ROOT / "apps/gui/names/names.tsv"
 HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
+           ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
            ROOT / "apps/gui/packages/packages.h",
            ROOT / "apps/gui/calc/calc.h", ROOT / "apps/gui/calc/decimal.h", ROOT / "apps/gui/calc/evaluate.h",
@@ -321,7 +324,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
     greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
-    shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags)
+    store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("okpkg", "netproto")]
+    shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags + store_flags) + image + probe
     desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
     if sdk is None:
         ime_core = builder.objects("ime-core", IME_CORE, app_flags)

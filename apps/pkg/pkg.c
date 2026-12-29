@@ -1118,7 +1118,7 @@ static int carry_archives(uint32_t seen, char* destination)
         const int intact = data != NULL;
         free(data);
         /* A second name needs no room for a second copy. */
-        if (intact && (directories(destination, CREATE) || link(source, target)))
+        if (intact && (directories(destination, CREATE) || chmod(source, 0644) || link(source, target)))
         {
             return error("cannot retain %s: %s", row->file, strerror(errno));
         }
@@ -1390,7 +1390,7 @@ static int fetch(
         free(data);
         return -1;
     }
-    if (remote && (rename(incoming, path) || commit()))
+    if (remote && (chmod(incoming, 0644) || rename(incoming, path) || commit()))
     {
         free(data);
         return error("cannot cache %s", row->file);
@@ -1568,6 +1568,86 @@ static int check_export_directory(enum directory_action action)
     }
     free_names(&entries);
     return 0;
+}
+
+static int for_each_installed(int (*visit)(const char* name, void* context), void* context);
+
+static int launcher_owner(const char* name, void* context)
+{
+    const struct okpkg_manifest* incoming = context;
+    char cur[32];
+    if (!strcmp(name, incoming->name))
+    {
+        return 0;
+    }
+    if (current_link(name, "cur", cur, sizeof(cur)))
+    {
+        return -1;
+    }
+    if (!strcmp(cur, "-"))
+    {
+        return 0;
+    }
+    if (load_installed(name, cur, &manifest_old))
+    {
+        return -1;
+    }
+    for (size_t i = 0; i < manifest_old.count; ++i)
+    {
+        const char* path = manifest_old.entries[i].path;
+        const char* file = okpkg_launcher_file(path);
+        if (file)
+        {
+            for (size_t j = 0; j < incoming->count; ++j)
+            {
+                if (!strcmp(incoming->entries[j].path, path))
+                {
+                    return refuse("launcher", "launcher %s already belongs to package %s", file, name);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* The writer lock covers the check through publication of cur. */
+static int check_launchers(struct okpkg_manifest* incoming, int rollback)
+{
+    int any = 0;
+    for (size_t i = 0; i < incoming->count; ++i)
+    {
+        const struct okpkg_entry* e = &incoming->entries[i];
+        const char* file = okpkg_launcher_file(e->path);
+        if (!file)
+        {
+            continue;
+        }
+        any = 1;
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/usr/share/applications/%s", file) || !lstat(path, &st) || errno != ENOENT)
+        {
+            return refuse("launcher", "launcher %s conflicts with the system image", file);
+        }
+        if (rollback)
+        {
+            size_t size;
+            struct okpkg_launcher app;
+            if (e->kind != OKPKG_FILE || e->size > OKPKG_LAUNCHER_MAX
+                || rpath(path, "/var/pkg/store/%s/%s/files/%s", incoming->name, incoming->version, e->path))
+            {
+                return error("invalid launcher %s", file);
+            }
+            uint8_t* bytes = read_file(path, OKPKG_LAUNCHER_MAX, &size);
+            int bad = !bytes || size != e->size || okpkg_parse_launcher(incoming, e, bytes, &app);
+            free(bytes);
+            if (bad)
+            {
+                return error("invalid launcher or export: %s", file);
+            }
+        }
+    }
+    return any ? for_each_installed(launcher_owner, incoming) : 0;
 }
 
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
@@ -2445,7 +2525,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    if (stop_requested())
+    if (stop_requested() || check_launchers(&manifest_new, 0))
     {
         free(blob);
         return -1;
@@ -2648,7 +2728,7 @@ static int command_rollback(const char* name)
         return error("%s has no previous version to roll back to", name);
     }
     if (load_installed(name, prev, &manifest_new) || check_activation(&manifest_new) || verify_generation(&manifest_new)
-        || check_export_conflicts(&manifest_new))
+        || check_launchers(&manifest_new, 1) || check_export_conflicts(&manifest_new))
     {
         return -1;
     }

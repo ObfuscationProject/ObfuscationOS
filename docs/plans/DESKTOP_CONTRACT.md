@@ -242,8 +242,10 @@ path, optionally followed by arguments separated by single spaces; no shell,
 no quoting), `NAME_KEY=` (display-name registry key), `ORDER=` (0 to 999), and
 the optional `ICON=` (an icon of `lib/gui/icons.c`; the key by default) and
 `APP_ID=` (the toplevel's xdg app_id; `org.obfuscationos.NAME_KEY` by
-default). The launcher shows registry names, so plain and fun names follow the
-setting. A file with a missing or malformed key is skipped and reported.
+default). Image entries follow the registry's plain and fun names. The shell
+skips and reports a missing or malformed key in an image entry.
+[Store entries](../PACKAGES.md#store-launcher-entries) supply their own
+English and Chinese labels and start an active export of their package.
 `wldesktop` starts a program in the home directory with the session's
 environment, inside the session's process group.
 

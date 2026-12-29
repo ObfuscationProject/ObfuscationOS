@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -83,8 +84,10 @@ int pkg_auth(struct pkg_job* job, gui_secret* password)
         char line[AD_LINE];
         size_t n = ad_encode(&m, line);
         gui_wipe(&m, sizeof(m));
-        if (n && send(fd, line, n, MSG_NOSIGNAL) == (ssize_t)n)
+        if (n)
         {
+            /* A busy service can reply and close before our first write. */
+            job->auth_failed = send(fd, line, n, MSG_NOSIGNAL) != (ssize_t)n;
             result = 0;
         }
         gui_wipe(line, sizeof(line));
@@ -116,40 +119,53 @@ static int terminal(struct pkg_job* job, unsigned* number)
 
 int pkg_command(struct pkg_job* job, const struct packages* p)
 {
-    static char bytes[AD_BYTES] = "/\0\0/bin/pkg\0--records\0apply";
-    size_t used = sizeof("/\0\0/bin/pkg\0--records\0apply");
-    if (!p->total || (!p->update_index && !p->batch && (p->selected < 0 || p->selected >= p->count)))
-    {
-        return -1;
-    }
-    enum pkg_kind kind = p->batch || p->update_index ? UPDATE : p->items[p->selected].kind;
-    const char* verb = p->update_index     ? "update"
-                       : kind == INSTALLED ? "remove"
-                       : kind == INSTALL   ? "install"
-                                           : "upgrade";
-    strcpy(bytes + used, verb);
-    used += strlen(verb) + 1;
+    char* bytes = job->request + AD_LINE;
+    static const char prefix[] = "/\0\0/bin/pkg\0--records";
+    memcpy(bytes, prefix, sizeof(prefix));
+    size_t used = sizeof(prefix);
     int count = 0;
-    if (p->update_index)
+    if (p->repairing)
     {
-        memcpy(bytes + used, "index", sizeof("index"));
-        used += sizeof("index");
+        memcpy(bytes + used, "recover", sizeof("recover"));
+        used += sizeof("recover");
         ++count;
     }
-    for (int i = 0; !p->update_index && i < p->count; ++i)
+    else
     {
-        if (!packages_chosen(p, i))
-        {
-            continue;
-        }
-        size_t length = strlen(p->items[i].token) + 1;
-        if (p->items[i].kind != kind || kind > UPDATE || kind == SYSTEM || length > sizeof(bytes) - used)
+        memcpy(bytes + used, "apply", sizeof("apply"));
+        used += sizeof("apply");
+        if (!p->total || (!p->update_index && !p->batch && (p->selected < 0 || p->selected >= p->count)))
         {
             return -1;
         }
-        memcpy(bytes + used, p->items[i].token, length);
-        used += length;
-        ++count;
+        enum pkg_kind kind = p->batch || p->update_index ? UPDATE : p->items[p->selected].kind;
+        const char* verb = p->update_index     ? "update"
+                           : kind == INSTALLED ? "remove"
+                           : kind == INSTALL   ? "install"
+                                               : "upgrade";
+        strcpy(bytes + used, verb);
+        used += strlen(verb) + 1;
+        if (p->update_index)
+        {
+            memcpy(bytes + used, "index", sizeof("index"));
+            used += sizeof("index");
+            ++count;
+        }
+        for (int i = 0; !p->update_index && i < p->count; ++i)
+        {
+            if (!packages_chosen(p, i))
+            {
+                continue;
+            }
+            size_t length = strlen(p->items[i].token) + 1;
+            if (p->items[i].kind != kind || kind > UPDATE || kind == SYSTEM || length > AD_BYTES - used)
+            {
+                return -1;
+            }
+            memcpy(bytes + used, p->items[i].token, length);
+            used += length;
+            ++count;
+        }
     }
     unsigned number;
     if (count != p->total || terminal(job, &number))
@@ -159,10 +175,33 @@ int pkg_command(struct pkg_job* job, const struct packages* p)
     struct ad_message m = {.kind = AD_RUN, .value = number, .bytes = (uint32_t)used};
     char line[AD_LINE];
     size_t size = ad_encode(&m, line);
-    return size && send(job->fd, line, size, MSG_NOSIGNAL) == (ssize_t)size
-                   && send(job->fd, bytes, used, MSG_NOSIGNAL) == (ssize_t)used
-               ? 0
-               : -1;
+    if (!size)
+    {
+        return -1;
+    }
+    job->sent = AD_LINE - size;
+    job->pending = size + used;
+    memcpy(job->request + job->sent, line, size);
+    return 0;
+}
+
+/* One write per turn leaves the window responsive under back pressure. */
+static int transmit(struct pkg_job* job)
+{
+    struct pollfd wait = {.fd = job->fd, .events = POLLOUT};
+    int ready = poll(&wait, 1, 0);
+    if (ready <= 0)
+    {
+        return ready < 0 && errno != EINTR ? -1 : 0;
+    }
+    ssize_t n = send(job->fd, job->request + job->sent, job->pending, MSG_NOSIGNAL);
+    if (n <= 0)
+    {
+        return n < 0 && (errno == EINTR || errno == EAGAIN) ? 0 : -1;
+    }
+    job->sent += (size_t)n;
+    job->pending -= (size_t)n;
+    return 0;
 }
 
 static int answer(struct pkg_job* job, struct ad_message* m)
@@ -253,13 +292,14 @@ int pkg_poll(struct pkg_job* job, struct packages* p, void (*record)(void*, cons
     {
         struct ad_message m;
         int reply = answer(job, &m);
-        if (reply < 0)
+        if (reply < 0 || (!reply && job->auth_failed && !job->received))
         {
             return -1;
         }
         if (reply && m.kind == AD_ERROR)
         {
-            p->error = !strcmp(m.code, "denied") ? gui_text("Wrong administrator password.", "管理员口令不正确。")
+            p->error = job->master < 0 && !strcmp(m.code, "denied")
+                           ? gui_text("Wrong administrator password.", "管理员口令不正确。")
                        : !strcmp(m.code, "busy")
                            ? gui_text("Administrator service is busy.", "管理员服务正忙。")
                            : gui_text("Administrator service refused the request.", "管理员服务拒绝了请求。");
@@ -271,16 +311,30 @@ int pkg_poll(struct pkg_job* job, struct packages* p, void (*record)(void*, cons
             {
                 return ++job->ticks < 1200 ? 0 : -1;
             }
-            if (m.kind != AD_OK || pkg_command(job, p))
+            if (job->auth_failed || m.kind != AD_OK)
             {
                 return -1;
             }
             packages_page(p, CHANGING);
+            if (pkg_command(job, p))
+            {
+                p->error = gui_text("Could not prepare the package command.", "无法准备软件包命令。");
+                return -1;
+            }
+            reply = 0;
+        }
+        if (job->pending && !reply)
+        {
+            if (transmit(job))
+            {
+                p->error = gui_text("Could not send the package command.", "无法发送软件包命令。");
+                return -1;
+            }
             return 0;
         }
         if (reply)
         {
-            if (m.kind != AD_EXIT)
+            if (job->pending || m.kind != AD_EXIT)
             {
                 return -1;
             }

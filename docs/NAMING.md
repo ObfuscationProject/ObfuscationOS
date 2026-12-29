@@ -79,6 +79,15 @@ other branches (the desktop, installer, lock screen, greeter) have
 entries here and consume them when their owners wire them in.
 The English fun names are provisional; changing one is a data edit.
 
+## Store applications
+
+[Store launcher entries](PACKAGES.md#store-launcher-entries) provide
+`NAME_EN` and `NAME_ZH` directly. The desktop uses the label for the
+current language in the launcher and program notices. Both plain and fun
+modes keep that label. The package ID, launcher ID, command, icon and
+window app ID never select a system name. Only image entries use
+`NAME_KEY`. Installing a package leaves the registry unchanged.
+
 ## Settings
 
 `/etc/okgui/settings.conf` (`$OKGUI_SETTINGS` in tests), `key = value`:

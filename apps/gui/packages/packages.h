@@ -40,7 +40,7 @@ struct packages
 {
     gui_ui ui;
     gui_chrome* chrome;
-    gui_widget *search, *tabs, *list, *details, *refresh, *online, *all, *change, *remove;
+    gui_widget *search, *tabs, *list, *details, *refresh, *online, *repair, *all, *change, *remove;
     gui_widget *secret, *cancel, *accept;
     gui_secret password;
     enum pkg_page page;
@@ -48,9 +48,9 @@ struct packages
     int count, updates, selected, batch, total, done;
     unsigned long long download, space;
     unsigned index_download, index_space;
-    int update_index;
-    int complete, invalid, reload, submit, stop, final_commit, closing, quit;
-    const char *error, *result, *phase;
+    int update_index, needs_repair, repairing;
+    int complete, invalid, reload, submit, stop, final_commit, closing, failed, quit;
+    const char *catalog_error, *error, *result, *phase;
     char active[25];
 };
 
@@ -74,7 +74,9 @@ struct pkg_job
     int fd, master, slave, exited, status;
     char reply[AD_LINE], line[1024];
     size_t received, used;
-    int ticks;
+    int ticks, auth_failed;
+    char request[AD_LINE + AD_BYTES];
+    size_t sent, pending;
 };
 
 int pkg_read(struct pkg_job* job);

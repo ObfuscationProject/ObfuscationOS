@@ -82,6 +82,27 @@ struct okpkg_manifest
     struct okpkg_entry entries[OKPKG_ENTRIES_MAX];
 };
 
+#define OKPKG_LAUNCHER_MAX 4096u
+#define OKPKG_ICON_MAX 32768u
+#define OKPKG_ICON_SIDE 64u
+
+struct okpkg_launcher
+{
+    char id[32], exec[256], app_id[64], icon[OKPKG_PATH_MAX + 1], en[96], zh[96];
+    int order;
+    const char* command;
+    const struct okpkg_entry *program, *picture;
+};
+
+/* File name or NULL. The pointers refer to the checked manifest. */
+const char* okpkg_launcher_file(const char* path);
+int okpkg_parse_launcher(
+    const struct okpkg_manifest* manifest,
+    const struct okpkg_entry* file,
+    const uint8_t* bytes,
+    struct okpkg_launcher* app
+);
+
 struct okpkg_index_row
 {
     char name[OKPKG_NAME_MAX + 1];

@@ -299,14 +299,19 @@ static int middle(gui_fontset* fonts, int y, int height)
 
 static int entry_icon(const dk_entry* entries, int count, const char* app_id)
 {
-    for (int index = 0; index < count; ++index)
+    int icon = -1;
+    for (int index = 0; *app_id && index < count; ++index)
     {
         if (!strcmp(entries[index].app_id, app_id))
         {
-            return gui_icon_find(entries[index].icon);
+            if (!entries[index].owner[0])
+            {
+                return gui_icon_find(entries[index].icon);
+            }
+            icon = gui_icon_find(entries[index].icon);
         }
     }
-    return -1;
+    return icon;
 }
 
 void dk_draw_cut(gui_canvas* canvas, gui_fontset* fonts, int x, int baseline, int width, const char* text, uint32_t rgb)

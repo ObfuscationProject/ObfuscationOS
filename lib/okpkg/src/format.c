@@ -336,7 +336,7 @@ static int symlink_contained(const char* path, const char* target)
 }
 
 /* Follow components in lookup order, including links before "..". */
-static int executable_export(const struct okpkg_manifest* manifest, const char* path)
+static const struct okpkg_entry* executable_export(const struct okpkg_manifest* manifest, const char* path)
 {
     char pending[256], resolved[OKPKG_PATH_MAX + 1] = "";
     strcpy(pending, path);
@@ -350,7 +350,7 @@ static int executable_export(const struct okpkg_manifest* manifest, const char* 
         {
             if (!*resolved)
             {
-                return 0;
+                return NULL;
             }
             char* parent = strrchr(resolved, '/');
             *(parent ? parent : resolved) = '\0';
@@ -361,7 +361,7 @@ static int executable_export(const struct okpkg_manifest* manifest, const char* 
             size_t start = base + (base != 0);
             if (start + length > OKPKG_PATH_MAX)
             {
-                return 0;
+                return NULL;
             }
             resolved[base] = '/';
             memcpy(resolved + start, part, length);
@@ -369,14 +369,14 @@ static int executable_export(const struct okpkg_manifest* manifest, const char* 
             const struct okpkg_entry* entry = find_entry(manifest, resolved);
             if (!entry)
             {
-                return 0;
+                return NULL;
             }
             if (entry->kind == OKPKG_SYMLINK)
             {
                 size_t target = strlen(entry->target), tail = slash ? strlen(slash) : 0;
                 if (++links > 40 || target + tail >= sizeof(pending))
                 {
-                    return 0;
+                    return NULL;
                 }
                 if (slash)
                 {
@@ -390,20 +390,20 @@ static int executable_export(const struct okpkg_manifest* manifest, const char* 
             }
             if (!(entry->mode & 0001))
             {
-                return 0;
+                return NULL;
             }
             if (entry->kind == OKPKG_FILE)
             {
-                return !slash;
+                return slash ? NULL : entry;
             }
         }
         if (!slash)
         {
-            return 0;
+            return NULL;
         }
         part = slash + 1;
     }
-    return 0;
+    return NULL;
 }
 
 int okpkg_decode_manifest(
@@ -618,6 +618,240 @@ int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* m
     return okpkg_check_activation(manifest, error, error_size);
 }
 
+/* Store launcher declarations are ordinary signed files in OKPKG 1. */
+
+const char* okpkg_launcher_file(const char* path)
+{
+    static const char prefix[] = "share/applications/";
+    if (strncmp(path, prefix, sizeof(prefix) - 1))
+    {
+        return NULL;
+    }
+    const char* file = path + sizeof(prefix) - 1;
+    size_t n = strlen(file);
+    return n >= 8 && !strchr(file, '/') && !strcmp(file + n - 8, ".desktop") ? file : NULL;
+}
+
+static int readable(const struct okpkg_manifest* m, const struct okpkg_entry* file)
+{
+    if (file->kind != OKPKG_FILE || !(file->mode & 4))
+    {
+        return 0;
+    }
+    for (size_t i = 0; i < m->count; ++i)
+    {
+        const struct okpkg_entry* e = &m->entries[i];
+        size_t n = strlen(e->path);
+        if (e->kind == OKPKG_DIR && !(e->mode & 1) && !strncmp(file->path, e->path, n) && file->path[n] == '/')
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int label(const char* text)
+{
+    const uint8_t* p = (const uint8_t*)text;
+    if (!*p || *p == ' ' || text[strlen(text) - 1] == ' ')
+    {
+        return 0;
+    }
+    while (*p)
+    {
+        unsigned c = *p++;
+        if (c < 32 || c == 127)
+        {
+            return 0;
+        }
+        if (c < 128)
+        {
+            continue;
+        }
+        if (c < 0xc2 || c > 0xf4 || (c == 0xc2 && *p < 0xa0) || (c == 0xe0 && *p < 0xa0) || (c == 0xed && *p >= 0xa0)
+            || (c == 0xf0 && *p < 0x90) || (c == 0xf4 && *p >= 0x90))
+        {
+            return 0;
+        }
+        for (int n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3; n; --n)
+        {
+            if ((*p++ & 0xc0) != 0x80)
+            {
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+static int launcher_fields(struct okpkg_launcher* app, char* text)
+{
+    char order[4] = "";
+
+    struct field
+    {
+        const char* key;
+        char* value;
+        size_t capacity;
+    };
+
+#define FIELD(key, value)                                                                                              \
+    {                                                                                                                  \
+        key, value, sizeof(value)                                                                                      \
+    }
+    const struct field keys[] = {
+        FIELD("ID", app->id),
+        FIELD("EXEC", app->exec),
+        FIELD("ORDER", order),
+        FIELD("ICON", app->icon),
+        FIELD("APP_ID", app->app_id),
+        FIELD("NAME_EN", app->en),
+        FIELD("NAME_ZH", app->zh)
+    };
+#undef FIELD
+    while (text)
+    {
+        char* line = text;
+        text = strchr(line, '\n');
+        if (text)
+        {
+            *text++ = 0;
+        }
+        if (!*line || *line == '#')
+        {
+            continue;
+        }
+        char* value = strchr(line, '=');
+        if (!value || !value[1])
+        {
+            return -1;
+        }
+        *value++ = 0;
+        size_t i = 0, count = sizeof(keys) / sizeof(keys[0]);
+        while (i < count && strcmp(keys[i].key, line))
+        {
+            ++i;
+        }
+        if (i == count || *keys[i].value || copy_field(keys[i].value, keys[i].capacity, value))
+        {
+            return -1;
+        }
+        if (keys[i].value != app->en && keys[i].value != app->zh)
+        {
+            for (const unsigned char* p = (const unsigned char*)value; *p; ++p)
+            {
+                if (*p < 32 || *p > 126)
+                {
+                    return -1;
+                }
+            }
+        }
+    }
+    if (!*order || !label(app->en) || !label(app->zh))
+    {
+        return -1;
+    }
+    for (char* p = order; *p; ++p)
+    {
+        if (*p < '0' || *p > '9')
+        {
+            return -1;
+        }
+        app->order = app->order * 10 + (*p - '0');
+    }
+    return 0;
+}
+
+int okpkg_parse_launcher(
+    const struct okpkg_manifest* m,
+    const struct okpkg_entry* file,
+    const uint8_t* bytes,
+    struct okpkg_launcher* app
+)
+{
+    const char* name = okpkg_launcher_file(file->path);
+    if (!name || m->layout != OKPKG_LAYOUT_STORE || !readable(m, file) || file->size > OKPKG_LAUNCHER_MAX
+        || memchr(bytes, 0, (size_t)file->size))
+    {
+        return -1;
+    }
+    char text[OKPKG_LAUNCHER_MAX + 1];
+    memcpy(text, bytes, (size_t)file->size);
+    text[file->size] = 0;
+    memset(app, 0, sizeof(*app));
+    if (launcher_fields(app, text) || !*app->id
+        || strspn(app->id, "abcdefghijklmnopqrstuvwxyz0123456789-") != strlen(app->id)
+        || strlen(name) != strlen(app->id) + 8 || strncmp(name, app->id, strlen(app->id))
+        || strncmp(app->exec, "/usr/pkg/bin/", 13))
+    {
+        return -1;
+    }
+    unsigned words = 1;
+    for (const char* p = app->exec; *p; ++p)
+    {
+        if (*p == ' ' && (!p[1] || p[1] == ' ' || ++words > 15))
+        {
+            return -1;
+        }
+    }
+    const char* path = app->exec + sizeof("/usr/pkg/") - 1;
+    size_t n = strcspn(path, " ");
+    for (size_t i = 0; i < m->count; ++i)
+    {
+        const struct okpkg_entry* e = &m->entries[i];
+        if (e->exported && strlen(e->path) == n && !memcmp(e->path, path, n))
+        {
+            app->command = e->path + 4;
+            app->program = executable_export(m, e->path);
+        }
+        if (!strcmp(e->path, app->icon) && !strncmp(app->icon, "share/icons/", 12) && readable(m, e) && e->size >= 33
+            && e->size <= OKPKG_ICON_MAX)
+        {
+            app->picture = e;
+        }
+    }
+    if (!app->program)
+    {
+        return -1;
+    }
+    if (!*app->icon)
+    {
+        strcpy(app->icon, "app");
+    }
+    if (app->picture)
+    {
+        return 0;
+    }
+    static const char* const icons[] = {
+        "app",
+        "terminal",
+        "editor",
+        "files",
+        "settings",
+        "tasks",
+        "calc",
+        "screenshot",
+        "logs",
+        "viewer",
+        "pkg",
+        "lockscreen",
+        "logout",
+        "restart",
+        "shutdown",
+        "network",
+        "network-wait",
+        "network-off"
+    };
+    for (size_t i = 0; i < sizeof(icons) / sizeof(icons[0]); ++i)
+    {
+        if (!strcmp(app->icon, icons[i]))
+        {
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int okpkg_parse_package(
     const uint8_t* blob,
     size_t size,
@@ -675,6 +909,14 @@ int okpkg_parse_package(
     for (size_t e = 0; e < manifest->count; ++e)
     {
         const struct okpkg_entry* entry = &manifest->entries[e];
+        if (manifest->layout == OKPKG_LAYOUT_STORE && okpkg_launcher_file(entry->path))
+        {
+            struct okpkg_launcher launcher;
+            if (okpkg_parse_launcher(manifest, entry, data + entry->offset, &launcher))
+            {
+                return fail(error, error_size, "invalid launcher or export: %s", entry->path);
+            }
+        }
         if (entry->kind != OKPKG_FILE)
         {
             continue;

@@ -202,14 +202,26 @@ sessiond replaces the shell and retains the programs it launched.
   volume up and mute keys in the focused window. Window v3 sends these
   keys to the focused client, so other toolkits may handle them differently.
   The panel refreshes from the mixer every half second.
-- **Launcher**: the entries of `/usr/share/applications` in their order, by
-  pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
-  in the contract; `apps/gui/entries` holds the entries. **Help** opens the
-  [quick guide](RUNNING_THE_DESKTOP.md#quick-guide) in English or Chinese.
-  The shell loads the entries at startup. Store packages export
-  commands, with no trusted window or launcher declaration. Live discovery
-  would need a verified entry bound to an active export, collision rules
-  for IDs and a refresh after commit, removal and rollback.
+- **Launcher** merges the image's `/usr/share/applications` with
+  [store launcher entries](PACKAGES.md#store-launcher-entries) in numeric
+  order, then by ID. Each page holds up to nine programs at 640×480 and
+  above. Click Previous or Next, scroll, or press Page Up or Page Down.
+  Arrows, Home, End and Tab move the selection across pages. Click a
+  program or press Enter to start it. Escape closes the launcher.
+  **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
+  in English or Chinese.
+  The shell loads the image entries at startup. It checks installed
+  packages at startup, when the menu opens and on the existing settings
+  refresh while the menu is open. Install, removal, update and rollback
+  take effect without a new session or another timer. It reads each
+  `cur` generation's manifest, checks the declaration and picture hashes
+  and requires the exact active export link to resolve to the executable
+  declared in that manifest. It checks the link, file identity and
+  generation again before launch. The desktop user decodes the bounded
+  PNG. A bad declaration, picture or inactive command drops only that
+  entry. The combined list holds up to 512 entries, with image entries
+  admitted first. A custom `--entries` directory is a self-contained
+  image fixture.
   With a native menu focused, Print, Alt+Print and Shift+Print close the
   menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
   for the screen, active window or rectangle. Confirmation dialogs ignore

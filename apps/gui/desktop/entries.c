@@ -103,7 +103,20 @@ int dk_entry_parse(const char* stem, const char* text, dk_entry* out)
     return 0;
 }
 
-static int by_order(const void* a, const void* b)
+const char* dk_entry_name(const dk_entry* entry)
+{
+    return entry->owner[0] ? gui_text(entry->en, entry->zh) : gui_display_name(entry->name_key, entry->id);
+}
+
+void dk_entries_free(dk_entry* entries, int count)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        free(entries[i].pixels);
+    }
+}
+
+int dk_entry_order(const void* a, const void* b)
 {
     const dk_entry *left = a, *right = b;
     return left->order != right->order ? left->order - right->order : strcmp(left->id, right->id);
@@ -151,7 +164,7 @@ int dk_entries_load(
         }
     }
     closedir(dir);
-    qsort(entries, (size_t)count, sizeof(*entries), by_order);
+    qsort(entries, (size_t)count, sizeof(*entries), dk_entry_order);
     return count;
 }
 

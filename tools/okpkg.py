@@ -15,6 +15,11 @@ file payloads in manifest order. The repository index lists every package
 with its size and SHA-256 and is signed with Ed25519 (RFC 8032); the guest
 tool `pkg` (apps/pkg) trusts a package only through a verified index. This
 module never executes target code.
+
+A store tree may include share/applications/ID.desktop. Give ID, NAME_EN,
+NAME_ZH, ORDER and EXEC=/usr/pkg/bin/CMD (export bin/CMD). Optional APP_ID
+and ICON select a window ID and a built-in icon or share/icons/FILE.png
+(up to 64x64, 32768 bytes). See docs/PACKAGES.md.
 """
 from __future__ import annotations
 
@@ -51,12 +56,14 @@ ROWS_MAX = 128
 
 
 @functools.cache
-def hosted_parser() -> Path:
+def hosted_parser(launchers: bool = False) -> Path:
     root = Path(__file__).resolve().parents[1]
     work = tempfile.TemporaryDirectory(prefix="okpkg-parser-")
     atexit.register(work.cleanup)
     cli = Path(work.name) / "okpkg"
-    subprocess.run(["cc", "-std=c11", "-I", root / "lib/okpkg/include", "-I", root / "lib/netproto/include",
+    images = ["-DOKPKG_HOST_ICONS", *[root / "lib/image" / (name + ".c") for name in
+              ("image", "probe", "png", "inflate", "jpeg", "gif")]] if launchers else []
+    subprocess.run(["cc", "-std=c11", *images, "-I", root / "lib/okpkg/include", "-I", root / "lib/netproto/include",
                     *sorted((root / "lib/okpkg/src").glob("*.c")), root / "lib/netproto/src/sha256.c",
                     root / "tests/packages/okpkg_cli.c", "-o", cli], check=True)
     return cli
@@ -67,7 +74,7 @@ def admit_bytes(kind: str, data: bytes) -> None:
     with tempfile.NamedTemporaryFile() as file:
         file.write(data)
         file.flush()
-        result = subprocess.check_output([hosted_parser(), kind, file.name])
+        result = subprocess.check_output([hosted_parser(kind == "launcher"), kind, file.name])
     if not result.startswith(b"ok "):
         raise ValueError(f"guest rejected {kind}: {result!r}")
 
@@ -309,7 +316,10 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
     manifest = ("\n".join(lines) + "\n").encode("ascii")
     if len(manifest) > MANIFEST_MAX:
         raise ValueError("package manifest is too large")
-    return MAGIC + f"manifest {len(manifest)}\n".encode() + manifest + bytes(payload)
+    blob = MAGIC + f"manifest {len(manifest)}\n".encode() + manifest + bytes(payload)
+    if layout == "store" and any(re.fullmatch(r"share/applications/[^/]*\.desktop", path) for path in nodes):
+        admit_bytes("launcher", blob)
+    return blob
 
 
 def _mode(text: str) -> int:
@@ -577,7 +587,9 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("keygen")
     p.add_argument("--out", type=Path, required=True)
-    p = sub.add_parser("pack")
+    p = sub.add_parser("pack", description=(
+        "Store launchers use share/applications/ID.desktop with ID, NAME_EN, NAME_ZH, "
+        "ORDER and EXEC=/usr/pkg/bin/CMD. Export bin/CMD. See docs/PACKAGES.md."))
     p.add_argument("--name", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--arch", required=True, choices=ARCHES)

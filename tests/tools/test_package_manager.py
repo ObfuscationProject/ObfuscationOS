@@ -102,6 +102,50 @@ class PythonFormat(unittest.TestCase):
             self.assertEqual([e["path"] for e in info["entries"]],
                              ["bin", "bin/alias", "bin/tool", "share", "share/tool", "share/tool/data"])
 
+    def test_launcher_admission(self):
+        import struct
+        import zlib
+
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        def png(side):
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, 1, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"\0" + b"RGB" * side)) + chunk(b"IEND", b""))
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = "share/applications/paint.desktop"
+            text = "ID=paint\nNAME_EN=Paint\nNAME_ZH=画图\nEXEC=/usr/pkg/bin/draw -v\nORDER=9\n"
+            tree = make_tree(Path(temp) / "t", {"bin/draw": "x", path: text, "share/icons/paint.png": png(64)})
+
+            def pack():
+                return okpkg.pack("paint", "1", ARCH, "store", tree, ["bin/draw"])
+
+            self.assertEqual(okpkg.parse(pack())["exports"], ["bin/draw"])
+            for bad in (text.replace("paint", "files"), text.replace("/usr/pkg/bin/draw", "/bin/sh"),
+                        text.replace("draw", "draw2"), text.replace("NAME_ZH=画图", "NAME_KEY=pkg"),
+                        text.replace("Paint", ""), text.replace("9", "1000"), text + "NAME_KEY=files",
+                        text + "ID=paint", text + "ICON=missing", text + "ICON=../paint.png",
+                        text + "ICON=share/icons/absent.png", text.replace(" -v", "  -v"),
+                        text.replace(" -v", " -v" * 15), text + "#" * 4096):
+                (tree / path).write_text(bad)
+                with self.subTest(bad=bad[:100]), self.assertRaisesRegex(ValueError, "launcher"):
+                    pack()
+            entry = tree / path
+            entry.write_bytes(text.encode().replace(b"Paint", b"\xed\xa0\x80"))
+            with self.assertRaises(ValueError):
+                pack()
+            entry.write_text(text + "ICON=share/icons/paint.png")
+            pack()
+            for bad in (png(65), png(1)[:-5], bytes(32769)):
+                (tree / "share/icons/paint.png").write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "launcher"):
+                    pack()
+            entry.unlink()
+            entry.symlink_to("../../bin/draw")
+            with self.assertRaises(ValueError):
+                pack()
+
     def test_pack_refusals(self):
         with tempfile.TemporaryDirectory() as temp:
             tree = make_tree(Path(temp) / "t", {"bin/tool": "x"}, {"bin/out": "../../etc"})
@@ -1202,7 +1246,9 @@ class HostedPackages(unittest.TestCase):
             if repo == self.repo1:
                 self.run_pkg("install", "greet", HTTP_PEER=str(peer))
                 self.run_pkg("remove", "greet")
-                copy = (self.root / "var/pkg/cache/1/greet-1.0.okpkg").stat().st_ino
+                legacy = self.root / "var/pkg/cache/1/greet-1.0.okpkg"
+                copy = legacy.stat().st_ino
+                legacy.chmod(0o600)
         self.run_pkg("install", "greet=1.0")
         self.assertEqual(self.greet(), "1.0")
         from package_cuts import image, restore
@@ -1210,6 +1256,7 @@ class HostedPackages(unittest.TestCase):
         self.assertEqual((cache / "2/greet-1.0.okpkg").stat().st_ino, copy)  # No room for two copies needed.
         self.assertFalse((cache / "1").exists())
         archive = cache / "2/greet-1.0.okpkg"
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o644)
         # Stat can fail on fragmented files. A damaged download is only a lost copy.
         for damage in (None, "data", "directory"):
             before = image(self.root)
@@ -1334,6 +1381,36 @@ class HostedPackages(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_pkg(*args, repo=repo, records=False).stdout, words + "\n")
 
+    def test_launcher_collisions(self):
+        def spec(name, entry):
+            text = (f"ID={entry}\nEXEC=/usr/pkg/bin/{name}\nNAME_EN=My app\nNAME_ZH=应用\n"
+                    "ICON=editor\nORDER=45\n")
+            return {"files": {f"bin/{name}": "run", f"share/applications/{entry}.desktop": text},
+                    "exports": [f"bin/{name}"]}
+
+        first = build_repo(self.work / "first", self.secret, 1,
+                           {"1": spec("paint", "draw"), "2": spec("paint", "brush")}, "paint")
+        second = build_repo(self.work / "second", self.secret, 2, {"1": spec("sketch", "draw")}, "sketch")
+        image = self.root / "usr/share/applications/draw.desktop"
+        image.parent.mkdir(parents=True)
+        image.write_text("ID=draw\n")
+        refused = self.run_pkg("install", "paint=1", repo=first, ok=False)
+        self.assertIn("launcher draw.desktop conflicts with the system image", refused.stderr)
+        self.assertFalse(self.pending())
+        image.unlink()
+        self.run_pkg("install", "paint=1", repo=first)
+        refused = self.run_pkg("install", "sketch", repo=second, ok=False)
+        self.assertIn("launcher draw.desktop already belongs to package paint", refused.stderr)
+        self.assertFalse(self.pending())
+        self.run_pkg("upgrade", "paint", repo=first)
+        self.run_pkg("install", "sketch", repo=second)
+        refused = self.run_pkg("rollback", "paint", ok=False)
+        self.assertIn("launcher draw.desktop already belongs to package sketch", refused.stderr)
+        self.assertFalse(self.pending())
+        self.run_pkg("remove", "sketch")
+        self.run_pkg("rollback", "paint")
+        self.run_pkg("verify", "paint")
+
     def test_desktop_catalog_and_review(self):
         def item(repo, kind):
             listing = self.run_pkg("catalog", repo=repo, PKG_UNPRIVILEGED="1").stdout
@@ -1412,9 +1489,20 @@ class HostedPackages(unittest.TestCase):
         self.assertIn("reason=network", failed.stdout)
         self.run_pkg("apply", "install", token, HTTP_PEER=str(peer))
         self.run_pkg("apply", "remove", "greet=1.0")
-        cached = self.run_pkg("catalog").stdout
+        cached = self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout
         self.assertIn("download=0", cached)
-        (self.root / "var/pkg/cache/1/greet-1.0.okpkg").unlink()
+        self.assertIn("OK_PKG_ADD command=greet", cached)
+        archive = self.root / "var/pkg/cache/1/greet-1.0.okpkg"
+        archive.chmod(0o600)
+        self.assertNotIn("download=0", self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout)
+        newer = build_repo(self.work / "newer", self.secret, 2, {"1.0": GREET["1.0"]})
+        for path in newer.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        cached = self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout
+        self.assertIn("download=0", cached)
+        self.assertIn("OK_PKG_ADD command=greet", cached)
+        (self.root / "var/pkg/cache/2/greet-1.0.okpkg").unlink()
         refused = self.run_pkg("apply", "install", cached.split("token=")[1].split()[0], HTTP_PEER=str(peer), ok=False)
         self.assertIn("reason=changed", refused.stdout)
 

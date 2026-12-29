@@ -100,6 +100,59 @@ limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
 require a host C compiler and run the existing C parsers on every archive
 and index before signing or admitting a snapshot.
 
+## Store launcher entries
+
+A windowed application can add one or more regular files under
+`share/applications` in its staged store tree. For example, put the executable
+in `bin/draw` and save this UTF-8 text as `share/applications/paint.desktop`.
+
+```text
+ID=paint
+EXEC=/usr/pkg/bin/draw --window
+NAME_EN=Canvas
+NAME_ZH=画布
+ORDER=95
+APP_ID=org.example.paint
+ICON=share/icons/paint.png
+```
+
+Put the PNG in `share/icons/paint.png`, or use a built-in such as
+`ICON=editor`. Pack the directory and include the result in the signed
+repository as usual.
+
+```sh
+python3 tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
+  --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1.okpkg"
+```
+
+- The declaration is at most 4096 bytes. Use one `KEY=VALUE` per line,
+  LF separators, optional blank lines and comments starting with `#`.
+  Repeated, unknown or empty fields are errors. Use printable ASCII
+  outside the two labels and comments.
+- `ID` matches the file stem, 1–23 lowercase ASCII letters, digits or
+  hyphens. `ORDER` is one to three digits. Entries sort by number then ID.
+- `EXEC` starts with the exact public path of this package's exported
+  command. Up to 14 arguments may follow, separated by single spaces,
+  with 255 bytes total. The desktop passes the words directly, without
+  quoting, expansion or a shell.
+- Both labels are required, up to 95 UTF-8 bytes each without control
+  characters or leading or trailing spaces. Use `NAME_EN` and `NAME_ZH`
+  instead of the image registry's `NAME_KEY`. Optional `APP_ID` gives the
+  window identifier for the panel, up to 63 bytes.
+- Optional `ICON` defaults to `app`. Use a name from `lib/gui/icons.c` or
+  a regular file under `share/icons/` in the same tree. PNGs are limited
+  to 32 KiB and 64 by 64 pixels. Make the declaration and picture readable
+  by everyone and their directories searchable, for example 0644 and 0755.
+
+These files use the ordinary OKPKG 1 manifest, hashes and payload. No
+new flags or registration step are needed. Packing checks the declaration,
+export and picture with the hosted parser. The installer checks the signed
+files and the export without decoding images. Before publishing a generation,
+including a rollback, it refuses a launcher ID owned by the image or another
+active package. An inactive previous generation reserves no IDs. A package
+may keep its own IDs across updates. The shell reads the active generation
+and decodes pictures as the desktop user. See [Desktop shell](DESKTOP_SHELL.md).
+
 ## Repository and trust
 
 ```text
@@ -286,6 +339,9 @@ Only an exact manifest match gets that label. Other packages may
 provide notice paths under `share/licenses/`. OKPKG 1 indexes contain
 neither descriptions nor exports. Uncached rows show their indexed
 size and the remaining fields become available after download.
+After verification, downloaded archives are published with mode 0644.
+A refresh also sets this mode when carrying a verified archive into the
+new snapshot, so desktop readers can see cached details and sizes.
 
 - `OK_PKG_ITEM` gives kind (installed, system, install, upgrade, current or
   newer), name, version, opaque token, size, download, entries, summary and
@@ -308,7 +364,10 @@ size and the remaining fields become available after download.
   records completion. `OK_PKG_ERROR reason=...` reports refusals. Sending
   `q` on standard input requests a stop before the next transaction or
   index publication. A transfer can finish and leave its verified bytes in
-  the cache. Recovery after a killed writer follows the usual rules.
+  the cache. A launcher ID conflict reports `reason=launcher`.
+  A pending change makes the catalogue report `reason=recover`. Repair
+  requests `pkg --records recover` through the same administrator service.
+  Automatic `op=recover` records do not count toward a batch.
 
 ## Store and transactions
 

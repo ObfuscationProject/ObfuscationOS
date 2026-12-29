@@ -1,3 +1,4 @@
+#include "find.h"
 #include "packages.h"
 
 #include <limits.h>
@@ -7,6 +8,13 @@
 
 static const char* explanation(const char* code)
 {
+    if (!strcmp(code, "launcher"))
+    {
+        return gui_text(
+            "Launcher ID already used by the system or another package.",
+            "启动器标识已被系统或其他软件包使用。"
+        );
+    }
     if (!strcmp(code, "signature"))
     {
         return gui_text("The repository signature is missing, wrong or untrusted.", "软件源签名缺失、错误或不受信任。");
@@ -48,8 +56,8 @@ static const char* explanation(const char* code)
     if (!strcmp(code, "recover"))
     {
         return gui_text(
-            "Interrupted change. Run admin pkg recover in Terminal.",
-            "更改中断。请在终端中运行 admin pkg recover。"
+            "Interrupted change. Choose Repair to restore package state.",
+            "更改中断。请选择修复以恢复软件包状态。"
         );
     }
     if (!strcmp(code, "cancel"))
@@ -72,6 +80,7 @@ static int decode(char* out, const char* hex)
     {
         return 0;
     }
+    char* start = out;
     const char* digits = "0123456789abcdef";
     for (; *hex; hex += 2)
     {
@@ -81,11 +90,18 @@ static int decode(char* out, const char* hex)
             return -1;
         }
         int c = (int)((a - digits) * 16 + (b - digits));
-        if (c < 32 || c > 126)
-        {
-            return -1;
-        }
         *out++ = (char)c;
+    }
+    while (start < out)
+    {
+        uint32_t cp;
+        size_t n = gui_utf8_next(start, (size_t)(out - start), &cp);
+        if (cp < 32 || (cp >= 127 && cp < 160)
+            || (cp == GUI_REPLACEMENT && (n != 3 || memcmp(start, "\xef\xbf\xbd", 3))))
+        {
+            memset(start, '?', n);
+        }
+        start += n;
     }
     return 0;
 }
@@ -170,6 +186,10 @@ void packages_record(void* user, const char* text, size_t length)
     if (!strncmp(line, "OK_PKG_ERROR reason=", 20))
     {
         p->error = explanation(line + 20);
+        if (p->page == READING)
+        {
+            p->needs_repair |= !strcmp(line + 20, "recover");
+        }
     }
     else if (p->page == READING)
     {
@@ -219,9 +239,13 @@ void packages_record(void* user, const char* text, size_t length)
                        : !strcmp(phase, "commit") ? gui_text("Applying changes", "正在应用更改")
                                                   : gui_text("Checking", "正在检查");
         }
-        else if (!strncmp(line, "OK_PKG op=", 10) && p->done < p->total)
+        else if (sscanf(line, "OK_PKG op=%15s", phase) == 1 && p->done < p->total)
         {
-            ++p->done;
+            /* A writer can finish an earlier transaction before our batch. */
+            if (p->repairing == !strcmp(phase, "recover"))
+            {
+                ++p->done;
+            }
         }
     }
 }
@@ -273,10 +297,17 @@ static void selection(struct packages* p)
     gui_scroll_to(p->details, 0);
 }
 
+static int matches(const gui_pattern* pattern, const char* text)
+{
+    size_t size = strlen(text);
+    return gui_pattern_next(pattern, text, size, 0) < size;
+}
+
 void packages_filter(struct packages* p)
 {
     gui_list_clear(p->list);
-    const char* query = p->search->text;
+    gui_pattern query;
+    gui_pattern_set(&query, p->search, 0);
     for (int i = 0; i < p->count; ++i)
     {
         struct package* row = &p->items[i];
@@ -284,8 +315,8 @@ void packages_filter(struct packages* p)
         row->visible = (tab == 2   ? row->kind == UPDATE
                         : tab == 1 ? row->kind <= SYSTEM
                                    : row->kind >= INSTALL)
-                       && (strstr(row->name, query) || strstr(row->summary, query)
-                           || (row->additions && strstr(row->additions, query)));
+                       && (!query.length || matches(&query, row->name) || matches(&query, row->summary)
+                           || (row->additions && matches(&query, row->additions)));
         if (row->visible)
         {
             char label[64];
@@ -308,13 +339,14 @@ void packages_page(struct packages* p, enum pkg_page page)
     p->ui.dirty = 1;
     int browse = page == BROWSE;
     p->search->visible = p->tabs->visible = p->list->visible = p->refresh->visible = p->all->visible = browse;
-    p->online->visible = browse && p->index_download;
+    p->online->visible = browse && p->index_download && !p->needs_repair;
+    p->repair->visible = browse && p->needs_repair;
     p->details->visible = browse || page == REVIEW;
     p->change->visible = p->remove->visible = 0;
     p->secret->visible = page == PASSWORD;
     p->accept->visible = page == REVIEW || page == PASSWORD || page == CLOSING;
     p->cancel->visible =
-        !browse && page != READING && !(page == CHANGING && (p->stop || p->final_commit || p->closing));
+        !browse && page != READING && !(page == CHANGING && (p->stop || p->final_commit || p->closing || p->repairing));
     gui_set_text(
         p->accept,
         page == REVIEW    ? gui_text("Continue", "继续")
@@ -334,18 +366,20 @@ void packages_page(struct packages* p, enum pkg_page page)
     }
     gui_focus(
         &p->ui,
-        browse               ? p->search
-        : page == PASSWORD   ? p->secret
-        : page == REVIEW     ? p->accept
-        : p->cancel->visible ? p->cancel
-                             : NULL
+        browse && p->needs_repair ? p->repair
+        : browse                  ? p->search
+        : page == PASSWORD        ? p->secret
+        : page == REVIEW          ? p->accept
+        : p->cancel->visible      ? p->cancel
+                                  : NULL
     );
 }
 
 static void reload(struct packages* p)
 {
     clear_rows(p);
-    p->error = NULL;
+    p->catalog_error = p->error = NULL;
+    p->needs_repair = 0;
     p->reload = 1;
     packages_page(p, READING);
 }
@@ -368,22 +402,28 @@ void packages_finish(void* user, int status)
             p->tabs->selected = 1;
         }
         packages_filter(p);
+        p->catalog_error = p->error;
+        if (p->failed && p->result)
+        {
+            p->error = p->result;
+        }
         packages_page(p, BROWSE);
         return;
     }
-    if (p->closing)
+    p->failed = status || p->invalid || p->error || !p->total || p->done != p->total;
+    if (p->closing && !p->failed)
     {
         p->quit = 1;
         return;
     }
-    p->result = p->error                        ? p->error
-                : status || p->done != p->total ? gui_text(
-                                                      "Package manager stopped. Check the list before retrying.",
-                                                      "软件包管理器已停止。重试前请检查列表。"
-                                                  )
-                : p->update_index
-                    ? gui_text("Package list updated.", "软件包列表已更新。")
-                    : gui_text("Done. Run installed commands in Terminal.", "已完成。请在终端运行已安装的命令。");
+    p->result = p->error          ? p->error
+                : p->failed       ? gui_text(
+                                        "Package manager stopped. Check the list before retrying.",
+                                        "软件包管理器已停止。重试前请检查列表。"
+                                    )
+                : p->repairing    ? gui_text("Package state repaired.", "软件包状态已修复。")
+                : p->update_index ? gui_text("Package list updated.", "软件包列表已更新。")
+                                  : gui_text("Package changes complete.", "软件包更改已完成。");
     reload(p);
 }
 
@@ -396,12 +436,20 @@ static void review(struct packages* p, gui_widget* button)
 {
     p->selected = selected(p);
     p->batch = button == p->all;
+    p->repairing = button == p->repair;
     p->update_index = button == p->online;
     p->space = p->download = 0;
     p->total = p->done = p->stop = p->final_commit = p->closing = 0;
     p->error = p->result = NULL;
     p->active[0] = 0;
     p->phase = gui_text("Checking packages", "正在检查软件包");
+    if (p->repairing)
+    {
+        p->total = 1;
+        p->phase = gui_text("Repairing package state", "正在修复软件包状态");
+        packages_page(p, REVIEW);
+        return;
+    }
     if (p->update_index)
     {
         p->total = 1;
@@ -451,7 +499,7 @@ static void action(gui_widget* w, int index, void* user)
         p->result = NULL;
         reload(p);
     }
-    else if (w == p->all || w == p->change || w == p->remove || w == p->online)
+    else if (w == p->all || w == p->change || w == p->remove || w == p->online || w == p->repair)
     {
         review(p, w);
     }
@@ -469,6 +517,7 @@ static void action(gui_widget* w, int index, void* user)
         }
         else
         {
+            p->error = p->catalog_error;
             packages_page(p, BROWSE);
         }
     }
@@ -621,7 +670,18 @@ static void details(gui_widget* widget, gui_canvas* canvas, int x, int y, void* 
     struct body b = {canvas, p->ui.fonts, x + 12, y + 23, widget->width - 36};
     char text[256];
     int index = selected(p);
-    if (p->page == REVIEW && p->update_index)
+    if (p->page == REVIEW && p->repairing)
+    {
+        paragraph(
+            &b,
+            gui_text(
+                "Finish or undo the interrupted change. No new packages will be requested.",
+                "完成或撤销中断的更改。不会请求新软件包。"
+            ),
+            OK_THEME_TEXT
+        );
+    }
+    else if (p->page == REVIEW && p->update_index)
     {
         paragraph(
             &b,
@@ -741,12 +801,14 @@ int packages_init(struct packages* p, gui_chrome* chrome)
     p->remove = gui_button(ui, 488, top + 46, 118, 34, gui_text("Remove", "移除"), action, p);
     p->refresh = gui_button(ui, 342, top, 112, 34, gui_text("Reload", "刷新"), action, p);
     p->online = gui_button(ui, 328, top + 46, 148, 34, gui_text("Check online", "在线检查"), action, p);
+    p->repair = gui_button(ui, 328, top + 46, 148, 34, gui_text("Repair", "修复"), action, p);
     p->all = gui_button(ui, 466, top, 140, 34, gui_text("Update all", "全部更新"), action, p);
     p->secret = gui_secret_field(ui, 54, top + 130, 512, 36, &p->password, action, p);
     p->cancel = gui_button(ui, 224, top + 308, 160, 36, "", action, p);
     p->accept = gui_button(ui, 396, top + 308, 170, 36, "", action, p);
     if (!p->search || !p->tabs || !p->list || !p->details || !p->change || !p->remove || !p->refresh || !p->online
-        || !p->all || !p->secret || !p->cancel || !p->accept || gui_list_add(p->tabs, gui_text("Available", "可用"))
+        || !p->repair || !p->all || !p->secret || !p->cancel || !p->accept
+        || gui_list_add(p->tabs, gui_text("Available", "可用"))
         || gui_list_add(p->tabs, gui_text("Installed", "已安装")) || gui_list_add(p->tabs, gui_text("Updates", "更新")))
     {
         return -1;
@@ -771,7 +833,7 @@ void packages_draw(void* user, gui_canvas* c)
         p->details->y = y + 105;
         p->details->width = 326;
         p->details->height = 272;
-        if (!p->online->visible)
+        if (!p->online->visible && !p->repair->visible)
         {
             snprintf(text, sizeof(text), gui_text("%d updates", "%d 个更新"), p->updates);
             gui_draw_text(c, p->ui.fonts, 330, y + 82, text, strlen(text), OK_THEME_MUTED);
@@ -791,31 +853,38 @@ void packages_draw(void* user, gui_canvas* c)
         struct body b = {c, p->ui.fonts, 54, y + 111, 510};
         if (p->page == REVIEW)
         {
-            title = p->update_index ? gui_text("Check for updates online?", "在线检查更新？")
-                    : p->batch      ? gui_text("Update all listed packages?", "更新列出的所有软件包？")
-                    : p->items[p->selected].kind == INSTALLED
-                        ? gui_text("Remove this package and its commands?", "移除此软件包及其命令？")
-                    : p->items[p->selected].kind == UPDATE ? gui_text("Update this package?", "更新此软件包？")
-                                                           : gui_text("Install this package?", "安装此软件包？");
-            snprintf(
-                text,
-                sizeof(text),
-                gui_text(
-                    "Download up to %llu B   •   About %llu B of extra space",
-                    "最多下载 %llu 字节   •   约需额外 %llu 字节空间"
-                ),
-                p->download,
-                p->space
-            );
-            paragraph(&b, text, OK_THEME_TEXT);
-            paragraph(
-                &b,
-                gui_text(
-                    "Space includes the download, before filesystem overhead.",
-                    "空间包含下载文件，不含文件系统开销。"
-                ),
-                OK_THEME_MUTED
-            );
+            if (p->repairing)
+            {
+                title = gui_text("Repair package state?", "修复软件包状态？");
+            }
+            else
+            {
+                title = p->update_index ? gui_text("Check for updates online?", "在线检查更新？")
+                        : p->batch      ? gui_text("Update all listed packages?", "更新列出的所有软件包？")
+                        : p->items[p->selected].kind == INSTALLED
+                            ? gui_text("Remove this package and its commands?", "移除此软件包及其命令？")
+                        : p->items[p->selected].kind == UPDATE ? gui_text("Update this package?", "更新此软件包？")
+                                                               : gui_text("Install this package?", "安装此软件包？");
+                snprintf(
+                    text,
+                    sizeof(text),
+                    gui_text(
+                        "Download up to %llu B   •   About %llu B of extra space",
+                        "最多下载 %llu 字节   •   约需额外 %llu 字节空间"
+                    ),
+                    p->download,
+                    p->space
+                );
+                paragraph(&b, text, OK_THEME_TEXT);
+                paragraph(
+                    &b,
+                    gui_text(
+                        "Space includes the download, before filesystem overhead.",
+                        "空间包含下载文件，不含文件系统开销。"
+                    ),
+                    OK_THEME_MUTED
+                );
+            }
             p->details->x = 54;
             p->details->y = b.y + 3;
             p->details->width = 512;
