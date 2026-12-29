@@ -221,6 +221,11 @@ public:
         raised_.store(1, std::memory_order_release);
     }
 
+    [[nodiscard]] bool pending() const noexcept
+    {
+        return raised_.load(std::memory_order_acquire) != 0;
+    }
+
     // Whether the line fired since the last take(); clears it.
     [[nodiscard]] bool take() noexcept
     {

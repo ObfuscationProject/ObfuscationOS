@@ -83,8 +83,9 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
 
 namespace os::drivers
 {
-Result<driver::BlockDevice*> probe_virtio_block()
+Result<driver::BlockDevice*> probe_virtio_block(const NativeModuleContext* context)
 {
+    assert(context);
     if (broken_probe)
     {
         return Status::fault("queue failed");

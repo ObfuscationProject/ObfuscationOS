@@ -289,14 +289,22 @@ class RootfsProfileTests(unittest.TestCase):
 
     def test_product_boot_archive_only_carries_drivers(self):
         import mkarchive
-        module = self.work / "virtio-blk.okmod"
-        module.write_bytes(b"driver")
-        product = self.run_stage("boot", "--profile", "product-boot", "--driver-module", str(module))
-        self.assertEqual([p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()],
-                         ["lib/modules/virtio-blk.okmod"])
+        modules = []
+        targets = (ROOT / "xmake/targets.lua").read_text()
+        for name in ("virtio-blk", "nvme", "ahci"):
+            self.assertIn(f'["{name}"] = {{', targets)
+            self.assertIn(f'lib_modules_{name}.okmod', targets)
+            module = self.work / f"{name}.okmod"
+            module.write_bytes(b"driver")
+            modules.extend(("--driver-module", str(module)))
+        product = self.run_stage("boot", "--profile", "product-boot", *modules)
+        paths = [f"lib/modules/{name}.okmod" for name in ("ahci", "nvme", "virtio-blk")]
+        self.assertEqual(sorted(p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()), paths)
         packed = mkarchive.pack(product)
-        self.assertIn(b"/lib/modules/virtio-blk.okmod", packed)
-        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue"))
+        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue", *modules))
+        for path in paths:
+            self.assertIn(("/" + path).encode(), packed)
+            self.assertIn(("/" + path).encode(), rescue)
         for name in (*stage.ACCEPTANCE_APPS, "oksh"):
             self.assertNotIn(f"/bin/{name}".encode(), packed)
             self.assertIn(f"/bin/{name}".encode(), rescue)

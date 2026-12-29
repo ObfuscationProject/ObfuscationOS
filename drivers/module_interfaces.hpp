@@ -65,6 +65,31 @@ protected:
     ~BlockDriver() = default;
 };
 
+inline constexpr std::string_view disks_interface{"os.driver.disks.v1"};
+
+struct Disk
+{
+    ok::driver::BlockDevice* device{};
+    std::string_view name{};
+    std::string_view source{};
+    ok::u32 logical_bytes{};
+};
+
+// One retained reference covers all controllers and their disks. The
+// filesystem sees 512-byte sectors even on a native 4 KiB device.
+class DiskDriver
+{
+public:
+    virtual ok::Status activate(ok::u32 online) = 0;
+    virtual std::span<const Disk> disks() const = 0;
+    virtual ok::Status shutdown_capability() = 0;
+    virtual ok::Status preflight_shutdown() = 0;
+    virtual ok::Status stop_shutdown() = 0;
+
+protected:
+    ~DiskDriver() = default;
+};
+
 // The network service gate serializes the Ethernet link of drivers/virtio/net.hpp.
 class EthernetDriver
 {

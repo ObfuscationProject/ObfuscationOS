@@ -59,7 +59,7 @@ task_end()
 -- installer is `pkg -R /target -r /srv/recovery bootstrap`
 -- (scripts/test_installer.py). With --guest_e2fsprogs_build the recovery
 -- tree carries mke2fs and e2fsck and the installer formats a zeroed disk
--- itself (`pkg format /disk/vda`); rootfs-blank, an empty journalled volume
+-- itself (`pkg format /disk/NAME`); rootfs-blank, an empty journalled volume
 -- made on the host, remains for builds without the guest port.
 local recovery_sdk = ok_user_kernel_sdk()
 local recovery_project = path.absolute(os.projectdir())

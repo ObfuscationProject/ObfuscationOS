@@ -12,6 +12,11 @@ Each scan collects:
 
 - device nodes: the entries of `/dev`, `/dev/input` and `/dev/pts` with
   type (char, block, dir), inode, mode, owner and group;
+- boot disks listed in `/run/disks`, with the [stable name](STORAGE.md),
+  native logical block size, capacity in 512-byte sectors, selection flag
+  and selected partition number (zero for the whole disk). This root-owned
+  RAM file records boot discovery. It grants no disk access. SATA removal
+  makes I/O fail but leaves the boot record in place until restart.
 - CPUs: every present CPU of `/sys/devices/system/cpu` with its online
   state;
 - driver modules: the `*.okmod` files of the root's `/lib/modules`. On the
@@ -28,6 +33,7 @@ node path=/dev/seat0 type=char inode=2802 dev=unreported mode=0666 uid=0 gid=0
 node path=/dev/pts type=dir inode=2 mode=0755 uid=0 gid=0
 cpu id=1 online=1
 module name=virtio-gpu
+disk name=nvme32n7 logical_bytes=4096 sectors512=65536 selected=1 partition=0
 END
 ```
 
@@ -49,7 +55,7 @@ Generation zero at readiness means the first publication is still pending.
 
 The generation increases when a changed inventory is published, and
 each difference is reported on the console:
-`OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
+`OK_DEVD event=added|removed|changed kind=node|cpu|module|disk name=X generation=G`.
 The kernel has no device event channel to user space, so hot changes are
 seen by the next rescan (`interval-ms`, default 500): a PTY pair allocated
 or released, a CPU taken offline or online through

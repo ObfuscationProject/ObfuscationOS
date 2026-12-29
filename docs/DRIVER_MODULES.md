@@ -11,6 +11,8 @@ into `distro_image` or the fixture images.
 | Module | Sources | Device | Interface |
 | --- | --- | --- | --- |
 | `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v2` |
+| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v1` |
+| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v1` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
@@ -139,7 +141,7 @@ SimpleFS images omit the modules.
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and
-the boot glue consumes (`EntropyDriver`, `BlockDriver`, `EthernetDriver`).
+the boot glue consumes (`EntropyDriver`, `BlockDriver`, `DiskDriver`, `EthernetDriver`).
 The display and input modules implement the kernel's own driver interfaces
 (`ok/display/device.hpp`, WT2.6) because the kernel, not the boot glue, calls
 them; the glue only attaches their devices to seat0.
@@ -165,7 +167,7 @@ Only the kernel walks the registered callbacks.
    discovery miss (`no_device`), logged as `discovery=absent`. A missing
    sound module, incompatible device or defunct owner reports `failed`.
    Other drivers treat `not_found` and `unsupported` as absence. Other
-   failures of the three required driver probes stop boot. Display, input,
+   failures of storage, entropy and network probes stop boot. Display, input,
    USB and sound failures are diagnostic. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
    code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
@@ -177,7 +179,9 @@ Only the kernel walks the registered callbacks.
    is therefore acquired at boot under the lock, and the seams the free paths
    call (`block_driver()`, `entropy_driver()`, `ethernet_driver()`,
    `acquire_ethernet_driver()` after boot) only read the cached slot.
-3. Storage mounts the root on the cached block device. The entropy glue
+3. Storage retains the Virtio device and each PCI inventory, activates
+   queues with the boot CPU mask and selects the [root volume](STORAGE.md).
+   The storage owner checks all retained controllers at shutdown. The entropy glue
    publishes the original source to POSIX after a successful probe.
    `DistributionRuntime` starts networking on the cached Ethernet device.
    The loader retains these references through seal. Only a known absence
@@ -190,7 +194,7 @@ Only the kernel walks the registered callbacks.
    `OK_DRIVER_MODULE name=virtio-rng load=pass unload=pass reload=pass unload_refusal=pass`.
 
 `scripts/qemu_distro.py --require-native` (`xmake qemu-distro --require-native`)
-requires `virtio-blk` and `virtio-net` loaded, `virtio-rng` loaded or absent,
+requires the selected storage module (default `virtio-blk`) and `virtio-net` loaded, `virtio-rng` loaded or absent,
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
 
@@ -873,8 +877,8 @@ and acknowledgement of any rescue write owed by the module. HID stops
 resubmission independently of xHCI, which must acknowledge halt and reset.
 Device waits also time out on a frozen
 clock. DMA storage stays allocated. Any failed
-stop prevents seal. The block module keeps the original disk available
-through the final storage operations and leaves its reset to storage.
+stop prevents seal. The block modules keep all disks available
+through the final storage operations. Storage stops the controllers after seal.
 
 PREPARE tries the network service gate on the calling CPU. A single
 hold covers the TCP owner check and live capability callbacks under the
@@ -971,9 +975,10 @@ read-only disks and legacy MMIO where clean shutdown is unavailable.
   isochronous endpoints) and is polled, as are Malta's i8042 and virtio-gpu;
   virtio-input binds its own handle and PC PS/2 shares both rescue lines.
 
-- `virtio-blk` has no exit (the root lives on it); `virtio-net`'s exit refuses
+- `virtio-blk`, `nvme` and `ahci` have no exit because they can own the root.
+  The `virtio-net` exit refuses
   while its link is active or still owns rings after a fault or failed
-  reset. Neither module is unloaded at run time.
+  reset. These modules stay loaded for the boot.
 - An entropy driver that bound its interrupt line can no longer be unloaded:
   the kernel refuses an unload while a bound handler lies in module memory.
 - There is no user-space unload request. `kmodload` issues the

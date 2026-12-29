@@ -47,8 +47,9 @@ Status abort_virtio_block_probe()
     std::abort();
 }
 
-Result<driver::BlockDevice*> probe_virtio_block()
+Result<driver::BlockDevice*> probe_virtio_block(const NativeModuleContext* context)
 {
+    assert(context);
     ++probes;
     return &original;
 }

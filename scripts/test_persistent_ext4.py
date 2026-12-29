@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot a Virtio ext4 root, write via native syscalls, reboot, then check offline."""
+"""Boot an ext4 root, write via native syscalls, reboot, then check offline."""
 from __future__ import annotations
 import argparse
 import os
@@ -10,13 +10,13 @@ import shutil
 import subprocess
 import tempfile
 import time
-from qemu_distro import command_for
+from qemu_distro import command_for, storage_options
 
 
 def guest(args, disk: Path, commands, logfile: Path):
     serial = bytearray()
     process = subprocess.Popen(command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none',
-                                           native_profile=args.arch == 'ppc'),
+                                           native_profile=args.arch == 'ppc', storage=args.storage),
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert process.stdin is not None and process.stdout is not None
     def receive(predicate):
@@ -35,7 +35,7 @@ def guest(args, disk: Path, commands, logfile: Path):
                 raise RuntimeError('guest regression failed')
     try:
         receive(lambda: b'oksh> ' in serial)
-        if b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in serial:
+        if f'OK_STORAGE scope=hardware source={args.storage} filesystem=ext4 mode=rw'.encode() not in serial:
             raise RuntimeError('guest did not mount the real ext4 block device')
         if args.require_native and b'OK_USERLAND scope=hardware acceptance=pass' not in serial:
             raise RuntimeError('explicit native init acceptance missing')
@@ -68,6 +68,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--timeout', type=float, default=100)
     parser.add_argument('--require-native', action='store_true', help='Require explicitly selected init acceptance')
+    storage_options(parser, extras=False)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     token = 'EXT4_REBOOT_' + args.arch
@@ -126,7 +127,7 @@ def main():
                 raise RuntimeError('renamed source remains visible: ' + path)
         (args.out/'offline-content.txt').write_bytes(contents)
         shutil.copy2(disk, args.out/'verified.img')
-    print(f'PASS scope=hardware arch={args.arch} virtio=read-write-flush ext4=root-exec-reboot rename=pass hardlink=pass symlink=pass fsck=clean')
+    print(f'PASS scope=hardware arch={args.arch} {args.storage}=read-write-flush ext4=root-exec-reboot rename=pass hardlink=pass symlink=pass fsck=clean')
 
 
 if __name__ == '__main__':

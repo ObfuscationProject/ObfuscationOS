@@ -109,6 +109,10 @@ the image on the first start and then kept, with its accounts, documents and
 settings, and also with its programs: after a rebuild, `xmake qemu-desktop
 --fresh` starts over with the new image and **loses what was on the old disk**.
 `--disk=FILE` names another one, so that several machines can exist.
+On a [PCI profile](STORAGE.md), select `--storage=nvme` or
+`--storage=ahci` to attach the same image through a different controller.
+Virtio remains the default. The Python runner accepts additional snapshot
+disks with `--extra-disk ahci=FILE` or `--extra-disk nvme=FILE`.
 
 The network needs a QEMU with user networking. The packaged QEMU has none, and
 the machine says at the start that it has no network. If the host has another
