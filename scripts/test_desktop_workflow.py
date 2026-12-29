@@ -88,6 +88,7 @@ DOCUMENT = f"{SENTENCE}\n{WORD}\n"
 URL = "http://files.example.test/payload.bin"
 DEFAULT_SIZE = "1024x768"
 SYNC_CLOCK = ("loongarch64", "ppc")
+LOG_GENERATIONS = 8
 MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
 
 
@@ -879,13 +880,16 @@ def main() -> int:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
         ds.enable_reports(disk)
+        # The steps after the fault can fill the default two generations on a slow machine.
+        ds.add_root_file(disk, "/etc/logd.conf", f"OK_LOGD_CONFIG 1\nkeep {LOG_GENERATIONS}\n")
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command
             first_session(step)
             finish("boot1")
             record = b"desktop fault app=files signal=11".hex().encode()
-            if not any(b" " + record + b" #" in on_disk(disk, "/var/log/system." + name) for name in ("log", "prev")):
+            names = ["log", "prev", *(f"prev.{index}" for index in range(2, LOG_GENERATIONS + 1))]
+            if not any(b" " + record + b" #" in on_disk(disk, "/var/log/system." + name) for name in names):
                 raise RuntimeError("missing Files fault record in the system log")
             name = result["steps"]["screenshot"].get("picture")
             if name and not on_disk(disk, f"/home/{USER}/Pictures/{name}").startswith(b"\x89PNG\r\n\x1a\n"):

@@ -19,20 +19,25 @@ import tempfile
 from pathlib import Path
 
 
-def enable_reports(disk: Path) -> None:
+def add_root_file(disk: Path, path: str, content: str) -> None:
     """Only on a disposable, offline copy. debugfs can exit zero after a failed command."""
     with tempfile.TemporaryDirectory() as directory:
-        (Path(directory) / "empty").touch()
-        commands = ("write empty /etc/gui-reports\n"
-                    "set_inode_field /etc/gui-reports uid 0\n"
-                    "set_inode_field /etc/gui-reports gid 0\n"
-                    "set_inode_field /etc/gui-reports mode 0100644\n")
+        (Path(directory) / "content").write_text(content)
+        commands = (f"write content {path}\n"
+                    f"set_inode_field {path} uid 0\n"
+                    f"set_inode_field {path} gid 0\n"
+                    f"set_inode_field {path} mode 0100644\n")
         subprocess.run(["debugfs", "-w", "-f", "-", str(disk.resolve())], cwd=directory, input=commands,
                        check=True, text=True, capture_output=True)
-    status = subprocess.check_output(["debugfs", "-R", "stat /etc/gui-reports", str(disk)], text=True,
+    status = subprocess.check_output(["debugfs", "-R", f"stat {path}", str(disk)], text=True,
                                      env=dict(os.environ, LC_ALL="C"), stderr=subprocess.PIPE)
-    if not re.search(r"Type: regular\s+Mode:\s+0644", status) or not re.search(r"User:\s+0\s+.*Size: 0\b", status):
-        raise RuntimeError("could not enable GUI reports on the test disk")
+    if (not re.search(r"Type: regular\s+Mode:\s+0644", status)
+            or not re.search(rf"User:\s+0\s+.*Size: {len(content.encode())}\b", status)):
+        raise RuntimeError(f"could not add {path} to the test disk")
+
+
+def enable_reports(disk: Path) -> None:
+    add_root_file(disk, "/etc/gui-reports", "")
 
 
 TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
