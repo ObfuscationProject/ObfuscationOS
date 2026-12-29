@@ -46,6 +46,7 @@ from static_elf import inspect_static_elf  # noqa: E402
 HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/okpkg_cli.c", ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
 GREET = ROOT / "apps/pkg/greet.c"
+STORE_PEER = ROOT / "tests/store/peer.c"
 GREET_VERSIONS = ("1.0", "2.0")
 CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
           "-I" + str(ROOT / "lib/okpkg/include"), "-I" + str(ROOT / "lib/netproto/include")]
@@ -144,7 +145,7 @@ def library_sources() -> list[Path]:
 
 def build_inputs(library=None) -> dict:
     files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/release_paths.py",
-             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET]
+             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET, STORE_PEER]
     return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
@@ -259,6 +260,10 @@ def build(args) -> dict:
                     "sha256": digest(packages[version]), "exports": exports,
                     "producer": package_seed.producer(packages[version], profile, {"musl": musl_manifest["archive_sha256"]})}
             if secret:
+                peer = out / "programs/store-peer"
+                run([*driver, *CFLAGS, *debug, str(STORE_PEER), "-o", str(peer)])
+                manifest["elf"]["store-peer"] = inspect_static_elf(peer.read_bytes(), args.arch)
+                manifest["store_peer_sha256"] = digest(peer)
                 repositories(out / "stage", packages, args.arch, secret)
                 if args.bridge_build:
                     manifest["packages"]["wayland-bridge-1.0"] = bridge_repository(

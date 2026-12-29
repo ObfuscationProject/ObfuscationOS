@@ -55,8 +55,14 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 `make` and `xmake` are accepted descriptor values with no recipe yet.
 
 For optional store packages, see [Python](../docs/PYTHON.md) and
-[SQLite, Lua, GNU nano, Neovim and Mbed TLS](../docs/STORE.md). Use their dedicated
+[the static store recipes](../docs/STORE.md). Use their dedicated
 builders after fetching the pinned inputs.
+
+Use `python3 tools/ports.py order git curl tmux less make tree htop tcc` to
+list the command-line ports and their static inputs. None needs a desktop
+launcher. The tmux 3.5a source version is distinct from the numeric package
+version. Only TinyCC needs source patches among these ports. See
+[compiler availability](../docs/STORE.md#tinycc) before building a profile.
 
 `python3 tools/ports.py order neovim` lists the sources for the static
 Neovim 0.13.0 package. The `lua51` port is private to the editor and its

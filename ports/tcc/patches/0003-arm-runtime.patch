@@ -1,0 +1,34 @@
+Reason: The arm32 musl build uses the soft-float EABI. Its stdio objects
+need GCC arithmetic helpers beyond those provided by libtcc1.
+On AArch64 the cache helper uses a TinyCC-only intrinsic. Build it only
+with TinyCC. GCC supplies its own helper and -run uses execve.
+Upstream state: local static integration with TinyCC 0.9.27, not submitted.
+The upstream TCC_LIBGCC option only loads a shared library.
+
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -1205,6 +1205,9 @@
+         }
+ #endif
+         tcc_add_support(s1, TCC_LIBTCC1);
++#ifdef TCC_TARGET_ARM
++        tcc_add_library_err(s1, "gcc");
++#endif
+         /* add crt end if not memory output */
+         if (s1->output_type != TCC_OUTPUT_MEMORY)
+             tcc_add_crt(s1, "crtn.o");
+--- a/lib/lib-arm64.c
++++ b/lib/lib-arm64.c
+@@ -24,10 +24,12 @@
+ #include <string.h>
+ #endif
+ 
++#ifdef __TINYC__
+ void __clear_cache(void *beg, void *end)
+ {
+     __arm64_clear_cache(beg, end);
+ }
++#endif
+ 
+ typedef struct {
+     uint64_t x0, x1;

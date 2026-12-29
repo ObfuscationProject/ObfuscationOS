@@ -1,0 +1,21 @@
+{
+  "name": "tmux",
+  "version": "3.5-1",
+  "archive": "tmux-3.5a.tar.gz",
+  "url": "https://github.com/tmux/tmux/releases/download/3.5a/tmux-3.5a.tar.gz",
+  "sha256": "16216bd0877170dfcc64157085ba9013610b12b082548c7c9542cc0103198951",
+  "license": "ISC",
+  "depends": [
+    "musl",
+    "libevent",
+    "ncurses"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py",
+    "source_version": "3.5a"
+  },
+  "notes": "Upstream release 3.5a is encoded as 3.5-1 for OKPKG. Static ncursesw and libevent core. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

@@ -15,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 
+import build_store  # noqa: E402
 import okpkg  # noqa: E402
 from test_durable_ext4 import debugfs, fsck  # noqa: E402
 from test_packages import Guest, PROMPT  # noqa: E402
@@ -137,7 +138,74 @@ def pace(g: Guest, reboot: bool):
             raise RuntimeError(f"expected one passing PACE case for {case}: {output}")
 
 
-CHECKS = {"neovim": (neovim, ["bin/nvim"]), "pace": (pace, ["bin/pace-get", "bin/paced"]),
+def git(g: Guest, reboot: bool):
+    if not reboot:
+        result_lines(g, "git init -q /var/source && echo tracked >/var/source/file && "
+                     "git -C /var/source add file && git -C /var/source -c user.name=Store "
+                     "-c user.email=store@example.invalid commit -qm store-commit && echo committed", "committed")
+        result_lines(g, "git -C /var/source --no-pager log -1 --format=%s", "store-commit")
+        result_lines(g, "git clone --no-local -q /var/source /var/copy && echo cloned", "cloned")
+    result_lines(g, "git -C /var/copy --no-pager log -1 --format=%s", "store-commit")
+    result_lines(g, "cat /var/copy/file", "tracked")
+
+
+def curl(g: Guest, reboot: bool):
+    g.run("curl -V", ["mbedTLS/", "https"])
+    result_lines(g, "/srv/store-peer curl", "curl-ok!", "store peer passed")
+
+
+def tmux(g: Guest, reboot: bool):
+    command = "env SHELL=/bin/sh tmux -L store -f /dev/null"
+    result_lines(g, f"{command} new-session -d -s check 'sleep 300' && "
+                 f"{command} split-window -d -t check 'sleep 300' && "
+                 f"{command} display-message -p -t check '#{{window_panes}}'", "2")
+    result_lines(g, f"{command} kill-server && echo stopped", "stopped")
+
+
+def less(g: Guest, reboot: bool):
+    if not reboot:
+        g.run("echo pager-content >/var/page")
+    result_lines(g, "/srv/store-peer pager-content less -X /var/page", "store peer passed")
+
+
+def make(g: Guest, reboot: bool):
+    if not reboot:
+        g.run(r"printf 'all:\n\t@test -t 1 && echo built-in-pty\n' >/var/Makefile")
+    result_lines(g, "/srv/store-peer built-in-pty make -f /var/Makefile", "store peer passed")
+
+
+def tree(g: Guest, reboot: bool):
+    if not reboot:
+        g.run("mkdir -p /var/branch/leaf && touch /var/branch/leaf/file")
+    result_lines(g, "tree -if --noreport /var/branch", "/var/branch/leaf/file")
+
+
+def htop(g: Guest, reboot: bool):
+    # Filter to the parent so the check needs a process row, even on a busy system.
+    result_lines(g, "sh -c 'exec /srv/store-peer store-peer htop -d 10 -p $$'", "store peer passed")
+
+
+def tcc(g: Guest, reboot: bool):
+    if not reboot:
+        g.run("echo '#include <stdio.h>' >/var/check.c")
+        g.run("""echo 'int main(void) { printf("linked=%d", 6*7); putchar(10); return 0; }' >>/var/check.c""")
+        result_lines(g, "tcc -run /var/check.c && echo ran", "linked=42", "ran")
+        result_lines(g, "tcc -o /var/linked /var/check.c && echo compiled", "compiled")
+    result_lines(g, "/var/linked && echo executed", "linked=42", "executed")
+
+
+def store_peer(build, arch):
+    manifest = json.loads((build / "manifest.json").read_bytes())
+    peer = build / "programs/store-peer"
+    if manifest["architecture"] != arch or hashlib.sha256(peer.read_bytes()).hexdigest() != manifest["store_peer_sha256"]:
+        raise ValueError("wrong or changed store test peer")
+    return peer
+
+
+CHECKS = {"git": (git, ["bin/git"]), "curl": (curl, ["bin/curl"]), "tmux": (tmux, ["bin/tmux"]),
+          "less": (less, ["bin/less"]), "make": (make, ["bin/make"]), "tree": (tree, ["bin/tree"]),
+          "htop": (htop, ["bin/htop"]), "tcc": (tcc, ["bin/tcc"]),
+          "neovim": (neovim, ["bin/nvim"]), "pace": (pace, ["bin/pace-get", "bin/paced"]),
           "mbedtls": (mbedtls, ["bin/https-fetch"]),
           "nano": (nano, ["bin/nano"]), "sqlite": (sqlite, ["bin/sqlite3"]),
           "lua": (lua, ["bin/lua", "bin/luac"])}
@@ -147,6 +215,7 @@ def admit(path, arch):
     info = okpkg.parse(path.read_bytes())
     name = info["name"]
     if (info["arch"] != arch or info["layout"] != "store" or name not in CHECKS
+            or (name in build_store.RECIPES and arch not in build_store.RECIPES[name].offered)
             or info["exports"] != CHECKS[name][1] or path.name != okpkg.package_filename(name, info["version"])):
         raise ValueError("wrong store package, architecture, exports or filename")
     return info
@@ -174,6 +243,8 @@ def main():
         shutil.copyfile(args.package, repo / args.package.name)
         okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
         files = {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())}
+        if name in ("curl", "less", "make", "htop"):
+            files["/srv/store-peer"] = store_peer(args.packages_build, args.arch)
         if name == "neovim":
             files["/srv/neovim.lua"] = NEOVIM_SCRIPT
         if name == "pace":

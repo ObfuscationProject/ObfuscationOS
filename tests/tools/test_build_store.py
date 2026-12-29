@@ -47,8 +47,11 @@ class StoreTests(unittest.TestCase):
                         "archive_sha256": self.ports["musl"]["sha256"]}
         tools = {"linux_target": "x86_64-linux-musl", "bindir": "/usr/bin", "triple": "x86_64-linux-gnu",
                  "tool_sha256": {"gcc": "compiler"}}
-        profile = {"arch": "x86_64", "mode": "release", "elf_abi_version": 0,
-                   "prefix_maps": [f"-ffile-prefix-map={self.out}=/usr/src/build"]}
+
+        def driver(*args):
+            return {"arch": "x86_64", "mode": "release", "elf_abi_version": 0,
+                    "prefix_maps": [f"-ffile-prefix-map={args[-1]}=/usr/src/build"]}
+
         init = store.Build.__init__
 
         def hosted(builder, out, profile, prefix, cc, log):
@@ -58,7 +61,7 @@ class StoreTests(unittest.TestCase):
         for mock in (patch.object(ports, "load", return_value=self.ports),
                      patch.object(store, "admit_musl_build", return_value=self.sysroot),
                      patch.object(ports, "fallback_toolchain", return_value=tools),
-                     patch.object(ports, "driver_profile", return_value=profile),
+                     patch.object(ports, "driver_profile", side_effect=driver),
                      patch.object(store.Build, "__init__", hosted)):
             mock.start()
             self.addCleanup(mock.stop)
@@ -111,11 +114,214 @@ class StoreTests(unittest.TestCase):
             if name == "musl":
                 continue
             port = self.ports[name]
-            self.assertEqual(port["build"]["builder"], "tools/build_store.py")
+            self.assertEqual(port["build"]["builder"], "tools/build_python.py" if name == "zlib" else "tools/build_store.py")
             if name in store.RECIPES:
                 self.assertIn("musl", port["depends"])
             self.assertTrue(port["url"].startswith("https://"))
             self.assertRegex(port["sha256"], "^[0-9a-f]{64}$")
+
+    def test_store_architectures(self):
+        supported = {"i386", "x86_64", "arm32", "aarch64"}
+        for arch in okpkg.ARCHES:
+            for name, recipe in store.RECIPES.items():
+                self.assertEqual(arch in recipe.offered, name != "tcc" or arch in supported, (arch, name))
+            if arch not in supported:
+                self.args.name, self.args.arch = "tcc", arch
+                with self.assertRaisesRegex(ValueError, "not offered"):
+                    store.build(self.args)
+        self.assertFalse(self.out.exists())
+        for name in ("libevent-2.1.12-stable", "tmux-3.5a"):
+            source = self.work / name
+            source.mkdir()
+            builder = Mock(profile={"arch": "loongarch64"}, flags=[], linux_target="loongarch64-linux-musl")
+            builder.log.env = {"SOURCE_DATE_EPOCH": "1"}
+            store.configure(builder, source)
+            self.assertIn("ac_cv_host=loongarch64-unknown-linux-musl", builder.log.run.call_args.args[0])
+
+    def test_compiler_configuration(self):
+        (self.work / "VERSION").write_text("0.9.27")
+        runtime = self.work / "libgcc.a"
+        runtime.write_bytes(b"compiler support")
+        for arch in store.TCC_RUNTIME:
+            inventory = ["sysroot/usr/include/stdio.h", *("sysroot/usr/lib/" + name for name in store.TCC_MUSL)]
+            builder = Mock(out=self.work, prefix="tool-", musl_files=inventory,
+                           profile={"arch": arch, "user_base": "0x10000000", "include": self.work, "lib": self.work},
+                           compiler_runtime={"path": str(runtime), "sha256": ports.digest(runtime)})
+            files = store.tcc(builder, self.work)
+            flags = builder.compile.call_args_list[0].args[1]
+            self.assertIn("-DSTORE_BASE=0x10000000", flags)
+            self.assertIn("lib/libc.a", files)
+            self.assertIn("lib/crt1.o", files)
+            self.assertIn("include/stdio.h", files)
+            self.assertEqual("lib/libgcc.a" in files, arch == "arm32")
+            if arch == "arm32":
+                self.assertIn("-DTCC_TARGET_ARM", flags)
+                self.assertIn("-DTCC_ARM_EABI", flags)
+                self.assertNotIn("-DTCC_ARM_HARDFLOAT", flags)
+                builder.compiler_runtime["sha256"] = "0" * 64
+                with self.assertRaisesRegex(ValueError, "runtime mismatch"):
+                    store.tcc(builder, self.work)
+
+            inventory.remove("sysroot/usr/lib/libm.a")
+            with self.assertRaisesRegex(ValueError, "musl development files"):
+                store.tcc(builder, self.work)
+
+    def test_unavailable_package_is_not_admitted(self):
+        tree = self.work / "tree"
+        (tree / "bin").mkdir(parents=True)
+        (tree / "bin/tcc").write_bytes(b"compiler")
+        (tree / "bin/tcc").chmod(0o755)
+        version = self.ports["tcc"]["version"]
+        blob = okpkg.pack("tcc", version, "mips", "store", tree, ["bin/tcc"], "test")
+        package = self.work / okpkg.package_filename("tcc", version)
+        package.write_bytes(blob)
+        with self.assertRaisesRegex(ValueError, "not offered"):
+            package_seed.recipe(package.name, self.ports, blob)
+        with self.assertRaises(ValueError):
+            guest.admit(package, "mips")
+
+    def test_all_reports_unavailable_compiler(self):
+        self.args.arch, self.args.track, self.args.name = "rv32", None, "all"
+        with patch.dict(store.RECIPES, {"tcc": store.RECIPES["tcc"]}, clear=True), patch.object(okpkg, "index_text"):
+            report = store.build_all(self.args)
+        self.assertEqual(report["not_offered"], ["tcc"])
+        self.assertEqual(report["packages"], {})
+
+    def test_store_peer_inventory(self):
+        peer = self.work / "programs/store-peer"
+        peer.parent.mkdir()
+        peer.write_bytes(b"original")
+        (self.work / "manifest.json").write_text(json.dumps({
+            "architecture": "mips", "store_peer_sha256": ports.digest(peer)}))
+        self.assertEqual(guest.store_peer(self.work, "mips"), peer)
+        with self.assertRaises(ValueError):
+            guest.store_peer(self.work, "x86_64")
+        peer.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            guest.store_peer(self.work, "mips")
+
+    def test_terminal_programs(self):
+        for name in ("tmux", "htop", "less"):
+            self.args.out = self.out = self.work / name
+            self.ncurses(store.prefix(name) + "/share/terminfo")
+            self.archive("libevent", {"LICENSE": "BSD", "configure": r"""#!/bin/sh
+set -eu
+echo "$*" | grep -q -- --disable-openssl
+mkdir -p include/event2 .libs
+printf 'include/event2/event-config.h:\n\ttouch $@\nlibevent_core.la:\n\ttest -f include/event2/event-config.h\n\tar rcs .libs/libevent_core.a\n' > Makefile
+"""})
+            self.archive(name, {"COPYING": "copy", "AUTHORS": "authors", "LICENSE": "license",
+                                "configure": r"""#!/bin/sh
+set -eu
+name=@NAME@
+echo "$*" | grep -q -- '--host=x86_64-linux-musl'
+echo "CC=$CC" > Makefile
+echo "CFLAGS=$CPPFLAGS" >> Makefile
+echo "LDFLAGS=$LDFLAGS" >> Makefile
+if test "$name" = htop; then
+    echo "$*" | grep -q -- '--sysconfdir=/var/pkg/store/htop/cur/files/etc'
+    echo 'AM_LDFLAGS=-rdynamic' >> Makefile
+    printf '#include <linux/capability.h>\n_Static_assert(sizeof(struct __user_cap_data_struct)>=24,"capget");\n' > main.c
+fi
+if test "$name" = tmux; then test -f "$LIBEVENT_CORE_LIBS"; fi
+if test "$name" != less; then echo '#include <ncurses.h>' >> main.c; fi
+echo 'int main(void){return 0;}' >> main.c
+printf '%s:\n\t$(CC) $(CFLAGS) $(AM_LDFLAGS) $(LDFLAGS) main.c -lncursesw -o $@\n' "$name" >> Makefile
+""".replace("@NAME@", name)})
+            files = self.checked()
+            self.assertIn("share/terminfo/t/tmux-256color", files)
+            if name == "htop":
+                self.assertIn(b"hide_userland_threads=1", files["etc/htoprc"]["data"])
+            if name == "tmux":
+                self.assertIn(b"Copyright", files["share/licenses/tmux/NOTICES"]["data"])
+
+    def test_make_and_tree(self):
+        self.archive("make", {"COPYING": "copy", "AUTHORS": "authors", "configure.ac": "", "Makefile.in": "",
+                              "configure": r"""#!/bin/sh
+set -eu
+test ! configure.ac -nt Makefile.in
+echo "$*" | grep -q -- '--disable-load'
+mkdir lib
+printf 'all:\n\ttouch ready\n' > lib/Makefile
+echo "CC=$CC" > Makefile
+echo 'int main(void){return 0;}' > main.c
+printf 'make: lib/ready\n\t$(CC) -static main.c -o make\n' >> Makefile
+"""})
+        self.assertIn("bin/make", self.checked())
+        self.out = self.args.out = self.work / "tree-out"
+        self.archive("tree", {"LICENSE": "GPL", "main.c": "int main(void){return 0;}",
+                              "Makefile": "tree:\n\t$(CC) $(LDFLAGS) main.c -o tree\n"})
+        self.assertIn("bin/tree", self.checked())
+
+    def test_http_programs(self):
+        self.tls_sources(http=True)
+        self.archive("zlib", {"LICENSE": "zlib", "configure": r"""#!/bin/sh
+test "$1" = --static || exit 1
+printf 'libz.a:\n\tar rcs $@\n' > Makefile
+"""})
+        self.archive("curl", {"COPYING": "curl", "configure": r"""#!/bin/sh
+set -eu
+echo "$*" | grep -q -- --with-mbedtls
+echo "$*" | grep -q -- "--with-ca-bundle=/var/pkg/store/$(basename "$HOME")/cur/files/share/cacert.pem"
+mkdir -p lib/.libs src
+printf 'libcurl.la:\n\tar rcs .libs/libcurl.a\n' > lib/Makefile
+echo 'int main(void){return 0;}' > src/main.c
+echo "CC=$CC" > src/Makefile
+printf 'curl: ../lib/.libs/libcurl.a\n\t$(CC) -static main.c -o $@\n' >> src/Makefile
+"""})
+        self.out = self.args.out = self.work / "curl"
+        self.assertEqual(self.checked()["share/cacert.pem"]["data"], b"model roots")
+        self.archive("git", {"COPYING": "git", "sha1dc/LICENSE.txt": "sha1", "reftable/LICENSE": "reftable",
+                             "templates/description": "repo", "main.c": "int main(void){return 0;}",
+                             "Makefile": "git git-remote-http:\n"
+                                         "\ttest $(HOST_CPU) = x86_64\n"
+                                         "\ttest $(NO_REGEX)$(NO_PERL)$(NO_PYTHON)$(NO_TCLTK) = 1111\n"
+                                         "\t$(CC) $(LDFLAGS) main.c $(CURL_LDFLAGS) -o $@\n"})
+        self.out = self.args.out = self.work / "git"
+        files = self.checked()
+        self.assertEqual(files["libexec/git-remote-http"]["mode"], 0o755)
+        self.assertEqual(files["libexec/git-remote-https"]["target"], "git-remote-http")
+        self.assertEqual(files["libexec/git-upload-pack"]["target"], "../bin/git")
+        self.assertEqual(files["share/cacert.pem"]["data"], b"model roots")
+
+    @unittest.skipUnless(os.getenv("STORE_ARCHIVES"), "set STORE_ARCHIVES to the pinned command-line archives")
+    def test_command_archives(self):
+        archives = Path(os.environ["STORE_ARCHIVES"])
+        pins = {name: digest for digest, name in
+                (line.split() for line in (archives / "SHA256SUMS").read_text().splitlines() if line.strip())}
+        for name in ports.order(self.ports, ["git", "curl", "tmux", "less", "make", "tree", "htop", "tcc"]):
+            if name != "musl":
+                port = self.ports[name]
+                self.assertEqual(pins[port["archive"]], port["sha256"])
+                self.assertEqual(ports.digest(archives / port["archive"]), port["sha256"])
+        port = self.ports["tcc"]
+        self.out.mkdir()
+        source = store.unpack(port, archives, self.out)
+        for path in port["build"]["patches"]:
+            subprocess.run(["patch", "-s", "-p1", "--batch", "--fuzz=0", "-i", store.TCC_PORT / path],
+                           cwd=source, check=True)
+        # The AArch64 runtime uses a TinyCC intrinsic unavailable to the bootstrap GCC.
+        subprocess.run(["gcc", "-std=gnu11", "-Werror=implicit-function-declaration", "-fsyntax-only",
+                        source / "lib/lib-arm64.c"], check=True)
+
+    @unittest.skipUnless(os.getenv("STORE_TCC"), "set STORE_TCC to the x86_64 package for the execution check")
+    def test_tcc_program(self):
+        info = guest.admit(Path(os.environ["STORE_TCC"]), "x86_64")
+        for entry in info["entries"]:
+            if entry["kind"] == "file":
+                path = self.out / entry["path"]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(entry["data"])
+                path.chmod(entry["mode"])
+        cc = [self.out / "bin/tcc", "-B" + str(self.out / "lib")]
+        source = self.work / "hello.c"
+        source.write_text('#include <stdio.h>\nint main(int n,char **v){ printf("%s=%d\\n",v[1],6*7); return n!=2; }')
+        linked = self.work / "linked"
+        subprocess.run([*cc, source, "-o", linked], check=True)
+        store.inspect_static_elf(linked.read_bytes(), "x86_64")
+        for command in ([linked], [*cc, "-run", source]):
+            result = subprocess.run([*command, "answer"], capture_output=True, timeout=10, check=True)
+            self.assertEqual(result.stdout, b"answer=42\n")
 
     def test_guest_requires_output_beyond_the_echo(self):
         console = Mock()
@@ -321,6 +527,7 @@ printf 'all:\n\t@true\n' > include/Makefile
 case "$*" in
     *--host=*)
         mkdir ncurses lib
+        touch include/curses.h
         echo "$*" | grep -q -- '--with-default-terminfo-dir=@TERMINFO@'
         printf 'all:\n\tar rcs ../lib/libncursesw.a\n' > ncurses/Makefile ;;
     *)
@@ -329,8 +536,7 @@ case "$*" in
         cat > compiler <<'SH'
 #!/bin/sh
 set -eu
-test "$4" = vt100,xterm,xterm-256color
-for term in vt100 xterm xterm-256color; do
+for term in $(echo "$4" | tr , " "); do
     dir=$2/$(echo "$term" | cut -c1)
     mkdir -p "$dir"
     printf '\032\001' > "$dir/$term"
@@ -423,7 +629,8 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
             store.build(self.args)
         self.assertFalse((self.out / "cc").exists())
 
-    def tls_sources(self):
+    def tls_sources(self, http=False):
+        macro = "MBEDTLS_NO_UDBL_DIVISION" if http else "MBEDTLS_NO_PLATFORM_ENTROPY"
         port = self.ports["cacert"]
         bundle = self.work / port["archive"]
         bundle.write_bytes(b"model roots")
@@ -431,7 +638,7 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
         self.archive("mbedtls", {
             "library/Makefile": "static:\n\t$(CC) $(CFLAGS) -c test.c -o test.o\n"
                                 "\tfor lib in mbedtls mbedx509 mbedcrypto; do $(AR) $(ARFLAGS) lib$$lib.a test.o; done\n",
-            "library/test.c": "#include MBEDTLS_USER_CONFIG_FILE\n#ifndef MBEDTLS_NO_PLATFORM_ENTROPY\n#error config\n#endif",
+            "library/test.c": f"#include MBEDTLS_USER_CONFIG_FILE\n#ifndef {macro}\n#error config\n#endif",
             "include/mbedtls/ctr_drbg.h": "", "include/mbedtls/net_sockets.h": "", "include/mbedtls/x509_crt.h": "",
             "include/mbedtls/entropy.h": "#include MBEDTLS_USER_CONFIG_FILE\n#define MBEDTLS_ERR_ENTROPY_SOURCE_FAILED -1",
             "include/mbedtls/ssl.h": (ROOT / "tests/store/tls_model.h").read_text(),
@@ -483,11 +690,10 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
         self.lua_sources()
         self.nano_sources()
         self.tls_sources()
-        # Neovim has no model sources. Its own tests cover the recipe.
-        recipes = patch.dict(store.RECIPES)
+        names = ("sqlite", "lua", "nano", "mbedtls")
+        recipes = patch.dict(store.RECIPES, {name: store.RECIPES[name] for name in names}, clear=True)
         recipes.start()
         self.addCleanup(recipes.stop)
-        del store.RECIPES["neovim"]
         self.args.name, self.args.track, self.args.minimum_abi = "all", "test", "test-1"
         report = store.build_all(self.args)
         self.assertEqual(report, json.loads((self.out / "report.json").read_bytes()))
