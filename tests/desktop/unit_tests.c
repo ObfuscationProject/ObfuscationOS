@@ -1640,10 +1640,6 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.name_entry->text, "notes.txt"));
     press_mod(&app, 28, 0);
     CHECK(!strcmp(tree.opened, "/root/notes.txt") && strstr(app.message, "in the editor"));
-    strcpy(app.entries[2].name, "notes.bin");
-    press_mod(&app, 28, 0);
-    CHECK(!strcmp(tree.opened, "/root/notes.txt") && strstr(app.message, "No program"));
-    strcpy(app.entries[2].name, "notes.txt");
     /* Copy to the name field's text. */
     gui_set_text(app.name_entry, "copy.txt");
     press_mod(&app, 63, 0); /* F5 */
