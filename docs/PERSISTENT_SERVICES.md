@@ -110,8 +110,11 @@ without waiting for a lease timeout. When switching to DHCP the state
 reports method none and applied no during acquisition. Check /run/netd/state
 for the applied address. Temporary DHCP uses the image fallback while
 keeping the saved IPv6 and DNS settings. Replacing /etc/net.user or
-restarting netd restores the saved address policy. The service checks
-the link and policy at least once per second during normal waits.
+restarting netd restores the saved address policy. The service watches
+policy replacement and tries to subscribe to link, address and route
+changes. Without all required watches it probes every second. See
+[Idle wakeups](qualification/IDLE_WAKEUPS.md) for the reconciliation
+interval and the ABI 108 limitations.
 
 Lease information goes to /run/netd/lease.conf. The active resolv.conf
 in that directory initially points there. A root peer can send resolved

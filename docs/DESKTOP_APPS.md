@@ -284,7 +284,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   before searching and comparing cells. Repaints between ticks use the
   last grid and cursor covered by the damage report. The parser honours synchronized
   output (2026) with a one-second escape from an unfinished update.
-  Exit is reaped asynchronously. After a confirmed hangup a program can
+  The SIGCHLD pipe reports exit even when the last slave has already
+  closed. After a confirmed hangup a program can
   keep its tab for at most two more seconds.
 - The VT model handles scrolling regions, insertion, erasure, pending
   autowrap, DEC line drawing, device and cursor reports, application

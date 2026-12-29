@@ -1,6 +1,7 @@
 /* Drive the daemon through acquisition, two same-address renewals and a NAK. */
 #include "../../apps/net/net.c"
 #include "../../apps/net/netcfg.h"
+#include "../idle_clock.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -16,6 +17,8 @@ static char state[NET_FILE_MAX], resolver[1024];
 static const char* scene;
 static unsigned discovers, assigned, host_route, last_type;
 static uint64_t discover_at, request_at;
+static struct idle_clock idle;
+static int snapshots;
 
 static int is(const char* name)
 {
@@ -85,6 +88,19 @@ static void cable(void)
 
 static int scene_wait(struct pollfd* fd, nfds_t count, int timeout)
 {
+    if (is("idle") || is("watch"))
+    {
+        assert(count == (is("watch") ? 3u : 0u));
+        if (idle.elapsed == IDLE_MS)
+        {
+            assert(idle.wakes == (is("watch") ? 120 : 600));
+            assert(snapshots == 121 && assigned == 1 && !sent);
+            exit(0);
+        }
+        assert(idle_wait(&idle, timeout));
+        now = (unsigned)idle.elapsed;
+        return 0;
+    }
     cable();
     if (now >= 120000)
     {
@@ -386,6 +402,7 @@ static int advertised;
 
 static int snapshot(enum net6_dump kind, unsigned index, struct net6_snapshot* out)
 {
+    snapshots += kind == NET6_ADDR;
     *out = (struct net6_snapshot){0};
     if (!index || !advertised)
     {
@@ -410,6 +427,14 @@ static int snapshot(enum net6_dump kind, unsigned index, struct net6_snapshot* o
     return 0;
 }
 
+static int subscriptions(int fd, struct sockaddr* address, socklen_t* length)
+{
+    assert(fd == 98 && *length == 12 && address->sa_family == AF_NETLINK);
+    uint32_t groups = scene && is("watch") ? 0x551u : 0u;
+    memcpy((char*)address + 8, &groups, sizeof(groups));
+    return 0;
+}
+
 #define net_dump6 snapshot
 #define netcfg_probe_lease(name, addr) probe(addr)
 #define netcfg_read(name, out) ((void)(name), read_link(out))
@@ -421,7 +446,8 @@ static int snapshot(enum net6_dump kind, unsigned index, struct net6_snapshot* o
 #include <sys/stat.h>
 #define mkdir(path, mode) 0
 #define symlink(target, path) 0
-#define socket(domain, type, protocol) 99
+#define socket(domain, type, protocol) ((domain) == AF_NETLINK ? 98 : 99)
+#define getsockname subscriptions
 #define net_set_nonblocking(fd) 0
 #define setsockopt(fd, level, option, value, size) ((void)(value), 0)
 #define bind(fd, address, size) 0

@@ -84,7 +84,33 @@ static void decode_device(unsigned device, uint32_t* major, uint32_t* minor)
     *minor = (device & 0xffu) | ((device >> 12) & 0xfff00u);
 }
 
-static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth)
+/* ABI 108 devfs has eight permanent character nodes with fixed ownership
+ * and permissions. Only reuse their published metadata. In particular
+ * always stat seat, audio, module and PTY entries, even for the same inode. */
+static const struct dd_entry* fixed_node(const struct dd_snapshot* previous, const struct dirent* entry)
+{
+    static const char* const fixed[] = {"null", "zero", "full", "tty", "console", "ptmx", "random", "urandom"};
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+    {
+        if (strcmp(entry->d_name, fixed[i]))
+        {
+            continue;
+        }
+        for (unsigned j = 0; j < previous->count; ++j)
+        {
+            const struct dd_entry* node = &previous->entries[j];
+            if (node->kind == DD_NODE && node->type == 'c' && node->inode == entry->d_ino
+                && !strcmp(node->name + sizeof("/dev/") - 1, fixed[i]))
+            {
+                return node;
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
+static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth, const struct dd_snapshot* previous)
 {
     int fd;
     do
@@ -139,6 +165,17 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
             at += entry->d_reclen;
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             {
+                continue;
+            }
+            const struct dd_entry* fixed = previous ? fixed_node(previous, entry) : 0;
+            if (fixed)
+            {
+                if (dd_add(snapshot, fixed) < 0)
+                {
+                    close(fd);
+                    errno = ENOSPC;
+                    return -1;
+                }
                 continue;
             }
             struct dd_entry e = {.kind = DD_NODE};
@@ -210,7 +247,7 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
     for (unsigned i = first; depth > 0 && i < end; ++i)
     {
         const struct dd_entry* child = &snapshot->entries[i];
-        if (child->type == 'd' && scan_directory(snapshot, child->name, depth - 1) < 0)
+        if (child->type == 'd' && scan_directory(snapshot, child->name, depth - 1, 0) < 0)
         {
             return -1;
         }
@@ -331,10 +368,10 @@ static int scan_modules(struct dd_snapshot* snapshot)
     }
 }
 
-static int scan(struct dd_snapshot* snapshot)
+static int scan(struct dd_snapshot* snapshot, const struct dd_snapshot* previous)
 {
     dd_reset(snapshot);
-    if (scan_directory(snapshot, "/dev", 1) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0)
+    if (scan_directory(snapshot, "/dev", 1, previous) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0)
     {
         return -1;
     }
@@ -462,7 +499,7 @@ static enum policy_result apply_policy(struct dd_snapshot* snapshot, const struc
             result = ownership ? POLICY_UNVERIFIED : POLICY_REFUSED;
             error = errno;
         }
-        struct stat after;
+        struct stat after = {0};
         if (!result)
         {
             int status;
@@ -650,7 +687,7 @@ int main(int argc, char** argv, char** environment)
     for (;;)
     {
         struct timespec pause = {(time_t)(config.interval_ms / 1000), (long)(config.interval_ms % 1000) * 1000000L};
-        if (scan(&next) < 0)
+        if (scan(&next, &current) < 0)
         {
             perror("devd: scan");
             nanosleep(&pause, 0);

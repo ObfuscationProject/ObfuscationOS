@@ -30,7 +30,7 @@ struct client
     size_t used, sent;
     unsigned serial;
     uint64_t deadline;
-    int replying, closing, tail;
+    int replying, closing, tail, watching;
 };
 
 struct server
@@ -147,6 +147,17 @@ static void execute(struct server* s, struct client* c, uint64_t now)
     int error = 0;
     switch (r->action)
     {
+        case AUDIO_WATCH:
+            /* Reserve at most one client slot for the panel. */
+            for (unsigned i = 0; i < CLIENTS; i++)
+            {
+                if (s->clients[i].watching)
+                {
+                    error = EBUSY;
+                }
+            }
+            c->watching = !error;
+            break;
         case AUDIO_OPEN:
             c->source = mix_open(&s->mix, r->program);
             if (!c->source)
@@ -234,6 +245,10 @@ static int step_client(struct server* s, struct client* c, short events, uint64_
     {
         return -1;
     }
+    if (c->watching && !c->replying)
+    {
+        return events ? -1 : 0;
+    }
     if (!c->replying && ((events & POLLIN) || c->used >= sizeof c->request) && receive_request(s, c, now))
     {
         return -1;
@@ -258,6 +273,22 @@ static int step_client(struct server* s, struct client* c, short events, uint64_
         }
     }
     return 0;
+}
+
+/* Finish a partial snapshot before signalling a change. Compare after
+ * processing the whole batch, including requests later in poll order. */
+static void notify_panel(struct server* s)
+{
+    for (unsigned i = 0; i < CLIENTS; i++)
+    {
+        struct client* c = &s->clients[i];
+        if (c->watching && !c->replying
+            && (c->reply.state.master.volume != s->mix.prefs.master.volume
+                || c->reply.state.master.muted != s->mix.prefs.master.muted))
+        {
+            disconnect(c);
+        }
+    }
 }
 
 static int timeout_ms(const struct server* s, uint64_t now)
@@ -331,6 +362,7 @@ static void serve(struct server* s, int listener)
                 disconnect(owners[i]);
             }
         }
+        notify_panel(s);
         if ((fds[1].revents || s->output.running || mix_ready(&s->mix)) && output_step(&s->output, &s->mix))
         {
             break;

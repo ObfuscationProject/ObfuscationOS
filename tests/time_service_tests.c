@@ -2,6 +2,7 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
 #include "../apps/time/time_service.h"
+#include "idle_clock.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -413,6 +414,14 @@ long ok_syscall1(long number, long argument)
     return old;
 }
 
+static int no_child_fd;
+
+long ok_syscall6(long number, long a, long b, long c, long d, long e, long f)
+{
+    assert(number == OK_SYS_CHILD_EVENTS && !a && !b && !c && !d && !e && !f);
+    return no_child_fd ? -EMFILE : acquire(26);
+}
+
 long ok_syscall_ret(long result)
 {
     if (result < 0)
@@ -515,6 +524,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
                 return 1;
             case -1:
                 assert(count == 1 && fds->fd == 24 && fds->events == POLLIN && timeout == -1);
+                advance(idle_quiet(timeout));
                 errno = EIO;
                 return -1;
             case 1:
@@ -543,6 +553,18 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
                 assert(!count && timeout == 50);
                 errno = ENOMEM;
                 return -1;
+            case 8:
+                assert(count == 2 && fds[0].fd == 24 && fds[1].fd == 26 && fds[1].events == POLLIN);
+                idle_quiet(timeout);
+                fds[1].revents = POLLIN;
+                return 1;
+            case 9:
+                assert(count == 2 && fds[0].fd == 25 && fds[1].fd == 26 && timeout == 400);
+                fds[1].revents = POLLHUP;
+                return 1;
+            case 10:
+                assert(count == 1 && fds[0].fd == 24 && timeout == 200);
+                break;
             default:
                 assert(0);
         }
@@ -596,9 +618,11 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #define read sync_read
 #define unlink sync_unlink
 #define publish_value sync_publish
+#define fork() 123
 #define main time_daemon_main
 #include "../apps/timed/main.c"
 #undef main
+#undef fork
 #undef publish_value
 #undef unlink
 #undef read
@@ -855,6 +879,19 @@ static void server_tests(void)
     assert(!server_wait(0, 24, 25, 0, &deadline, ts_clock) && sleep_ms == 3 && deadline == 1100);
     assert(!server_wait(SERVER_FULL, 24, -1, 0, 0, ts_clock) && sleep_ms == 50);
     assert(server_polls == 8);
+    milliseconds = 700;
+    struct ts_request sync = {.operation = TS_SYNC};
+    assert(!configure(&sync) && sync_events == 26 && sync_pid == 123);
+    assert(!server_wait_with_child(0, 24, -1, 0, 0, ts_clock, &sync_events));
+    assert(!server_wait_with_child(0, 24, 25, 0, &deadline, ts_clock, &sync_events));
+    assert(sync_events < 0 && !held);
+    sync_pid = 0;
+    no_child_fd = 1;
+    assert(!configure(&sync) && sync_events < 0);
+    assert(!server_wait_with_child(0, 24, -1, 0, 0, ts_clock, &sync_events));
+    assert(server_polls == 11);
+    no_child_fd = sync_pid = 0;
+    sync_state[0] = 0;
     server_polls = 0;
     for (size_t chunk = 1; chunk <= 40; ++chunk)
     {

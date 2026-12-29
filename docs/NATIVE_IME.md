@@ -117,8 +117,8 @@ to retry a failed connection after one second, even with no application timer.
 
 The engine waits indefinitely on its descriptors when idle. A pending save,
 an incomplete binding, a panel reconnect or a candidate window retry sets
-a deadline. A running dictionary writer needs a completion check every
-two seconds.
+a deadline. The dictionary writer closes a pipe on completion. If pipe
+creation fails the engine checks the running writer every two seconds.
 
 Protocol version 3 uses fixed, native-endian records defined in
 `textinput_protocol.h`. Client packets are 1584 bytes, replies 1832.

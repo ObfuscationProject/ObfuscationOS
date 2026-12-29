@@ -56,9 +56,11 @@ using the same login capability. A matching active grant keeps its lease.
 While admission is closed, audiod waits on an unleased writable open.
 The next session change hangs it up. Activation can precede the grant
 rename, so audiod retries after 100 ms if the active grant is missing or
-stale. The speaker uses the shell's existing refresh interval (five
-seconds, one with Settings open) and skips connections without a grant.
-Panel actions query the mixer immediately.
+stale. The speaker requests a snapshot with AUDIO_WATCH. One authenticated
+client can retain its socket until master volume or mute changes or the
+service goes away. The panel then asks for a new snapshot. If subscription
+fails it checks every five seconds, or every second with Settings open.
+It skips connections without a grant. Panel actions query the mixer immediately.
 
 At entry to locking or termination, sessiond closes kernel admission before
 waiting for the screen change. The kernel also revokes on seat loss and

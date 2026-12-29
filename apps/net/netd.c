@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
@@ -747,19 +748,112 @@ static int dhcp_timeout(const struct np_dhcp_client* client)
     return wait > INT32_MAX ? INT32_MAX : (int)wait;
 }
 
-static int listener = -1;
+static int listener = -1, routes = -1, files = -1;
+static uint64_t next_check, next_snapshot;
+
+enum
+{
+    PROBE_MS = 1000,
+    SNAPSHOT_MS = 5000
+};
+
+/* The musl sysroot has no linux/rtnetlink.h. Subscribe to link, address
+ * and route changes in both families. A dump-only socket is insufficient. */
+static int watch_routes(void)
+{
+    const uint32_t groups = 1u | 0x10u | 0x40u | 0x100u | 0x400u;
+
+    struct
+    {
+        uint16_t family, pad;
+        uint32_t pid, groups;
+    } address = {AF_NETLINK, 0, 0, groups};
+
+    socklen_t size = sizeof(address);
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd >= 0)
+    {
+        int bound = !bind(fd, (struct sockaddr*)&address, size);
+        address.groups = 0;
+        if (bound && !getsockname(fd, (struct sockaddr*)&address, &size) && size == sizeof(address)
+            && address.family == AF_NETLINK && (address.groups & groups) == groups)
+        {
+            return fd;
+        }
+        close(fd);
+    }
+    return -1;
+}
+
+/* Watch the parents before reading the policy and enrollment markers.
+ * Replacements by rename must not leave a watch on the old inode. */
+static int watch_files(int setup)
+{
+    unsigned mask = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MOVE_SELF | IN_DELETE_SELF | IN_ONLYDIR;
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd >= 0
+        && (inotify_add_watch(fd, "/etc", mask) < 0 || (setup && inotify_add_watch(fd, "/etc/okgui", mask) < 0)))
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+/* Notifications are hints only. One batch invalidates both snapshots.
+ * Limit work per turn so DHCP and control deadlines still get service. */
+static void invalidate(int* fd, short events)
+{
+    if (!events)
+    {
+        return;
+    }
+    next_check = next_snapshot = 0;
+    if (!(events & (POLLERR | POLLHUP | POLLNVAL)))
+    {
+        _Alignas(struct inotify_event) char buf[4096];
+        ssize_t n = fd == &files ? read(*fd, buf, sizeof(buf)) : recv(*fd, buf, sizeof(buf), 0);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == ENOBUFS))
+        {
+            return;
+        }
+        if (n > 0 && fd == &routes)
+        {
+            return;
+        }
+        for (size_t pos = 0; n > 0 && pos + sizeof(struct inotify_event) <= (size_t)n;)
+        {
+            const struct inotify_event* e = (const void*)(buf + pos);
+            if (e->mask & (IN_MOVE_SELF | IN_DELETE_SELF | IN_IGNORED | IN_UNMOUNT | IN_Q_OVERFLOW)
+                || e->len % _Alignof(struct inotify_event) || e->len > (size_t)n - pos - sizeof(*e))
+            {
+                break;
+            }
+            pos += sizeof(*e) + e->len;
+            if (pos == (size_t)n)
+            {
+                return;
+            }
+        }
+    }
+    close(*fd);
+    *fd = -1;
+}
 
 static int wait_dhcp(int fd, const struct np_dhcp_client* client, int limit)
 {
-    struct pollfd entries[] = {{fd, POLLIN, 0}, {listener, POLLIN, 0}};
+    struct pollfd entries[] = {{fd, POLLIN, 0}, {listener, POLLIN, 0}, {routes, POLLIN, 0}, {files, POLLIN, 0}};
     int timeout = dhcp_timeout(client);
     if (limit >= 0 && (timeout < 0 || timeout > limit))
     {
         timeout = limit;
     }
-    int result = poll(entries, listener >= 0 ? 2 : client ? 1 : 0, timeout);
+    nfds_t count = files >= 0 ? 4 : routes >= 0 ? 3 : listener >= 0 ? 2 : client ? 1 : 0;
+    int result = poll(entries, count, timeout);
     if (result >= 0)
     {
+        invalidate(&routes, entries[2].revents);
+        invalidate(&files, entries[3].revents);
         if (entries[1].revents & POLLIN)
         {
             return 2;
@@ -769,7 +863,7 @@ static int wait_dhcp(int fd, const struct np_dhcp_client* client, int limit)
             errno = EIO;
             return -1;
         }
-        return result;
+        return entries[2].revents || entries[3].revents ? !!(entries[0].revents & POLLIN) : result;
     }
     if (errno == EINTR)
     {
@@ -852,8 +946,22 @@ static void use_lease(const struct np_dhcp_lease* lease, struct outcome* result)
 
 static int reconfigure(const struct config* boot, struct config* config);
 
-static void publish(const struct config*, const struct outcome*);
-static uint64_t next_check;
+static void publish_at(const struct config*, const struct outcome*, uint64_t);
+
+static int check_interval(const struct config* config)
+{
+    return routes < 0 || (config->watch_policy && files < 0) ? PROBE_MS : SNAPSHOT_MS;
+}
+
+static int check_wait(void)
+{
+    uint64_t now;
+    if (net_clock_ms(&now) < 0)
+    {
+        return 50;
+    }
+    return now >= next_check ? 0 : (int)(next_check - now);
+}
 
 static int policy_changed(const struct config* config)
 {
@@ -869,11 +977,13 @@ static int changed(const struct config* config, const struct outcome* current, i
     {
         return 0;
     }
-    next_check = now + 1000;
-    if (policy_changed(config))
+    next_check = now + (unsigned)check_interval(config);
+    if ((force || files < 0 || now >= next_snapshot) && policy_changed(config))
     {
         return 1;
     }
+    struct netcfg_view previous = kernel_view;
+    int error = kernel_error;
     probe_kernel(config);
     if ((!kernel_error
          && (!kernel_view.up || (memcmp(mac, kernel_view.mac, 6) && !config->have_hwaddr && kernel_view.have_mac)))
@@ -881,9 +991,20 @@ static int changed(const struct config* config, const struct outcome* current, i
     {
         return 1;
     }
-    if (current && (current->applied || current->dhcp[0] || kernel_view.index))
+    /* Keep the carrier probe cheap on dump-only kernels. Router DNS
+     * lifetimes can expire even when the route table has not changed. */
+    if (current && (current->applied || current->dhcp[0] || kernel_view.index)
+        && (force || now >= next_snapshot || error != kernel_error || previous.index != kernel_view.index
+            || previous.running != kernel_view.running || previous.have_address != kernel_view.have_address
+            || previous.prefix != kernel_view.prefix || memcmp(previous.address, kernel_view.address, 4)))
     {
-        publish(config, current);
+        publish_at(config, current, now);
+    }
+    /* Initial publication can precede the first scheduled check, including
+     * a one-second retry for a tentative address or failed write. */
+    if (next_snapshot > now && next_snapshot < next_check)
+    {
+        next_check = next_snapshot;
     }
     return 0;
 }
@@ -1024,7 +1145,7 @@ static int run_dhcp(
             np_text_u64(&text, config->dhcp_attempts);
             return -1;
         }
-        int ready = wait_dhcp(t->fd, client, 1000);
+        int ready = wait_dhcp(t->fd, client, check_wait());
         if (ready < 0)
         {
             text_error(&text, "poll", errno);
@@ -1249,7 +1370,7 @@ static void publish_dns(const struct config* config, const struct outcome* resul
     }
 }
 
-static void publish(const struct config* config, const struct outcome* result)
+static void publish_at(const struct config* config, const struct outcome* result, uint64_t now)
 {
     static char state[NET_FILE_MAX], resolv[1024];
     struct np_text s, r;
@@ -1346,6 +1467,18 @@ static void publish(const struct config* config, const struct outcome* result)
             net_line_end(&line, 2);
         }
     }
+    int pending = !linked || strstr(state, "\nmanual6 pending") || strstr(state, "\nerror6 ")
+                  || strcmp(state, last_state) || strcmp(resolv, last_resolv);
+    next_snapshot = now + (pending ? PROBE_MS : SNAPSHOT_MS);
+    if (next_check > next_snapshot)
+    {
+        next_check = next_snapshot;
+    }
+}
+
+static void publish(const struct config* config, const struct outcome* result)
+{
+    publish_at(config, result, net_now_ms());
 }
 
 /* A saved policy replaces the temporary name server that resolved selected. */
@@ -1634,6 +1767,10 @@ int main(int argc, char** argv)
     struct outcome result;
     struct np_dhcp_client client;
     listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
+    if (!once && !strcmp(path, NET_CONFIG_PATH))
+    {
+        files = watch_files(argc == 1);
+    }
     int asked = 0, waited = 0;
     if (argc == 1)
     {
@@ -1646,7 +1783,7 @@ int main(int argc, char** argv)
                 return 1;
             }
             waited = 1;
-            int ready = wait_dhcp(-1, NULL, 1000);
+            int ready = wait_dhcp(-1, NULL, files < 0 ? PROBE_MS : -1);
             if (ready < 0)
             {
                 sleep(1);
@@ -1661,6 +1798,10 @@ int main(int argc, char** argv)
                 asked = reconfigure(&boot, &config);
             }
         }
+    }
+    if (!once)
+    {
+        routes = watch_routes();
     }
     if (!asked && load_config(path, &config, &boot) < 0)
     {
@@ -1701,7 +1842,7 @@ int main(int argc, char** argv)
             {
                 return 1;
             }
-            int ready = wait_dhcp(-1, NULL, 1000);
+            int ready = wait_dhcp(-1, NULL, check_interval(&config));
             if (ready == 2)
             {
                 reconfigure(&boot, &config);
@@ -1808,7 +1949,7 @@ int main(int argc, char** argv)
                     net_print(1, program, "dhcp: lease expired");
                     break;
                 }
-                int ready = wait_dhcp(transport.fd, &client, 1000);
+                int ready = wait_dhcp(transport.fd, &client, check_wait());
                 if (ready == 2)
                 {
                     if (reconfigure(&boot, &config))
@@ -1906,7 +2047,11 @@ int main(int argc, char** argv)
                 {
                     break;
                 }
-                int ms = again && retry - now < 1000 ? (int)(retry - now) : 1000;
+                int ms = check_wait();
+                if (again && retry - now < (unsigned)ms)
+                {
+                    ms = (int)(retry - now);
+                }
                 int ready = wait_dhcp(-1, NULL, ms);
                 if (ready == 2 && reconfigure(&boot, &config))
                 {

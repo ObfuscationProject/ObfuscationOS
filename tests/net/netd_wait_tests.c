@@ -7,6 +7,7 @@
 
 static int expected_fd, expected_timeout, poll_error, delay_ms, advance_ms;
 static short poll_events;
+static unsigned watch_slot;
 static int clock_error, fail_after_poll, poll_calls;
 static long nanoseconds;
 static struct np_dhcp_client* receiving;
@@ -27,6 +28,12 @@ static int test_poll(struct pollfd* fd, nfds_t count, int timeout)
 {
     ++poll_calls;
     assert(timeout == expected_timeout);
+    if (watch_slot)
+    {
+        assert(count > watch_slot && fd[watch_slot].fd == expected_fd && fd[watch_slot].events == POLLIN);
+        fd[watch_slot].revents = poll_events;
+        return 1;
+    }
     if (expected_fd < 0)
     {
         assert(!count);
@@ -134,8 +141,48 @@ static int test_lstat(const char* path, struct stat* info)
 #undef poll
 #undef nanosleep
 
+static void notifications(void)
+{
+    int route[2], file[2];
+    assert(!socketpair(AF_UNIX, SOCK_DGRAM, 0, route) && !pipe(file));
+    routes = route[0];
+    files = file[0];
+    struct config config = {.watch_policy = 1};
+    expected_timeout = check_interval(&config);
+    assert(expected_timeout == 5000);
+    /* A retry scheduled by initial publication can be sooner than the
+     * first regular probe, even on a subscribed interface. */
+    next_snapshot = 3500;
+    assert(!changed(&(struct config){0}, &(struct outcome){.applied = 1}, 0) && check_wait() == 500);
+    next_check = next_snapshot = 8000;
+    watch_slot = 2;
+    expected_fd = routes;
+    poll_events = POLLIN;
+    assert(write(route[1], "x", 1) == 1);
+    assert(!wait_dhcp(-1, NULL, check_wait()) && !next_check && !next_snapshot && routes >= 0);
+    watch_slot = 3;
+    expected_fd = files;
+    struct inotify_event change = {.wd = 1, .mask = IN_MOVED_TO};
+    next_check = next_snapshot = 8000;
+    assert(write(file[1], &change, sizeof(change)) == sizeof(change));
+    assert(!wait_dhcp(-1, NULL, check_wait()) && !next_check && !next_snapshot && files >= 0);
+    change.mask = IN_IGNORED;
+    assert(write(file[1], &change, sizeof(change)) == sizeof(change));
+    assert(!wait_dhcp(-1, NULL, expected_timeout) && files < 0 && check_interval(&config) == 1000);
+    watch_slot = 2;
+    expected_fd = routes;
+    poll_events = POLLHUP;
+    expected_timeout = check_interval(&config);
+    assert(!wait_dhcp(-1, NULL, expected_timeout) && routes < 0);
+    close(route[1]);
+    close(file[1]);
+    watch_slot = 0;
+    poll_events = 0;
+}
+
 int main(void)
 {
+    notifications();
     assert(!setup_wait());
     first = 1;
     assert(setup_wait() == 1);
