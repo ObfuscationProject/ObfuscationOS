@@ -1,11 +1,86 @@
 # CI
 
-The workflow has seven jobs. `kernel-sdk` checks out the independent
+Only `kernel-sdk` checks out the independent
 ObfuscationKernel repository, builds `kernel-sdk` (debug) for each fast-lane
-profile, and uploads the export. `distro` checks out only ObfuscationOS and downloads that artifact;
-it has no kernel source checkout, gitlink, or recursive-submodule requirement.
-`musl-userland`, `desktop-host`, `desktop-native` and `desktop-guest` are described below;
-`source-format` checks the C and C++ files.
+profile and uploads the export. OS jobs check out only ObfuscationOS.
+The producer publishes each manifest's SHA-256 separately as a job output.
+`setup-sdk` checks that pin and validates the inventory for the requested
+architecture and mode. Cross builds still check compiler compatibility.
+They share the producer's SysToolchain package cache key, which includes the
+host OS and CPU, target, version and kernel xmake configuration hash.
+`source-format` checks the C and C++ files independently.
+
+## Hosted tool tests
+
+For each of x86_64, arm32 and ppc, four `tool-tests` jobs run alongside
+`distro`. Each starts a fresh Python process per module with the same SDK
+environment as `xmake -y -b artifact-test`. The x86_64 shard owning
+`test_release_notices.py` also gets the checked upstream archives. This keeps
+the byte comparison in that module's single invocation.
+
+`python3 -B tests/run_tool_tests.py plan` prints the assignments and predicted
+seconds. The runner discovers `tests/tools/test_*.py` from disk and assigns the
+longest remaining module to the least loaded shard, breaking ties by name
+and shard number. `tests/tool_times.json` supplies wall seconds, never a test
+list. New modules get 0.1 seconds until measured. To refresh weights, use
+the median of successful `seconds` readings per module from recent
+`tool-results-*` artifacts. Keep the full module filename including `.py`.
+
+With the three `OK_TEST_KERNEL_*` variables below set, reproduce a shard
+with `python3 -B tests/run_tool_tests.py run 0 "$TMPDIR/results"`.
+Verbose output goes to the Actions log and the artifact's `tests.log`.
+Failures leave the other modules and shards running. A module records a
+completion only after its nonempty suite finishes successfully and the child
+exits cleanly. Each report includes elapsed time, test and skip counts and
+failures. `tool-coverage` runs even after failure. It checks the matrix status,
+requires every shard report and independently compares actual completions
+against fresh discovery once per SDK. To audit unpacked reports locally, run
+`python3 -B tests/run_tool_tests.py verify "$TMPDIR/results" x86_64 arm32 ppc`.
+
+The Linux stat oracle also runs through unittest discovery. Its ten profiles
+and two epochs use disposable raw images and synthetic logs. The standalone
+command remains available for retaining its output.
+
+## Time budget
+
+The first timing sample used an x86_64 debug SDK, at most two concurrent
+hosted modules and a shared disk. The four groups have 49, 50, 51 and 51
+modules, each about **359 seconds** out of 1,436 seconds of local work.
+The sample covers 201 modules. For 18 modules blocked by socket permissions
+or LeakSanitizer, elapsed time includes failed runs. For `test_sessiond.py`
+the weight is an estimated 60 seconds because 29 readiness timeouts dominated
+the failed run. Replace these provisional values with successful CI timings
+first. Actual shard times and case counts appear in `tool-coverage`.
+
+In local module runs, caching repeated parsing by header contents brought
+`test_kernel_sdk` from 125 to 27 seconds. Indexing trace ranges and avoiding
+duplicate parsing brought `test_native_signal_wait` from 171 to 31 seconds
+and `test_native_pipe_vector` from 75 to 38 seconds. The login tests still
+perform their full password derivations.
+
+These are **planning estimates in minutes per job instance**, with warm
+caches and available runners. They exclude time waiting for dependencies
+and runner queues. The tool estimate allows 50 / 4 = 12.5 minutes for the old
+workload plus setup and reporting, before crediting the local speedups.
+The remaining ranges are budgets for builds and guest gates, pending a
+hosted run. Jobs on different branches of the workflow overlap.
+
+| Job | Instances | Minutes each |
+| --- | --- | --- |
+| `source-format` | 1 | 1–3 |
+| `kernel-sdk` | 3 profiles | 4–10 |
+| `tool-tests` | 4 shards × 3 profiles | 13–16 |
+| `tool-coverage` | 1 | under 2 |
+| `distro` | 3 profiles | 8–20 |
+| `ports` | x86_64, arm32 | 4–8 |
+| `musl-userland` | x86_64 with packages, arm32 | 15–30, 6–12 |
+| `desktop-assets` | 1 | 3–8 |
+| `desktop-host` | 1 | 8–20 |
+| `desktop-reference` | native, Wayland | 4–10 |
+| `desktop-native` | x86_64, arm32 | 12–30 |
+| `desktop-guest` | x86_64, arm32 | 18–40 |
+
+## Distribution
 
 The distro job validates manifest architecture/mode, compiler ABI, artifact
 hashes, UAPI and libc, host compatibility models, rootfs formats, and links the
@@ -57,8 +132,10 @@ The `musl-userland` job (x86_64 and arm32) covers the static musl userland
 downloads the musl 1.2.5 and BusyBox 1.37.0 archives from their descriptor URLs
 and keeps them only when their SHA-256 equals the descriptor pin; the archives
 are cached under a key derived from their descriptors and re-verified on every
-use. `xmake port-build` builds musl and BusyBox with the profile's SysToolchain
-package, `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
+use. The `ports` job uses `xmake port-build` once per profile for musl and
+BusyBox with the profile's SysToolchain package. It also builds the network
+programs. The desktop jobs and `musl-userland` restore the same sysroot,
+staged programs and manifests. `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
 build manifest's exact hash), `qemu-distro --fs=ext4 --require-native` boots the
 image with native acceptance, and `xmake musl-shell-test` runs
 `sh-acceptance.sh` and BusyBox `testsuite/runtest` against
@@ -74,15 +151,21 @@ soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
 okcrt lane only.
 
-Two jobs cover the Wayland compositor and the desktop applications
-([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). The host job
-also compares the release notice blocks with the pinned archives. Both fetch the
-port archives with `tools/ports.py fetch` into one cache keyed by the port
-descriptors; cached bytes are checked against their SHA-256 pins on every use.
-`desktop-host` (scope=model, no guest) builds the scanner and the font subsets
-and runs `tests/compositor/run_host_tests.py` and `tests/desktop/run_host_tests.py`
-under ASan and UBSan. `desktop-guest` (x86_64 and arm32) builds musl, BusyBox,
-the network programs, the compositor and the desktop with the profile's
+## Desktop
+
+The [compositor](COMPOSITOR.md) and [desktop](DESKTOP_APPS.md) jobs share
+port archives through a descriptor-keyed cache. `tools/ports.py fetch`
+checks the SHA-256 pins on every use. `desktop-assets` builds the scanner and
+font subsets. `desktop-reference` builds one unsanitized host renderer per
+backend for both guest profiles. The native reference uses the validated
+x86_64 SDK. If the target's window or input header differs, the consumer
+rebuilds that reference against its own SDK. All shared build bundles use
+tar to preserve modes and hidden files. `restore-build` requires the producing
+job's SHA-256 before extracting any bundle from this run.
+
+`desktop-host` runs `tests/compositor/run_host_tests.py` and
+`tests/desktop/run_host_tests.py` under ASan and UBSan and runs the greeter
+and shell models. `desktop-guest` (x86_64 and arm32) builds the compositor and desktop with the profile's
 SysToolchain package against the downloaded SDK, stages the compositor fixture,
 the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_compositor.py`, `scripts/test_desktop_apps.py` and
@@ -102,6 +185,8 @@ configured one. Manifests, serial logs, screendumps and results are uploaded as
 `desktop-<arch>-debug`, including `build/desktop/gate-window-compositor`
 even on gate failure. The other eight profiles run locally; ppc cannot join
 for the reason `musl-userland` cannot.
+
+## Local coverage
 
 `distro-test` still builds ext4 images on MIPS/MIPS64/PPC but explicitly skips
 their native ext4 boot check until those platforms have a block transport.

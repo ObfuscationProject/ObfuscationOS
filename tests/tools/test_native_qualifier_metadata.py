@@ -42,7 +42,11 @@ class NativeQualifierMetadataTests(unittest.TestCase):
                     raise RuntimeError("stop before retained SDK copy or build")
                 target.mkdir(parents=True, exist_ok=False)
 
+            # The mock source and its output stay siblings even with an in-tree TMPDIR.
+            source_root = root / "source"
+            source_root.mkdir()
             with ExitStack() as stack:
+                stack.enter_context(patch.object(module, "ROOT", source_root))
                 stack.enter_context(patch.object(module, "save", side_effect=save))
                 source = stack.enter_context(patch.object(module, "admit_source", return_value={}))
                 if reject_source:

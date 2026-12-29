@@ -1,4 +1,5 @@
 """Private architecture-specific signal evidence; parsers do not execute handlers."""
+from bisect import bisect_left, bisect_right
 import re
 from native_child_events import normalize_transcript, WAIT as CHILD_WAIT
 from native_child_lifecycle_evidence import native_events as child_events, boot_baseline
@@ -105,7 +106,18 @@ def incidental_events(span, arch, baseline):
             poll_events(span, arch, allow_signal=False) + child_events(span, arch, baseline=baseline))
 
 
+def index_records(rows):
+    """Select inclusive ranges of physical lines without rescanning the transcript."""
+    positions = [row['position'] for row in rows]
+    if any(a > b for a, b in zip(positions, positions[1:])):
+        # Preserve the input order even for deliberately reordered fixtures.
+        return lambda low, high: [row for row in rows if low <= row['position'] <= high]
+    return lambda low, high: rows[bisect_left(positions, low):bisect_right(positions, high)]
+
+
 def validate_command(span, command, success, extra=()):
+    # The collectors have checked order and multiplicity. Only membership remains.
+    extra = frozenset(extra)
     if span.count(b'oksh> ') != 1:
         raise ValueError('dedicated command must contain exactly one final shell prompt')
     output, _, _ = span.rpartition(b'oksh> ')
