@@ -35,10 +35,51 @@ def network_card(arch: str, backend: str) -> list[str]:
             "-device", f"{device},netdev=net0,mac=02:11:22:33:44:55" + ("" if arch in MMIO else ",disable-legacy=on")]
 
 
+def pc_devices(arch: str, hub: bool, storage: Path | None, uas: Path | None, audio: bool,
+               tablet: bool, hda: str | None, backend: str = "none") -> list[str]:
+    usb = hub or storage or uas or audio or tablet
+    if not usb and not hda:
+        return []
+    if arch in MMIO:
+        raise ValueError(f"{arch} has no mapped PCI window for USB or HDA")
+    if hda and hda not in ("hda-duplex", "hda-output"):
+        raise ValueError("unknown HDA codec")
+    if not re.fullmatch(r"[a-z0-9_-]+", backend):
+        raise ValueError("invalid PC audio backend")
+    devices = []
+    if hda or audio:
+        devices += ["-audiodev", f"{backend},id=pcpcm,out.frequency=48000,out.channels=2,out.format=s16"]
+    if hda:
+        devices += ["-device", "intel-hda,id=hda", "-device", f"{hda},bus=hda.0,audiodev=pcpcm"]
+    if usb:
+        devices += ["-device", "qemu-xhci,id=xhci,p2=6,p3=6"]
+    if hub:
+        devices += ["-device", "usb-hub,id=hub,bus=xhci.0,port=1"]
+    prefix = "1." if hub else ""
+    if tablet:
+        devices += ["-device", f"usb-tablet,id=usbtablet,bus=xhci.0,port={prefix}1,display=gpu0"]
+    if audio:
+        devices += ["-device", f"usb-audio,id=usbaudio,bus=xhci.0,port={prefix}2,audiodev=pcpcm"]
+    for image, drive in ((storage, "stick"), (uas, "scsidisk")):
+        if image is not None:
+            path = str(image).replace(",", ",,")
+            devices += ["-drive", f"if=none,id={drive},format=raw,snapshot=on,file={path}"]
+    if storage:
+        devices += ["-device", f"usb-storage,id=bot,bus=xhci.0,port={prefix}3,drive=stick"]
+    if uas:
+        # Keep UAS on a SuperSpeed root port even with a full-speed hub.
+        devices += ["-device", "usb-uas,id=uas,bus=xhci.0,port=4",
+                    "-device", "scsi-hd,bus=uas.0,scsi-id=0,lun=0,drive=scsidisk"]
+    return devices
+
+
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
                     text_console: bool = False, restart: bool = False, memory: str | None = None,
-                    sound: str | None = None, sound_wav: Path | None = None, cpus: int = 1) -> list[str]:
+                    sound: str | None = None, sound_wav: Path | None = None, cpus: int = 1,
+                    usb_hub: bool = False, usb_storage: Path | None = None, usb_uas: Path | None = None,
+                    usb_audio: bool = False, usb_tablet: bool = False, intel_hda: str | None = None,
+                    pc_backend: str = "none") -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
     relative pointer beside the tablet, for which the RISC-V boards have no
@@ -73,6 +114,7 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
             raise ValueError(f"{arch} has eight virtio-mmio slots, and all are taken")
         devices += ["-device", f"virtio-mouse-{bus},id=seatmouse,display=gpu0"]
     devices += ["-device", f"virtio-tablet-{bus},id=seattablet,display=gpu0"]
+    devices += pc_devices(arch, usb_hub, usb_storage, usb_uas, usb_audio, usb_tablet, intel_hda, pc_backend)
     if network:
         devices += network_card(arch, network)
     else:
@@ -111,6 +153,14 @@ def main() -> int:
     parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: what the tests use)")
     parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
     sound_options(parser)
+    parser.add_argument("--usb-hub", action="store_true")
+    parser.add_argument("--usb-storage", type=Path, metavar="RAW", help="Snapshot a USB bulk-only disk")
+    parser.add_argument("--usb-uas", type=Path, metavar="RAW", help="Snapshot a UAS disk at LUN zero")
+    parser.add_argument("--usb-audio", action="store_true")
+    parser.add_argument("--usb-tablet", action="store_true")
+    parser.add_argument("--intel-hda", choices=("hda-duplex", "hda-output"), nargs="?", const="hda-duplex")
+    parser.add_argument("--pc-backend", default="none", help="QEMU backend for USB audio and HDA")
+
     parser.add_argument("--no-network", action="store_true")
     parser.add_argument("--text-console", action="store_true",
                         help="A second window with the kernel's text console, on boards that have one")
@@ -141,7 +191,10 @@ def main() -> int:
     try:
         command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
                                   network=network, text_console=args.text_console, restart=True, memory=args.memory,
-                                  sound=args.sound, sound_wav=args.sound_wav, cpus=args.smp)
+                                  sound=args.sound, sound_wav=args.sound_wav, cpus=args.smp,
+                                  usb_hub=args.usb_hub, usb_storage=args.usb_storage, usb_uas=args.usb_uas,
+                                  usb_audio=args.usb_audio, usb_tablet=args.usb_tablet, intel_hda=args.intel_hda,
+                                  pc_backend=args.pc_backend)
     except ValueError as error:
         parser.error(str(error))
     if args.print_only:

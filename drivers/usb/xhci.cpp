@@ -1,16 +1,5 @@
-// Native module "xhci": a polled xHCI host controller driver (xHCI 1.2) for
-// QEMU's qemu-xhci on the PCI profiles. At init it resets the controller,
-// sets up the command ring and one event ring, resets every connected root
-// port, enables a slot for each device, addresses it, reads its device and
-// configuration descriptors, selects the first interface with an interrupt IN
-// endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v8, drivers/usb/usb.hpp); class drivers issue their own class
-// requests and start interrupt transfers through it. Their service calls
-// retire disconnected slots and enumerate replacement devices.
-//
-// Limits: root-hub devices only (no hubs), one interrupt IN endpoint per
-// device, no isochronous or bulk
-// endpoints. Completions are polled from the event ring.
+// Polled xHCI 1.2. Disable Slot fences all interfaces of a physical device.
+// Class transfers share the event ring with port and interrupt completions.
 
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_services.hpp>
@@ -18,7 +7,8 @@
 #include "../pci/pci.hpp"
 #include "../virtio/io.hpp"
 #include "../virtio/poll.hpp"
-#include "usb.hpp"
+#include "audio.hpp"
+#include "mass_storage.hpp"
 
 #include <new>
 
@@ -31,7 +21,7 @@ using vio::little;
 
 constexpr u64 timeout_ns = 1'000'000'000;
 constexpr usize ring_size = 32; // TRBs per transfer/command ring, the last is the link.
-constexpr usize event_ring_size = 64;
+constexpr usize event_ring_size = 256;
 constexpr usize event_budget = 16;
 constexpr usize port_budget = 8;
 constexpr usize max_slots = 8;
@@ -70,7 +60,7 @@ struct Trb
 
 static_assert(sizeof(Trb) == 16);
 
-struct alignas(64) Ring
+struct alignas(512) Ring
 {
     Trb trbs[ring_size]{};
     usize index{0};
@@ -95,8 +85,23 @@ struct alignas(64) ContextBlock
     u32 words[33 * 16]{}; // Input control + slot + 31 endpoints, 64 bytes each.
 };
 
+struct alignas(64) Pipe
+{
+    Ring ring{};
+    alignas(64) u64 streams[8]{};
+    u8 dci{};
+};
+
 struct Device
 {
+    Device* owner{};
+    u32 used{};
+    usb::Route route{};
+    usb::Hub hub{};
+    u8 highest{1}, protocol{};
+    u8 child[15]{};
+    Pipe pipes[4]{};
+    alignas(4096) u8 bounce[4096]{};
     usb::DeviceInfo info{};
     u8 slot{0};
     u8 dci{0};
@@ -111,16 +116,20 @@ struct Device
     u64 outstanding[buffers]{};
     usize ready_head{0}, ready_count{0}, spare_count{0};
     u8 ready[buffers]{}, ready_length[buffers]{}, spare[spares]{};
-    alignas(64) u8 descriptor[256]{};
+    alignas(2048) u8 descriptor[usb::Configuration::limit]{};
 };
 
 struct alignas(4096) Memory
 {
+    usb::IsoRing audio[2]{};
     u64 dcbaa[max_slots + 1]{};
     alignas(64) Ring command{};
-    alignas(64) Trb events[event_ring_size]{};
+    alignas(4096) Trb events[event_ring_size]{};
     alignas(64) EventSegment segment{};
     Device devices[usb::max_devices]{};
+
+    alignas(64) u64 scratch[8]{};
+    alignas(4096) u8 pages[8][4096]{};
 };
 
 struct Registers
@@ -194,6 +203,7 @@ public:
         {
             return unwind(status);
         }
+        context_ = context;
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_->dcbaa));
         init_ring(memory_->command);
@@ -219,11 +229,38 @@ public:
             finish_boot_request();
             for (auto& device : memory_->devices)
             {
-                if (device.slot && !device.live && !late_ && !device.retry_at)
+                if (device.slot && !device.owner && !device.live && !late_ && !device.retry_at && !has_children(device))
                 {
                     disable(device);
                     finish_boot_request();
                 }
+            }
+        }
+        // Discover downstream functions before the seat and sound service bind.
+        for (usize pass = 0; pass < 5 && !late_; ++pass)
+        {
+            bool changed = false;
+            for (auto& hub : memory_->devices)
+            {
+                if (!hub.live || !hub.hub.ports || hub.route.depth != pass)
+                {
+                    continue;
+                }
+                changed = true;
+                if (!delay_ms(2 * hub.hub.delay + 100))
+                {
+                    reject(hub);
+                    continue;
+                }
+                for (u8 i = 0; i < hub.hub.ports && hub.live && !late_; ++i)
+                {
+                    scan_child(hub, i, now_ns());
+                    finish_boot_request();
+                }
+            }
+            if (!changed)
+            {
+                break;
             }
         }
         return Status::success();
@@ -271,7 +308,7 @@ public:
     {
         if (phase == ModuleShutdownPhase::stop && stopped_)
         {
-            return {};
+            return disk_stop_;
         }
         if (!running_ || uncertain_)
         {
@@ -295,6 +332,17 @@ public:
             case ModuleShutdownPhase::preflight:
                 return {};
             case ModuleShutdownPhase::stop:
+                for (auto& entry : disks_)
+                {
+                    if (entry.disk && attached(entry.index, entry.generation))
+                    {
+                        if (auto s = entry.disk->eject(); !s)
+                        {
+                            // Quiesce DMA even when a disk refuses its final flush.
+                            disk_stop_ = s;
+                        }
+                    }
+                }
                 running_ = false;
                 if (auto status = halt_reset(); !status)
                 {
@@ -305,9 +353,19 @@ public:
                     return status;
                 }
                 stopped_ = true;
-                return {};
+                return disk_stop_;
         }
         return Status::unsupported();
+    }
+
+    bool enter() override
+    {
+        return !gate_.test_and_set(std::memory_order_acquire);
+    }
+
+    void leave() override
+    {
+        gate_.clear(std::memory_order_release);
     }
 
     Status service() override
@@ -335,12 +393,39 @@ public:
         {
             return Status::would_block();
         }
+        for (usize i = 0; i < std::size(disks_); ++i)
+        {
+            auto& e = disks_[i];
+            if (e.disk && !attached(e.index, e.generation) && withdraw_ && withdraw_(context_, disk_names[i]))
+            {
+                e.disk = nullptr;
+            }
+        }
         for (auto& device : memory_->devices)
         {
-            if (device.slot && !device.live && now >= device.retry_at)
+            if (device.slot && !device.owner && !device.live && now >= device.retry_at && !has_children(device))
             {
                 disable(device);
                 return Status::would_block();
+            }
+        }
+        if (now >= next_hub_)
+        {
+            next_hub_ = now + 2'000'000;
+            for (usize n = 0; n < std::size(children_); ++n)
+            {
+                const auto index = cursor_;
+                cursor_ = (cursor_ + 1) % std::size(children_);
+                auto& child = children_[index];
+                if (child.parent && child.parent->live && now >= child.after)
+                {
+                    scan_child(*child.parent, child.port - 1, now);
+                    if (step_ != Step::idle || late_)
+                    {
+                        return Status::would_block();
+                    }
+                    break;
+                }
             }
         }
         if (scan_ || !now || now >= scan_at_)
@@ -413,7 +498,7 @@ public:
         usize count = 0;
         for (const auto& device : memory_->devices)
         {
-            count += device.live;
+            count += device.live && !device.owner;
         }
         return count;
     }
@@ -434,7 +519,7 @@ public:
         {
             return Status::invalid_argument("no such USB device");
         }
-        auto& device = memory_->devices[index];
+        auto& device = physical(memory_->devices[index]);
         if (data.size() > sizeof(device.descriptor) || !present(device))
         {
             return Status::invalid_argument("invalid USB control request");
@@ -481,12 +566,19 @@ public:
         }
         const u8 number = device.info.endpoint & 0x0f;
         device.dci = static_cast<u8>(number * 2 + 1);
+        auto& owner = physical(device);
+        if (owner.used & (1u << device.dci))
+        {
+            return Status::unsupported();
+        }
         init_ring(device.interrupt);
         clear(device.input);
         word(device.input, 0, 1) = little(u32{1} | (u32{1} << device.dci)); // Add slot and endpoint.
-        copy_slot(device);
+        copy_slot(device, owner);
         auto& slot0 = word(device.input, 1, 0);
-        slot0 = little((little(slot0) & ~(0x1fu << 27)) | (u32{device.dci} << 27));
+        slot0 = little(
+            (little(slot0) & ~(0x1fu << 27)) | (u32{owner.highest > device.dci ? owner.highest : device.dci} << 27)
+        );
         const auto interval = endpoint_interval(device.info.speed, device.info.interval);
         auto* endpoint = &word(device.input, 1 + device.dci, 0);
         endpoint[0] = little(u32{interval} << 16);
@@ -590,7 +682,7 @@ private:
     void finish_boot_request()
     {
         os::drivers::detail::PollLimit limit{now_ns()};
-        while (step_ != Step::idle)
+        for (usize steps = 0; step_ != Step::idle && steps < 16 * (1u << 22); ++steps)
         {
             process_events();
             polled_at_ = now_ns();
@@ -689,9 +781,17 @@ private:
             return false;
         }
         // An EP0 error can identify the setup or data TRB instead of status.
-        return parameter == wanted_
-               || (type == trb_transfer_event && (control >> 24) == active_->slot && ((control >> 16) & 0x1f) == 1
-                   && code != code_success && code != code_short_packet);
+        if (type == trb_transfer_event)
+        {
+            if ((control >> 24) != active_->slot || ((control >> 16) & 31) != 1)
+            {
+                return false;
+            }
+            return parameter == wanted_
+                   || ((parameter == setup_trb_ || (data_trb_ && parameter == data_trb_)) && code != code_success
+                       && code != code_short_packet);
+        }
+        return parameter == wanted_ && (step_ == Step::enable || (control >> 24) == active_->slot);
     }
 
     u32 event_control(usize index)
@@ -726,6 +826,10 @@ private:
                 // completed is unknown: every running endpoint starts afresh.
                 for (auto& device : memory_->devices)
                 {
+                    if (device.live && device.used && !device.interrupt_running)
+                    {
+                        reject(device);
+                    }
                     if (device.interrupt_running)
                     {
                         restart_input(device);
@@ -750,18 +854,40 @@ private:
                 late_ = 0;
                 scan_ = true;
             }
+            else if (
+                type == trb_transfer_event && io_trb_ && parameter == io_trb_ && (control >> 24) == io_slot_
+                && ((control >> 16) & 31) == io_dci_
+            )
+            {
+                io_status_ = status;
+                io_trb_ = 0;
+            }
+            else if (
+                type == trb_transfer_event && data_trb_ && parameter == data_trb_ && status >> 24 == code_short_packet
+            )
+            {
+                short_data_ = true;
+            }
             else if (matches(type, parameter, control, status >> 24))
             {
                 completion_ = {type, true, status >> 24, control};
             }
             else if (type == trb_transfer_event)
             {
-                interrupt_complete(
-                    static_cast<u8>(control >> 24),
-                    static_cast<u8>((control >> 16) & 0x1f),
-                    parameter,
-                    status
-                );
+                if (!sound_.event(
+                        static_cast<u8>(control >> 24),
+                        static_cast<u8>((control >> 16) & 31),
+                        parameter,
+                        status
+                    ))
+                {
+                    interrupt_complete(
+                        static_cast<u8>(control >> 24),
+                        static_cast<u8>((control >> 16) & 0x1f),
+                        parameter,
+                        status
+                    );
+                }
             }
             if (++event_index_ == event_ring_size)
             {
@@ -889,6 +1015,8 @@ private:
         reset_port,
         enable,
         address,
+        packet,
+        evaluate,
         device_descriptor,
         header,
         configuration,
@@ -902,6 +1030,7 @@ private:
     {
         active_ = &device;
         step_ = step;
+        polls_ = 0;
         deadline_ = now_ns() + timeout_ns;
         wanted_ = wanted;
         completion_ = {type};
@@ -928,11 +1057,11 @@ private:
         }
     }
 
-    void copy_slot(Device& device)
+    void copy_slot(Device& device, Device& source)
     {
-        for (usize i = 0; i < 8; ++i)
+        for (usize i = 0; i < 3; ++i)
         {
-            word(device.input, 1, i) = word(device.output, 0, i);
+            word(device.input, 1, i) = word(source.output, 0, i);
         }
     }
 
@@ -954,6 +1083,8 @@ private:
     // --- Control transfers ---
     void transfer(Device& device, Step step, const usb::Setup& setup, usize length)
     {
+        short_data_ = false;
+        data_trb_ = 0;
         const bool in = setup.request_type & 0x80;
         if (in)
         {
@@ -966,14 +1097,14 @@ private:
         const u64 packet = u64{setup.request_type} | (u64{setup.request} << 8) | (u64{setup.value} << 16)
                            | (u64{setup.index} << 32) | (u64{length} << 48);
         const u32 transfer_type = !length ? 0 : in ? 3 : 2;
-        enqueue(device.control, packet, 8, (trb_setup << 10) | (1u << 6) | (transfer_type << 16));
+        setup_trb_ = enqueue(device.control, packet, 8, (trb_setup << 10) | (1u << 6) | (transfer_type << 16));
         if (length)
         {
-            enqueue(
+            data_trb_ = enqueue(
                 device.control,
                 dma(device.descriptor),
                 static_cast<u32>(length),
-                (trb_data << 10) | (in ? 1u << 16 : 0)
+                (trb_data << 10) | (in ? (1u << 16) | 4 : 0)
             );
         }
         const auto status_trb =
@@ -998,14 +1129,48 @@ private:
         return connected_port(device.info.port);
     }
 
+    static Device& physical(Device& device)
+    {
+        return device.owner ? *device.owner : device;
+    }
+
+    bool has_children(const Device& parent) const
+    {
+        for (auto& d : memory_->devices)
+        {
+            if (d.slot && d.info.port > ports_ && children_[255 - d.info.port].parent == &parent)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     bool connected_port(u8 port) const override
     {
         if (!running_)
         {
             return false;
         }
+        for (usize depth = 0; port > ports_; ++depth)
+        {
+            if (depth >= 5 || 255u - port >= std::size(children_))
+            {
+                return false;
+            }
+            const auto& c = children_[255 - port];
+            if (!c.parent || !c.parent->live || !c.up)
+            {
+                return false;
+            }
+            port = c.parent->info.port;
+        }
+        if (!port)
+        {
+            return false;
+        }
         const auto state = read32(port_register(port));
-        return (state & (connected | enabled | connection_change)) == (connected | enabled);
+        return (state & (connected | enabled | connection_change | 8)) == (connected | enabled);
     }
 
     bool occupied(u8 port) const
@@ -1026,6 +1191,10 @@ private:
         Device* free = nullptr;
         for (auto& device : memory_->devices)
         {
+            if (device.owner)
+            {
+                continue;
+            }
             if (device.slot || (device.reserved && device.reserved != port))
             {
                 ++used;
@@ -1042,17 +1211,33 @@ private:
         return used < slots_ ? free : nullptr;
     }
 
-    static void retire(Device& device)
+    void retire(Device& device)
     {
-        device.live = device.interrupt_running = false;
-        device.ready_count = 0;
+        auto& root = physical(device);
+        for (auto& member : memory_->devices)
+        {
+            if (&physical(member) != &root)
+            {
+                continue;
+            }
+            member.live = member.interrupt_running = false;
+            member.ready_count = 0;
+        }
+        sound_.removed(root.info.generation);
+        for (auto& entry : disks_)
+        {
+            if (entry.disk && entry.generation == root.info.generation)
+            {
+                entry.disk->removed();
+            }
+        }
     }
 
     void restart_input(Device& device)
     {
         // The device can hold input of its own, on an enabled SuperSpeed port too.
         reset_input_[device.info.port] = true;
-        device.reserved = device.info.port;
+        physical(device).reserved = device.info.port;
         retire(device);
     }
 
@@ -1069,6 +1254,22 @@ private:
 
     void release(Device& device)
     {
+        for (auto& child : children_)
+        {
+            if (child.parent == &device)
+            {
+                child = {};
+            }
+        }
+        for (auto& member : memory_->devices)
+        {
+            if (member.owner == &device)
+            {
+                member.owner = nullptr;
+                member.slot = 0;
+            }
+        }
+        sound_.released(device.info.generation);
         memory_->dcbaa[device.slot] = 0;
         device.slot = 0;
     }
@@ -1083,14 +1284,33 @@ private:
     void reject(Device& device)
     {
         retire(device);
-        device.reserved = 0;
-        retry_[device.info.port] = polled_at_ + timeout_ns;
+        physical(device).reserved = 0;
+        const auto p = device.info.port;
+        if (attempts_[p] < 3)
+        {
+            ++attempts_[p];
+        }
+        retry_[p] = attempts_[p] >= 3 ? ~u64{} : polled_at_ + timeout_ns;
     }
 
     void probe(u8 port, u64 now)
     {
         const auto reg = port_register(port);
         auto state = read32(reg);
+        if (state & 8)
+        {
+            write32(reg, (state & (preserve | changes)) & ~(1u << 9));
+            retry_[port] = now + timeout_ns;
+            return;
+        }
+        if (power_control_ && !(state & (1u << 9)))
+        {
+            if (now >= retry_[port])
+            {
+                write32(reg, (state & preserve) | (1u << 9));
+            }
+            return;
+        }
         // CSC survives a disconnect and reconnect between polls.
         if ((state & connection_change) && occupied(port))
         {
@@ -1103,6 +1323,7 @@ private:
         }
         if (!(state & connected) || (state & connection_change))
         {
+            attempts_[port] = 0;
             retry_[port] = 0;
             reset_input_[port] = false;
             give_up_place(port);
@@ -1118,7 +1339,7 @@ private:
             scan_ = true;
             return;
         }
-        device->info = {};
+        fresh(*device, {.root = port});
         device->info.port = port;
         device->info.generation = ++generation_;
         device->retry_at = 0;
@@ -1136,20 +1357,28 @@ private:
     void enable(Device& device, u32 state)
     {
         device.info.speed = static_cast<usb::Speed>((state >> 10) & 0xf);
+        if (device.info.speed == usb::Speed::unknown || device.info.speed > usb::Speed::super)
+        {
+            reject(device);
+            return;
+        }
         command(device, Step::enable, 0, trb_enable_slot);
     }
 
     void address(Device& device)
     {
         const auto slot = device.slot;
-        const auto port = device.info.port;
+        const auto port = device.route.root;
         const auto speed = device.info.speed;
         clear(device.output);
         memory_->dcbaa[slot] = little(dma(&device.output));
         init_ring(device.control);
         clear(device.input);
         word(device.input, 0, 1) = little(u32{3}); // Add slot and EP0.
-        word(device.input, 1, 0) = little((u32{static_cast<u8>(speed)} << 20) | (1u << 27));
+        word(device.input, 1, 0) = little(
+            device.route.path | (u32{static_cast<u8>(speed)} << 20) | (1u << 27) | (device.route.multi ? 1u << 25 : 0)
+        );
+        word(device.input, 1, 2) = little(u32{device.route.tt} | (u32{device.route.tt_port} << 8));
         word(device.input, 1, 1) = little(u32{port} << 16);
         const u32 packet0 = speed == usb::Speed::super ? 512 : speed == usb::Speed::high ? 64 : 8;
         auto* ep0 = &word(device.input, 2, 0);
@@ -1161,49 +1390,11 @@ private:
         command(device, Step::address, dma(&device.input), trb_address_device);
     }
 
-    static void parse_configuration(Device& device, usize total)
-    {
-        device.info.configuration = device.descriptor[5];
-        // The first interface with an interrupt IN endpoint.
-        bool found = false;
-        for (usize at = 0; at + 2 <= total && device.descriptor[at] >= 2 && !found;)
-        {
-            const u8 length = device.descriptor[at], type = device.descriptor[at + 1];
-            if (length > total - at)
-            {
-                break;
-            }
-            if (type == 4 && length >= 9)
-            {
-                device.info.interface_number = device.descriptor[at + 2];
-                device.info.interface_class = device.descriptor[at + 5];
-                device.info.interface_subclass = device.descriptor[at + 6];
-                device.info.interface_protocol = device.descriptor[at + 7];
-                device.info.report_descriptor_length = 0;
-            }
-            // The HID descriptor (class 3): its first class descriptor is the report descriptor.
-            if (type == 0x21 && length >= 9 && device.info.interface_class == 3 && device.descriptor[at + 6] == 0x22)
-            {
-                device.info.report_descriptor_length =
-                    static_cast<u16>(device.descriptor[at + 7] | device.descriptor[at + 8] << 8);
-            }
-            if (type == 5 && length >= 7 && (device.descriptor[at + 2] & 0x80) && (device.descriptor[at + 3] & 3) == 3)
-            {
-                device.info.endpoint = device.descriptor[at + 2];
-                device.info.max_packet =
-                    static_cast<u16>((device.descriptor[at + 4] | device.descriptor[at + 5] << 8) & 0x7ff);
-                device.info.interval = device.descriptor[at + 6];
-                found = true;
-            }
-            at += length;
-        }
-    }
-
     Status advance(u64 now)
     {
         auto& device = *active_;
         const auto step = step_;
-        const bool expired = !now || now >= deadline_;
+        const bool expired = !now || now >= deadline_ || ++polls_ >= 1u << 22;
         if (step == Step::reset_port)
         {
             const auto reg = port_register(device.info.port);
@@ -1246,7 +1437,7 @@ private:
         }
         wanted_ = 0;
         step_ = Step::idle;
-        bool success = completion_.done && completion_.code == code_success;
+        bool success = completion_.done && completion_.code == code_success && (command_pending || !short_data_);
         if (success && step == Step::enable)
         {
             const auto slot = completion_.control >> 24;
@@ -1288,9 +1479,42 @@ private:
                 address(device);
                 break;
             case Step::address:
+                if (device.info.speed == usb::Speed::full)
+                {
+                    descriptor(device, Step::packet, 1, 8);
+                    break;
+                }
+                [[fallthrough]];
+            case Step::evaluate:
                 descriptor(device, Step::device_descriptor, 1, 18);
                 break;
+            case Step::packet:
+            {
+                auto size = device.descriptor[7];
+                if (device.descriptor[0] != 18 || device.descriptor[1] != 1
+                    || (size != 8 && size != 16 && size != 32 && size != 64))
+                {
+                    reject(device);
+                    break;
+                }
+                if (size == 8)
+                {
+                    descriptor(device, Step::device_descriptor, 1, 18);
+                    break;
+                }
+                clear(device.input);
+                word(device.input, 0, 1) = little(2u);
+                word(device.input, 2, 1) = little(u32{size} << 16);
+                command(device, Step::evaluate, dma(&device.input), 13);
+                break;
+            }
             case Step::device_descriptor:
+                if (device.descriptor[0] != 18 || device.descriptor[1] != 1 || !device.descriptor[17])
+                {
+                    reject(device);
+                    break;
+                }
+                device.protocol = device.descriptor[6];
                 device.info.vendor = static_cast<u16>(device.descriptor[8] | device.descriptor[9] << 8);
                 device.info.product = static_cast<u16>(device.descriptor[10] | device.descriptor[11] << 8);
                 descriptor(device, Step::header, 2, 9);
@@ -1299,7 +1523,8 @@ private:
                 total_ = device.descriptor[2] | device.descriptor[3] << 8;
                 if (total_ > sizeof(device.descriptor))
                 {
-                    total_ = sizeof(device.descriptor);
+                    reject(device);
+                    break;
                 }
                 if (total_ < 9)
                 {
@@ -1309,12 +1534,18 @@ private:
                 descriptor(device, Step::configuration, 2, total_);
                 break;
             case Step::configuration:
-                parse_configuration(device, total_);
+                if (!config_.parse({device.descriptor, total_}, device.info.speed))
+                {
+                    reject(device);
+                    break;
+                }
+                device.info.configuration = config_.value;
                 transfer(device, Step::set_configuration, {0x00, 9, device.info.configuration, 0}, 0);
                 break;
             case Step::set_configuration:
                 device.live = true;
                 device.reserved = 0;
+                bind_interfaces(device);
                 return Status::success();
             case Step::disable:
                 release(device);
@@ -1328,6 +1559,11 @@ private:
                 class_data_ = {};
                 return Status::success();
             case Step::configure:
+                physical(device).used |= 1u << device.dci;
+                if (physical(device).highest < device.dci)
+                {
+                    physical(device).highest = device.dci;
+                }
                 post_interrupts(device);
                 return Status::success();
             default:
@@ -1351,7 +1587,9 @@ private:
         ports_ = static_cast<u8>(hcs1 >> 24);
         slots_ = static_cast<u8>(hcs1 & 0xff) < max_slots ? static_cast<u8>(hcs1 & 0xff) : max_slots;
         const auto hcs2 = read32(base_ + 8);
-        if (((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5))
+        const auto scratch = ((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5);
+        power_control_ = read32(base_ + 0x10) & 8;
+        if (scratch > 8)
         {
             return Status::unsupported("xHCI wants scratchpad buffers");
         }
@@ -1369,9 +1607,710 @@ private:
         }
         buffer_ = allocation.value();
         memory_ = new (buffer_.cpu) Memory{};
+        if (scratch)
+        {
+            memory_->dcbaa[0] = little(dma(memory_->scratch));
+            for (usize i = 0; i < scratch; ++i)
+            {
+                memory_->scratch[i] = little(dma(memory_->pages[i]));
+            }
+        }
         return {};
     }
 
+    static void fresh(Device& device, usb::Route route)
+    {
+        device.info = {};
+        device.route = route;
+        device.hub = {};
+        device.highest = 1;
+        device.used = 0;
+        device.dci = 0;
+        device.retry_at = device.ready_head = 0;
+        for (auto& p : device.pipes)
+        {
+            p.dci = 0;
+        }
+    }
+
+    bool delay_ms(u32 ms)
+    {
+        const auto start = now_ns();
+        return start
+               && wait(
+                   [&]
+                   {
+                       const auto now = now_ns();
+                       return now >= start && now - start >= u64{ms} * 1000000;
+                   }
+               );
+    }
+
+    // Synchronous requests run only between class submissions.
+    bool complete(Device& d)
+    {
+        wait(
+            [&]
+            {
+                process_events();
+                return completion_.done;
+            }
+        );
+        if (!completion_.done && completion_.type == trb_command_completion)
+        {
+            late_ = wanted_;
+            late_step_ = step_;
+            late_device_ = &d;
+        }
+        step_ = Step::idle;
+        wanted_ = 0;
+        if (!completion_.done || completion_.code != code_success
+            || (completion_.type == trb_transfer_event && short_data_) || !d.live || !present(d))
+        {
+            reject(d);
+            return false;
+        }
+        return true;
+    }
+
+    bool request(Device& d, usb::Setup setup, usize n = 0)
+    {
+        if (!d.live || !present(d) || step_ != Step::idle || late_ || n > sizeof(d.descriptor))
+        {
+            return false;
+        }
+        transfer(d, Step::control, setup, n);
+        return complete(d);
+    }
+
+    bool configure(Device& d)
+    {
+        if (!d.live || step_ != Step::idle || late_)
+        {
+            return false;
+        }
+        command(d, Step::configure, dma(&d.input), trb_configure_endpoint);
+        return complete(d);
+    }
+
+    bool setup_hub(Device& d, const usb::Interface& f)
+    {
+        const bool ss = d.info.speed == usb::Speed::super;
+        if (d.route.depth >= 5)
+        {
+            return false;
+        }
+        const usb::Setup desc{0xa0, 6, static_cast<u16>(ss ? 0x2a00 : 0x2900), 0};
+        if (f.alternate && !request(d, {1, 11, f.alternate, f.number}))
+        {
+            return false;
+        }
+        if (!request(d, desc, 7) || d.descriptor[0] < 7 || d.descriptor[0] > 12)
+        {
+            return false;
+        }
+        usize length = d.descriptor[0];
+        if (!request(d, desc, length) || !d.hub.decode({d.descriptor, length}, d.info.speed, f.protocol))
+        {
+            return false;
+        }
+        if (ss && !request(d, {0x20, 12, d.route.depth, 0}))
+        {
+            return false;
+        }
+        clear(d.input);
+        copy_slot(d, d);
+        word(d.input, 0, 1) = little(1u);
+        word(d.input, 1, 0) |= little((1u << 26) | (d.hub.multi ? 1u << 25 : 0));
+        word(d.input, 1, 1) |= little(u32{d.hub.ports} << 24);
+        word(d.input, 1, 2) |= little(u32{d.hub.think} << 16);
+        if (!configure(d))
+        {
+            return false;
+        }
+        for (u8 i = 0; i < d.hub.ports; ++i)
+        {
+            usize j = 0;
+            while (j < std::size(children_) && children_[j].parent)
+            {
+                ++j;
+            }
+            if (j == std::size(children_) || 255 - j <= ports_)
+            {
+                return false;
+            }
+            const auto port = static_cast<u8>(i + 1);
+            if (!request(d, {0x23, 3, 8, port}))
+            {
+                return false;
+            }
+            d.child[i] = 255 - j;
+            children_[j] = {&d, port, false, now_ns() + (2u * d.hub.delay + 100) * 1000000ull};
+            retry_[255 - j] = attempts_[255 - j] = 0;
+        }
+        return true;
+    }
+
+    void scan_child(Device& parent, u8 index, u64 now)
+    {
+        const auto id = parent.child[index];
+        auto& c = children_[255 - id];
+        const auto p = c.port;
+        auto status = [&] { return request(parent, {0xa3, 0, 0, p}, 4); };
+        auto clear_change = [&](u16 bit) { return request(parent, {0x23, 1, bit, p}); };
+        if (!status())
+        {
+            return;
+        }
+        auto state = usb::le16(parent.descriptor);
+        auto change = usb::le16(parent.descriptor + 2);
+        if ((state & 9) != 1 || change & 9 || (c.up && !(state & 2)))
+        {
+            c.up = false;
+            for (auto& d : memory_->devices)
+            {
+                if (d.live && d.info.port == id)
+                {
+                    retire(d);
+                }
+            }
+            give_up_place(id);
+            retry_[id] = attempts_[id] = 0;
+            if ((change & 1) && !clear_change(16))
+            {
+                return;
+            }
+            if ((change & 8) && !clear_change(19))
+            {
+                return;
+            }
+            if (state & 8)
+            {
+                clear_change(8);
+                c.after = now + timeout_ns;
+                return;
+            }
+        }
+        if (!(state & (parent.hub.super ? 512 : 256)))
+        {
+            request(parent, {0x23, 3, 8, p});
+            c.after = now + (2u * parent.hub.delay + 100) * 1000000ull;
+            return;
+        }
+        if (!(state & 1) || occupied(id) || now < retry_[id])
+        {
+            return;
+        }
+        auto* d = free_device(id);
+        if (!d)
+        {
+            return;
+        }
+        fresh(*d, {});
+        d->info.port = id;
+        d->info.generation = ++generation_;
+        c.up = false;
+        if (!request(parent, {0x23, 3, 4, p}))
+        {
+            return;
+        }
+        for (unsigned attempt = 0; attempt < 20; ++attempt)
+        {
+            if (!delay_ms(10) || !status())
+            {
+                break;
+            }
+            state = usb::le16(parent.descriptor);
+            change = usb::le16(parent.descriptor + 2);
+            if ((state & 9) != 1 || (change & 9))
+            {
+                break;
+            }
+            if (state & 16 || !(change & 16))
+            {
+                continue;
+            }
+            if (!clear_change(20) || !(state & 2))
+            {
+                break;
+            }
+            const auto speed = parent.hub.super ? usb::Speed::super
+                               : state & 512    ? usb::Speed::low
+                               : state & 1024   ? usb::Speed::high
+                                                : usb::Speed::full;
+            if (!parent.hub.child(parent.route, parent.slot, p, parent.info.speed, speed, d->route) || !delay_ms(10))
+            {
+                break;
+            }
+            c.up = true;
+            enable(*d, static_cast<u32>(speed) << 10);
+            return;
+        }
+        reject(*d);
+    }
+
+    void add_endpoint(Device& d, usb::Endpoint ep, u64 address, bool streams)
+    {
+        const auto id = ep.dci();
+        const bool iso = (ep.attributes & 3) == 1;
+        d.used |= 1u << id;
+        if (id > d.highest)
+        {
+            d.highest = id;
+        }
+        word(d.input, 0, 1) |= little(1u | (1u << id));
+        auto& slot = word(d.input, 1, 0);
+        slot = little((little(slot) & 0x07ffffffu) | (u32{d.highest} << 27));
+        auto* e = &word(d.input, id + 1, 0);
+        const u32 interval = iso ? ep.interval - 1 + (d.info.speed == usb::Speed::full ? 3 : 0) : 0;
+        e[0] = little((interval << 16) | (streams ? (1u << 15) | (1u << 10) : 0));
+        const u32 kind = (ep.in() ? 4 : 0) + (iso ? 1 : 2);
+        e[1] = little((u32{ep.packet} << 16) | (u32{ep.burst} << 8) | (kind << 3) | (iso ? 0u : 6u));
+        e[2] = little(static_cast<u32>(address));
+        e[3] = little(static_cast<u32>(address >> 32));
+        e[4] = little(iso ? u32{ep.packet} * 65537 : 1024u);
+    }
+
+    bool setup_disk(Device& d, usb::Pipes pipes)
+    {
+        for (usize i = 0; i < std::size(disks_); ++i)
+        {
+            auto& entry = disks_[i];
+            if (entry.disk
+                && (attached(entry.index, entry.generation) || !withdraw_ || !withdraw_(context_, disk_names[i])))
+            {
+                continue;
+            }
+            entry.disk = nullptr;
+            if (pipes.alternate && !request(d, {1, 11, pipes.alternate, pipes.number}))
+            {
+                return false;
+            }
+            clear(d.input);
+            copy_slot(d, d);
+            usize n = 0;
+            for (auto ep : {pipes.command, pipes.status, pipes.input, pipes.output})
+            {
+                if (d.used & (1u << ep.dci()))
+                {
+                    return false;
+                }
+                auto& pipe = d.pipes[n++];
+                pipe.dci = ep.dci();
+                init_ring(pipe.ring);
+                auto address = dma(pipe.ring.trbs) | 1;
+                if (pipes.streams && ep.pipe != 1)
+                {
+                    for (auto& item : pipe.streams)
+                    {
+                        item = 0;
+                    }
+                    pipe.streams[2] = little(address | 2);
+                    address = dma(pipe.streams);
+                }
+                add_endpoint(d, ep, address, pipes.streams && ep.pipe != 1);
+                if (!pipes.uas && n == 2)
+                {
+                    break;
+                }
+            }
+            if (!configure(d))
+            {
+                return false;
+            }
+            entry.index = &d - memory_->devices;
+            entry.generation = d.info.generation;
+            entry.disk = nullptr;
+            auto* disk = new (entry.storage) Disk{};
+            if (!disk->probe(*this, entry.index, entry.generation, pipes))
+            {
+                return false;
+            }
+            if (!publish_
+                || !publish_(
+                    context_,
+                    ModuleDeviceClass::block,
+                    disk_names[i],
+                    os::drivers::block_interface,
+                    static_cast<os::drivers::BlockDriver*>(disk)
+                ))
+            {
+                return false;
+            }
+            entry.disk = disk;
+            if (log_)
+            {
+                log_(context_, pipes.uas ? "disk=uas ready" : "disk=bot ready");
+            }
+            return true;
+        }
+        return false;
+    }
+
+    void bind_interfaces(Device& d)
+    {
+        const auto& first = config_.interfaces[0];
+        d.info.interface_number = first.number;
+        d.info.interface_class = first.kind;
+        d.info.interface_subclass = first.subclass;
+        d.info.interface_protocol = first.protocol;
+        usb::Pipes pipes{};
+        const usb::Interface* hub = nullptr;
+        for (usize i = 0; i < config_.count; ++i)
+        {
+            const auto& f = config_.interfaces[i];
+            if (f.kind == 9 && (!f.alternate || f.protocol == 2))
+            {
+                if (!hub || f.protocol == 2)
+                {
+                    hub = &f;
+                }
+            }
+            if (f.kind == 8)
+            {
+                usb::Pipes candidate;
+                if (candidate.select(f, d.info.speed) && (!pipes.command.address || candidate.uas))
+                {
+                    pipes = candidate;
+                }
+            }
+            if (f.kind == 1)
+            {
+                sound_.offer(&d - memory_->devices, d.info, f);
+            }
+            if (f.kind != 3 || f.alternate)
+            {
+                continue;
+            }
+            for (usize j = 0; j < f.count; ++j)
+            {
+                const auto& ep = f.endpoints[j];
+                if (!ep.in() || (ep.attributes & 3) != 3 || ep.packet > report_bytes)
+                {
+                    continue;
+                }
+                Device* member = &d;
+                if (d.info.endpoint)
+                {
+                    member = nullptr;
+                    for (auto& slot : memory_->devices)
+                    {
+                        if (!slot.slot && !slot.reserved)
+                        {
+                            member = &slot;
+                            fresh(slot, d.route);
+                            slot.owner = &d;
+                            slot.slot = d.slot;
+                            slot.live = true;
+                            slot.info = d.info;
+                            break;
+                        }
+                    }
+                    if (!member)
+                    {
+                        break;
+                    }
+                }
+                auto& info = member->info;
+                info.interface_number = f.number;
+                info.interface_class = 3;
+                info.interface_subclass = f.subclass;
+                info.interface_protocol = f.protocol;
+                info.report_descriptor_length = f.report;
+                info.endpoint = ep.address;
+                info.max_packet = ep.packet;
+                info.interval = ep.interval;
+                break;
+            }
+        }
+        if (hub && !setup_hub(d, *hub))
+        {
+            if (d.live)
+            {
+                reject(d);
+            }
+            return;
+        }
+        if (pipes.command.address && !setup_disk(d, pipes) && d.live)
+        {
+            reject(d);
+        }
+    }
+
+public:
+    bool attached(usize index, u64 generation) const
+    {
+        auto* info = device(index);
+        return info && info->generation == generation && present(memory_->devices[index]);
+    }
+
+    usize bulk(usize index, usb::Endpoint ep, std::span<u8> bytes, bool stream)
+    {
+        auto& d = memory_->devices[index];
+        if (bytes.empty() || bytes.size() > sizeof(d.bounce) || !d.live || !present(d))
+        {
+            return 0;
+        }
+        for (auto& p : d.pipes)
+        {
+            if (p.dci == ep.dci())
+            {
+                if (!ep.in())
+                {
+                    for (usize i = 0; i < bytes.size(); ++i)
+                    {
+                        d.bounce[i] = bytes[i];
+                    }
+                }
+                io_dci_ = p.dci;
+                io_slot_ = d.slot;
+                io_trb_ = enqueue(p.ring, dma(d.bounce), bytes.size(), (trb_normal << 10) | 32 | 4);
+                write32(doorbells_ + 4u * d.slot, (stream ? 65536u : 0) | p.dci);
+                if (!wait(
+                        [&]
+                        {
+                            process_events();
+                            return !io_trb_ || !d.live || !present(d);
+                        }
+                    )
+                    || io_trb_ || (io_status_ >> 24 != code_success && io_status_ >> 24 != code_short_packet)
+                    || (io_status_ & 0xffffff) > bytes.size() || !d.live || !present(d))
+                {
+                    io_trb_ = 0;
+                    reject(d);
+                    return 0;
+                }
+                const auto n = bytes.size() - (io_status_ & 0xffffff);
+                if (ep.in())
+                {
+                    for (usize i = 0; i < n; ++i)
+                    {
+                        bytes[i] = d.bounce[i];
+                    }
+                }
+                return n;
+            }
+        }
+        return 0;
+    }
+
+    decltype(&native_module_publish_device) publish_{};
+    decltype(&native_module_withdraw_device) withdraw_{};
+    decltype(&native_module_log) log_{};
+
+private:
+    using Disk = usb::Disk<Xhci>;
+
+    struct Publication
+    {
+        Disk* disk{};
+        usize index{};
+        u64 generation{};
+        alignas(Disk) u8 storage[sizeof(Disk)]{};
+    };
+
+    static constexpr std::string_view disk_names[]{"usb-block0", "usb-block1", "usb-block2", "usb-block3"};
+    Publication disks_[std::size(disk_names)]{};
+
+    struct Child
+    {
+        Device* parent{};
+        u8 port{};
+        bool up{};
+        u64 after{};
+    };
+
+    Child children_[64]{};
+    usize cursor_{};
+    u64 next_hub_{}, setup_trb_{}, data_trb_{}, io_trb_{};
+    u32 polls_{}, io_status_{};
+    u8 io_dci_{}, io_slot_{}, attempts_[256]{};
+    bool short_data_{}, power_control_{}, controls_published_{}, playback_published_{};
+    usb::Configuration config_{};
+    NativeModuleContext context_{};
+    std::atomic_flag gate_{};
+    usb::Sound<Xhci> sound_{*this};
+
+public:
+    Status unload()
+    {
+        if (!stopped_)
+        {
+            if (auto status = shutdown(ModuleShutdownPhase::stop); !status)
+            {
+                return status;
+            }
+        }
+        if (auto s = pci_.restore_window(); !s)
+        {
+            return s;
+        }
+        for (usize i = 0; i < std::size(disks_); ++i)
+        {
+            if (disks_[i].disk)
+            {
+                if (auto s = withdraw_(context_, disk_names[i]); !s)
+                {
+                    return s;
+                }
+                disks_[i].disk = nullptr;
+            }
+        }
+        if (controls_published_)
+        {
+            if (auto s = withdraw_(context_, "usb-audio"); !s)
+            {
+                return s;
+            }
+            controls_published_ = false;
+        }
+        if (playback_published_)
+        {
+            if (auto s = withdraw_(context_, "pc-sound0"); !s)
+            {
+                return s;
+            }
+            playback_published_ = false;
+        }
+        if (memory_)
+        {
+            if (auto s = native_module_dma_free_coherent(buffer_); !s)
+            {
+                return s;
+            }
+            memory_ = nullptr;
+        }
+        return withdraw_(context_, usb::host_device);
+    }
+
+    bool bind_sound(audio::PlaybackDevice* fallback) override
+    {
+        if (!publish_)
+        {
+            return false;
+        }
+        controls_published_ = publish_(
+                                  context_,
+                                  ModuleDeviceClass::generic,
+                                  "usb-audio",
+                                  os::drivers::sound::controls_interface,
+                                  static_cast<os::drivers::sound::Controls*>(&sound_)
+        )
+                                  .ok();
+        playback_published_ = sound_.bind(fallback)
+                              && publish_(
+                                  context_,
+                                  ModuleDeviceClass::audio,
+                                  "pc-sound0",
+                                  audio::playback_interface,
+                                  static_cast<audio::PlaybackDevice*>(&sound_)
+                              );
+        return playback_published_;
+    }
+
+    u64 address(const void* p) const
+    {
+        return dma(p);
+    }
+
+    void kick(u8 slot, u8 dci)
+    {
+        ring_doorbell(slot, dci);
+    }
+
+    void poll_sound()
+    {
+        if (running_)
+        {
+            process_events();
+        }
+    }
+
+    usb::IsoRing* open_stream(const usb::Stream& stream, u8& slot)
+    {
+        auto& d = memory_->devices[stream.index];
+        auto& f = stream.format;
+        auto ep = stream.ep;
+        if (step_ != Step::idle || late_ || !attached(stream.index, stream.generation) || (d.used & (1u << ep.dci())))
+        {
+            return nullptr;
+        }
+        if (f.clock)
+        {
+            auto id = static_cast<u16>(f.control | (f.clock << 8));
+            if (f.writable_clock)
+            {
+                d.descriptor[0] = 0x80;
+                d.descriptor[1] = 0xbb;
+                d.descriptor[2] = d.descriptor[3] = 0;
+                if (!request(d, {0x21, 1, 256, id}, 4))
+                {
+                    return nullptr;
+                }
+            }
+            if (!request(d, {0xa1, 1, 256, id}, 4) || usb::le16(d.descriptor) != 48000 || usb::le16(d.descriptor + 2))
+            {
+                return nullptr;
+            }
+        }
+        if (!request(d, {1, 11, f.alternate, f.number}))
+        {
+            return nullptr;
+        }
+        if (!f.clock && ep.frequency)
+        {
+            d.descriptor[0] = 0x80;
+            d.descriptor[1] = 0xbb;
+            d.descriptor[2] = 0;
+            if (!request(d, {0x22, 1, 256, ep.address}, 3))
+            {
+                return nullptr;
+            }
+        }
+        auto& ring = memory_->audio[ep.in()];
+        for (auto& trb : ring.ring)
+        {
+            trb = {};
+        }
+        clear(d.input);
+        copy_slot(d, d);
+        add_endpoint(d, ep, dma(ring.ring) | 1, false);
+        if (!configure(d))
+        {
+            return nullptr;
+        }
+        slot = d.slot;
+        return &ring;
+    }
+
+    bool close_stream(const usb::Stream& stream)
+    {
+        if (!attached(stream.index, stream.generation))
+        {
+            return false;
+        }
+        auto& d = memory_->devices[stream.index];
+        if (step_ != Step::idle || late_)
+        {
+            reject(d);
+            return false;
+        }
+        const auto mask = 1u << stream.ep.dci();
+        clear(d.input);
+        copy_slot(d, d);
+        word(d.input, 0, 0) = little(mask);
+        word(d.input, 0, 1) = little(1u);
+        d.used &= ~mask;
+        while (d.highest > 1 && !(d.used & (1u << d.highest)))
+        {
+            --d.highest;
+        }
+        auto& slot = word(d.input, 1, 0);
+        slot = little((little(slot) & 0x07ffffffu) | (u32{d.highest} << 27));
+        return configure(d) && request(d, {1, 11, 0, stream.format.number});
+    }
+
+private:
     DmaCoherentBuffer buffer_{};
     Memory* memory_{};
     Pci pci_{};
@@ -1396,7 +2335,7 @@ private:
     u64 late_{0};
     Step late_step_{Step::idle};
     Device* late_device_{nullptr};
-    Status report_failure_{};
+    Status report_failure_{}, disk_stop_{};
 };
 
 Xhci<> host;
@@ -1412,6 +2351,9 @@ Status init(NativeModuleContext& context)
         context,
         [&]() -> Status
         {
+            host.publish_ = native_module_publish_device;
+            host.withdraw_ = native_module_withdraw_device;
+            host.log_ = native_module_log;
             if (auto status = host.initialize(context); !status)
             {
                 return status;
@@ -1427,6 +2369,11 @@ Status init(NativeModuleContext& context)
         }
     );
 }
+
+Status exit(NativeModuleContext&)
+{
+    return host.unload();
+}
 } // namespace
 
-OK_NATIVE_MODULE("xhci", "1", init, nullptr);
+OK_NATIVE_MODULE("xhci", "1", init, exit);

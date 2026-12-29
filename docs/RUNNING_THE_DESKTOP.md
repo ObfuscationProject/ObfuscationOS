@@ -129,6 +129,14 @@ PCM WAV with `wavplay FILE.wav`. Use `audioctl` to list levels,
 to silence notices. See the [desktop playback check](qualification/DESKTOP_AUDIO.md#guest-gate)
 and the separate [maintenance probe](qualification/AUDIO_PLAYBACK.md).
 
+On PCI profiles, `scripts/qemu_desktop.py` also accepts `--usb-hub`,
+`--usb-storage RAW`, `--usb-uas RAW`, `--usb-tablet`, `--usb-audio` and
+`--intel-hda hda-duplex` or `--intel-hda hda-output`. USB disks use
+temporary snapshot overlays. The hub carries the tablet, USB audio
+and bulk-only disk. UAS keeps a separate root port. Use
+`--pc-backend sdl` to listen, or leave the default silent backend.
+See [PC device qualification](qualification/PC_DEVICES.md).
+
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the
 console switches to the login prompt automatically.

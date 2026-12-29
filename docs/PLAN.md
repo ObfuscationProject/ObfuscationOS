@@ -377,7 +377,7 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
   Every profile presents through `virtio-gpu` and reads keys from
   `virtio-input`; ramfb on the seven fw_cfg profiles, PS/2 keyboard and mouse
   on the PC and Malta, USB keyboard and mouse on the six PCI profiles.
-- USB root-port hotplug rebinds HID devices on persistent seat nodes. Physical
+- USB root and downstream port hotplug rebinds HID devices on persistent seat nodes. Physical
   node removal needs a kernel detach interface and generation-aware open
   files (see [USB input hotplug](DRIVER_MODULES.md#usb-input-hotplug)).
 - SMP: every seat device (display, input, xHCI, USB HID) is acquired by the
@@ -387,7 +387,7 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
   one), and the virtio-input interrupt handler only acknowledges the line.
   The seat0 gate also runs with four CPUs on x86_64, aarch64 and rv64.
 - Remaining: USB on the Arm and RISC-V virt boards (the kernel maps no PCIe
-  window there), USB hubs, `seatd` handing leases to the compositor (WT3.5),
+  window there), `seatd` handing leases to the compositor (WT3.5),
   and unloading the display/input modules.
 
 ## P3

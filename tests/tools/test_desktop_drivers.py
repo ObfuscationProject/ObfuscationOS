@@ -46,6 +46,12 @@ class DesktopDrivers(unittest.TestCase):
     def test_explicit_polling(self):
         self.run_driver("virtio_poll", "-DOS_VIRTIO_POLLING=1")
 
+    def test_pc_devices(self):
+        self.run_driver("pc_devices")
+
+    def test_hda_controller(self):
+        self.run_driver("hda_controller")
+
     def test_xhci_shutdown(self):
         self.run_driver("xhci_shutdown")
 

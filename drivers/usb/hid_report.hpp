@@ -1,11 +1,5 @@
 #pragma once
-// The HID report descriptor subset an absolute pointer needs (HID 1.11,
-// section 6.2.2): the report that carries absolute X and Y of the Generic
-// Desktop page, their logical ranges, the Button page's first buttons and a
-// relative wheel. Pure (no device access), so
-// tests/drivers/hid_report_tests.cpp drives it on the host. Descriptors are
-// untrusted device data: every malformed or oversized one is refused.
-
+// HID 1.11 section 6.2.2. Track offsets separately for each input report ID.
 #include <ok/core/types.hpp>
 
 #include <span>
@@ -32,6 +26,24 @@ struct PointerReport
     u8 id{0}; // 0: reports carry no ID byte.
     Field x{}, y{}, wheel{};
     Field buttons[max_buttons]{};
+    bool relative{};
+    u16 length{};
+};
+
+struct Keyboard
+{
+    struct Group
+    {
+        Field field{};
+        u32 usage{};
+        u16 count{};
+        u8 id{};
+        bool array{};
+    };
+
+    Group groups[40]{};
+    u8 count{};
+    bool numbered{};
 };
 
 namespace detail
@@ -72,11 +84,26 @@ constexpr i32 logical_maximum(const Global& global)
 }
 } // namespace detail
 
-// Finds the first report with absolute X and Y. False when the descriptor is
-// malformed or describes no absolute pointer.
-inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
+// Select the first matching X/Y pair and optionally collect keyboard fields
+// from all report IDs. Unsupported items still contribute to bit offsets.
+inline bool parse_pointer(
+    std::span<const u8> descriptor,
+    PointerReport& result,
+    Keyboard* keys = nullptr,
+    bool relative_axes = false
+)
 {
     using namespace detail;
+    if (descriptor.size() > 1024)
+    {
+        return false;
+    }
+    if (keys)
+    {
+        *keys = {};
+    }
+    usize collections = 0;
+    bool numbered = false, unnumbered = false;
 
     struct Candidate
     {
@@ -90,7 +117,8 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
     usize depth = 0;
     u32 usages[max_usages]{}, usage_minimum = 0;
     usize usage_count = 0;
-    bool have_minimum = false;
+    bool have_minimum = false, have_range = false;
+    u32 range_end = 0;
     auto candidate = [&](u8 id) -> Candidate*
     {
         for (auto& item : candidates)
@@ -139,6 +167,10 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
         {
             // Global items.
             case 0x04:
+                if (value > 65535)
+                {
+                    return false;
+                }
                 global.usage_page = value << 16;
                 break;
             case 0x14:
@@ -177,10 +209,11 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
                 break;
             // Local items.
             case 0x08:
-                if (usage_count < max_usages)
+                if (usage_count == max_usages)
                 {
-                    usages[usage_count++] = size == 4 ? value : global.usage_page | value;
+                    return false;
                 }
+                usages[usage_count++] = size == 4 ? value : global.usage_page | value;
                 break;
             case 0x18:
                 usage_minimum = size == 4 ? value : global.usage_page | value;
@@ -189,13 +222,19 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
             case 0x28:
             {
                 const u32 maximum = size == 4 ? value : global.usage_page | value;
-                if (!have_minimum || maximum < usage_minimum)
+                if (!have_minimum || maximum < usage_minimum || (usage_minimum >> 16) != (maximum >> 16))
                 {
                     return false;
                 }
+                have_range = true;
+                range_end = maximum;
                 for (u32 usage = usage_minimum; usage <= maximum && usage_count < max_usages; ++usage)
                 {
                     usages[usage_count++] = usage;
+                    if (usage == maximum)
+                    {
+                        break;
+                    }
                 }
                 have_minimum = false;
                 break;
@@ -204,16 +243,50 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
             case 0x80: // Input
             {
                 auto* target = candidate(global.report_id);
-                if (!target || global.report_size > 32 || global.report_count > max_report_bits)
+                numbered |= global.report_id != 0;
+                unnumbered |= global.report_id == 0;
+                if (!target || (numbered && unnumbered) || !global.report_count || !global.report_size
+                    || global.report_size > 32 || global.report_count > max_report_bits)
                 {
                     return false;
                 }
                 const u32 bits = global.report_size * global.report_count;
-                if (bits > max_report_bits || target->bits + bits > max_report_bits)
+                if (bits > max_report_bits || target->bits + bits + (numbered ? 8 : 0) > max_report_bits)
                 {
                     return false;
                 }
                 const bool data = !(value & 1), variable = value & 2, relative = value & 4;
+                if (keys && data && usage_count && ((usages[0] >> 16) == 7 || (usages[0] >> 16) == 12))
+                {
+                    keys->numbered = numbered;
+                    for (u32 i = 0; i < global.report_count;)
+                    {
+                        const auto first = usages[i < usage_count ? i : usage_count - 1];
+                        u32 run = variable ? 1 : global.report_count;
+                        while (variable && i + run < global.report_count
+                               && ((i + run < usage_count && usages[i + run] == first + run)
+                                   || (i + run >= usage_count && i + run >= max_usages && have_range
+                                       && first + run <= range_end)))
+                        {
+                            ++run;
+                        }
+                        if (keys->count == std::size(keys->groups))
+                        {
+                            return false;
+                        }
+                        keys->groups[keys->count++] = {
+                            {static_cast<u16>(target->bits + i * global.report_size),
+                             static_cast<u8>(global.report_size),
+                             global.logical_minimum,
+                             logical_maximum(global)},
+                            first,
+                            static_cast<u16>(run),
+                            global.report_id,
+                            !variable
+                        };
+                        i += run;
+                    }
+                }
                 for (u32 index = 0;
                      data && variable && usage_count && global.report_size && index < global.report_count;
                      ++index)
@@ -227,11 +300,11 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
                         logical_maximum(global)
                     };
                     auto& report = target->report;
-                    if (usage == desktop_x && !relative && !report.x.bits)
+                    if (usage == desktop_x && relative == relative_axes && !report.x.bits)
                     {
                         report.x = field;
                     }
-                    else if (usage == desktop_y && !relative && !report.y.bits)
+                    else if (usage == desktop_y && relative == relative_axes && !report.y.bits)
                     {
                         report.y = field;
                     }
@@ -249,19 +322,38 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
                 }
                 target->bits += bits;
                 usage_count = 0;
+                have_range = false;
                 have_minimum = false;
                 break;
             }
+            case 0xa0:
+                if (++collections > 32)
+                {
+                    return false;
+                }
+                usage_count = 0;
+                have_range = have_minimum = false;
+                break;
+            case 0xc0:
+                if (!collections)
+                {
+                    return false;
+                }
+                --collections;
+                [[fallthrough]];
             case 0x90: // Output
             case 0xb0: // Feature
-            case 0xa0: // Collection
-            case 0xc0: // End collection
                 usage_count = 0;
+                have_range = false;
                 have_minimum = false;
                 break;
             default:
                 break; // Physical ranges, units, strings and reserved items.
         }
+    }
+    if (depth || collections || have_minimum)
+    {
+        return false;
     }
     for (const auto& item : candidates)
     {
@@ -269,10 +361,12 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
             && item.report.y.minimum < item.report.y.maximum)
         {
             result = item.report;
+            result.relative = relative_axes;
+            result.length = (item.bits + 7) / 8;
             return true;
         }
     }
-    return false;
+    return keys && keys->count;
 }
 
 // Reads one field of a report whose bytes start after the ID byte. False when
@@ -280,7 +374,7 @@ inline bool parse_pointer(std::span<const u8> descriptor, PointerReport& result)
 // "null state": the axis has no position now).
 inline bool read_field(std::span<const u8> report, const Field& field, i32& value)
 {
-    if (!field.bits || usize{field.bit} + field.bits > report.size() * 8)
+    if (!field.bits || field.bits > 32 || (usize{field.bit} + field.bits + 7) / 8 > report.size())
     {
         return false;
     }

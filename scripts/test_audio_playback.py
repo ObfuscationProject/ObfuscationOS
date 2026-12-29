@@ -145,7 +145,7 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
     return actual
 
 
-def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
+def run(command: list[str], args: argparse.Namespace, played: bytes = PLAYED) -> tuple[bytes, int]:
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("timeout must be positive and finite")
     previous = time.monotonic()
@@ -190,7 +190,7 @@ def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
         start = len(serial)
         process.stdin.write(b"/bin/audio-probe --absent\n" if absent else b"/bin/audio-probe\n")
         process.stdin.flush()
-        receive(start, ABSENT if absent else PLAYED)
+        receive(start, ABSENT if absent else played)
     finally:
         # QEMU finalizes the WAV lengths on orderly termination.
         tail = b""

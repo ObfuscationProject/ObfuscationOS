@@ -1,7 +1,6 @@
-// Native module "usb-hid". The boot glue binds os.usb.class-driver.v8 to
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v9 to
 // the xHCI host. Seat nodes persist so polling can find the next device
-// even when the last one is gone. Each attachment selects boot protocol
-// for keyboards and mice or reads the absolute pointer report layout.
+// even when the last one is gone. Use report protocol when a layout is available.
 
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_abi.hpp>
@@ -54,7 +53,8 @@ enum class Kind : u8
     tablet
 };
 
-void service_host();
+usb::Host& service_host();
+void service();
 u64 host_generation();
 
 // A tablet keeps its position only without a reset, so its own queue is read
@@ -69,7 +69,7 @@ template <typename Input>
 class HidDevice final : public Input
 {
 public:
-    void attach(usb::Host& host, usize index, const usb::hid::PointerReport& layout)
+    void attach(usb::Host& host, usize index, const usb::hid::PointerReport& layout, const usb::hid::Keyboard& keyboard)
     {
         const auto& info = *host.device(index);
         host_ = &host;
@@ -78,6 +78,7 @@ public:
         port_ = info.port;
         returning_ = 0;
         layout_ = layout;
+        keyboard_ = keyboard;
         // Only a tablet gets this far with old input.
         draining_ = info.generation <= reset_after_;
         drained_ = quiet_ = 0;
@@ -167,6 +168,11 @@ public:
     // tells what a keyboard still holds, so it is reset; so is a mouse.
     Status activate() override
     {
+        usb::Guard guard(service_host());
+        if (!guard)
+        {
+            return Status::busy();
+        }
         loss_pending_ = false;
         if (attached() && kind_ == Kind::tablet)
         {
@@ -199,9 +205,14 @@ public:
         {
             return 0;
         }
-        service_host();
+        usb::Guard guard(service_host());
+        if (!guard)
+        {
+            return 0;
+        }
+        service();
         // Leave room for eight modifier changes, six releases, six presses and SYN.
-        constexpr usize max_records = 8 + 6 + 6 + 1;
+        const usize max_records = keyboard_.count ? Queue::capacity : 8 + 6 + 6 + 1;
         u8 report[64];
         for (usize guard = 0; host_ && guard < 16; ++guard)
         {
@@ -281,6 +292,10 @@ private:
 
     void forget()
     {
+        for (auto& id : pressed_)
+        {
+            id = 0;
+        }
         modifiers_ = buttons_ = 0;
         for (auto& usage : keys_)
         {
@@ -330,8 +345,152 @@ private:
         queue_.push({OK_INPUT_TYPE_KEY, code, pressed ? 1 : 0});
     }
 
+    static u16 key_code(u32 usage)
+    {
+        if ((usage >> 16) == 12)
+        {
+            switch (usage & 65535)
+            {
+                case 0xe2:
+                    return 113;
+                case 0xe9:
+                    return 115;
+                case 0xea:
+                    return 114;
+                case 0xcd:
+                    return 164;
+                case 0xb5:
+                    return 163;
+                case 0xb6:
+                    return 165;
+                case 0xb7:
+                    return 166;
+                default:
+                    return 0;
+            }
+        }
+        if ((usage >> 16) != 7)
+        {
+            return 0;
+        }
+        usage &= 65535;
+        if (usage < std::size(usage_keys))
+        {
+            return usage_keys[usage];
+        }
+        if (usage >= 224 && usage < 232)
+        {
+            return modifier_keys[usage - 224];
+        }
+        if (usage >= 104 && usage <= 115)
+        {
+            return usage + 79;
+        }
+        constexpr u8 more[]{69, 98, 55, 74, 78, 96, 79, 80, 81, 75, 76, 77, 71, 72, 73, 82, 83, 86, 127, 116, 117};
+        return usage - 83 < std::size(more) ? more[usage - 83] : 0;
+    }
+
+    void key_fields(std::span<const u8> bytes)
+    {
+        if (bytes.empty())
+        {
+            return;
+        }
+        const u16 id = keyboard_.numbered ? bytes[0] : 256;
+        if (!id)
+        {
+            return;
+        }
+        if (keyboard_.numbered)
+        {
+            bytes = bytes.subspan(1);
+        }
+        bool next[256]{};
+        bool found = false;
+        for (usize i = 0; i < keyboard_.count; ++i)
+        {
+            auto g = keyboard_.groups[i];
+            if (g.id != (id & 255))
+            {
+                continue;
+            }
+            found = true;
+            for (usize n = 0; n < g.count; ++n)
+            {
+                i32 value;
+                if (!usb::hid::read_field(bytes, g.field, value))
+                {
+                    return;
+                }
+                g.field.bit += g.field.bits;
+                if (!value)
+                {
+                    continue;
+                }
+                if (g.array && (g.usage >> 16) == 7 && value <= 3)
+                {
+                    return;
+                }
+                const auto offset =
+                    g.array ? static_cast<u32>(value) - static_cast<u32>(g.field.minimum) : static_cast<u32>(n);
+                if (offset > 65535 - (g.usage & 65535))
+                {
+                    return;
+                }
+                if (auto code = key_code(g.usage + offset))
+                {
+                    next[code] = true;
+                }
+            }
+        }
+        if (!found)
+        {
+            return;
+        }
+        usize count = 0;
+        for (usize i = 0; i < 256; ++i)
+        {
+            count += next[i] || (pressed_[i] && pressed_[i] != id);
+        }
+        if (count > 60)
+        {
+            return;
+        }
+        const auto before = queue_.count;
+        // A letter in the same report must see the new modifiers.
+        auto emit = [&](u16 i)
+        {
+            if (pressed_[i] == id && !next[i])
+            {
+                key(i, false);
+                pressed_[i] = 0;
+            }
+            if (!pressed_[i] && next[i])
+            {
+                key(i, true);
+                pressed_[i] = id;
+            }
+        };
+        for (auto code : modifier_keys)
+        {
+            emit(code);
+        }
+        for (u16 i = 0; i < 256; ++i)
+        {
+            emit(i);
+        }
+        if (before != queue_.count)
+        {
+            queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+        }
+    }
+
     void keyboard_report(const u8* report, usize length)
     {
+        if (keyboard_.count)
+        {
+            return key_fields({report, length});
+        }
         if (length < 8)
         {
             return;
@@ -392,6 +551,47 @@ private:
 
     void mouse_report(const u8* report, usize length)
     {
+        if (layout_.relative)
+        {
+            std::span<const u8> bytes{report, length};
+            if (layout_.id)
+            {
+                if (bytes.empty() || bytes[0] != layout_.id)
+                {
+                    return;
+                }
+                bytes = bytes.subspan(1);
+            }
+            i32 x, y, wheel = 0;
+            if (bytes.size() < layout_.length || !usb::hid::read_field(bytes, layout_.x, x)
+                || !usb::hid::read_field(bytes, layout_.y, y))
+            {
+                return;
+            }
+            for (u8 bit = 0; bit < usb::hid::max_buttons; ++bit)
+            {
+                i32 b;
+                if (usb::hid::read_field(bytes, layout_.buttons[bit], b) && bool(buttons_ & (1 << bit)) != bool(b))
+                {
+                    key(OK_INPUT_BTN_LEFT + bit, b);
+                    buttons_ ^= 1 << bit;
+                }
+            }
+            if (x)
+            {
+                queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_X, x});
+            }
+            if (y)
+            {
+                queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_Y, y});
+            }
+            if (usb::hid::read_field(bytes, layout_.wheel, wheel) && wheel)
+            {
+                queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_WHEEL, wheel});
+            }
+            queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+            return;
+        }
         if (length < 3)
         {
             return;
@@ -527,8 +727,10 @@ private:
     display::InputAxis axes_[2]{{0, 32767, 0}, {0, 32767, 0}};
     Kind kind_{Kind::keyboard};
     usb::hid::PointerReport layout_{};
+    usb::hid::Keyboard keyboard_{};
     i32 x_{0}, y_{0};
     bool positioned_{false};
+    u16 pressed_[256]{};
     u8 modifiers_{0}, buttons_{0};
     u8 keys_[6]{};
     Queue queue_{};
@@ -736,6 +938,31 @@ public:
         }
     }
 
+    Status unload()
+    {
+        if (auto status = shutdown(ModuleShutdownPhase::stop); !status)
+        {
+            return status;
+        }
+        for (usize i = 0; i < kinds; ++i)
+        {
+            if (published_[i])
+            {
+                if (auto s = native_module_withdraw_device(*context_, usb::input_devices[i]); !s)
+                {
+                    return s;
+                }
+                published_[i] = false;
+            }
+        }
+        return native_module_withdraw_device(*context_, usb::hid_device);
+    }
+
+    usb::Host* host() const
+    {
+        return host_;
+    }
+
     NativeModuleContext* context_{nullptr};
 
 private:
@@ -769,8 +996,19 @@ private:
     bool discover(usize index, Candidate* boot = nullptr)
     {
         const auto* info = host_->device(index);
+        if (standby_[index] && info && info->generation == seen_[index])
+        {
+            const usize pending = static_cast<usize>(pending_[index]);
+            if (devices[pending].attached() || (bound_ && !published_[pending]))
+            {
+                return false;
+            }
+            seen_[index] = 0;
+        }
+        standby_[index] = false;
         const auto slot = info && info->generation != seen_[index] ? slot_of(*info) : kinds;
-        if (slot == kinds || devices[slot].attached() || (!boot && !published_[slot]))
+        if (slot == kinds
+            || (info->interface_subclass == 1 && (devices[slot].attached() || (!boot && !published_[slot]))))
         {
             return false;
         }
@@ -788,7 +1026,8 @@ private:
             *boot = {info->port, kind_};
         }
         layout_ = {};
-        if (kind_ == Kind::tablet)
+        keyboard_ = {};
+        if (info->report_descriptor_length && info->report_descriptor_length <= sizeof(bytes_))
         {
             submit(
                 Step::descriptor,
@@ -833,6 +1072,39 @@ private:
         {
             return;
         }
+        if (step == Step::descriptor && status)
+        {
+            const std::span<const u8> desc{bytes_, info->report_descriptor_length};
+            if (usb::hid::parse_pointer(desc, layout_, &keyboard_, true) && keyboard_.count)
+            {
+                kind_ = Kind::keyboard;
+            }
+            else if (layout_.relative)
+            {
+                kind_ = Kind::mouse;
+            }
+            else if (usb::hid::parse_pointer(desc, layout_))
+            {
+                kind_ = Kind::tablet;
+            }
+            else if (info->interface_subclass == 1)
+            {
+                keyboard_ = {};
+                submit(Step::protocol, host_->control(index_, {0x21, 0x0b, 0, info->interface_number}, {}));
+                return;
+            }
+            else
+            {
+                return;
+            }
+            const auto slot = static_cast<usize>(kind_);
+            if (devices[slot].attached() || (bound_ && !published_[slot]))
+            {
+                pending_[index_] = kind_;
+                standby_[index_] = true;
+                return;
+            }
+        }
         auto& device = devices[static_cast<usize>(kind_)];
         if (device.stale(*info))
         {
@@ -847,11 +1119,7 @@ private:
         }
         if (step == Step::interrupt)
         {
-            device.attach(*host_, index_, layout_);
-            return;
-        }
-        if (step == Step::descriptor && !usb::hid::parse_pointer({bytes_, info->report_descriptor_length}, layout_))
-        {
+            device.attach(*host_, index_, layout_, keyboard_);
             return;
         }
         if (step != Step::set_idle && kind_ != Kind::mouse)
@@ -867,8 +1135,11 @@ private:
     Step step_{Step::idle};
     Kind kind_{Kind::keyboard};
     usize index_{0};
-    u8 bytes_[256]{};
+    u8 bytes_[1024]{};
+    Kind pending_[usb::max_devices]{};
+    bool standby_[usb::max_devices]{};
     usb::hid::PointerReport layout_{};
+    usb::hid::Keyboard keyboard_{};
     usb::Host* host_{nullptr};
     u64 seen_[usb::max_devices]{};
     bool stopped_{}, bound_{};
@@ -882,7 +1153,12 @@ u64 host_generation()
     return hid.generation();
 }
 
-void service_host()
+usb::Host& service_host()
+{
+    return *hid.host();
+}
+
+void service()
 {
     hid.service();
 }
@@ -912,6 +1188,11 @@ Status init(NativeModuleContext& context)
         }
     );
 }
+
+Status unload_hid(NativeModuleContext&)
+{
+    return hid.unload();
+}
 } // namespace
 
-OK_NATIVE_MODULE("usb-hid", "1", init, nullptr);
+OK_NATIVE_MODULE("usb-hid", "1", init, unload_hid);

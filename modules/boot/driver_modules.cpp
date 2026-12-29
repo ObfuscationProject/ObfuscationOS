@@ -211,23 +211,43 @@ static void report_load(std::string_view module, ok::Status status)
     report("\n");
 }
 
-static void attach_playback()
+static void attach_playback(bool hda = false)
 {
     auto status = load_driver_module(drivers::sound_module);
     report_load(drivers::sound_module, status);
-    if (!status)
+    std::string_view name = hda ? "intel-hda0" : status ? "virtio-snd0" : "";
+    if (usb_host_slot.driver)
+    {
+        ok::audio::PlaybackDevice* fallback = nullptr;
+        if (!name.empty())
+        {
+            auto device = ok::native_module_loader()
+                              .acquire_device(ok::ModuleDeviceClass::audio, name, ok::audio::playback_interface);
+            if (device)
+            {
+                fallback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
+            }
+        }
+        if (usb_host_slot.driver->bind_sound(fallback))
+        {
+            name = "pc-sound0";
+        }
+    }
+    if (name.empty())
     {
         return;
     }
-    // The kernel registers the node after the distribution boot hooks.
-    status = ok::audio::attach_module_playback("virtio-snd0");
-    report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
+    status = ok::audio::attach_module_playback(name);
     if (status)
     {
+        report("OK_AUDIO device=");
+        report(name);
+        report(" attached=pass\n");
         return;
     }
-    auto device = ok::native_module_loader()
-                      .acquire_device(ok::ModuleDeviceClass::audio, "virtio-snd0", ok::audio::playback_interface);
+    report("OK_AUDIO unavailable\n");
+    auto device =
+        ok::native_module_loader().acquire_device(ok::ModuleDeviceClass::audio, name, ok::audio::playback_interface);
     if (device)
     {
         unused_playback = static_cast<ok::audio::PlaybackDevice*>(device.value().object);
@@ -307,7 +327,9 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
-    attach_playback();
+    const auto hda = load_driver_module("intel-hda");
+    report_load("intel-hda", hda);
+    attach_playback(hda.ok());
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py
