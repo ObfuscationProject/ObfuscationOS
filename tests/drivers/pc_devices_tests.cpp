@@ -620,9 +620,15 @@ void cards(unsigned mode)
         b.becoming = 1;
         assert(b.disk.reopen().code() == Code::no_device);
         assert(b.disk.reopen() && b.disk.geometry().block_count == 32 && b.write(0, 1));
+        // Some readers announce a new card as the end of the empty slot.
+        b.absent = true;
+        assert(!b.write(0, 2) && b.disk.reopen().code() == Code::no_device);
+        b.absent = false;
+        b.announce({6, 0x3a, 0});
+        assert(b.disk.reopen() && b.write(0, 1));
         // The slot is empty again when the machine goes down.
         b.absent = true;
-        assert(b.disk.eject() && b.disk.shutdown_capability() && b.writes == 1);
+        assert(b.disk.eject() && b.disk.shutdown_capability() && b.writes == 2);
     }
     // The boot waits for a disk that spins up.
     {
