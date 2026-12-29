@@ -379,10 +379,9 @@ class Session(shell.PanelDriver):
     def screen(self, name: str, at: dict[str, tuple[int, int]], context: list[str]) -> None:
         """The screen shows the last frame of each surface in `at` (surface ->
         position), apart from the pointer; saved as NAME.png."""
-        # On a slow machine silence does not mean that every frame arrived: a
-        # difference counts only once it stays.
+        # Acquire a stable snapshot before doing the single comparison.
         deadline = time.monotonic() + 30
-        while True:
+        while time.monotonic() < deadline:
             self.settle()
             dump = self.prune()
             lines, places = list(context), []
@@ -391,13 +390,12 @@ class Session(shell.PanelDriver):
                 frame = shell.frames(self.text(source), surface, self.mode)[-1]
                 lines += [frame.line, f"ppm {self.work / f'{name}-{surface}.ppm'}"]
                 places.append((self.work / f"{name}-{surface}.ppm", position))
-            try:
-                shell.run_reference(self.tools(), lines, self.entries, self.work / f"{name}-reference.txt")
-                shell.compare_screen(dump, places, self.pointer)
+            if dump == self.prune():
                 break
-            except AssertionError:
-                if time.monotonic() > deadline:
-                    raise
+        else:
+            raise AssertionError(f"{name}: the screen did not settle")
+        shell.run_reference(self.tools(), lines, self.entries, self.work / f"{name}-reference.txt")
+        shell.compare_screen(dump, places, self.pointer)
         shots = self.args.shots or self.work
         shell.write_png(dump, shots / f"{name}-{self.locale}-{self.mode[0]}x{self.mode[1]}.png")
 

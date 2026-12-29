@@ -39,6 +39,7 @@ switching to shared objects later changes only the link lines here.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -364,16 +365,34 @@ class Builder:
         directory = self.out / "objects" / group
         directory.mkdir(parents=True, exist_ok=True)
         result = []
+        commands = []
         stems = [source.stem for source in sources]
         for source in sources:
             # libxkbcommon has src/keymap.c and src/xkbcomp/keymap.c: a shared
             # stem takes its directory's name as a prefix.
             stem = source.stem if stems.count(source.stem) == 1 else f"{source.parent.name}-{source.stem}"
             obj = directory / (stem + ".o")
-            if obj.exists():
+            if obj in result or obj.exists():
                 raise ValueError(f"object name collision in {group}: {source.name}")
-            self.run([*self.cc, *self.common, *flags, *(["-g"] if self.debug else []), "-c", str(source), "-o", str(obj)])
+            commands.append([*self.cc, *self.common, *flags, *(["-g"] if self.debug else []),
+                             "-c", str(source), "-o", str(obj)])
             result.append(obj)
+        jobs = int(os.environ.get("OK_GUI_JOBS", "1"))
+        if jobs == 1 or len(commands) < 2:
+            for command in commands:
+                self.run(command)
+        else:
+            # Collect diagnostics and record commands in source order. No
+            # archive or link can start until all its objects have succeeded.
+            def compile_one(command):
+                return subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+            with ThreadPoolExecutor(max_workers=jobs) as pool:
+                for process in pool.map(compile_one, commands):
+                    self.commands.append(process.args)
+                    self.log.write(" ".join(process.args) + "\n" + process.stdout.decode(errors="replace"))
+                    self.log.flush()
+                    process.check_returncode()
         return result
 
     def archive(self, name: str, objects: list[Path]) -> Path:

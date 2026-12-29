@@ -112,9 +112,8 @@ class Guest(apps.Guest, shell.PanelDriver):
             self.tap(qcode, "shift" if shift else None, ("OK_GREETER frame=", 1))
 
     def screen(self, name: str, at: dict[str, tuple[int, int]], context: list[str]) -> None:
-        """As tests/desktop/run_shell_tests.py; a clock that ticks during the
-        dump is another try."""
-        for attempt in range(3):
+        """Wait for a stable clock frame before comparing the screen once."""
+        for _ in range(3):
             self.quiet()
             before = [shell.frames(self.text(), surface, self.mode)[-1].line for surface in at]
             dump = self.screendump(name)
@@ -127,12 +126,7 @@ class Guest(apps.Guest, shell.PanelDriver):
                 lines += [line, f"ppm {path}"]
                 places.append((path, at[surface]))
             shell.run_reference(self.tools(), lines, self.entries, self.out / f"{name}-reference.txt")
-            try:
-                shell.compare_screen(dump, places, self.pointer_at)
-            except AssertionError:
-                if attempt == 2:
-                    raise
-                continue
+            shell.compare_screen(dump, places, self.pointer_at)
             shell.write_png(dump, self.out / f"{name}.png")
             return
         raise RuntimeError(f"{name}: the screen did not settle")

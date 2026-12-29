@@ -92,8 +92,8 @@ The guest installs from a signed repository, exercises the program before
 and after a synced power cut, verifies the package, removes it and checks
 the disk and exports. Keep results outside the OS tree.
 
-The `store-packages` CI job builds the five `RECIPES` entries on all ten profiles and runs
-this guest check for each package on x86_64 and arm32.
+The `store-packages` checks build every offered `RECIPES` entry across all ten profiles.
+The x86_64 and arm32 jobs run this guest check for each package.
 
 ## Add a package
 

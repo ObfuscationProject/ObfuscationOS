@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shlex
@@ -548,6 +549,26 @@ def build(args):
     return manifest
 
 
+def build_recipes(options, jobs, packages):
+    if jobs == 1:
+        for item in options:
+            packages[item.name] = {"status": "build-failed"}
+            yield item, build(item)
+        return
+    # Each recipe extracts its own sources, uses its own HOME, driver and log,
+    # and only reads the common sysroot. Start the two large trees early.
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        pending = {item.name: pool.submit(build, item) for item in
+                   sorted(options, key=lambda item: item.name not in ("neovim", "git"))}
+        try:
+            for item in options:
+                packages[item.name] = {"status": "build-failed"}
+                yield item, pending[item.name].result()
+        finally:
+            for task in pending.values():
+                task.cancel()
+
+
 def build_all(args):
     out = new_directory(args.out)
     repo = out / "packages"
@@ -556,15 +577,17 @@ def build_all(args):
               "executed": False, "packages": {}}
     producers = {}
     try:
+        options = []
         for name, recipe in RECIPES.items():
             if args.arch not in recipe.offered:
                 report.setdefault("not_offered", []).append(name)
                 continue
-            report["packages"][name] = {"status": "build-failed"}
-            options = argparse.Namespace(**{**vars(args), "name": name, "out": out / name})
-            manifest = build(options)
+            options.append(argparse.Namespace(**{**vars(args), "name": name, "out": out / name}))
+        # Only the parent writes the combined repository, in recipe order.
+        for option, manifest in build_recipes(options, getattr(args, "jobs", 1), report["packages"]):
+            name = option.name
             item = manifest["package"]
-            source = options.out / item["file"]
+            source = option.out / item["file"]
             shutil.copyfile(source, repo / source.name)
             producers[source.name] = item["producer"]
             report["packages"][name] = {"status": manifest["status"], "file": item["file"],
@@ -597,10 +620,13 @@ def build_options(parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--name", choices=[*sorted(RECIPES), "all"], required=True)
+    parser.add_argument("--jobs", type=int, default=1, help="independent package builds with --name all")
     build_options(parser)
     parser.add_argument("--track")
     parser.add_argument("--minimum-abi")
     args = parser.parse_args()
+    if args.jobs < 1 or (args.jobs != 1 and args.name != "all"):
+        parser.error("use a positive --jobs with --name all")
     if args.track is not None or args.minimum_abi is not None:
         if args.name != "all" or not args.track or not args.minimum_abi:
             parser.error("supply --track and --minimum-abi together with --name all")

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -186,6 +187,22 @@ class StoreTests(unittest.TestCase):
             report = store.build_all(self.args)
         self.assertEqual(report["not_offered"], ["tcc"])
         self.assertEqual(report["packages"], {})
+
+    def test_parallel_recipes_keep_order_and_propagate_failure(self):
+        options = [argparse.Namespace(name=n, out=self.out / n) for n in ("lua", "git")]
+        ready = threading.Barrier(2, timeout=10)
+
+        def recipe(item):
+            item.out.mkdir(parents=True)
+            ready.wait()
+            return item.name
+
+        with patch.object(store, "build", side_effect=recipe):
+            self.assertEqual(list(store.build_recipes(options, 2, {})), [(o, o.name) for o in options])
+        with patch.object(store, "build", side_effect=ValueError("broken recipe")) as build:
+            with self.assertRaisesRegex(ValueError, "broken recipe"):
+                list(store.build_recipes(options, 2, {}))
+            self.assertEqual(sum(call.args[0].name == "lua" for call in build.call_args_list), 1)
 
     def test_store_peer_inventory(self):
         peer = self.work / "programs/store-peer"

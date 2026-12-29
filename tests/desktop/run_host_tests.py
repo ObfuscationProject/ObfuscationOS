@@ -2,7 +2,7 @@
 """Hosted model tests of the WT3.3 desktop applications (scope=model).
 
   run_host_tests.py --archives DIR --fonts DIR --scanner DIR --output NEW_DIR
-                    [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
+                    [--compositor DIR] [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
 
 Builds FreeType, HarfBuzz, libwayland-client, okgui, wlterm, wledit, the unit
 tests and the reference renderer with the host compilers
@@ -51,7 +51,6 @@ kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 from pathlib import Path
@@ -192,22 +191,6 @@ class Session:
         return code
 
 
-def eventually(check):
-    """A comparison of the screen with the replay of the trace so far. On a slow
-    machine silence does not mean that every frame arrived, so a difference
-    counts only once it stays."""
-    @functools.wraps(check)
-    def repeated(*args, **kwargs):
-        deadline = time.monotonic() + 30
-        while True:
-            try:
-                return check(*args, **kwargs)
-            except AssertionError:
-                if time.monotonic() > deadline:
-                    raise
-    return repeated
-
-
 def last_dump(session: Session) -> Path:
     """The screen with the pointer out of the windows' way, in the corner."""
     session.move(9998, 9998)
@@ -221,22 +204,21 @@ def last_dump(session: Session) -> Path:
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
-    while dumps[-1].stat().st_size < 3 * session.mode[0] * session.mode[1] + len("P6\n640 480\n255\n"):
-        # still being written
-        session.pump(0.05)
+    width, height = session.mode
+    size = 3 * width * height + len(f"P6\n{width} {height}\n255\n")
+    session.until(lambda _: dumps[-1].stat().st_size >= size, "the complete frame dump", timeout=30)
     return dumps[-1]
 
 
-@eventually
 def check_reference(name: str, parse, session: Session, tools: dict,
                     window: re.Match | tuple[int, int, int, int]) -> tuple[dict, dict]:
     """The window shows the replay of what `parse` finds in the trace; the
     replay's counts and the summary `parse` gives."""
+    screen = read_ppm(last_dump(session))
     script, summary = parse(session.text())
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: reference replay failed: {replay['output']}")
-    screen = read_ppm(last_dump(session))
     x, y = (int(window.group(3)), int(window.group(4))) if isinstance(window, re.Match) else window[:2]
     differing = ds.compare_window(screen, read_ppm(replay["ppm"]), x, y)
     if differing:
@@ -297,18 +279,18 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
             "compositor": ds.compositor_matches(session.text(), digests)}
 
 
-@eventually
 def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """Replay the editor's markers so far; the last dumped frame must show the
     reference's last frame (taken before the editor quits and unmaps)."""
     session.settle()
+    screen = read_ppm(last_dump(session))
     text = session.text()
     script, summary = ds.editor_script(text)
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"]:
         raise AssertionError(f"{name}: editor replay failed: {replay['output']}")
     window = ds.MAPPED.search(text)
-    differing = ds.compare_window(read_ppm(last_dump(session)), read_ppm(replay["ppm"]), int(window.group(3)),
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)),
                                   int(window.group(4)))
     if differing:
         raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
@@ -410,10 +392,10 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"write": first, "reopen": second, "fnv": f"0x{ds.fnv1a(content.encode()):08x}"}
 
 
-@eventually
 def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dict:
     """Replay the application session and compare the last frame with the dump."""
     session.settle(marker=marker + " frame=")
+    screen = read_ppm(last_dump(session))
     text = session.text()
     if marker == "OK_VIEWER":
         script, summary = ds.viewer_script(text, (tools["share"] / "desktop-apps/ridge.ppm").read_bytes())
@@ -423,7 +405,7 @@ def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dic
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: replay failed: {replay['output']}")
     window = ds.MAPPED.search(text)
-    differing = ds.compare_window(read_ppm(last_dump(session)), read_ppm(replay["ppm"]), int(window.group(3)),
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)),
                                   int(window.group(4)))
     if differing:
         raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
@@ -785,7 +767,6 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
-@eventually
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     def digests(pattern: str) -> str:
@@ -1016,7 +997,6 @@ class PanelStub(threading.Thread):
         self.peer.sendall(b"OKPANEL1 TOGGLE\n")
 
 
-@eventually
 def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
     """The candidate window on the screen shows the replayed engine's."""
     def composed(text: str) -> bool:  # the last key's candidates are on the screen
@@ -1065,9 +1045,7 @@ def ime_end(session: Session, where: Windows, tools: dict, learned: Path | None)
     session.type("exit\n")
     if session.finish() != 0:
         raise AssertionError("the session failed")
-    deadline = time.monotonic() + 10
-    while "OK_IME exit=0" not in session.text() and time.monotonic() < deadline:
-        time.sleep(0.1)
+    # finish() has waited for exit and drained stdout to EOF.
     text = session.text()
     if "OK_IME exit=0" not in text or "OK_IME fail" in text:
         raise AssertionError("wlime did not end with the session:\n" + text[-2000:])
@@ -1184,6 +1162,7 @@ def main() -> int:
     parser.add_argument("--backend", choices=("wayland", "native"), default="wayland")
     parser.add_argument("--kernel-sdk", type=Path)
     parser.add_argument("--scanner", type=Path)
+    parser.add_argument("--compositor", type=Path, help="reuse the compositor built by the hosted model tests")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
@@ -1204,13 +1183,19 @@ def main() -> int:
     status = 0
     sanitize = ["--sanitize"] if args.sanitize else []
     backend = ["--backend", "native", "--kernel-sdk", str(args.kernel_sdk)] if native else ["--scanner", str(args.scanner)]
+    compositor_build = args.compositor.resolve() if args.compositor else out / "compositor"
+    if args.compositor:
+        manifest = json.loads((compositor_build / "manifest.json").read_text())
+        if (native or manifest.get("name") != "compositor-host" or manifest.get("cc") != args.cc or
+                manifest.get("sanitize") is not args.sanitize):
+            parser.error("the hosted compositor must match the Wayland model compiler and sanitizer configuration")
     try:
         run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", *backend,
              "--archives", str(args.archives), "--fonts", str(args.fonts), "--cc", args.cc, "--cxx", args.cxx,
              "--out", str(out / "build"), *sanitize], log)
-        if not native:
+        if not native and not args.compositor:
             run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
-                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
+                 "--archives", str(args.archives), "--cc", args.cc, "--out", str(compositor_build), *sanitize], log)
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
@@ -1270,10 +1255,10 @@ def main() -> int:
             return 0
         env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
-               "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
+               "XKB_ROOT": str(compositor_build / "stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),
                "OKGUI_SETTINGS": str(out / "no-settings.conf")}
-        compositor = out / "compositor/stage/bin/compositor"
+        compositor = compositor_build / "stage/bin/compositor"
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, tools, env)
         result["results"]["packages"] = scenario_packages(out / "packages", compositor, tools, env)
