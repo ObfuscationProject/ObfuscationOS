@@ -44,6 +44,8 @@
 #endif
 
 #define COPY_LIMIT (16u << 20)
+/* What wledit takes on its command line. */
+#define EDITOR_PATH_MAX 500
 
 struct app
 {
@@ -163,6 +165,18 @@ static int real_copy(void* context, const char* from, const char* to)
     {
         error = gui_durable_create(to, data, length);
     }
+    struct stat source, made;
+    if (!error && !stat(from, &source) && !stat(to, &made))
+    {
+        /* A program stays one: who may read the copy may run it if the source
+         * could be run. Nobody gains what the source did not give. The copy is
+         * complete without this, so a file system without modes is no error. */
+        mode_t mode = (made.st_mode | (made.st_mode & 0444) >> 2) & source.st_mode & 0777;
+        if (mode != (made.st_mode & 0777))
+        {
+            (void)!chmod(to, mode);
+        }
+    }
     free(data);
     return error;
 }
@@ -188,6 +202,11 @@ static int real_mkdir(void* context, const char* path)
 static int real_open(void* context, const char* path)
 {
     struct app* app = context;
+    if (strlen(path) >= EDITOR_PATH_MAX)
+    {
+        report_pair("open", path, NULL, ENAMETOOLONG);
+        return ENAMETOOLONG;
+    }
     int error = 0;
     pid_t child = fork();
     if (child < 0)

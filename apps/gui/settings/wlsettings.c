@@ -42,6 +42,7 @@ struct app
     struct gui_display_client controls;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
+    int on_display_page;
 };
 
 static int fail(const char* step)
@@ -76,8 +77,24 @@ static int real_save(void* context, const char* key, const char* value)
     return error;
 }
 
+static void connect_display(struct app* app)
+{
+    app->controls.fd = getenv("OK_DESKTOP") ? gui_display_connect() : -1;
+    if (app->controls.fd >= 0 && gui_window_watch(app->window, app->controls.fd, POLLIN))
+    {
+        close(app->controls.fd);
+        app->controls.fd = -1;
+    }
+}
+
 static void after_event(struct app* app)
 {
+    /* The compositor may have been replaced since: opening the page asks again. */
+    if (app->prefs.display_page && !app->on_display_page && app->controls.fd < 0)
+    {
+        connect_display(app);
+    }
+    app->on_display_page = app->prefs.display_page;
     if (app->prefs.retitled)
     {
         app->prefs.retitled = 0;
@@ -309,12 +326,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
-    app.controls.fd = getenv("OK_DESKTOP") ? gui_display_connect() : -1;
-    if (app.controls.fd >= 0 && gui_window_watch(app.window, app.controls.fd, POLLIN))
-    {
-        close(app.controls.fd);
-        app.controls.fd = -1;
-    }
+    connect_display(&app);
     char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
     report_hex(title_hex, sizeof(title_hex), app.chrome.name);
     report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
