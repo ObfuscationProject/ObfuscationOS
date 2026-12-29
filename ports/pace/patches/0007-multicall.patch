@@ -1,0 +1,19 @@
+Optionally share one static executable for paced and the example client on size-limited systems.
+
+--- a/apps/paced/main.cpp
++++ b/apps/paced/main.cpp
+@@ -501,6 +501,14 @@
+ 
+ int main(int argc, char** argv)
+ {
++#ifdef PACED_INCLUDE_CLIENT
++    // Share the static protocol stack on systems with a package size limit.
++    if (argc && std::filesystem::path(argv[0]).filename() == "pace-get")
++    {
++        extern int pace_get(int, char**);
++        return pace_get(argc, argv);
++    }
++#endif
+     const std::string_view action = argc > 1 ? argv[1] : "";
+     if (argc == 2 && action == "--version")
+     {

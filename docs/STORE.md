@@ -1,8 +1,10 @@
 # Additional store packages
 
-These optional programs use pinned upstream sources. A signed product seed
-can offer them offline without preinstalling them. All ten profiles
-use the static musl 1.2.5 build from [ports](../ports/README.md).
+These optional programs use pinned upstream sources and static musl 1.2.5 on
+all ten profiles. A signed product seed can offer them offline without
+preinstalling them. [PACE](PACE.md) carries a native platform patch series and
+uses the static libraries in the shared musl sysroot. The other recipes below
+use the [static musl build](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
 
 | Package | Fetch these ports | Contents |
@@ -12,8 +14,14 @@ Descriptors stay planned with no qualified profiles until guest runs.
 | nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and three terminfo entries |
 | neovim | `tools/ports.py order neovim` | Neovim 0.13.0, `nvim`, Lua 5.1, eight static parsers and a compact runtime |
 | mbedtls | mbedtls, cacert | Mbed TLS 3.6.8, Mozilla roots dated 2026-12-03 and `https-fetch` |
+| pace | pace, libstdcxx, openssl, zlib, cacert, tomlplusplus, doctest | PACE 1.3.11, paced, pace-get, static SDK and roots |
 
 ## Build and verify
+
+For PACE follow [the offline C++ build](PACE.md#offline-build) with
+`tools/build_pace.py`. Its package uses the same guest runner and producer
+record. Keep the test fixtures beside the package for that run. The
+following build commands cover the other four recipes.
 
 The descriptor notes link to published hashes. Verify each URL, release and
 SHA-256 against upstream before qualification. Fetch rechecks the bytes.

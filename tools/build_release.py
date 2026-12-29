@@ -85,6 +85,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             required.add("COPYING")
         if name == "python":
             required.update(("LICENSE", "Doc/license.rst"))
+        if name == "pace":
+            required.update(("LICENSE", "src/crypto/vendor/bearssl/LICENSE.txt",
+                             "src/crypto/vendor/blake3/LICENSE-CC0", "src/gateway/content_hash.hpp"))
         if name == "zlib":
             required.add("LICENSE")
         if name == "freetype":

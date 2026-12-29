@@ -70,6 +70,15 @@ The libuv build uses the small UDP error queue layout in
 See [Neovim](../docs/STORE.md#neovim) for the runtime subset, Linux
 personality requirements and hosted and guest checks.
 
+[PACE 1.3.11](../docs/PACE.md) uses `tools/build_pace.py` and the ordered
+patches in `pace/port.json`. Its archive has the case-sensitive source root
+`PACE-1.3.11` (`source_name`). OpenSSL 3.5.7 uses a local Configure target,
+tomlplusplus 3.4.0 supplies gateway headers and doctest 2.5.3 supplies the
+test harness. Use the matching shared musl and libstdc++ builds. The
+i386-elf C++ headers adapt size_t and ptrdiff_t to GCC's built-in types
+for both library and consumers. Rebuild the C++ runtime before using that
+profile. This ABI is specific to this toolchain.
+
 ## Toolchain: freestanding-GCC fallback
 
 Until SysToolchain 0.2.0 ships the `<arch>-linux-musl` family, ports build with

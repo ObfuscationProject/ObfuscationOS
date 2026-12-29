@@ -91,6 +91,10 @@ the reruns are listed in the receipt.
 
 ## Blockers and limits
 
+These results describe the recorded revision. The later [PACE port](../PACE.md)
+adds an i386-elf C++ type header for a consistent toolchain-specific static
+build. It leaves the Linux C++ ABI issue and guest qualification open.
+
 - i386: blocked by the compiler. The SysToolchain 0.1.0 `i386-elf` GCC types
   `size_t` as `long unsigned int` and `ptrdiff_t` as `long int`
   (`__SIZE_TYPE__`, `__PTRDIFF_TYPE__`), while musl's i386 ABI and Linux use

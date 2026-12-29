@@ -96,6 +96,14 @@ def extract(archive: Path, directory: Path) -> Path:
     return directory / TOP
 
 
+def i386_headers(root: Path) -> Path:
+    """Use the compiler's size and difference types throughout this C++ ABI."""
+    path = root / 'bits/alltypes.h'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PORT.parent / 'i386-alltypes.h', path)
+    return root
+
+
 def write_adapter(work: Path, compiler: Path, flags: list[str], include: list[Path], startfiles: list[Path],
                   libraries: list[Path]) -> tuple[Path, Path]:
     """Shell adapters for libstdc++-v3's configure and build (C and C++)."""
@@ -220,7 +228,10 @@ def build(args) -> dict:
                 'compile-ppc-eabi', work)
             libraries.insert(0, stub)
             record['runtime']['ppc_eabi_stub'] = digest(stub)
-        cc, cxx = write_adapter(work, compiler, profile, [sysroot / 'usr/include', builtin], startfiles, libraries)
+        include = [sysroot / 'usr/include', builtin]
+        if args.arch == 'i386':
+            include.insert(0, i386_headers(work / 'i386'))
+        cc, cxx = write_adapter(work, compiler, profile, include, startfiles, libraries)
         build_dir = work / 'build'
         build_dir.mkdir()
         tools = {name: toolchain / 'bin' / f'{triple}-{name}' for name in ('ar', 'ranlib', 'nm', 'ld')}
@@ -249,6 +260,8 @@ def build(args) -> dict:
         else:
             record['runtime']['link_libraries'] = [*map(str, runtimes), str(libgcc)]
         run(['make', 'install', 'DESTDIR=' + str(output / 'stage')], 'install', build_dir)
+        if args.arch == 'i386':
+            i386_headers(output / 'stage/usr/include/c++' / VERSION / HOSTS[args.arch])
         # The compiler's multilib OS directory decides where make install puts
         # the archives (lib, lib64, lib/nof, lib/rv64imafdc/lp64d); exactly one.
         found = sorted((output / 'stage/usr').rglob('libstdc++.a'))
@@ -290,6 +303,10 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str, shared_manifest_sha2
     for name in (library + '/libstdc++.a', library + '/libsupc++.a'):
         if record['files'].get(name) != digest(build_dir / name):
             raise ValueError('libstdc++ artifact differs from its manifest: ' + name)
+    if arch == 'i386':
+        shim = 'stage/usr/include/c++/' + VERSION + '/' + HOSTS[arch] + '/bits/alltypes.h'
+        if record['files'].get(shim) != digest(PORT.parent / 'i386-alltypes.h') or digest(build_dir / shim) != record['files'][shim]:
+            raise ValueError('i386 C++ type header differs from the port')
     if digest(Path(record['runtime']['libgcc'])) != record['runtime']['libgcc_sha256']:
         raise ValueError('compiler libgcc changed since the libstdc++ build')
     return record

@@ -20,6 +20,12 @@ PROTOCOLS = {"wayland": ("protocol/wayland.xml",),
 PYTHON_NOTICES = {"python/LICENSE": "LICENSE", "python/license.rst": "THIRD-PARTY.rst", "zlib/LICENSE": "ZLIB"}
 
 
+# Names agree with build_release.licences. PACE includes two vendored libraries and an xxHash notice.
+PACE_NOTICES = ("pace/LICENSE", "pace/LICENSE.txt", "pace/LICENSE-CC0", "pace/content_hash.hpp",
+                "openssl/LICENSE.txt", "tomlplusplus/LICENSE", "doctest/LICENSE.txt", "zlib/LICENSE",
+                "musl/COPYRIGHT", "libstdcxx/COPYING3", "libstdcxx/COPYING.RUNTIME", "cacert/NOTICE")
+
+
 def check_fingerprints(fingerprints: list[str]) -> None:
     policy = json.loads(KEYS.read_bytes())
     roles = ("primary", "rotation")
@@ -75,6 +81,9 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
     elif filename == okpkg.package_filename("python", descriptors["python"]["version"]):
         builder, license, direct = "build_python", descriptors["python"]["license"], ["python"]
         embedded = {name: "python/" + leaf for name, leaf in PYTHON_NOTICES.items()}
+    elif "pace" in descriptors and filename == okpkg.package_filename("pace", descriptors["pace"]["version"]):
+        builder, license, direct = "build_pace", descriptors["pace"]["license"], ["pace"]
+        embedded = {name: name for name in PACE_NOTICES}
     elif filename == "wayland-bridge-1.0.okpkg":
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
@@ -117,7 +126,7 @@ def embedded_notices(blob: bytes, paths: dict) -> dict:
 
 
 def check_embedded_recipe(filename: str, blob: bytes, record: dict) -> None:
-    if store_name(filename) or (filename.startswith("python-") and "recipe" in record):
+    if store_name(filename) or (filename.startswith(("python-", "pace-")) and "recipe" in record):
         expected = recipe(filename, ports.load(), blob)
         if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
             raise ValueError(f"producer differs from package recipe for {filename}")
@@ -170,6 +179,9 @@ def source_inventory(catalogue: dict) -> dict:
         if store:
             from build_store import RECIPES
             inputs.update((ROOT / "tools/build_python.py", *RECIPES[store].inputs))
+    if "pace" in names:
+        from build_pace import recipe_files
+        inputs.update(recipe_files())
     for name in names:
         port = descriptors[name]
         if (not re.fullmatch("[0-9a-f]{64}", port["sha256"]) or not port["archive"] or not port["version"]
