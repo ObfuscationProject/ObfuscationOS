@@ -59,7 +59,13 @@ jobs:
           xmake-version: latest
       - name: Install QEMU runtime libraries
         run: |
-          .github/apt.sh libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+          # This job checks out the kernel, so .github/apt.sh is not here.
+          for attempt in 1 2 3; do
+            sudo timeout -k 10 120 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 update &&
+              sudo timeout -k 10 300 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 install -y \
+                libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0 && break
+            [[ $attempt != 3 ]]
+          done
       - name: Key the package by host, target and kernel build configuration
         id: recipe
         run: echo "key=systoolchain-0.1.1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.arch }}-${{ hashFiles('xmake.lua', 'xmake/arch.lua') }}" >> "$GITHUB_OUTPUT"
