@@ -14,8 +14,8 @@ an archive rescue root on missing disks or non-ext4 images.
 initialised inode tables and journal, and the explicit features
 `has_journal,extent,filetype,sparse_super,large_file,metadata_csum,dir_index`
 with a 4 MiB internal journal (32 MiB image). The kernel mounts it with its
-durable writer: every operation is one JBD2 transaction in ordered mode, a
-mount replays committed transactions and reclaims orphans, and the writer
+durable writer in ordered mode. Several operations can share one JBD2
+transaction. A mount replays committed transactions and reclaims orphans, and the writer
 keeps `metadata_csum`, grows extent trees and turns large directories into
 htrees (Kernel `docs/qualification/EXT4_DURABLE_WRITER.md`).
 

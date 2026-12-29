@@ -60,9 +60,22 @@ class PinTests(unittest.TestCase):
 class FontSetTests(unittest.TestCase):
     def test_guide_pages(self):
         pages = build_desktop.guide_pages()
+        self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
-        self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
+        for page in pages.values():
+            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 14)])
+            self.assertIn("admin pkg -r http://HOST/PATH update", page)
+        shortcuts = r"Ctrl\+(?:Shift\+)?[A-Za-z]+|Page (?:Up|Down)|Backspace|Space|\bF[257]\b"
+        for row in build_desktop.GUIDE_ZH.read_text(encoding="utf-8").splitlines():
+            english, chinese = row.split("\t")
+            self.assertCountEqual(re.findall(shortcuts, english), re.findall(shortcuts, chinese), english)
+            # "Enter your password" names no key.
+            self.assertEqual(english.lower().count("press enter"), chinese.count("Enter"), english)
+        self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text().splitlines())
+        editor = (ROOT / "apps/gui/editor/main.c").read_text()
+        for name in pages:
+            self.assertIn(f'"/usr/share/desktop-apps/{name}"', editor)
         for native in (True, False):
             sources = build_desktop.source_hashes(native)
             for path in (build_desktop.GUIDE, build_desktop.GUIDE_ZH):
@@ -70,6 +83,17 @@ class FontSetTests(unittest.TestCase):
         glyphs = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
         for page in pages.values():
             self.assertFalse({ord(c) for c in page if c != "\n"} - glyphs)
+
+    def test_incomplete_guide(self):
+        block = "<!-- guide -->\nHelp\n<!-- /guide -->"
+        row = "Help\t帮助\n"
+        with patch.object(build_desktop, "GUIDE") as guide, patch.object(build_desktop, "GUIDE_ZH") as translations:
+            for source, rows in ((block, ""), (block, "Help\t  \n"), (block, "Help\tHelp\n"),
+                                 (block, row * 2), (block, row + "Old\t旧\n"), (block * 2, row)):
+                with self.subTest(source=source, rows=rows), self.assertRaises(ValueError):
+                    guide.read_text.return_value = source
+                    translations.read_text.return_value = rows
+                    build_desktop.guide_pages()
 
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
@@ -320,6 +344,12 @@ class AdmissionTests(unittest.TestCase):
                 target = entries / launcher.name
                 target.write_bytes(launcher.read_bytes())
                 files[target.relative_to(directory).as_posix()] = build_desktop.wl.digest(target)
+            guides = stage.parent / "share/desktop-apps"
+            guides.mkdir()
+            for name, page in build_desktop.guide_pages().items():
+                target = guides / name
+                target.write_text(page, encoding="utf-8")
+                files[target.relative_to(directory).as_posix()] = build_desktop.wl.digest(target)
         if changes.get("backend") == "native":
             dictionary = stage.parent / "share/okgui/pinyin.dat"
             dictionary.parent.mkdir(parents=True)
@@ -435,6 +465,22 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
 
+    def test_guide_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory), launchers=True)
+            manifest = build_desktop.admit(build, digest, "x86_64")
+            for name in build_desktop.guide_pages():
+                relative = f"stage/share/desktop-apps/{name}"
+                for missing in (True, False):
+                    files = manifest["files"].copy()
+                    if missing:
+                        del files[relative]
+                    else:
+                        files[relative] = hashlib.sha256(b"stale").hexdigest()
+                    with self.subTest(name=name, missing=missing), self.assertRaisesRegex(SystemExit, name):
+                        stage_rootfs.stage_desktop(build / "out", SimpleNamespace(),
+                                                   {"compositor": None, "desktop": dict(manifest, files=files)})
+
     def test_calculator_image(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -454,6 +500,8 @@ class AdmissionTests(unittest.TestCase):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
             self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
             self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
+            for name, page in build_desktop.guide_pages().items():
+                self.assertEqual((out / "usr/share/desktop-apps" / name).read_text(encoding="utf-8"), page)
             del manifest["files"]["stage/share/applications/calc.desktop"]
             with self.assertRaisesRegex(SystemExit, "calc.desktop"):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})

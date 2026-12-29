@@ -2,9 +2,10 @@
 
 Per-slice qualification notes for ObfuscationOS. Each file records one bounded
 implementation slice, its exact scope, its tests and its limits at the time it was
-qualified. They are historical records: `../GUI.md`, `../STORAGE.md`, `../VIRTIO_*.md`,
-`../native-*.md` and `../plans/` describe current behavior, and the ledger-driven
-`../plans/STATUS.md` is the capability matrix. Execution receipts live in the
+qualified. They are historical records. See the [system map](../ARCHITECTURE.md)
+for current behavior, the [index](../README.md) for individual guides
+and the [generated matrix](../plans/STATUS.md) for ledger entries.
+Execution receipts live in the
 separate ObfuscationEvidence repository.
 
 | File | Subject |

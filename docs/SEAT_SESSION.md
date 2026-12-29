@@ -16,8 +16,9 @@ who holds it or revoke it from outside: only the holder's RELEASE, its exit
 or the kernel rescue chord (Ctrl+Alt+Backspace) end it. The kernel creates
 the seat nodes (`/dev/seat0`, `/dev/display*`, `/dev/input/event*`)
 `root:root` 0600 and lets root change their owner and mode; whoever can open
-`/dev/seat0` may ACQUIRE a free lease, and whoever can open an event node may
-read it. Access is therefore decided when the node is opened.
+`/dev/seat0` may ACQUIRE a free lease. Device permissions govern opens.
+On native windows the kernel routes input to windows. The compositor
+does not need to read the raw keyboard to paint the scene.
 
 ## Who may use the seat
 
@@ -30,9 +31,9 @@ read it. Access is therefore decided when the node is opened.
   (`ERROR code=permission` for any other `OPEN`), so nobody else can queue
   for the seat or make the holder give it up.
 
-A user's program can so neither take the screen nor read the keyboard, even
-while the lease is free. Everything it shows or reads goes through the
-compositor.
+An ordinary application cannot use those nodes to take the screen or read
+the keyboard. Native clients exchange buffers and input events with the
+window service. Wayland clients talk to their compositor.
 
 The broker therefore arbitrates by protocol and enforces by process
 lifetime: it ENABLEs one client at a time, which then acquires the lease
@@ -635,8 +636,11 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 ## The graphical image
 
 `config/services-desktop.conf` is the service graph: console (getty and
-login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. On native windows,
+login), devd, logd, timed, resolved, netd, admind, seatd after devd,
+sessiond after seatd, and the compositor (71) after sessiond. The stager
+selects `/bin/window-compositor` for native windows. It signals PID 1
+when the seat broker acknowledges registration. The Wayland program
+`/bin/compositor` signals after first presentation. On native windows,
 PID1 also starts [audiod](qualification/DESKTOP_AUDIO.md) as audio (73)
 after sessiond. Sessiond grants playback only after showing a user desktop,
 revokes it at the start of locking and on logout, and keeps the inherited
@@ -651,7 +655,7 @@ network programs are configured; without one of the three builds the image has
 Compositor and desktop admission checks current source, driver and linker
 inputs as well as the pinned manifests and artifacts. For the graphical
 graph, staging requires matching build modes and protocol capabilities.
-The compositor provides first-map status and reports seat revocation.
+The Wayland compositor provides first-map status and reports seat revocation.
 The greeter uses combined enrollment and the desktop acknowledges startup.
 The native daemons identify the corresponding protocols in their ready
 records. Rebuild mismatched components together. There is no run-time

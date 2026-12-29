@@ -21,7 +21,7 @@ Descriptors stay planned with no qualified profiles until guest runs.
 For PACE follow [the offline C++ build](PACE.md#offline-build) with
 `tools/build_pace.py`. Its package uses the same guest runner and producer
 record. Keep the test fixtures beside the package for that run. The
-following build commands cover the other four recipes.
+following build commands cover the other five recipes.
 
 The descriptor notes link to published hashes. Verify each URL, release and
 SHA-256 against upstream before qualification. Fetch rechecks the bytes.
@@ -29,7 +29,7 @@ Use a checkout with the new descriptors tracked, as required by the ports
 inventory check, or an exported source tree.
 
 ```sh
-for name in sqlite lua nano ncurses mbedtls cacert; do
+for name in $(python3 -B tools/ports.py order sqlite lua nano neovim mbedtls); do
     python3 -B tools/ports.py fetch --name "$name" --dir ARCHIVES
 done
 python3 -B tools/build_store.py --name all --arch x86_64 --mode release \
@@ -70,7 +70,7 @@ The guest installs from a signed repository, exercises the program before
 and after a synced power cut, verifies the package, removes it and checks
 the disk and exports. Keep results outside the OS tree.
 
-The `store-packages` CI job builds the set on all ten profiles and runs
+The `store-packages` CI job builds the five `RECIPES` entries on all ten profiles and runs
 this guest check for each package on x86_64 and arm32.
 
 ## Add a package

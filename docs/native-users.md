@@ -1,11 +1,10 @@
 # Bounded ordinary-account registry
 
-This candidate supplies ordinary-account metadata persistence for the serialized
-native console-login leader. It preserves the existing first-administrator
-`accounts.db` version 1 bytes, enrollment and password-rotation policy. It does
-not itself authenticate, create home directories, change process credentials or
-start a session. Hosted controls are separate from native execution and disk
-durability evidence.
+The [login code](../apps/login), [session service](SEAT_SESSION.md) and
+[administrator service](ADMIN.md) share the ordinary-account registry.
+The registry stores metadata separately from the administrator's
+`accounts.db`. Authentication, home creation and process credentials
+are separate operations.
 
 The independent `/etc/users.db` version 1 registry contains at most sixteen
 ordinary users in at most 4096 file bytes. Each record has a canonical existing

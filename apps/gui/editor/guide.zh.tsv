@@ -1,8 +1,54 @@
 Desktop quick guide	桌面快速指南
-Open Desktop to start a program. Click its panel button to minimise or restore it.	点击“桌面”启动程序。点击面板上的窗口按钮可最小化或恢复窗口。
-In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.	在文件管理器中按回车键打开文件夹、文本文件或支持的图片。按退格键返回上一级。
-In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.	在文本编辑器中按 Ctrl+N 新建文档，按 Ctrl+S 保存，按 Ctrl+Shift+S 另存为新文件。
-Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.	按 Ctrl+C 复制，按 Ctrl+V 粘贴。在终端中使用这两个快捷键时还要按住 Shift。
-Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.	按 Ctrl+空格键切换拼音输入法。输入拼音后按空格键选择第一个候选字。
-Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.	打开设置更改语言、壁纸或密码。使用电源菜单锁屏、注销或关机。
-Press Ctrl+Q to close this guide.	按 Ctrl+Q 关闭本指南。
+Help opens in Text Editor. Use Page Down and Page Up to read. Press Ctrl+F to search. Press Ctrl+Q to close.	帮助在文本编辑器中打开。 按 Page Down 和 Page Up 翻页。 按 Ctrl+F 查找，按 Ctrl+Q 关闭。
+1 / First start	1 / 首次启动
+On a new desktop disk, choose a name. Use 1-31 characters. Start with a-z or _. You can also use digits and - after that.	首次使用新桌面磁盘时，取一个名字。 用 1-31 个字符。 以 a-z 或 _ 开头，之后也可用数字和 -。
+The names root, display, greeter and audio are reserved. Use the button at the lower left to switch languages.	不能使用 root、display、greeter 和 audio 这些保留名称。 用左下角的按钮切换语言。
+Type the same password twice. Choose Create account. Your files go in /home/NAME. Replace NAME with your login name.	输入两次相同的口令。 选择“创建账户”。 文件放在 /home/NAME 中。 把 NAME 换成登录名。
+Use the US keyboard. Passwords take 1-128 printable ASCII characters. Ctrl+U clears the password field.	使用美式键盘。 口令为 1-128 个可打印的 ASCII 字符。 按 Ctrl+U 清空口令栏。
+The administrator, root, starts with the same password. Change it separately.	管理员 root 的初始口令和你的一样。 请单独更改。
+Next time, select your name. Enter your password and choose Log in. On the lock screen choose Unlock.	下次启动时，选择你的名字。 输入口令并选择“登录”。 在锁屏界面选择“解锁”。
+2 / Desktop	2 / 桌面
+Click Desktop on the top panel. Use Page Down or Page Up for more programs. Pick one with the arrow keys and press Enter.	点击顶部面板上的“桌面”。 按 Page Down 或 Page Up 查看更多程序。 用方向键选择，按 Enter 启动。
+Click a window's panel button to bring it forward. Click again to minimise it. This guide uses the default names.	点击面板上的窗口按钮把窗口移到前面。 再点一次可最小化。 本指南使用默认名称。
+3 / Files and text	3 / 文件与文本
+In Files, select a folder, text file or picture in the list. Press Enter to open it. Backspace goes up one folder.	在文件管理器列表中选中文件夹、文本文件或图片。 按 Enter 打开。 按 Backspace 返回上一级。
+Press Ctrl+N in Files. Replace the name in the field. Press F7 to create that folder. To rename an item, select it first, change the name and press F2.	在文件管理器中按 Ctrl+N。 改写名称栏。 按 F7 新建该文件夹。 要重命名，先选中项目，改写名称后按 F2。
+In Text Editor, press Ctrl+N for a new document. Ctrl+S saves. Ctrl+Shift+S lets you choose a new name.	在文本编辑器中按 Ctrl+N 新建文档。 按 Ctrl+S 保存。 按 Ctrl+Shift+S 可另存为新文件。
+4 / Terminal	4 / 终端
+Open Terminal. Type pwd and press Enter to see your folder. Try ls to list files. Type exit to leave the shell.	打开终端。 输入 pwd 并按 Enter 查看当前目录。 用 ls 列出文件。 输入 exit 退出命令行。
+Select text. Use Ctrl+Shift+C to copy and Ctrl+Shift+V to paste in Terminal. In Text Editor use Ctrl+C and Ctrl+V.	选中文本。 在终端中按 Ctrl+Shift+C 复制，按 Ctrl+Shift+V 粘贴。 在文本编辑器中用 Ctrl+C 和 Ctrl+V。
+5 / Packages	5 / 软件包
+Open Package Manager. Reload (F5) reads the local list. Choose Available. Press Ctrl+F to search. Select a package and choose Install.	打开软件包管理器。 “刷新”(F5) 读取本地列表。 选择“可用”。 按 Ctrl+F 搜索。 选中软件包，选择“安装”。
+Under Updates, choose a package and click Update. To remove one, choose Installed, select it and click Remove. Check the names, versions and space needed.	在“更新”中选择软件包并点击“更新”。 要移除软件包，选择“已安装”，选中软件包并点击“移除”。 核对名称、版本和所需空间。
+Choose Continue. Enter the administrator's password. Wait for the result. Stop safely can take time. Changes already made stay.	选择“继续”并输入管理员口令。 等待结果。 “安全停止”可能需要一些时间。 已完成的更改会保留。
+Check online needs a network and a repository. Some images have no catalogue. Run installed commands in Terminal. Only some packages add a launcher entry.	“在线检查”需要已配置的软件仓库和网络。 有些系统映像没有软件目录。 在终端中运行安装的命令。 只有部分软件包会添加启动项。
+To set a repository, replace HOST/PATH with its address. In Terminal run this command.	要设置软件仓库，请将 HOST/PATH 换成仓库地址。 在终端中运行以下命令。
+admin pkg -r http://HOST/PATH update	命令为 admin pkg -r http://HOST/PATH update
+6 / Accounts and passwords	6 / 账户与口令
+In Settings choose Password. Enter your current password and the new one twice. Choose Change password. Use the new one to unlock.	在设置中选择“口令”。 输入当前口令，再输入两次新口令。 选择“更改口令”。 解锁时使用新口令。
+This leaves root's password alone. To change it, open Terminal. Run admin passwd root. Enter the administrator's password. Type the new one twice.	这不会更改 root 的口令。 要更改它，在终端中运行 admin passwd root。 输入管理员口令，再输入两次新口令。
+To add another user, type :useradd at the serial console's Login: prompt. Give the administrator's name and password. Follow the prompts.	要添加用户，在串口控制台的 Login: 提示下输入 :useradd。 输入管理员名称和口令。 按提示操作。
+7 / Network	7 / 网络
+Click the network indicator on the panel. Look for an address. The release asks for one automatically using DHCP. A development image can start offline.	点击面板上的网络图标。 查看是否有地址。 发行版会通过 DHCP 自动请求地址。 开发版启动时可能处于离线状态。
+If you see "Waiting for an address." try again later. An address alone does not mean you can reach an online store.	如果看到“正在等待地址。”，请稍后再试。 有地址也不一定能访问在线软件仓库。
+8 / Sound	8 / 声音
+In Settings choose Sound. Select Master. Adjust with -5% or +5%. Use Mute / on to toggle sound. Choose Test sound.	在设置中选择“声音”。 选中“总音量”。 用 -5% 或 +5% 调节。 用“静音切换”开关声音。 选择“测试声音”。
+"Sound unavailable." means the controls cannot reach playback. Check that the machine was started with sound enabled.	“声音不可用。”表示无法控制播放。 检查启动机器时是否启用了声音。
+9 / Keyboard and languages	9 / 键盘与语言
+Choose a language under Language in Settings. Auto follows the system. Reopen programs to see the change.	在设置的“语言”下选择语言。 “自动”跟随系统。 重新打开程序查看更改。
+In a text field, Ctrl+Space switches pinyin on or off. Type a syllable. Press Space for the highlighted choice or type a candidate number.	在文本框中按 Ctrl+Space 切换拼音。 输入拼音。 按 Space 选择高亮项，或输入候选项编号。
+Page Up and Page Down change candidate pages. Password fields use direct input.	用 Page Up 和 Page Down 翻动候选页。 口令栏直接输入。
+10 / Screenshots	10 / 截图
+On the native desktop, open Screenshot from Desktop. Choose Whole screen, Active window or Rectangle. Click Capture.	在原生桌面上，从“桌面”打开“截图”。 选择“整个屏幕”、“活动窗口”或“矩形区域”。 点击“截图”。
+For a rectangle, drag on the preview and choose Save. Look in ~/Pictures for the PNG or choose Show in Files.	截取矩形时，在预览图上拖动并选择“保存”。 到 ~/Pictures 查找 PNG，或选择“在文件中显示”。
+11 / A program stops responding or closes	11 / 程序无响应或退出
+Wait for any save to finish. In Task Manager select the stuck program. Choose End task. Check the name before you confirm.	保存较慢时，请等它完成。 在任务管理器中选中无响应的程序。 选择“结束任务”。 确认前核对名称。
+Use Force end only as a last resort. Unsaved work can be lost.	只在万不得已时使用“强制结束”。 未保存的工作可能会丢失。
+After a crash, choose Open again if offered. Otherwise start the program from Desktop. Check the last saved file.	崩溃后，如果出现“重新打开”，请选择它。 否则从“桌面”启动程序。 检查上次保存的文件。
+12 / Leaving safely	12 / 安全退出
+Click the power button on the right of the panel. Lock keeps your session. To switch users, save your work and choose Log out.	点击面板右侧的电源按钮。 “锁屏”保留会话。 要切换用户，请先保存工作再选择“注销”。
+Save your work. Close programs. Choose Shut down. Confirm with Shut down or Ask to close. If you see Force exit, choose Cancel to check your work.	先保存并关闭程序，再选择“关机”。 用“关机”或“请求关闭”确认。 如果出现“强制退出”，请选择“取消”并检查工作。
+Wait for power off. Closing the machine window cuts power and can lose data.	等待机器关机。 直接关闭虚拟机窗口会切断电源，可能丢失数据。
+13 / Alpha limits	13 / 测试版限制
+Keep copies of important files outside this disk. Run only programs you trust. They can read your files. Only one desktop is visible at a time. Network and sound depend on the devices provided.	请在此磁盘以外备份重要文件。 只运行可信的程序。 它们可以读取你的文件。 一次只能显示一个桌面。 网络和声音取决于提供的设备。
+Screenshots are unavailable at login, while locked and on the Wayland desktop. Press Ctrl+Q to close this guide.	登录界面、锁屏时和在 Wayland 桌面上无法截图。 按 Ctrl+Q 关闭本指南。

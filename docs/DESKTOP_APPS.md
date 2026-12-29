@@ -1,24 +1,16 @@
-# Desktop applications (WT3.3)
+# Desktop applications
 
-`feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
-okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
-decision 0006), the terminal `wlterm`, the editor `wledit`, the calculator `wlcalc`, the file manager
-`wlfiles`, the picture viewer `wlviewer`, the log viewer `wllogs`, the task manager `wltasks`,
-Screenshot `wlshot`, Package Manager `wlpkg`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
-separate static musl Wayland clients of the compositor; the display-name
-registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
-fun names opt-in, proper names for platform technology) with its
-`desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0008)
-from one theme header, `lib/gui/theme.h`. Results:
-docs/qualification/DESKTOP_APPS.md. The login screen and the desktop around
-these windows are in docs/DESKTOP_SHELL.md. The plan's exit (the scripted novice
-workflow: login, network, copy, save, reopen, lock, shut down) needs the
-WT3.5 session services and is not this increment; Tasks follows on the same
-toolkit.
+The [desktop shell](DESKTOP_SHELL.md), greeter and applications are separate
+static musl programs. They share okgui, FreeType, HarfBuzz, subset Noto fonts
+and [one theme](design/ART_DIRECTION.md). The [name registry](NAMING.md)
+supplies plain names by default and optional fun names.
 
-The image uses [native windows](#native-programs) by default. The Wayland
-build described next has the same application sources and another window
-backend; select it with `--desktop_backend=wayland`.
+The distribution uses [native windows](#native-programs) and
+[pinyin](NATIVE_IME.md) by default. The process example below uses the
+alternative [Wayland compositor](COMPOSITOR.md) with `wlime`. Select that
+image with `--desktop_backend=wayland`. See the
+[original application results](qualification/DESKTOP_APPS.md) and the
+[current system map](ARCHITECTURE.md).
 
 ## Processes
 
@@ -32,14 +24,14 @@ backend; select it with `--desktop_backend=wayland`.
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
-Every program is a static Linux-personality musl executable; the compositor
-holds the seat0 lease. The compositor's runtime directory is `/run/wayland`
+These clients and the compositor are static Linux-personality musl
+executables. The compositor holds the seat0 lease. The compositor's runtime directory is `/run/wayland`
 by default (`--runtime-dir`): `/run` is in the kernel's RAM namespace on the
 ext4 root and on the boot-archive root, so its sockets never outlive a boot.
 
 ## okgui (lib/gui)
 
-C11, one header (`gui.h`), no global state:
+The C11 application interface is in [gui.h](../lib/gui/gui.h).
 
 | File | Content |
 | --- | --- |
@@ -52,7 +44,7 @@ C11, one header (`gui.h`), no global state:
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
-| `native/` | the optional program backend on `/dev/windows`, including shared pictures, input, clipboard and frame pacing |
+| `native/` | the default program backend on `/dev/windows`, including shared pictures, input, clipboard and frame pacing |
 | `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors; the title bar moves the window; double and triple clicks |
 | `textinput.c`, `preedit.c` | the window's text input on `zwp_text_input_v3` 1, and the preedit as the widgets draw it; see below |
 | `clipboard.c` | the window's clipboard on `wl_data_device_manager` 3: offers and reads `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`; see below |
@@ -423,9 +415,18 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   saves to the current path. A refused Save As leaves the modified mark
   and the saved undo position unchanged.
 - Help in the launcher runs `wledit --guide`. The build extracts the quick
-  guide from [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide)
-  and checks its Chinese translation in `apps/gui/editor/guide.zh.tsv`.
-  The editor opens the matching plain text in `/usr/share/desktop-apps`.
+  guide from the single marked block in
+  [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide). Each English
+  paragraph, joined with single spaces, needs one tab-separated Chinese
+  translation in [guide.zh.tsv](../apps/gui/editor/guide.zh.tsv). Duplicate
+  keys, missing or extra rows and values without Chinese text fail the build.
+  The editor opens `guide-en.txt` or `guide-zh.txt` in
+  `/usr/share/desktop-apps`. Rootfs staging checks both digests against the
+  generated text when installing Help. The Chinese page keeps short mixed
+  lines together so the repository command fits on one line. Rebuild the
+  desktop after edits.
+  [Hosted checks](../tests/tools/test_desktop_tools.py) also cover the
+  launcher, shortcuts, glyphs and missing or stale pages.
 - Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
   match from the current selection or caret, wrapping if needed. Tab from
   Find reaches the replacement. Enter there or **Replace** changes one
@@ -1032,6 +1033,9 @@ code nor scanout. Use `--sanitize` for ASan and UBSan.
 
 ## Build and tests
 
+This example builds the Wayland clients and matches them to a Wayland
+image. For the default desktop, follow [the native build](RUNNING_THE_DESKTOP.md#build).
+
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
                                                              # wayland, wayland-protocols, pixman, busybox,
@@ -1045,7 +1049,7 @@ xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
     --vim_build=VIM --vim_manifest_sha256=HEX \
     --userland_build=BUSYBOX --userland_manifest_sha256=HEX \
     --compositor_build=COMPOSITOR --compositor_manifest_sha256=HEX \
-    --desktop_build=DESKTOP --desktop_manifest_sha256=HEX
+    --desktop_backend=wayland --desktop_build=DESKTOP --desktop_manifest_sha256=HEX
 xmake -y -b distro_image && xmake -y -b rootfs-ext4
 python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
 python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \

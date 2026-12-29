@@ -1,16 +1,13 @@
 # Toolchains
 
-ObfuscationOS no longer installs compilers in this directory. Freestanding
-GCC/binutils comes from the `systoolchain` xmake package and is stored in xmake's
-package cache.
+[The project](../xmake.lua) requests the prebuilt `systoolchain` 0.1.1
+package from ObfuscationRepo. Xmake keeps it in the package cache.
+`--systoolchain_dir=PATH` selects an existing installation with the
+cross tools under `PATH/bin`. `xmake toolchain-dir` reports the selected
+location.
 
-Supported first-stage userland architectures:
-
-- `x86_64` -> `x86_64-elf`
-- `aarch64` -> `aarch64-elf`
-- `rv64` -> `riscv64-elf`
-- `loongarch64` -> `loongarch64-elf`
-
-Run `xmake f -c -y -a <arch>` to build and resolve the package from its pinned
-sources. Package installation validates the target compiler and corresponding
-QEMU executable before either is exposed to ObfuscationOS.
+[arch.lua](../xmake/arch.lua) defines i386, x86_64, aarch64, arm32, rv64,
+rv32, loongarch64, mips, mips64 and ppc. See the
+[triples and SDK checks](../docs/ARCHITECTURE.md#how-the-two-userlands-and-the-boot-image-are-built)
+and [build instructions](../CONTRIBUTING.md). The compiler target and GCC
+version must match the Kernel SDK for that architecture and mode.

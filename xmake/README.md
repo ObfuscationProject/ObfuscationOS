@@ -11,8 +11,12 @@ Files included from the repository `xmake.lua`, in order:
 | `ports.lua` | `port-build`: one pinned third-party port (`ports/`) for one profile |
 | `zero_truncate_fixture.lua`, `musl_udp*_fixture.lua`, `native_tcp_fixture.lua` | Fixture targets/tasks for specific qualification campaigns |
 | `net_socketcall_fixture.lua`, `net_services.lua` | Network fixtures and the musl network programs |
+| `compositor.lua`, `window_compositor.lua` | Wayland and native window compositor builds |
+| `desktop.lua` | Desktop fonts and applications |
 | `app_sdk.lua` | `app-sdk` exports a native application SDK for one architecture and mode |
+| `shared_musl.lua` | Shared musl sysroot and program tasks |
 | `packages.lua` | `packages-build`, `--packages_build` options, `recovery_image` and `rootfs-blank` (docs/PACKAGES.md) |
+| `module_files_fixture.lua` | Module file fixture |
 
 Standalone fixture projects, **not** included from `xmake.lua`. Tools copy or pin
 them as the `xmake.lua` of a private build directory, which is why they define

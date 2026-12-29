@@ -1,4 +1,7 @@
-# Open and edit text from Files
+# Open and edit text from Files (renderer fixture)
+
+This page describes the [frozen kernel extension](../GUI.md). For the
+installed desktop see the [handbook](../RUNNING_THE_DESKTOP.md#quick-guide).
 
 In Files, select a file with J/K and press Enter, or click its row. Notes opens
 the selected file and shows its absolute path above the text. Ctrl+S replaces

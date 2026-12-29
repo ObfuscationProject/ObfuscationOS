@@ -3,10 +3,10 @@
 `feat/compositor` and `feat/compositor-2`: a Wayland compositor process on
 seat0, built from pinned libwayland, pixman, libxkbcommon and FreeType, with two test
 clients and a guest gate that checks presented frames, input round trips,
-growing wl_shm pools and the window-system features below. It is the
-distribution's display server: PID1 starts it in the graphical session
-(docs/plans/DESKTOP_SESSION.md), and no distribution image has the former
-prelinked desktop (docs/GUI.md). Results: docs/qualification/COMPOSITOR.md.
+growing wl_shm pools and the window-system features below. PID 1 starts this display server
+when the image selects `--desktop_backend=wayland`. The default image uses
+[the native window compositor](WINDOW_COMPOSITOR.md). See the
+[Wayland results](qualification/COMPOSITOR.md).
 
 Increments:
 

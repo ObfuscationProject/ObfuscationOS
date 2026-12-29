@@ -184,11 +184,12 @@ and `native-console-login-guard-successor-v2/`.
 
 ## Maintenance console and service supervision
 
-The ordinary rootfs installs the native `app-init` product as `/init` on all ten
-profiles. PID1 supervises a bounded service graph selected by `/etc/services.conf`.
-The packaged default is `service console simple /bin/oksh -`. Missing leaf
-configuration selects that same default; unsafe or malformed configuration
-retains PID1 in a diagnostic hold without launching the service. The native
+The maintenance rootfs installs native `app-init` as `/init` on all ten
+profiles. Its `config/services.conf` selects `service console simple /bin/oksh -`.
+Login and desktop images use `init-login.elf` with a getty service.
+A missing leaf selects the corresponding compiled console fallback. Unsafe
+or malformed configuration retains PID1 in a diagnostic hold.
+The native
 metadata adapter checks the fields supported by native stat. Device identity
 and timestamp mutation checks require a future native stat contract.
 
@@ -206,8 +207,9 @@ The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`. The fork child moves a
 writer above descriptor 31 into the range 3 through 31 and closes the original.
 PID1 checks the clock after reading. A byte observed at or beyond 30 seconds
-counts as a startup timeout. Only the registered compositor waiting for
-ENABLE can renew that deadline. It sends `W` every five seconds, including
+counts as a startup timeout. The native window compositor sends `R` on
+`OKSEAT1 OPENED` before acquiring the lease. Only the Wayland compositor
+(`/bin/compositor`) waiting for ENABLE can renew that deadline. It sends `W` every five seconds, including
 during a rescue hold, and on grant retirement. Its first completed
 presentation allows it to send `R`. PID1 ignores late readiness during
 retirement. After reading `R`, including a combined `WR`, PID1 rechecks
@@ -233,7 +235,7 @@ deadline. A blocked dependent contributes no restart timer. A full control
 table leaves the listener out of the wait until a slot opens.
 
 Before launching services, PID1 opens one native child event descriptor
-(`OK_SYS_CHILD_EVENTS`, syscall 1036, version 1 in UAPI 0.23.0). The kernel omits it
+(`OK_SYS_CHILD_EVENTS`, syscall 1036, version 1 in UAPI 0.24.0). The kernel omits it
 from fork children. PID1 polls it for `POLLIN` alongside the pipes and
 control sockets in one call. An exit between collection and poll remains
 visible until collected. Stops and continues do not report an exit.
@@ -581,18 +583,17 @@ the successor prefixes fixture records with LF and waits for identity-service
 completion before control testing. The first Debug guest passed separately.
 These results do not establish authentication, TTY ownership or clean shutdown.
 
-## Pending login and synchronized shutdown
+## Login and synchronized shutdown
 
 The selected login policy is a local account database with password verification
 and interactive first-boot creation of an administrator account. While waiting
 at each first-account prompt, login checks the store under the account lock
 after one second without a complete line. If graphical enrolment has finished,
 login clears the form and exits so the console service restarts at login.
-No default
-password or build-time account import is selected. The `app-login` target implements the selected flow. The explicit console
-profile packages it as the ordinary service; the maintenance default remains
-separate until the general journalled-root default is qualified. Numeric service identities and quiescence alone do not
-establish login sessions.
+There is no default password or build-time account import.
+`app-login` implements the console flow under `getty`. The desktop starts
+both getty and the [graphical login](SEAT_SESSION.md). The maintenance
+console remains separate.
 
 The kernel now protects actual serial-console input with a scheduler-owned
 bounded lease. Input defaults closed. Only the original PID1 manager can claim
@@ -610,19 +611,13 @@ and sends a complete epoch frame. If the child dies before the claim or
 during that write, PID1 retires the generation without publishing readiness
 and reaps it before restarting. Unrelated services receive no lease.
 
-First-boot persistence should use one protected versioned account database with
-explicit unconfigured, pending and active states. A missing or malformed database
-must not reopen enrollment. Account/home admission needs a trusted writable
-journalled-root contract, root-authorized creation with exact initial nonroot
-ownership where needed, protected database packaging and crash/restart proof.
-The current mounted provider does not implement general chown; current disk
-policy gives /home root-owned0700. RAM-root fsync success is not account durability.
-The initial administrator policy fixes UID/GID 0 and `/root`; ordinary-user home
-ownership is a later policy. Packaging seeds only an explicit unconfigured
-`/etc/accounts.db` as root:root0600 and `/root` as root:root0700; both ext4
-normalizers preserve that policy, refuse protected-path symlinks and refuse
-preconfigured account imports. Host staging, actual image metadata/content and
-read-only fsck checks pass. This does not establish native enrollment durability.
+Packaging seeds an unconfigured `/etc/accounts.db` as root:root 0600,
+`/root` as root:root 0700 and `/home` as root:root 0755. The administrator
+has UID and GID 0. [Ordinary users](native-users.md) have a separate
+`/etc/users.db` and private homes under `/home`. The login
+[home code](../apps/login/home.c) checks directory ownership and mode.
+Malformed account data must not reopen enrollment.
+
 Bounded password and account-format code now exists:
 PBKDF2-HMAC-SHA-256 with 600,000 rounds, 16-byte salts, 32-byte verifiers and no
 default password. Published vectors, an independent Python hashlib oracle and
@@ -667,7 +662,7 @@ its password. New passwords consist of printable ASCII characters: the greeter's
 US keyboard can type no others, and a password it cannot type would lock its
 owner out of the desktop. A password that was set earlier is not checked. Authentication requires the verifier's explicit success value;
 failed attempts use a monotonic delay. After authentication it closes the
-store, enters a held, validated `/root` dirfd, constructs a fixed session
+store, enters the validated home (`/root` for the administrator), constructs a fixed session
 environment and executes `oksh` in its own process. The rest of this paragraph
 records the direct console login of ABI 69, which getty replaced: login then
 required PID1 as its parent and the inherited console descriptors, flushed the
@@ -684,7 +679,7 @@ PBKDF2, original build inputs and protected disk metadata. The staged interrupti
 and session identity observations use explicit test fixtures; the ordinary
 console product is separately qualified without those wrappers.
 
-The `ok_sync_persistent` wrapper uses UAPI0.9 with
+The `ok_sync_persistent` wrapper uses the SDK's
 `native_persistent_sync_profile=retained-linked-mounted-ordered-journal-device-flush-v1`.
 Its six syscall words are explicit. Strict consumer and rehashed-contract
 rejection tests passed in the prior ABI68 qualification, including twenty
@@ -693,8 +688,9 @@ consumers. Rebuild the extension and all modules against the matching exported
 SDK for each profile and mode. Earlier ABI results do not qualify changed
 object layouts. These callback changes add no power syscall.
 
-After service quiescence, synchronized shutdown still needs a kernel workload
-admission barrier, complete resource retirement, ordered runtime/root mount
-detach or sealing, filesystem sync/device FLUSH and a supported platform action.
+The [power policy](#native-power-policy) uses a prepared token and commits
+after quiescence. Device shutdown and [root storage](STORAGE.md) sealing
+run below user space. A successful control reply alone cannot prove that
+the machine completed shutdown.
 Host QEMU retirement remains separate. Physical M11 and manual M12 acceptance
 remain deferred by the user; their software requirements stay in scope.

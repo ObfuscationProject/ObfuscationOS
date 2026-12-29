@@ -1028,6 +1028,17 @@ class KernelSdkTests(unittest.TestCase):
     def test_valid_sdk(self):
         self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["arch"], "x86_64")
 
+    def test_unix_pathname_text_capacity(self):
+        name = "include/" + UNIX_PATHNAME_PROFILE_HEADER
+        header = self.sdk / name
+        field = "unix_pathname_text_capacity = 107;"
+        self.assertIn(field, header.read_text())
+        header.write_text(header.read_text().replace(field, "unix_pathname_text_capacity = 108;"))
+        self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "unix_pathname_text_capacity"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_exact_udp_manifest_profiles(self):
         for name, valid in (("native_udp_profile", NATIVE_UDP_PROFILE), ("linux_udp_profile", LINUX_UDP_PROFILE),
                             ("native_udp_connected_profile", CONNECTED_UDP_PROFILE)):
