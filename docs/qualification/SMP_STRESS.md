@@ -149,6 +149,13 @@ stop and restart secondary CPUs. The gate grew with it:
   `FUTEX_SMP_ATOMIC_PASS ... alternated=N`. `alternated` counts alternation
   of kernel and user updates, not proven simultaneity; the lost-update check is
   the evidence.
+- `scripts/test_fork_race.py` runs `tests/musl/fork_race.c`: a thread stores
+  a pass number into twelve copy-on-write pages in order while the main thread
+  forks and two threads map, fill and unmap memory. Each child must find one
+  moment of that sequence, must not see it change afterwards, and writes into
+  its copy; the writer checks that nothing of it arrives in the parent. Every
+  eighth child executes the program again. `moved` counts the forks during
+  which the writer stored; a run with none fails.
 
 Results (QEMU 10.2.0 TCG, kernel bf3c63c with this tree at 3ed4160, debug
 unless noted, every run multi-threaded TCG with two or more vCPUs): 27 of 27
