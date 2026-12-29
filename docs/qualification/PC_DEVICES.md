@@ -71,12 +71,14 @@ an external recorder to check channel order and long-running clock drift.
 
 ## Boundaries to join
 
-- Storage should acquire `ModuleDeviceClass::block` names `usb-block0`
-  through `usb-block3` using `os.driver.block.v2`. These are publication
-  keys. The storage lane owns disk names, partition discovery, node
-  notifications, mounts and draining the filesystem before eject.
-  Hold the loader reference across I/O. Serialize removal, flush, call
-  `stop_shutdown()` for logical eject, then release the reference.
+- Boot acquires `ModuleDeviceClass::block` names `usb-block0` through
+  `usb-block3` using `os.driver.block.v2` and lists them as `usb0` to
+  `usb3` behind the other disks (`modules/boot/driver_modules.cpp`). A disk
+  with sectors over 512 bytes is left out, and one plugged in later has no
+  name yet. The boot references last, so a pulled disk keeps its publication
+  and fails, and its replacement gets another one. Hotplug still needs node
+  notifications, mounts and a drain of the filesystem before the eject
+  (flush, `stop_shutdown()`, then release the reference).
   A withdrawn generation cannot be reused while held. Verify old handles
   fail after a pull and cannot write a replacement. LUN zero is used,
   one command at a time. UAS uses stream 1 at SuperSpeed. Transfers

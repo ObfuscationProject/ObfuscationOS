@@ -1,6 +1,7 @@
 #include "driver_modules.hpp"
 
 #include <ok/arch/arch.hpp>
+#include <ok/arch/clock.hpp>
 #include <ok/arch/code_publication.hpp>
 #include <ok/audio/device.hpp>
 #include <ok/core/fixed.hpp>
@@ -13,6 +14,7 @@
 #endif
 #include "../../drivers/pci/window.hpp"
 #include "../../drivers/usb/usb.hpp"
+#include "../../drivers/virtio/poll.hpp"
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -71,6 +73,90 @@ DriverSlot<drivers::BlockDriver> block_slot;
 constexpr std::array<std::string_view, 2> storage_modules{"nvme", "ahci"};
 DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
 
+// A USB disk shares the host gate with the seat polls, and a taken gate
+// refuses at once. The filesystem expects a wait, so repeat such a request
+// until the gate opens or a second passes. Pulled disks keep failing: the
+// host never reuses a publication that is still referenced.
+class UsbDisk final : public ok::driver::BlockDevice
+{
+public:
+    drivers::BlockDriver* driver{};
+
+    ok::driver::BlockGeometry geometry() const override
+    {
+        return driver->device().geometry();
+    }
+
+    ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
+    {
+        return admitted([&] { return driver->device().read_blocks(first, out); });
+    }
+
+    ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
+    {
+        return admitted([&] { return driver->device().write_blocks(first, in); });
+    }
+
+    ok::Status flush() override
+    {
+        return admitted([&] { return driver->device().flush(); });
+    }
+
+    template <class Request>
+    static ok::Status admitted(Request request)
+    {
+        constexpr drivers::detail::WaitSubject gate{"USB disk clock regressed", "USB host gate stayed taken"};
+        const auto start = ok::arch::monotonic_nanoseconds();
+        if (!start)
+        {
+            return start.status();
+        }
+        ok::Status result;
+        const auto status = drivers::detail::poll_until(
+            gate,
+            [&]
+            {
+                result = request();
+                return result.code() != ok::StatusCode::busy;
+            },
+            [] { return ok::arch::monotonic_nanoseconds(); },
+            start.value(),
+            1'000'000'000
+        );
+        return status ? result : status;
+    }
+};
+
+constexpr std::array<std::string_view, 4> usb_publications{"usb-block0", "usb-block1", "usb-block2", "usb-block3"};
+constexpr std::array<std::string_view, 4> usb_names{"usb0", "usb1", "usb2", "usb3"};
+constinit std::array<UsbDisk, 4> usb_disks{};
+
+// The disks the host enumerated at boot. A later disk has no name here.
+void append_usb_disks(DiskCatalog& catalog)
+{
+    for (ok::usize i = 0; i < usb_disks.size() && catalog.count < catalog.entries.size(); ++i)
+    {
+        auto reference = ok::native_module_loader().acquire_device(
+            ok::ModuleDeviceClass::block,
+            usb_publications[i],
+            drivers::block_interface
+        );
+        if (!reference)
+        {
+            continue;
+        }
+        auto* driver = static_cast<drivers::BlockDriver*>(reference.value().object);
+        // The filesystems and partition tables here count 512-byte sectors.
+        if (driver->device().geometry().block_size != 512)
+        {
+            static_cast<void>(ok::native_module_loader().release_device(reference.value()));
+            continue;
+        }
+        usb_disks[i].driver = driver;
+        static_cast<void>(catalog.append({&usb_disks[i], usb_names[i], "usb", 512}));
+    }
+}
+
 class BlockDevices final : public drivers::BlockDriver
 {
 public:
@@ -110,6 +196,18 @@ private:
             if (slot.driver)
             {
                 if (auto status = action(*slot.driver); !status)
+                {
+                    return status;
+                }
+            }
+        }
+        // The host's own stop ejects every disk. Only the root's outcome belongs
+        // to the storage seal.
+        for (auto& disk : usb_disks)
+        {
+            if (disk.driver && disks.entries[disks.selected].device == &disk)
+            {
+                if (auto status = UsbDisk::admitted([&] { return action(*disk.driver); }); !status)
                 {
                     return status;
                 }
@@ -597,6 +695,7 @@ ok::Result<drivers::BlockDriver*> acquire_block_driver()
             }
         }
     }
+    append_usb_disks(catalog);
     if (!catalog.count)
     {
         return ok::Status::not_found("no supported disk");
@@ -685,6 +784,10 @@ drivers::BlockDriver* block_driver()
                 found |= item.device == selected.device && item.name == selected.name;
             }
         }
+    }
+    for (const auto& disk : usb_disks)
+    {
+        found |= disk.driver && &disk == selected.device;
     }
     return found ? &block_devices : nullptr;
 }

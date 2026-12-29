@@ -1,7 +1,7 @@
 # Persistent root filesystem
 
 The boot archive carries the external Virtio, NVMe and AHCI block modules.
-Boot checks writable disks in that order. PCI devices follow bus 0 slot
+Boot checks writable disks in that order, then USB disks. PCI devices follow bus 0 slot
 and function order, then ascending active namespace ID or port number.
 The first ext4 signature at byte 1080 selects the volume. The kernel
 `Ext4FileSystem` validates it. A mount or replay failure stops selection.
@@ -22,6 +22,7 @@ the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
 | Virtio | `vda` | Original single Virtio device |
 | NVMe | `nvme32n7` | PCI slot × 8 + function, then namespace ID |
 | AHCI | `sata40p2` | PCI slot × 8 + function, then zero-based port |
+| USB | `usb0` | Order in which the host set the disks up at boot |
 
 A hole in the namespace list, an ATAPI port or removal of another disk
 does not renumber a device. Moving hardware to another PCI address or
