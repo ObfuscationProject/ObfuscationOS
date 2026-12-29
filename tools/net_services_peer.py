@@ -156,7 +156,8 @@ def dhcp_options(raw: bytes) -> dict[int, bytes]:
 
 
 class DhcpServer:
-    def __init__(self, lease_seconds: int = 600) -> None:
+    def __init__(self, lease_seconds: int = 600, classless: bool = False) -> None:
+        self.classless = classless
         self.lease_seconds = lease_seconds
         self.leases: dict[bytes, bytes] = {}
         self.stats = {"dhcp_discover": 0, "dhcp_request": 0, "dhcp_inform": 0, "dhcp_release": 0,
@@ -183,6 +184,10 @@ class DhcpServer:
             if self.leases.get(chaddr) == wanted:
                 return self.build(5, xid, flags, ciaddr, wanted, chaddr, ciaddr)
             return self.build(6, xid, flags, ciaddr, b"\0" * 4, chaddr, ciaddr)
+        if kind == 4 and self.classless and options.get(54) == GATEWAY4 and options.get(50) == LEASE4:
+            self.stats["declines"] = self.stats.get("declines", 0) + 1
+            self.leases[chaddr] = LEASE4[:3] + bytes((51,))
+            return None
         if kind == 8:
             self.stats["dhcp_inform"] += 1
             return self.build(5, xid, flags, ciaddr, b"\0" * 4, chaddr, ciaddr, inform=True)
@@ -204,6 +209,9 @@ class DhcpServer:
                 options += struct.pack("!BBI", 59, 4, self.lease_seconds * 7 // 8)
             options += bytes((1, 4, 255, 255, 255, 0, 3, 4)) + GATEWAY4 + bytes((6, 4)) + GATEWAY4
             options += bytes((15, len(DOMAIN))) + DOMAIN.encode() + bytes((42, 4)) + GATEWAY4
+            if self.classless:
+                routes = b"\x00" + GATEWAY4 + bytes((24, 198, 51, 100)) + GATEWAY4
+                options += bytes((121, len(routes))) + routes
         message = head + options + b"\xff"
         message += b"\0" * max(0, 300 - len(message))
         # RFC 2131 section 4.1: broadcast while the client has no address or asked for it.
@@ -631,4 +639,69 @@ class ServicesPeer(Peer):
         return frames
 
 
-__all__ = ["ServicesPeer", "DhcpServer", "dns_answer", "ntp_answer", "payload_bytes", "udp", "ALL_NODES", "GATEWAY6"]
+class Net6Peer(ServicesPeer):
+    """Force a conflict, a missed renewal and a DNS server reachable only by IPv6."""
+
+    def __init__(self):
+        super().__init__()
+        self.dhcp = DhcpServer(lease_seconds=40, classless=True)
+        self.stats.update(conflicts=0, renewal_lost=0, rebind=0, dns6=0, dns6_after_withdraw=0)
+        self.lifetime = 1800
+
+    def arp(self, packet):
+        if len(packet) >= 28 and packet[14:18] == bytes(4) and packet[24:28] == LEASE4:
+            self.stats["conflicts"] += 1
+            mac = packet[8:14]
+            reply = struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2) + GATEWAY_MAC + LEASE4 + mac + bytes(4)
+            return [ethernet(mac, 0x0806, reply)]
+        return super().arp(packet)
+
+    def router_advertisement(self, destination):
+        body = super().router_advertisement(destination)[40:]
+        option = struct.pack("!BBHI", 25, 3, 0, self.lifetime) + GATEWAY6
+        return icmp6(GATEWAY6, destination, body[:2] + bytes(2) + body[4:] + option, 255)
+
+    def withdraw(self):
+        self.lifetime = 0
+        return ethernet(bytes.fromhex("333300000001"), 0x86DD, self.router_advertisement(ALL_NODES))
+
+    def udp4(self, source, destination, body, now):
+        port = int.from_bytes(body[2:4], "big")
+        if port == 53 and self.lifetime:
+            return []
+        if port == 67 and source == b"\xc0\x00\x02\x33" and body[20:24] == source:
+            if destination == GATEWAY4:
+                self.stats["renewal_lost"] += 1
+                return []
+            if destination == BROADCAST4:
+                self.stats["rebind"] += 1
+        return super().udp4(source, destination, body, now)
+
+    def ipv6(self, packet):
+        if len(packet) >= 60 and packet[6] == 17 and packet[24:40] == GATEWAY6:
+            source, body = packet[8:24], packet[40:40 + int.from_bytes(packet[4:6], "big")]
+            if len(body) < 20 or transport_checksum6(source, GATEWAY6, 17, body):
+                return []
+            sport, dport, size = struct.unpack("!HHH", body[:6])
+            if dport != 53 or size != len(body):
+                return []
+            answer = dns_answer(body[8:])
+            if not answer:
+                return []
+            self.stats["dns6"] += 1
+            if not self.lifetime:
+                self.stats["dns6_after_withdraw"] += 1
+                return []
+
+            def frame(payload):
+                segment = udp(GATEWAY6, source, 53, sport, payload)
+                return ethernet(self.guest_mac, 0x86DD, ipv6(GATEWAY6, source, 17, segment))
+            # A retry should work even with a two-datagram receive queue.
+            if self.stats["dns6"] > 2:
+                return [frame(answer)]
+            # Truncated data, a stale ID, then a duplicated valid response.
+            return [frame(answer[:13]), frame(bytes((answer[0] ^ 1,)) + answer[1:]), frame(answer), frame(answer)]
+        return super().ipv6(packet)
+
+
+__all__ = ["Net6Peer", "ServicesPeer", "DhcpServer", "dns_answer", "ntp_answer", "payload_bytes", "udp", "ALL_NODES", "GATEWAY6"]

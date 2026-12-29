@@ -222,5 +222,14 @@ void dk_net_parse(const char* text, dk_net* out)
     net_value(text, "address", out->address, sizeof(out->address));
     net_value(text, "gateway", out->gateway, sizeof(out->gateway));
     net_value(text, "method", out->method, sizeof(out->method));
-    out->state = out->address[0] ? DK_NET_UP : DK_NET_WAIT;
+    net_value(text, "address6", out->address6, sizeof(out->address6));
+    net_value(text, "gateway6", out->gateway6, sizeof(out->gateway6));
+    char link[8], applied[8];
+    net_value(text, "link", link, sizeof(link));
+    net_value(text, "applied", applied, sizeof(applied));
+    if (!strncmp(out->address, "0.0.0.0/", 8) || !strcmp(applied, "no"))
+    {
+        out->address[0] = 0;
+    }
+    out->state = !strcmp(link, "down") ? DK_NET_OFF : out->address[0] || out->address6[0] ? DK_NET_UP : DK_NET_WAIT;
 }

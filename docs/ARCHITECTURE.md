@@ -296,7 +296,7 @@ can lose its unsaved state. Other clients and the shell can continue.
 | Program and source | What it uses | Models in [tests/desktop](../tests/desktop) |
 | --- | --- | --- |
 | [Files](../apps/gui/files/main.c), [Text Editor](../apps/gui/editor), [Picture Viewer](../apps/gui/viewer) | Files forks and executes `wledit` or `wlviewer` with a path. They use the user's file permissions. [File I/O](../lib/gui/fileio.c) handles checked reads and saves. Help uses the same editor with `--guide` and a language-specific installed file. | `files_client_tests.c`, `editor_client_tests.c`, `viewer_tests.c`, `fileio_tests.c` |
-| [Settings](../apps/gui/settings) | Saves appearance choices through [names and settings](NAMING.md). Password, display and sound changes use the corresponding services. | `password_tests.c`, `desktop_client_tests.c` |
+| [Settings](../apps/gui/settings) | Saves appearance choices through [names and settings](NAMING.md). Password, network, display and sound changes use the corresponding services. | `password_tests.c`, `desktop_client_tests.c` |
 | [Task Manager](../apps/gui/taskmgr/main.c) and [Logs](../apps/gui/logs) | Task Manager samples `/proc` and can signal permitted targets with TERM or KILL. Logs reads accessible files and decodes system records. A user can lack access to the system log. | `proc_read_tests.c`, `task_client_tests.c`, `logs_client_tests.c` |
 | [Calculator](../apps/gui/calc) | Evaluates expressions in the client. | `calc_tests.c` |
 
@@ -374,9 +374,13 @@ storage setup. A retained device reference constrains unloading and shutdown.
 The kernel supplies sockets and the network stack. The distribution
 extension connects it to the Virtio NIC. A graphical network build enables
 `OS_NET_DHCP`. [netd](../apps/net/netd.c) uses UDP port 68 and Linux
-interface ioctls, renews leases, and publishes `/run/netd/state` and
+interface ioctls for lease probing, IPv4 addresses and classless routes.
+It merges DHCP and live IPv6 router data into `/run/netd/state` and
 `/run/netd/resolv.conf`. The stager links `/etc/resolv.conf` to the
-latter. The panel reads status. [Release policy](../config/netd-product.conf)
+latter. The panel and Settings read the state file. Settings uses admind
+to replace the system policy in `/etc/net.user`. The boot extension reads
+the IPv6 switches from that file. See [dual-stack networking](qualification/astra-net6os.md).
+[Release policy](../config/netd-product.conf)
 has no static fallback. [Development policy](../config/netd.conf) can fall
 back to 192.0.2.2/24. A running netd does not imply connectivity.
 

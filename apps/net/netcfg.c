@@ -141,6 +141,14 @@ done:;
     return result;
 }
 
+int netcfg_probe_lease(const char* name, const uint8_t address[4])
+{
+    struct ifreq request;
+    name_request(&request, name);
+    put_ipv4(&request.ifr_addr, address);
+    return request_on(0x89f0, &request);
+}
+
 int netcfg_set_address(const char* name, const uint8_t address[4], unsigned prefix, const char** step)
 {
     struct ifreq request;

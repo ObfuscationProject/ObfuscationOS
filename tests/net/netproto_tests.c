@@ -416,7 +416,10 @@ static void test_dhcp_codec(void)
     CHECK(bytes[240] == 53 && bytes[241] == 1 && bytes[242] == 1);
     CHECK(bytes[243] == 61 && bytes[244] == 7 && bytes[245] == 1 && !memcmp(bytes + 246, client_mac, 6));
     CHECK(np_dhcp_parse(bytes, (size_t)size, &parsed) == 0 && parsed.op == 1 && parsed.type == NP_DHCP_DISCOVER);
-    CHECK(parsed.xid == 0xdeadbeef && parsed.parameter_count == 8 && parsed.parameters[2] == 6);
+    CHECK(
+        parsed.xid == 0xdeadbeef && parsed.parameter_count == 9 && parsed.parameters[1] == 121
+        && parsed.parameters[2] == 3
+    );
     CHECK(np_dhcp_build(&m, bytes, 299) < 0);
     m.type = NP_DHCP_OFFER;
     CHECK(np_dhcp_build(&m, bytes, sizeof(bytes)) < 0);
@@ -460,6 +463,15 @@ static void test_dhcp_codec(void)
     CHECK(np_dhcp_parse(over, 300, &parsed) == 0);
     CHECK(parsed.type == NP_DHCP_ACK && parsed.dns_count == 2 && parsed.dns[1][3] == 2 && parsed.lease_s == 60);
     CHECK(parsed.router_count == 2 && parsed.routers[1][3] == 254 && !strcmp(parsed.domain, "test"));
+    /* Split a non-octet prefix across option areas. */
+    memcpy(over + 240 + sizeof(main_options) - 1, (uint8_t[]){121, 3, 19, 198, 51, 255}, 6);
+    memcpy(over + 108 + sizeof(file_options) - 1, (uint8_t[]){121, 5, 127, 192, 0, 2, 1, 255}, 8);
+    CHECK(!np_dhcp_parse(over, 300, &parsed) && parsed.route_count == 1 && parsed.routes[0].destination[2] == 96);
+    over[240 + sizeof(main_options) + 1] = 33;
+    CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
+    over[240 + sizeof(main_options) + 1] = 32;
+    CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
+    over[240 + sizeof(main_options) - 1] = 255;
     over[108 + sizeof(file_options) - 1] = 0; /* `file` without END */
     memset(over + 108 + sizeof(file_options) - 1, 0, 128 - sizeof(file_options) + 1);
     CHECK(np_dhcp_parse(over, 300, &parsed) < 0);
@@ -494,6 +506,10 @@ static void test_dhcp_client(void)
     reply[33] ^= 1;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_NONE);
     reply[33] ^= 1;
+    reply[19] = 255;
+    CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    memcpy(reply + 243, (uint8_t[]){6, 3, 192, 0, 2, 255}, 6);
+    CHECK(np_dhcp_parse(reply, size, &m) < 0);
     /* An ACK in SELECTING is not an offer. */
     size_t ack = server_reply(NP_DHCP_ACK, xid, offered_ip, 3600, reply);
     CHECK(np_dhcp_client_receive(&c, now, reply, ack, &out) == NP_DHCP_EVENT_NONE);
@@ -518,6 +534,15 @@ static void test_dhcp_client(void)
     now += 50;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_BOUND && c.state == NP_DHCP_BOUND);
     CHECK(!memcmp(c.lease.address, offered_ip, 4) && c.lease.prefix == 24 && c.lease.dns_count == 2);
+    struct np_dhcp_client conflict = c;
+    CHECK(np_dhcp_client_receive(&conflict, now, reply, ack, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(!np_dhcp_decline(&conflict, now, &out));
+    CHECK(!np_dhcp_parse(out.bytes, out.size, &m) && m.type == NP_DHCP_DECLINE && m.has_requested && m.has_server_id);
+    CHECK(!memcmp(m.requested, offered_ip, 4) && !memcmp(m.server_id, server_ip, 4) && !m.flags && !m.ciaddr[0]);
+    CHECK(!memcmp(out.destination, (uint8_t[]){255, 255, 255, 255}, 4));
+    CHECK(np_dhcp_client_poll(&conflict, now + 9999, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(np_dhcp_client_poll(&conflict, now + 10000, &out) == NP_DHCP_EVENT_SEND && conflict.xid != xid);
+    CHECK(np_dhcp_client_receive(&conflict, now + 10001, reply, ack, &out) == NP_DHCP_EVENT_NONE);
     CHECK(c.lease.lease_s == 100 && c.lease.t1_s == 50 && c.lease.t2_s == 87 && c.lease.acquired_ms == requested_at);
     CHECK(!strcmp(c.lease.domain, "example.test") && c.lease.ntp_count == 1);
     /* T1: unicast renewal to the server with ciaddr. */
@@ -533,11 +558,19 @@ static void test_dhcp_client(void)
     CHECK(np_dhcp_client_wait_ms(&c, now) == 37000);
     /* T2: broadcast rebinding. */
     now = requested_at + 87000;
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    reply[248] ^= 1;
+    CHECK(np_dhcp_client_receive(&c, now - 1, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    CHECK(np_dhcp_client_receive(&c, requested_at + 100000, reply, size, &out) == NP_DHCP_EVENT_NONE);
     CHECK(np_dhcp_client_poll(&c, now, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_REBINDING);
     CHECK(np_dhcp_parse(out.bytes, out.size, &m) == 0 && out.destination[0] == 255 && !memcmp(m.ciaddr, offered_ip, 4));
     /* A rebinding ACK renews the lease from the time of that request. */
     size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    struct np_dhcp_client late = c;
+    CHECK(np_dhcp_client_receive(&late, requested_at + 100000, reply, size, &out) == NP_DHCP_EVENT_NONE);
+    reply[248] ^= 1;
     CHECK(np_dhcp_client_receive(&c, now + 10, reply, size, &out) == NP_DHCP_EVENT_BOUND);
+    CHECK(c.lease.server[3] == reply[248]);
     CHECK(c.lease.acquired_ms == now && c.state == NP_DHCP_BOUND);
     /* Without answers the lease expires and the client restarts. */
     uint64_t base = c.lease.acquired_ms;

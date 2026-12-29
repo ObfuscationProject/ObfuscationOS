@@ -95,8 +95,29 @@ static void empty(prefs_app* app)
     assert(!memcmp(zero, app->secrets, sizeof(zero)));
 }
 
+static void test_network_layout(void)
+{
+    prefs_app* app = &window.prefs;
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    assert(!prefs_init(app, NULL, NULL, &(prefs_io){0}, 440, 420));
+    assert(!strcmp(app->network->text, "Network"));
+    assert(app->display->x == 18 && app->sound->x == 118 && app->password->x == 210);
+    assert(app->names->x + app->names->width < app->network->x && app->network->y == app->names->y);
+    assert(app->network->x + app->network->width <= app->done->x + app->done->width);
+    gui_focus(&app->ui, app->network);
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_ENTER, .pressed = 1});
+    assert(app->network_page && app->net_status->visible);
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_RIGHT, .pressed = 1});
+    assert(app->values[0]->visible && !app->mode->visible);
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_RIGHT, .pressed = 1});
+    assert(app->mode->visible && app->temporary->visible);
+    assert(app->values[2]->y + app->values[2]->height < app->cancel->y);
+    prefs_free(app);
+}
+
 int main(void)
 {
+    test_network_layout();
     gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
     gui_key tab = {.sym = GUI_KEY_TAB, .pressed = 1, .mods = GUI_MOD_SHIFT};
     gui_key escape = {.sym = GUI_KEY_ESCAPE, .pressed = 1};
@@ -150,6 +171,41 @@ int main(void)
     assert(!app->password_page && app->display->visible);
     prefs_key(app, &enter);
     type("old");
+    prefs_key(app, &escape);
+    assert(!app->password_page && app->network->visible && !strcmp(app->network->text, "网络"));
+    app->io.network_save = network_save;
+    window.network = (struct network_job){.fd = -1, .master = -1, .slave = -1};
+    app->network->action(app->network, 0, app);
+    assert(app->network_page && !app->network->visible && app->net_status->visible);
+    app->tabs->action(app->tabs, 1, app);
+    gui_set_text(app->values[0], "192.0.2.8/24");
+    gui_set_text(app->values[1], "192.0.2.1");
+    gui_set_text(app->values[2], "192.0.2.53");
+    app->tabs->action(app->tabs, 2, app);
+    assert(app->mode->visible && !app->values[0]->length);
+    app->mode->selected = 1;
+    app->temporary->selected = 1;
+    gui_set_text(app->values[0], "2001:db8::8/64");
+    gui_set_text(app->values[1], "fe80::1");
+    gui_set_text(app->values[2], "2001:db8::53");
+    app->tabs->action(app->tabs, 3, app);
+    assert(app->admin->visible && !gui_ui_text_state(&app->ui, &state));
+    setenv("TEST_NETWORK", "1", 1);
+    setenv("TEST_USER_SERVER", "1", 1);
+    type("old\n");
+    assert(!app->saving_network);
+    empty(app);
+    unsetenv("TEST_USER_SERVER");
+    type("old\n");
+    empty(app);
+    assert(app->saving_network && app->tabs->disabled);
+    for (int i = 0; i < 40 && app->saving_network; i++)
+    {
+        timeout(&window);
+    }
+    assert(!app->saving_network && strstr(app->status->text, "已保存") && window.network.fd < 0);
+    prefs_key(app, &escape);
+    assert(!app->network_page && app->network->visible && !app->admin->visible);
     prefs_free(app);
     empty(app);
     return 0;

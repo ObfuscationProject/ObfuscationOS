@@ -153,7 +153,7 @@ HEADERS = [ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/g
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
-           ROOT / "apps/gui/packages/packages.h",
+           ROOT / "apps/gui/packages/packages.h", ROOT / "apps/gui/admin_client.h",
            ROOT / "apps/gui/calc/calc.h", ROOT / "apps/gui/calc/decimal.h", ROOT / "apps/gui/calc/evaluate.h",
            ROOT / "apps/gui/desktop/programs.h",
            ROOT / "apps/gui/session/shot.h", ROOT / "lib/image/png_encode.h",

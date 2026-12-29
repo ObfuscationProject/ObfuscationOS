@@ -31,6 +31,8 @@ To add another user, type :useradd at the serial console's Login: prompt. Give t
 7 / Network	7 / 网络
 Click the network indicator on the panel. Look for an address. The release asks for one automatically using DHCP. A development image can start offline.	点击面板上的网络图标。 查看是否有地址。 发行版会通过 DHCP 自动请求地址。 开发版启动时可能处于离线状态。
 If you see "Waiting for an address." try again later. An address alone does not mean you can reach an online store.	如果看到“正在等待地址。”，请稍后再试。 有地址也不一定能访问在线软件仓库。
+In Settings, open Network. Status lists addresses, routers and DNS servers. Leave the IPv4 address blank for DHCP. For a manual address, include the prefix length, for example 192.0.2.8/24. Manual DNS replaces automatic DNS.	在设置中打开“网络”。“状态”列出地址、路由器和 DNS 服务器。IPv4 地址留空时使用 DHCP。手动填写地址时请带上前缀长度，例如 192.0.2.8/24。手动设置的 DNS 会取代自动获取的 DNS。
+IPv6 Auto and On use router advertisements. Restart after changing IPv6 or temporary addresses. The system can save a manual IPv6 address and router but the current kernel cannot apply them. Choose Save and enter your administrator password to change network settings for all users.	IPv6 的“自动”和“开启”都使用路由器通告。更改 IPv6 或临时地址设置后请重启。系统可以保存手动输入的 IPv6 地址和路由器，但当前内核无法应用这两项设置。选择“保存”并输入管理员口令，即可更改所有用户的网络设置。
 8 / Sound	8 / 声音
 In Settings choose Sound. Select Master. Adjust with -5% or +5%. Use Mute / on to toggle sound. Choose Test sound.	在设置中选择“声音”。 选中“总音量”。 用 -5% 或 +5% 调节。 用“静音切换”开关声音。 选择“测试声音”。
 "Sound unavailable." means the controls cannot reach playback. Check that the machine was started with sound enabled.	“声音不可用。”表示无法控制播放。 检查启动机器时是否启用了声音。

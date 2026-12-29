@@ -28,6 +28,9 @@ and the configuration it reported at boot instead of running `netd -1`, and
 three more steps restart netd through PID1 and check that the new instance
 configured the interface again. This is QEMU device execution against a scripted peer, not
 physical hardware.
+
+Use --net6 on the unsupervised DHCP fixture for the conflict, rebinding,
+classless route, IPv6 DNS, TCP and RDNSS withdrawal checks.
 """
 from __future__ import annotations
 
@@ -49,7 +52,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
-from net_services_peer import ServicesPeer  # noqa: E402
+from net_services_peer import Net6Peer, ServicesPeer  # noqa: E402
 from qemu_distro import command_for  # noqa: E402
 from test_net_probe import PROFILES, network_args  # noqa: E402
 
@@ -187,6 +190,39 @@ def steps(sha: str, clock_tolerance: float, method: str | None, renew: bool = Fa
     ] + ([{"name": "netd-renew", "command": "/bin/netd -n 1", "check": netd_renew, "timeout": 120}] if renew else [])
 
 
+def net6_steps(peer):
+    def step(name, command, *expected, absent="", delay=0):
+        def check(out, _):
+            for item in expected:
+                if item not in out:
+                    return "missing " + item
+            if absent and absent in out:
+                return "unexpected " + absent
+            if name == "conflict-rebind":
+                stats = peer.service_stats()
+                for key in ("conflicts", "declines", "renewal_lost", "rebind"):
+                    if not stats.get(key):
+                        return "peer missed " + key
+            if name == "dns6" and peer.stats["dns6"] < 2:
+                return "missing IPv6 questions"
+            if name == "dns4" and peer.stats["dns6_after_withdraw"]:
+                return "queried a withdrawn server"
+            return None
+        return dict(name=name, command=command, check=check, timeout=150, delay=delay)
+
+    return [
+        step("conflict-rebind", "/bin/netd -n 1", "dhcp: conflict, declined", "dhcp: lease renewed",
+             "configured eth0 dhcp 192.0.2.51/24", " applied", absent="configured eth0 dhcp 192.0.2.50"),
+        step("addresses", "/bin/ip addr", "inet 192.0.2.51/24", "inet6 2001:db8:1:", "inet6 fe80:"),
+        step("routes", "/bin/ip route", "default via fe80:", "rdnss fe80:", "198.51.100.0/24 via 192.0.2.1"),
+        step("dns6", "/bin/resolve files.example.test", "has IPv6 address 2001:db8:1::100 (dns fe80:",
+             "has address 192.0.2.100 (dns fe80:"),
+        step("probe6", "/bin/ip -6 probe 2001:db8:1::100 80", "TCP connected to 2001:db8:1::100"),
+        step("withdraw", "/bin/ip -6 route", "default via fe80:", absent="rdnss ", delay=2),
+        step("dns4", "/bin/resolve files.example.test", "has address 192.0.2.100 (dns 192.0.2.1"),
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", choices=PROFILES, required=True)
@@ -201,6 +237,7 @@ def main() -> int:
     dhcp = parser.add_mutually_exclusive_group()
     dhcp.add_argument("--require-dhcp", action="store_true", help="netd must apply a DHCP lease")
     dhcp.add_argument("--no-dhcp-server", action="store_true", help="DHCP unanswered; netd must apply its static fallback")
+    parser.add_argument("--net6", action="store_true", help="DHCP fixture, unsupervised, conflict and IPv6 peer")
     parser.add_argument("--renew", action="store_true", help="with --require-dhcp: a 30 s lease, renewed by netd -n 1")
     parser.add_argument("--supervised", action="store_true",
                         help="the fixture's PID1 supervises netd (xmake f --net_services_supervised=y)")
@@ -222,6 +259,12 @@ def main() -> int:
                         dhcp=not args.no_dhcp_server, lease_seconds=30 if args.renew else 600)
     method = "dhcp" if args.require_dhcp else "static" if args.no_dhcp_server else None
     plan = steps(peer.payload_sha256, args.clock_tolerance, method, args.renew)
+    if args.net6:
+        if args.supervised or args.renew or args.no_dhcp_server or args.loss or args.reorder:
+            raise SystemExit("--net6 uses its own unsupervised DHCP scenario and packet faults")
+        peer = Net6Peer()
+        method = "dhcp"
+        plan = net6_steps(peer)
     serial = bytearray()
     if args.supervised:
         if args.renew:
@@ -294,6 +337,9 @@ def main() -> int:
                         current = None
                         ready = True
                         last_done = now
+                        if args.net6 and plan[index]["name"] == "probe6":
+                            frame = peer.withdraw()
+                            host.sendall(struct.pack("!I", len(frame)) + frame)
                         if problem:
                             verdict = "fail"
                 # The first command waits for the shell prompt once the
@@ -345,11 +391,11 @@ def main() -> int:
                     process.wait()
             host.close()
     (args.output / "serial.log").write_bytes(bytes(serial))
-    netd_line = next((line for r in results if r["step"] == "netd" for line in r["output"].splitlines()
+    netd_line = next((line for r in results if r["step"] in ("netd", "conflict-rebind") for line in r["output"].splitlines()
                       if line.startswith("netd: dhcp: ")), None)
     result = {"schema": 1, "scope": "qemu-device-execution", "architecture": args.arch, "verdict": verdict,
               "loss_percent": args.loss, "reorder_percent": args.reorder, "payload_sha256": peer.payload_sha256,
-              "required_method": method, "renew": args.renew, "supervised": args.supervised,
+              "required_method": method, "net6": args.net6, "renew": args.renew, "supervised": args.supervised,
               "dhcp": netd_line, "steps": results, "markers": markers, "peer": peer.service_stats(),
               "fixture": manifest, "command": command, "inputs": inputs,
               "serial_sha256": digest(args.output / "serial.log")}

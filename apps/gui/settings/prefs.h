@@ -1,8 +1,8 @@
 /*
  * The Settings window's core (wlsettings): the display-name style
  * (整活名 / 正常名, docs/NAMING.md; 正常名, plain, by default) and the UI
- * language and wallpaper as segmented toggles, with separate Display, Sound
- * and Password pages. Password fields never go through the settings writer. The
+ * language and wallpaper as segmented toggles, with separate Display, Sound,
+ * Network and Password pages. Password fields never go through the settings writer. The
  * window's own title follows the style. Independent of Wayland and of the
  * file system, so the hosted reference renderer replays it like the other
  * apps.
@@ -20,12 +20,20 @@ enum
     PREFS_LOCALE_EN
 };
 
+typedef struct prefs_network
+{
+    int mode, temporary;
+    char values[6][64];
+} prefs_network;
+
 typedef struct prefs_io
 {
     /* Zero on success, errno before replacement, negative errno after it. */
     int (*save)(void* context, const char* key, const char* value);
     enum pw_result (*change)(void* context, const gui_secret fields[3]);
     int (*sound)(enum audio_action action, const char* program, int value, struct audio_state* state);
+    void (*network_read)(void* context, prefs_network* policy, gui_widget* status);
+    int (*network_save)(void* context, const prefs_network* policy, gui_secret* password);
     void* context;
 } prefs_io;
 
@@ -46,6 +54,9 @@ typedef struct prefs_app
     gui_widget *password, *fields[3], *cancel, *change;
     gui_secret secrets[3];
     int password_page, waiting;
+    int network_page, network_tab, saving_network;
+    prefs_network policy;
+    gui_widget *network, *tabs, *mode, *temporary, *values[3], *admin, *net_status;
     unsigned trial, drawn_trial, visible_trial;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
     int chinese;                                    /* the window's own language, fixed when it opens */
@@ -55,6 +66,7 @@ typedef struct prefs_app
 } prefs_app;
 
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
+void prefs_network_result(prefs_app* app, int status);
 void prefs_refresh_sound(prefs_app* app);
 void prefs_display(prefs_app* app, const gui_display* output);
 int prefs_presented(prefs_app* app);

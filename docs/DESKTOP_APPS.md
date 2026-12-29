@@ -844,6 +844,14 @@ The core (`prefs.c`) is pure. The replay markers include
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
 
+**Network** has Status, IPv4, IPv6 and Save tabs. Status refreshes once a
+second and lists the addresses, routers and name servers published by netd.
+Edit the address with its prefix, the router and a DNS server on each family
+tab. The IPv6 tab also controls automatic configuration and temporary
+addresses. Save authenticates through admind. Network and Password pages
+suppress key reports and frame digests. See [network settings](qualification/astra-net6os.md)
+for the reboot requirement and manual IPv6 limitations.
+
 **Sound** shows the native mixer's output format and active programs.
 Select Master or a program and use the five-point buttons or mute.
 When the selected program exits, the selection clears. Choose another

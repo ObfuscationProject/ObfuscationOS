@@ -22,6 +22,10 @@
 #include "recovery_disk.hpp"
 #endif
 
+#ifdef OS_NET_DHCP
+#include "network_policy.hpp"
+#endif
+
 extern "C" void ok_platform_console_write_char(char);
 
 namespace
@@ -582,6 +586,21 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         return attached.status();
     }
     run_attachment = attached.value();
+#ifdef OS_NET_DHCP
+    if (auto* node = vfs.lookup("/etc/net.user"))
+    {
+        const auto metadata = node->metadata();
+        if (metadata.type == ok::fs::NodeType::regular && !metadata.uid && !(metadata.mode & 0022u))
+        {
+            std::array<char, 64> prefix{};
+            auto size = node->read_chunk(0, std::as_writable_bytes(std::span{prefix}));
+            if (size && size.value() <= prefix.size())
+            {
+                os::boot::network_policy.parse({prefix.data(), size.value()});
+            }
+        }
+    }
+#endif
 #ifdef OS_SETUP_TARGET
     if (auto status = os::boot::setup::publish(vfs, context); !status)
     {

@@ -6,6 +6,10 @@ against kernel `feat/net-config` (module ABI 84, UAPI 0.17.0). The kernel
 half is [NET_PROBE](NET_PROBE.md) and kernel
 `docs/qualification/NET_CORE.md`.
 
+For current behavior and the dual-stack guest scenario see
+[Astra 4 network services](astra-net6os.md). The ABI 83 and 84 results
+below are historical.
+
 ## Programs
 
 First-party static musl programs for the Linux personality (decision 0001),
@@ -13,11 +17,12 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 
 | Program | Does |
 | --- | --- |
-| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf`. Runs the DHCPv4 client when `dhcp yes`, else (or without a lease) falls back to the static configuration, and applies the result to the kernel interface (address and prefix, then the default route). Publishes `/run/netd/state` (read by `ip` and `sntp`) and `/run/netd/resolv.conf`. `-1` configures once; otherwise it stays to renew the lease at T1/T2, deconfigures an expired or refused lease (static fallback) and retries DHCP every `dhcp-retry-s` (without any address after 5 s first, then twice as long each time); `-n N` exits after N renewals. |
-| `resolve [-4\|-6] [-s SERVER] NAME...` | Address literal, then `/etc/hosts`, then DNS A and AAAA over UDP to the servers of `/etc/resolv.conf` (or netd's file when it is absent), with the `timeout` and `attempts` options; CNAME chains, NXDOMAIN and NODATA are reported. |
+| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf` with the system override in `/etc/net.user`. Configures IPv4 through DHCP or a static policy. Probes leases, declines conflicts, renews at T1 and rebinds at T2. Publishes both families in `/run/netd/state` and DNS servers in `/run/netd/resolv.conf`. `-1` exits after configuration and `-n N` after N renewals. |
+| `resolve [-4\|-6] [-s SERVER] NAME...` | Checks literals and hosts before DNS. Queries A and AAAA concurrently over IPv4 and IPv6. Refreshes advertised recursive servers and orders destinations using RFC 6724. Reports CNAME chains, NXDOMAIN and NODATA. |
 | `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
-| `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | iproute2-style views and changes through the kernel's interface ioctls (`apps/net/netcfg.c`): flags, MTU, hardware address, IPv4 address and prefix; changes need root, and `addr add` replaces the one address. IPv6 addresses are the source addresses the kernel selects (a connected UDP socket sends nothing). The kernel has no route listing call, so `ip route` shows the connected route and, when the kernel routes a non-local destination, the default route with netd's gateway. |
-| `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll, every address in turn; Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. The output and private sibling path (directory prefix plus nine bytes) must fit 255 bytes. A private sibling directory holds the download until HTTP 200, complete framing, digest, fsync and close succeed. New files use 0600. Replacing a regular file preserves its ordinary permission bits (0777 mask), even with a restrictive umask. Other destination types are refused. |
+| `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | Shows link attributes, IPv4, IPv6 addresses and flags, advertised routes and recursive servers with remaining lifetimes. Changes through interface ioctls require root and apply to IPv4 addresses and routes or link state. Older kernels retain the UDP source address fallback. |
+| `ip [-4\|-6] probe ADDRESS PORT` | Tests a numeric destination with a three-second TCP connect deadline. |
+| `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll and staggered connection attempts across families, Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. The output and private sibling path (directory prefix plus nine bytes) must fit 255 bytes. A private sibling directory holds the download until HTTP 200, complete framing, digest, fsync and close succeed. New files use 0600. Replacing a regular file preserves its ordinary permission bits (0777 mask), even with a restrictive umask. Other destination types are refused. |
 
 The library is pure functions over caller buffers (no system calls,
 allocation, floating point or stdio): DHCPv4 messages and the RFC 2131
@@ -52,9 +57,8 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
   fixture built with `OS_NET_DHCP`: the extension activates the link without
   IPv4 (`fixtures/net-services-dhcp/distro`), the kernel link probe checks the
   link and IPv6 only, and netd must acquire and apply the address.
-- netd is not in a service manifest yet (WT3.5 integrates it), and the
-  okcrt `resolved` keeps serving the console login product: its executable
-  hashes are part of that product's admission.
+- Graphical network images supervise netd. The console login product
+  keeps its existing okcrt resolver.
 
 ## DHCP-acquired addressing (module ABI 84)
 
@@ -307,13 +311,11 @@ Receipts: ObfuscationEvidence
 
 ## Not yet
 
-- One IPv4 address per interface, no route listing (the kernel has no
-  rtnetlink or `/proc/net/route`), so `ip route` cannot show routes added by
-  hand; no DHCPv6 or DHCP INFORM use, no lease file across boots
-  (INIT-REBOOT).
-- netd as a supervised service and the replacement of the okcrt `resolved`
-  in the console login product (WT3.5).
-- DNS over TCP after a truncated reply, search domains, IPv6 name servers
-  in the gate, HTTPS, redirects.
+- One IPv4 address per interface. The IPv4 view cannot enumerate arbitrary
+  routes added by hand. The IPv6 route dump is read-only.
+- DHCPv6, DHCP INFORM and persistent DHCP leases across boots.
+- DNS over TCP after truncation and search suffix expansion in the OS stub.
+  HTTPS uses the separate HTTPS client.
+
 - `sntp` steps the clock once; there is no slewing daemon (`timed` keeps the
   native time service).

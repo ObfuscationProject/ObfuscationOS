@@ -57,64 +57,6 @@ static void error_line(const char* what, int error)
     net_line_end(&line, 2);
 }
 
-/* Nonblocking connect: 0 with a connected socket, -1 with errno. */
-static int connect_to(const struct np_address* address, uint16_t port, uint64_t deadline)
-{
-    struct sockaddr_storage peer;
-    socklen_t size = net_sockaddr(address, port, &peer);
-    int fd = socket(address->family == 6 ? AF_INET6 : AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
-    {
-        return -1;
-    }
-    if (net_set_nonblocking(fd) < 0)
-    {
-        goto failed;
-    }
-    if (connect(fd, (struct sockaddr*)&peer, size) == 0)
-    {
-        return fd;
-    }
-    if (errno != EINPROGRESS && errno != EAGAIN && errno != EALREADY)
-    {
-        goto failed;
-    }
-    for (;;)
-    {
-        short revents = 0;
-        int ready = net_wait(fd, POLLOUT, deadline, &revents);
-        if (ready < 0)
-        {
-            goto failed;
-        }
-        if (!ready)
-        {
-            errno = ETIMEDOUT;
-            goto failed;
-        }
-        int error = 0;
-        socklen_t length = sizeof(error);
-        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0)
-        {
-            goto failed;
-        }
-        if (error)
-        {
-            errno = error;
-            goto failed;
-        }
-        if (revents & POLLOUT)
-        {
-            return fd;
-        }
-    }
-failed:;
-    int saved = errno;
-    close(fd);
-    errno = saved;
-    return -1;
-}
-
 static uint64_t progress(uint64_t now, uint64_t idle_ms, uint64_t end)
 {
     return now >= end || end - now <= idle_ms ? end : now + idle_ms;
@@ -187,25 +129,12 @@ int net_download(
     uint64_t started = net_now_ms(), idle_ms = idle_s * 1000;
     uint64_t end = total_s > (UINT64_MAX - started) / 1000 ? UINT64_MAX : started + total_s * 1000;
     uint64_t deadline = progress(started, idle_ms, end);
-    int fd = -1, error = 0;
-    size_t chosen = 0;
-    for (; chosen < r.count; ++chosen)
-    {
-        fd = connect_to(&r.addresses[chosen], url.port, deadline);
-        if (fd >= 0)
-        {
-            break;
-        }
-        error = errno;
-        net_line_begin(&line, program);
-        np_text_str(&line.text, "connect ");
-        net_address_text(&line.text, &r.addresses[chosen]);
-        np_text_str(&line.text, ": ");
-        np_text_str(&line.text, net_errno_name(error));
-        net_line_end(&line, 2);
-    }
+    int error = 0;
+    size_t chosen;
+    int fd = net_connect(&r, url.port, deadline, &chosen);
     if (fd < 0)
     {
+        error_line("connect", errno);
         return 1;
     }
     net_line_begin(&line, program);

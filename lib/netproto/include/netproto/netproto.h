@@ -159,6 +159,13 @@ enum
 #define NP_DHCP_LIST_MAX 4u
 #define NP_DHCP_DOMAIN_MAX 64u
 
+#define NP_DHCP_ROUTES_MAX 15u
+
+struct np_dhcp_route
+{
+    uint8_t prefix, destination[4], gateway[4];
+};
+
 struct np_dhcp_message
 {
     uint8_t op, type;
@@ -172,6 +179,8 @@ struct np_dhcp_message
     uint32_t lease_s, t1_s, t2_s;
     uint8_t routers[NP_DHCP_LIST_MAX][4], dns[NP_DHCP_LIST_MAX][4], ntp[NP_DHCP_LIST_MAX][4];
     size_t router_count, dns_count, ntp_count;
+    struct np_dhcp_route routes[NP_DHCP_ROUTES_MAX];
+    size_t route_count;
     char domain[NP_DHCP_DOMAIN_MAX + 1];
     uint8_t parameters[32];
     size_t parameter_count;
@@ -204,6 +213,8 @@ struct np_dhcp_lease
     unsigned prefix;
     uint8_t routers[NP_DHCP_LIST_MAX][4], dns[NP_DHCP_LIST_MAX][4], ntp[NP_DHCP_LIST_MAX][4];
     size_t router_count, dns_count, ntp_count;
+    struct np_dhcp_route routes[NP_DHCP_ROUTES_MAX];
+    size_t route_count;
     char domain[NP_DHCP_DOMAIN_MAX + 1];
     uint32_t lease_s, t1_s, t2_s;
     uint64_t acquired_ms; /* monotonic time of the ACK's request */
@@ -255,6 +266,8 @@ enum np_dhcp_event np_dhcp_client_receive(
     struct np_dhcp_output* out
 );
 /* Milliseconds until the next poll is useful. */
+/* A conflict after ACK restarts discovery no earlier than ten seconds later. */
+int np_dhcp_decline(struct np_dhcp_client* client, uint64_t now, struct np_dhcp_output* out);
 uint64_t np_dhcp_client_wait_ms(const struct np_dhcp_client* client, uint64_t now_ms);
 const char* np_dhcp_state_name(enum np_dhcp_state state);
 

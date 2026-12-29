@@ -297,6 +297,15 @@ asks for one automatically using DHCP. A development image can start offline.
 If you see "Waiting for an address." try again later. An address alone does
 not mean you can reach an online store.
 
+In Settings, open Network. Status lists addresses, routers and DNS servers.
+Leave the IPv4 address blank for DHCP. For a manual address, include the
+prefix length, for example 192.0.2.8/24. Manual DNS replaces automatic DNS.
+
+IPv6 Auto and On use router advertisements. Restart after changing IPv6 or
+temporary addresses. The system can save a manual IPv6 address and router
+but the current kernel cannot apply them. Choose Save and enter your
+administrator password to change network settings for all users.
+
 8 / Sound
 
 In Settings choose Sound. Select Master. Adjust with -5% or +5%. Use Mute / on

@@ -119,11 +119,10 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    struct np_address server;
+    struct net_resolution r = {.count = 1};
     struct net_line line;
     if (name)
     {
-        struct net_resolution r;
         if (net_resolve(name, 0, NULL, &r) < 0 || !r.count)
         {
             net_line_begin(&line, program);
@@ -132,12 +131,17 @@ int main(int argc, char** argv)
             net_line_end(&line, 2);
             return 1;
         }
-        server = r.addresses[0];
     }
-    else if (default_server(&server) < 0)
+    else if (default_server(r.addresses) < 0)
     {
         net_print(2, program, "no server given and none configured (netd state or " NET_CONFIG_PATH ")");
         return 2;
+    }
+    struct np_address server = r.addresses[0];
+    size_t alternate = 1;
+    while (alternate < r.count && r.addresses[alternate].family == server.family)
+    {
+        alternate++;
     }
     /* Each attempt gets a fresh transmit timestamp, so a late reply to an
      * earlier attempt can never match a later one. */
@@ -148,6 +152,18 @@ int main(int argc, char** argv)
     uint8_t request[NP_NTP_PACKET], reply[128];
     for (uint64_t attempt = 0; attempt < attempts && got < 0; ++attempt)
     {
+        /* Try the other family promptly if the preferred path is silent. */
+        size_t index = (size_t)(attempt % r.count);
+        if (alternate < r.count && index && index <= alternate)
+        {
+            index = index == 1 ? alternate : index - 1;
+        }
+        server = r.addresses[index];
+        unsigned wait = (unsigned)timeout_ms;
+        if (!attempt && attempts > 1 && alternate < r.count && wait > 250)
+        {
+            wait = 250;
+        }
         memset(&e, 0, sizeof(e));
         e.sent = realtime_ntp(&sent_at);
         np_ntp_request_build(request, e.sent);
@@ -158,7 +174,7 @@ int main(int argc, char** argv)
             sizeof(request),
             reply,
             sizeof(reply),
-            (unsigned)timeout_ms,
+            wait,
             1,
             accept_reply,
             &e
