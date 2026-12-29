@@ -143,9 +143,12 @@ public:
 
     bool service()
     {
-        if (smp::spin_service)
+        if (detail::spin_takes_lines && smp::spin_service)
         {
-            return service(signal_);
+            // The handler harvests by itself. A signal kept here would hide lost interrupts.
+            const bool driven = service(signal_);
+            static_cast<void>(signal_.take());
+            return driven;
         }
         bool driven = true;
         static_cast<void>(locked(
