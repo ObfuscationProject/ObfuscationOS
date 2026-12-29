@@ -74,6 +74,7 @@ target("recovery-archive")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
+    add_ok_user_toolchain()
     add_deps("rootfs-rescue-stage", {inherit = false})
     on_buildcmd(function (target, batchcmds)
         local build = get_config("packages_build")
@@ -81,7 +82,8 @@ target("recovery-archive")
         assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
         local args = {"--arch", recovery_arch, "--mode", recovery_mode, "--packages-build", path.absolute(build),
             "--packages-manifest-sha256", pin,
-            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree}
+            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree,
+            "--objcopy", path.join(path.directory((target:tool("cxx"))), recovery_spec.triple .. "-objcopy")}
         -- The guest e2fsprogs port lets the installer format a blank disk.
         local e2fs = get_config("guest_e2fsprogs_build")
         local e2fs_pin = get_config("guest_e2fsprogs_manifest_sha256")

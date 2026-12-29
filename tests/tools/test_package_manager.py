@@ -1983,6 +1983,22 @@ class RecoveryTree(unittest.TestCase):
         self.assertTrue((out / "disk").is_dir())
         base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
+
+    def test_live_programs_carry_no_debug_information(self):
+        import recovery_repo
+        source = self.base / "probe.c"
+        source.write_text("int main(void) { return 0; }\n")
+        subprocess.run(["gcc", "-g", source, "-o", self.base / "probe"], check=True)
+        tree = self.base / "live"
+        (tree / "bin").mkdir(parents=True)
+        shutil.copy(self.base / "probe", tree / "bin/probe")
+        (tree / "bin/probe").chmod(0o4755)
+        (tree / "bin/script").write_text("echo\n")
+        recovery_repo.strip_programs(tree, Path(shutil.which("objcopy")))
+        self.assertIn(b".debug_info", (self.base / "probe").read_bytes())
+        self.assertNotIn(b".debug_info", (tree / "bin/probe").read_bytes())
+        self.assertEqual((tree / "bin/probe").stat().st_mode & 0o7777, 0o4755)
+        self.assertEqual((tree / "bin/script").read_text(), "echo\n")
         with self.assertRaisesRegex(ValueError, "together"):
             recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
         (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
