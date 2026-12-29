@@ -210,7 +210,7 @@ In the list use Ctrl+C to copy or Ctrl+X to cut. Open another folder in the same
 
 Ctrl+N focuses the name field. Type a new name and press F2 to rename, F5 to copy, F6 to move or F7 to make a folder. Esc returns to the list. Ctrl+R refreshes.
 
-Press Delete twice to send items to Trash. Ctrl+T opens Trash. Enter restores the selection. In Trash, Delete asks to empty it permanently. Press Delete again to confirm. Ctrl+Z undoes a rename, move or move to Trash.
+Press Delete twice to send items to Trash. If Trash cannot take an item, a second question offers to delete it permanently. Press Delete again to confirm or Esc to keep it. Ctrl+T opens Trash. Enter restores the selection. In Trash, Delete asks to empty it permanently. Press Delete again to confirm. Ctrl+Z undoes a rename, move or move to Trash.
 
 For an archive, type a .zip, .tar or .tar.gz name and press F8. Shift+F8 stores ZIP files without compression. F9 extracts the whole archive into a new folder. Type its name first or leave the archive name to add .out. Esc closes the preview.
 

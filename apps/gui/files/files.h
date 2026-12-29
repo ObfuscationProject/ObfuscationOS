@@ -28,7 +28,8 @@ enum files_operation
     FILES_EMPTY,
     FILES_PACK,
     FILES_EXTRACT,
-    FILES_INFO
+    FILES_INFO,
+    FILES_PURGE
 };
 
 enum files_choice
@@ -67,8 +68,10 @@ typedef struct files_request
     size_t count;
     files_batch batch;
     size_t next, completed;
+    size_t kept, gone; /* undo steps to try again, cut items that no longer exist */
     int undo, choice, all, format;
-    int archived, pasting;
+    int archived, pasting, resolved;
+    uint64_t left; /* items that Empty could not erase */
     archive preview;
     struct stat info;
     uint64_t bytes;
@@ -83,6 +86,7 @@ typedef struct files_io
     int (*rename)(void* context, const char* from, const char* to);
     int (*remove)(void* context, const char* path, int directory);
     int (*mkdir)(void* context, const char* path);
+    int (*resolve)(char* path); /* returns whether the path changed */
     int (*probe)(const char* path);
     int (*open)(void* context, const char* path);
     void (*watch)(void* context, const char* directory);
@@ -122,6 +126,7 @@ typedef struct files_app
     files_places places;
     files_batch history[FILES_HISTORY];
     size_t histories;
+    files_batch purge; /* what the permanent deletion on the screen would take */
     file_path *clipboard, archive_source;
     size_t clip_count;
     int cut, icons, sort, hidden, anchor, dragging, drag_x, drag_y, drop, conflict, all, empty_question;
@@ -131,6 +136,7 @@ typedef struct files_app
 } files_app;
 
 int files_probe(const char* path);
+int files_resolve(char* path);
 void files_execute(files_request* r);
 void files_get_places(files_places* places);
 void files_thumbnail(void* data);

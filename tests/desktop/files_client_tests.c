@@ -172,14 +172,14 @@ static int kind(const char* bytes, size_t length)
 /* Open goes by the content, whatever the name says. */
 static void test_probe(void)
 {
-    static char text[(1 << 20) + 1];
+    static char text[(10 << 20) + 1];
     memset(text, 'x', sizeof(text));
     assert(!kind("", 0) && !kind("a\tb\r\n", 5) && !kind("P3 notes", 8));
     assert(kind("P3 1 1 1 0 0 0", 14) == FILES_PICTURE && kind("GIF89a", 6) == FILES_PICTURE);
     assert(kind("a\0b", 3) == ENOTSUP && kind("\xc0\x80", 2) == ENOTSUP && kind("\xe4\xb8", 2) == ENOTSUP);
     /* A character split by the 4 KiB reads. */
     memcpy(text + 4095, "\xe4\xb8\xad", 3);
-    assert(!kind(text, 1 << 20) && kind(text, sizeof(text)) == EFBIG);
+    assert(!kind(text, 10 << 20) && kind(text, sizeof(text)) == EFBIG);
     text[4096] = 'x';
     assert(kind(text, 8192) == ENOTSUP);
     assert(files_probe(".") == ENOTSUP && files_probe("missing") == ENOENT);
@@ -209,6 +209,204 @@ static int row_named(files_app* f, const char* name)
         }
     }
     return -1;
+}
+
+static int trash_error;
+
+ssize_t __real_write(int, const void*, size_t);
+
+ssize_t __wrap_write(int fd, const void* data, size_t size)
+{
+    if (trash_error)
+    {
+        errno = trash_error;
+        return -1;
+    }
+    return __real_write(fd, data, size);
+}
+
+static void recovery(gui_fontset* fonts, int scenario)
+{
+    static files_app f;
+    files_io io = {.list = real_list, .execute = files_execute, .probe = files_probe, .resolve = files_resolve};
+    char folder[32];
+    snprintf(folder, sizeof(folder), "recovery-%d", scenario);
+    assert(!mkdir(folder, 0700) && !chdir(folder));
+    char* root = getcwd(NULL, 0);
+    char dest[FILES_PATH_MAX];
+    assert(root && !setenv("HOME", root, 1) && !files_join(dest, sizeof(dest), root, "dest"));
+    assert(!mkdir("dest", 0700) && !gui_durable_create("alpha", "1", 1) && !gui_durable_create("beta", "2", 1));
+    assert(!files_init(&f, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y));
+    files_reveal(&f, root, "alpha");
+    gui_focus(&f.ui, f.list);
+    if (scenario == 0)
+    {
+        gui_set_text(f.name_entry, "renamed");
+        stroke(&f, 60, 0);
+        files_reveal(&f, root, "beta");
+        gui_set_text(f.name_entry, "occupied");
+        stroke(&f, 60, 0);
+        assert(!gui_durable_create("beta", "3", 1));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(f.write_error == EEXIST && !access("occupied", F_OK));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(!access("alpha", F_OK) && access("renamed", F_OK));
+    }
+    if (scenario == 1 || scenario == 2 || scenario == 3)
+    {
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        stroke(&f, 45, GUI_MOD_CTRL);
+        assert(f.clip_count == 2);
+        files_chdir(&f, dest);
+        if (scenario > 1)
+        {
+            assert(!gui_durable_create("dest/beta", "3", 1));
+        }
+        stroke(&f, 47, GUI_MOD_CTRL);
+        if (scenario == 1)
+        {
+            assert(!unlink("dest/alpha"));
+            stroke(&f, 44, GUI_MOD_CTRL);
+            if (f.histories)
+            {
+                stroke(&f, 44, GUI_MOD_CTRL);
+            }
+            assert(!access("beta", F_OK) && access("dest/beta", F_OK));
+        }
+        else
+        {
+            assert(f.conflict);
+            stroke(&f, scenario == 2 ? 1 : 31, 0);
+            assert(!unlink("dest/beta"));
+            stroke(&f, 47, GUI_MOD_CTRL);
+            assert(!f.clip_count && !access("dest/beta", F_OK) && access("beta", F_OK));
+        }
+    }
+    if (scenario == 4 || scenario == 5)
+    {
+        assert(!symlink("alpha", "alias"));
+        files_reveal(&f, root, "alias");
+        trash_error = scenario == 4 ? ENOSPC : EROFS;
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        assert(strstr(f.message, "alias") && strstr(f.message, "permanently") && !access("alias", F_OK));
+        stroke(&f, 1, 0);
+        stroke(&f, 111, 0);
+        assert(!access("alias", F_OK));
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        assert(access("alias", F_OK) && !access("alpha", F_OK));
+        trash_error = 0;
+    }
+    if (scenario == 6)
+    {
+        stroke(&f, 57, 0);
+        stroke(&f, 108, GUI_MOD_CTRL);
+        stroke(&f, 111, 0);
+        assert(strstr(f.message, "alpha") && !strstr(f.message, "beta"));
+    }
+    if (scenario == 7)
+    {
+        assert(!symlink("alpha", "alias"));
+        files_reveal(&f, root, "alias");
+        gui_set_text(f.name_entry, "name");
+        stroke(&f, 60, 0);
+        assert(!access("name", F_OK) && access("alias", F_OK));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(!access("alias", F_OK) && access("name", F_OK));
+    }
+    if (scenario == 8)
+    {
+        assert(!symlink("dest", "via"));
+        files_reveal(&f, root, "via");
+        stroke(&f, 28, 0);
+        assert(!strcmp(f.cwd, dest));
+    }
+    if (scenario == 9)
+    {
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        assert(!gui_durable_create("alpha", "2", 1));
+        files_reveal(&f, root, "alpha");
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        stroke(&f, 20, GUI_MOD_CTRL);
+        assert(f.count == 2);
+        f.list->selected = 0;
+        files_refresh(&f);
+        assert(!f.list->selected);
+    }
+    if (scenario == 10)
+    {
+        /* Empty names what it had to leave, and how much more there is. */
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        char bin[FILES_PATH_MAX];
+        assert(access("alpha", F_OK) && access("beta", F_OK) && !files_trash_path(bin) && !chmod(bin, 0500));
+        stroke(&f, 20, GUI_MOD_CTRL);
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        assert(strstr(f.message, "Still in Trash: ") && strstr(f.message, "1 more") && f.write_error == EACCES);
+        assert(strstr(f.message, "alpha") || strstr(f.message, "beta"));
+        assert(!chmod(bin, 0700));
+    }
+    if (scenario == 11)
+    {
+        /* The second question takes the selection it names, and no other. */
+        trash_error = ENOSPC;
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        stroke(&f, 111, 0);
+        stroke(&f, 111, 0);
+        assert(f.purge.count == 2 && strstr(f.message, "2 items permanently") && strstr(f.message, "alpha"));
+        files_refresh(&f);
+        assert(f.purge.count == 2);
+        stroke(&f, 102, 0);
+        stroke(&f, 111, 0);
+        assert(!f.purge.count && !access("alpha", F_OK) && !access("beta", F_OK));
+        files_reveal(&f, root, "alpha");
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        for (int i = 0; i < 3; i++)
+        {
+            stroke(&f, 111, 0);
+        }
+        assert(access("alpha", F_OK) && access("beta", F_OK) && !access("dest", F_OK) && !f.histories);
+        trash_error = 0;
+    }
+    if (scenario == 12)
+    {
+        /* Somebody else took an item that was cut. */
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        stroke(&f, 45, GUI_MOD_CTRL);
+        files_chdir(&f, dest);
+        assert(!unlink("alpha"));
+        stroke(&f, 47, GUI_MOD_CTRL);
+        assert(!f.write_error && !f.clip_count && !access("dest/beta", F_OK) && strstr(f.message, "1 skipped"));
+    }
+    if (scenario == 13)
+    {
+        /* An occupied name keeps its step. The rest of the batch and older moves go back. */
+        gui_set_text(f.name_entry, "older");
+        stroke(&f, 60, 0);
+        files_reveal(&f, root, "beta");
+        assert(!gui_durable_create("gamma", "3", 1));
+        files_refresh(&f);
+        stroke(&f, 108, GUI_MOD_SHIFT);
+        stroke(&f, 45, GUI_MOD_CTRL);
+        files_chdir(&f, dest);
+        stroke(&f, 47, GUI_MOD_CTRL);
+        assert(!access("dest/beta", F_OK) && !access("dest/gamma", F_OK) && !gui_durable_create("beta", "4", 1));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(f.write_error == EEXIST && !access("gamma", F_OK) && !access("dest/beta", F_OK));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(!access("alpha", F_OK) && access("older", F_OK));
+        assert(!unlink("beta"));
+        stroke(&f, 44, GUI_MOD_CTRL);
+        assert(!access("beta", F_OK) && access("dest/beta", F_OK) && !f.histories);
+    }
+    files_free(&f);
+    assert(!chdir(".."));
+    free(root);
 }
 
 static int hold(void* data, gui_io_work work)
@@ -419,6 +617,10 @@ int main(int argc, char** argv)
     assert(!unlink("rows/new") && !unlink("rows/a") && !unlink("rows/b") && !rmdir("rows"));
     files_free(&app);
     test_daily(fonts);
+    for (int i = 0; i < 14; i++)
+    {
+        recovery(fonts, i);
+    }
     gui_fontset_close(fonts);
     return 0;
 }

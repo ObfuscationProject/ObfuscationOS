@@ -8,8 +8,9 @@
  * the events and file results):
  *   OK_FILES async     file results take effect at OK_FILES ev=N complete
  *   OK_FILES ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
- *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
- *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
+ *   OK_FILES cwd=HEX   the real path of the folder, before its list, where the two differ
+ *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|l|f SIZE NAME", l: a link to a folder)
+ *   OK_FILES io=copy|rename|mkdir|remove|purge|open path=HEX to=HEX result=E
  *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
  *   OK_FILES frame=F events=N entries=C selected=S focus=F digest=0x...
  *   OK_FILES exit=0 | fail=STEP errno=E
@@ -158,8 +159,21 @@ static void report_files(const files_request* r)
     {
         return;
     }
-    static const char* const operations[] =
-        {"list", "copy", "rename", "mkdir", "remove", "open", "move", "restore", "empty", "pack", "extract", "info"};
+    static const char* const operations[] = {
+        "list",
+        "copy",
+        "rename",
+        "mkdir",
+        "remove",
+        "open",
+        "move",
+        "restore",
+        "empty",
+        "pack",
+        "extract",
+        "info",
+        "purge"
+    };
     if (r->operation != FILES_LIST)
     {
         report_pair(
@@ -172,6 +186,12 @@ static void report_files(const files_request* r)
     }
     if (gui_reporting())
     {
+        char* folder = r->resolved ? hex_of(r->cwd, strlen(r->cwd)) : NULL;
+        if (folder)
+        {
+            gui_report("OK_FILES cwd=%s\n", folder);
+            free(folder);
+        }
         for (int i = 0; i < r->places.count; i++)
         {
             char* hex = hex_of(r->places.paths[i], strlen(r->places.paths[i]));
@@ -202,7 +222,9 @@ static void report_files(const files_request* r)
                 text + text_used,
                 text_capacity - text_used,
                 "%c %llu %s\n",
-                entries[index].directory ? 'd' : 'f',
+                entries[index].directory ? 'd'
+                : entries[index].link    ? 'l'
+                                         : 'f',
                 entries[index].size,
                 entries[index].name
             );
@@ -455,7 +477,8 @@ static void presented(void* user, unsigned frame, uint32_t digest)
     {
         gui_file_start(&app->thumbnail, (gui_io_work){.run = files_thumbnail, .data = &app->thumb});
     }
-    if (app->rescan && !app->files.pending && !app->files.quit && !app->files.conflict && !app->files.preview->visible)
+    if (app->rescan && !app->files.pending && !app->files.quit && !app->files.conflict && !app->files.purge.count
+        && !app->files.preview->visible)
     {
         gui_report("OK_FILES ev=%u refresh\n", ++app->events);
         files_refresh(&app->files);
@@ -545,6 +568,7 @@ int main(int argc, char** argv)
         .execute = files_execute,
         .places = files_get_places,
         .mkdir = real_mkdir,
+        .resolve = files_resolve,
         .probe = files_probe,
         .open = real_open,
         .context = &app

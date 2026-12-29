@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "../../../lib/image/image.h"
 #include "files.h"
 
@@ -51,7 +52,7 @@ int files_probe(const char* path)
             break;
         }
         total += used;
-        if (total > (1u << 20))
+        if (total > (10u << 20))
         {
             result = EFBIG;
             break;
@@ -115,6 +116,19 @@ static int pack(files_request* r, file_task* task)
     return error;
 }
 
+/* Names of a folder come and go below its real path. Leave a path that cannot be resolved. */
+int files_resolve(char* path)
+{
+    char* real = *path == '/' ? realpath(path, NULL) : NULL;
+    int change = real && strcmp(real, path) && strlen(real) < FILES_PATH_MAX;
+    if (change)
+    {
+        strcpy(path, real);
+    }
+    free(real);
+    return change;
+}
+
 void files_execute(files_request* r)
 {
     file_task task = {.progress = progress, .user = r};
@@ -137,10 +151,14 @@ void files_execute(files_request* r)
             return;
         case FILES_EMPTY:
             r->error = files_empty(&task);
+            r->left = task.size;
+            snprintf(r->name, sizeof(r->name), "%.*s", FILES_NAME_MAX - 1, task.result.path);
             return;
         default:
             break;
     }
+    int missed = 0;
+    r->error = 0;
     for (; r->next < r->batch.count; r->next++)
     {
         if (atomic_load(&r->cancel))
@@ -149,49 +167,45 @@ void files_execute(files_request* r)
             return;
         }
         files_step* step = steps + r->next;
+        struct stat st;
         task.replace = r->choice == FILES_REPLACE;
         task.keep = r->choice == FILES_KEEP;
-        if (r->operation == FILES_REMOVE)
+        int error = r->operation == FILES_REMOVE  ? files_trash(&task, &step->source)
+                    : r->operation == FILES_PURGE ? files_purge(&task, &step->source)
+                    : r->operation == FILES_RESTORE
+                        ? files_restore(&task, &step->source)
+                        : files_transfer(&task, &step->source, step->target, r->operation != FILES_COPY);
+        if (error == ECANCELED)
         {
-            r->error = files_trash(&task, &step->source);
-        }
-        else if (r->operation == FILES_RESTORE)
-        {
-            r->error = files_restore(&task, &step->source);
-        }
-        else if (r->operation == FILES_RENAME)
-        {
-            struct stat st;
-            r->error = lstat(step->source.path, &st) ? errno : 0;
-            if (!r->error && step->source.inode
-                && (st.st_ino != step->source.inode || st.st_dev != step->source.device))
-            {
-                r->error = ESTALE;
-            }
-            if (!r->error)
-            {
-                r->error = gui_move_file(step->source.path, step->target);
-            }
-            if (!r->error)
-            {
-                strcpy(task.result.path, step->target);
-                task.result.device = st.st_dev;
-                task.result.inode = st.st_ino;
-            }
-        }
-        else
-        {
-            r->error = files_transfer(&task, &step->source, step->target, r->operation == FILES_MOVE);
-        }
-        if (r->error == EEXIST && r->choice == FILES_SKIP)
-        {
-            r->error = 0;
-        }
-        else if (r->error)
-        {
+            r->error = error;
             return;
         }
-        else
+        if (error && r->undo)
+        {
+            /* One step must not hold up the others. Drop what no later attempt can undo. */
+            if (error == ENOENT || error == ESTALE || error == EOPNOTSUPP)
+            {
+                missed = missed ? missed : error;
+            }
+            else
+            {
+                steps[r->kept++] = *step;
+                r->error = r->error ? r->error : error;
+            }
+        }
+        else if (
+            error == ENOENT && r->pasting && r->operation == FILES_MOVE && lstat(step->source.path, &st)
+            && errno == ENOENT
+        )
+        {
+            r->gone++;
+        }
+        else if (error && !(error == EEXIST && r->choice == FILES_SKIP))
+        {
+            r->error = error;
+            return;
+        }
+        else if (!error)
         {
             if ((r->operation == FILES_COPY || r->operation == FILES_MOVE) && r->batch.count == 1)
             {
@@ -202,14 +216,22 @@ void files_execute(files_request* r)
                 }
             }
             /* Compact successful inverses over the consumed part of the batch. */
-            files_step* inverse = steps + r->completed++;
-            strcpy(inverse->target, step->source.path);
-            inverse->source = task.result;
+            if (!r->undo)
+            {
+                files_step* inverse = steps + r->completed;
+                strcpy(inverse->target, step->source.path);
+                inverse->source = task.result;
+            }
+            r->completed++;
         }
         if (!r->all)
         {
             r->choice = FILES_ASK;
         }
+    }
+    if (!r->error && !r->completed)
+    {
+        r->error = missed ? missed : r->gone == r->batch.count ? ENOENT : 0;
     }
 }
 
@@ -238,6 +260,7 @@ void files_get_places(files_places* places)
         home = geteuid() ? "/" : "/root";
     }
     strcpy(places->paths[0], home);
+    files_resolve(places->paths[0]);
     strcpy(places->paths[1], FILES_TRASH);
     strcpy(places->paths[2], "/");
     places->count = 3;

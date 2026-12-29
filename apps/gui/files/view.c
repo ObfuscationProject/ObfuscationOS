@@ -107,8 +107,7 @@ static void choose_row(files_app* app, int at, unsigned mods)
         app->anchor = at;
     }
     app->list->selected = at;
-    app->confirm_delete = -1;
-    app->empty_question = 0;
+    files_forget_question(app);
     files_sync_name(app);
     files_show_cursor(app);
 }
@@ -431,6 +430,7 @@ static int navigation(files_app* app, const gui_key* key)
     }
     if ((key->mods & GUI_MOD_CTRL) && !(key->mods & GUI_MOD_SHIFT) && app->count)
     {
+        files_forget_question(app);
         app->list->selected = at < 0 ? 0 : (size_t)at >= app->count ? (int)app->count - 1 : at;
         files_sync_name(app);
         files_show_cursor(app);
@@ -509,7 +509,7 @@ void files_key(files_app* app, const gui_key* key)
         {
             files_command(app, CANCEL);
         }
-        if (app->confirm_delete >= 0 || app->empty_question)
+        if (app->confirm_delete >= 0 || app->empty_question || app->purge.count)
         {
             files_message(app, "");
         }
@@ -552,6 +552,7 @@ void files_key(files_app* app, const gui_key* key)
                 files_command(app, SORT);
                 return;
             case 'r':
+                files_forget_question(app);
                 files_refresh(app);
                 return;
             case 't':
@@ -567,7 +568,7 @@ void files_key(files_app* app, const gui_key* key)
                 {
                     app->entries[i].selected = 1;
                 }
-                app->confirm_delete = -1;
+                files_forget_question(app);
                 app->ui.dirty = 1;
                 return;
             }
@@ -706,7 +707,7 @@ void files_pointer_button(files_app* app, int x, int y, unsigned button, int pre
                 folder = app->places.paths[place];
             }
             else if (
-                at >= 0 && app->entries[at].directory
+                at >= 0 && (app->entries[at].directory || app->entries[at].link)
                 && !files_join(path, sizeof(path), app->cwd, app->entries[at].name)
             )
             {
@@ -739,6 +740,7 @@ void files_pointer_button(files_app* app, int x, int y, unsigned button, int pre
     if (pressed && at >= 0)
     {
         files_pointer_cancel(app);
+        files_forget_question(app);
         gui_focus(&app->ui, app->list);
         if (!app->entries[at].selected || (app->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL)))
         {
@@ -891,7 +893,7 @@ static void contents(files_app* app, gui_canvas* canvas)
         {
             gui_fill(canvas, x, y, 4, h, GUI_ACCENT);
         }
-        if (app->drop == index && e->directory)
+        if (app->drop == index && (e->directory || e->link))
         {
             gui_frame(canvas, x, y, cell, h, 2, GUI_ACCENT);
         }

@@ -634,6 +634,7 @@ static int replay_list(void* context, const char* path, files_entry** entries, s
             }
             memset(&out[used], 0, sizeof(out[used]));
             out[used].directory = kind == 'd';
+            out[used].link = kind == 'l';
             out[used].size = size;
             snprintf(out[used].name, sizeof(out[used].name), "%s", line + name_at);
             ++used;
@@ -803,6 +804,17 @@ static int replay_events(
                 files_places* places = &target->files->request.places;
                 memcpy(places->paths[code], path, length + 1);
                 places->count = code + 1;
+                free(path);
+            }
+            else if (target->files && !strncmp(line, "cwd ", 4))
+            {
+                unsigned char* path;
+                size_t length;
+                if (unhex(line + 4, &path, &length) || length >= FILES_PATH_MAX)
+                {
+                    return 2;
+                }
+                memcpy(target->files->request.cwd, path, length + 1);
                 free(path);
             }
             else if (target->files && sscanf(line, "progress %u", &code) == 1)

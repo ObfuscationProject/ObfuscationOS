@@ -1,4 +1,5 @@
-/* All walks use checked components. No operation follows a link in a tree. */
+/* Links in the path of a folder are resolved once, on entry. All walks then use
+ * checked components, and no operation follows a link in a tree. */
 #define _GNU_SOURCE
 #include "operations.h"
 
@@ -17,6 +18,12 @@
 #define DIR_FLAGS (O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
 #define FILE_FLAGS (O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY)
 #define CHUNK 32768
+
+enum scan_flags
+{
+    OWNED = 1, /* refuse a tree with items of another user */
+    UNLOCK = 2 /* the tree is about to go: open folders that their owner closed */
+};
 
 typedef struct node
 {
@@ -111,6 +118,34 @@ static int parent(const char* path)
     return parent_at(AT_FDCWD, path, 0);
 }
 
+/* The last component stays as it is: a link is an item of its own. */
+static int resolve(const char* path, char* out)
+{
+    const char* name = leaf(path);
+    size_t n = name - path;
+    if (!component(name) || strlen(path) >= FILES_PATH_MAX)
+    {
+        return EINVAL;
+    }
+    char folder[FILES_PATH_MAX];
+    memcpy(folder, path, n);
+    strcpy(folder + n, n ? "" : ".");
+    char* real = realpath(folder, NULL);
+    if (!real)
+    {
+        return errno;
+    }
+    int error = files_join(out, FILES_PATH_MAX, real, name) ? ENAMETOOLONG : 0;
+    free(real);
+    return error;
+}
+
+static int locate(const file_path* from, file_path* out)
+{
+    *out = (file_path){.device = from->device, .inode = from->inode};
+    return resolve(from->path, out->path);
+}
+
 static int identity(const struct stat* a, const struct stat* b)
 {
     return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_uid == b->st_uid && a->st_mode == b->st_mode;
@@ -147,20 +182,16 @@ static void release(tree* tr)
     *tr = (tree){0};
 }
 
-static int add(tree* tr, int fd, const char* path, int owned, int properties)
+static int add(tree* tr, int fd, const char* path, int flags)
 {
     struct stat st;
     if (fstatat(fd, leaf(path), &st, AT_SYMLINK_NOFOLLOW))
     {
         return errno;
     }
-    if (owned && st.st_uid != geteuid())
+    if ((flags & OWNED) && st.st_uid != geteuid())
     {
         return FILES_FOREIGN;
-    }
-    if (!properties && !S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))
-    {
-        return EOPNOTSUPP;
     }
     if (tr->count && st.st_dev != tr->nodes[0].st.st_dev)
     {
@@ -222,19 +253,43 @@ static int open_node(const node* n)
     return file;
 }
 
-static int scan(tree* tr, const file_path* src, file_task* task, int owned, int properties)
+/* The owner may delete what a closed folder of their own holds. */
+static void unlock(node* n)
+{
+    if (!S_ISDIR(n->st.st_mode) || (n->st.st_mode & 0700) == 0700 || n->st.st_uid != geteuid())
+    {
+        return;
+    }
+    int fd = parent(n->path);
+    if (fd < 0)
+    {
+        return;
+    }
+    struct stat now;
+    const char* name = leaf(n->path);
+    if (!check_at(fd, name, &n->st, 0) && !fchmodat(fd, name, (n->st.st_mode & 07777) | 0700, AT_SYMLINK_NOFOLLOW)
+        && !fstatat(fd, name, &now, AT_SYMLINK_NOFOLLOW) && now.st_ino == n->st.st_ino && now.st_dev == n->st.st_dev)
+    {
+        n->st = now;
+    }
+    close(fd);
+}
+
+static int add_root(tree* tr, const file_path* src, int flags)
 {
     int fd = parent(src->path);
     if (fd < 0)
     {
         return errno;
     }
-    int error = add(tr, fd, src->path, owned, properties);
+    int error = add(tr, fd, src->path, flags);
     close(fd);
-    if (!error && !matches(src, &tr->nodes[0].st))
-    {
-        return ESTALE;
-    }
+    return error || matches(src, &tr->nodes[0].st) ? error : ESTALE;
+}
+
+static int scan(tree* tr, const file_path* src, file_task* task, int flags)
+{
+    int error = add_root(tr, src, flags);
     for (size_t i = 0; !error && i < tr->count; i++)
     {
         if ((error = update(task, i, 0)))
@@ -245,7 +300,11 @@ static int scan(tree* tr, const file_path* src, file_task* task, int owned, int 
         {
             continue;
         }
-        fd = open_node(&tr->nodes[i]);
+        if (flags & UNLOCK)
+        {
+            unlock(&tr->nodes[i]);
+        }
+        int fd = open_node(&tr->nodes[i]);
         if (fd < 0)
         {
             return errno;
@@ -276,7 +335,7 @@ static int scan(tree* tr, const file_path* src, file_task* task, int owned, int 
                 error = ENAMETOOLONG;
                 break;
             }
-            error = add(tr, fd, path, owned, properties);
+            error = add(tr, fd, path, flags);
             if (!error)
             {
                 error = update(task, tr->count, 0);
@@ -290,7 +349,12 @@ static int scan(tree* tr, const file_path* src, file_task* task, int owned, int 
 int files_properties(file_task* task, const file_path* src)
 {
     tree tr = {0};
-    int error = scan(&tr, src, task, 0, 1);
+    file_path real;
+    int error = locate(src, &real);
+    if (!error)
+    {
+        error = scan(&tr, &real, task, 0);
+    }
     if (!error)
     {
         task->size = tr.bytes;
@@ -410,6 +474,54 @@ static int copy_bytes(file_task* task, const node* n, int dest, uint8_t* memory,
     return error;
 }
 
+static int read_link(const node* n, char* text)
+{
+    int fd = parent(n->path);
+    if (fd < 0)
+    {
+        return errno;
+    }
+    ssize_t size = readlinkat(fd, leaf(n->path), text, FILES_PATH_MAX);
+    int error = size < 0 ? errno : !size || size >= FILES_PATH_MAX ? ENAMETOOLONG : 0;
+    if (!error)
+    {
+        text[size] = 0;
+        error = check_at(fd, leaf(n->path), &n->st, 1);
+    }
+    close(fd);
+    return error;
+}
+
+/* A file system without owners or modes refuses them even to the creator. */
+static int refused(int failed)
+{
+    return failed && errno != EPERM && errno != EOPNOTSUPP ? errno : 0;
+}
+
+/* Give a finished copy the owner, mode and times of its source. */
+static int settle(int fd, const struct stat* st, int move)
+{
+    int error = move && !geteuid() ? refused(fchown(fd, st->st_uid, st->st_gid)) : 0;
+    struct stat now;
+    mode_t mode = st->st_mode & 0777;
+    if (move && !fstat(fd, &now) && now.st_uid == st->st_uid && now.st_gid == st->st_gid)
+    {
+        mode |= st->st_mode & 07000;
+    }
+    if (!error)
+    {
+        error = refused(fchmod(fd, mode));
+    }
+    return error ? error : refused(futimens(fd, (struct timespec[]){st->st_atim, st->st_mtim}));
+}
+
+static int settle_link(int fd, const char* name, const struct stat* st, int move)
+{
+    int error = move && !geteuid() ? refused(fchownat(fd, name, st->st_uid, st->st_gid, AT_SYMLINK_NOFOLLOW)) : 0;
+    struct timespec times[] = {st->st_atim, st->st_mtim};
+    return error ? error : refused(utimensat(fd, name, times, AT_SYMLINK_NOFOLLOW));
+}
+
 static int verify_tree(tree* tr)
 {
     for (size_t i = 0; i < tr->count; i++)
@@ -432,6 +544,10 @@ static int verify_tree(tree* tr)
 
 static int erase(tree* tr, file_task* task)
 {
+    for (size_t i = 0; i < tr->count; i++)
+    {
+        unlock(tr->nodes + i);
+    }
     for (size_t i = tr->count; i; i--)
     {
         int error = update(task, tr->count - i, tr->count);
@@ -470,9 +586,9 @@ typedef struct stage
     int replace, directory, created;
 } stage;
 
-static int prepare(stage* s, const char* path, int directory, int replace)
+static int prepare(stage* s, const char* path, mode_t kind, int replace)
 {
-    *s = (stage){.parent = parent(path), .fd = -1, .directory = directory, .target = path};
+    *s = (stage){.parent = parent(path), .fd = -1, .directory = kind == S_IFDIR, .target = path};
     if (s->parent < 0)
     {
         return errno;
@@ -487,7 +603,7 @@ static int prepare(stage* s, const char* path, int directory, int replace)
         {
             return FILES_FOREIGN;
         }
-        if (!(directory ? S_ISDIR(s->previous.st_mode) : S_ISREG(s->previous.st_mode)))
+        if ((s->previous.st_mode & S_IFMT) != kind)
         {
             return EINVAL;
         }
@@ -500,7 +616,14 @@ static int prepare(stage* s, const char* path, int directory, int replace)
     return 0;
 }
 
-static int begin(stage* s)
+/* The identity to publish. Owner and mode are part of it. */
+static int restat(stage* s)
+{
+    int failed = s->fd >= 0 ? fstat(s->fd, &s->made) : fstatat(s->parent, s->name, &s->made, AT_SYMLINK_NOFOLLOW);
+    return failed ? errno : 0;
+}
+
+static int begin(stage* s, const char* link)
 {
     for (unsigned i = 0; i < 256; i++)
     {
@@ -509,7 +632,12 @@ static int begin(stage* s)
         {
             continue;
         }
-        if (s->directory)
+        int made = 0;
+        if (link)
+        {
+            made = !symlinkat(link, s->parent, s->name);
+        }
+        else if (s->directory)
         {
             if (!mkdirat(s->parent, s->name, 0700))
             {
@@ -524,14 +652,11 @@ static int begin(stage* s)
         {
             s->fd = openat(s->parent, s->name, O_WRONLY | O_EXCL | O_CREAT | O_CLOEXEC, 0600);
         }
-        if (s->fd >= 0)
+        if (made || s->fd >= 0)
         {
-            if (fstat(s->fd, &s->made))
-            {
-                return errno;
-            }
-            s->created = 1;
-            return 0;
+            int error = restat(s);
+            s->created = !error;
+            return error;
         }
         if (errno != EEXIST)
         {
@@ -558,7 +683,7 @@ static void finish(stage* s)
                 memcpy(tmp.path, s->target, prefix);
                 strcpy(tmp.path + prefix, s->name);
                 tree tr = {0};
-                if (!scan(&tr, &tmp, NULL, 1, 0))
+                if (!scan(&tr, &tmp, NULL, UNLOCK))
                 {
                     erase(&tr, NULL);
                 }
@@ -649,12 +774,16 @@ static int publish(stage* s, int from, const char* source, const struct stat* or
 
 static int commit(stage* s, file_task* task)
 {
-    if (fstat(s->fd, &s->made) || fsync(s->fd))
+    int error = restat(s);
+    if (!error && s->fd >= 0)
     {
-        return errno;
+        error = fsync(s->fd) ? errno : 0;
+        if (close(s->fd) && !error)
+        {
+            error = errno;
+        }
+        s->fd = -1;
     }
-    int error = close(s->fd) ? errno : 0;
-    s->fd = -1;
     if (!error)
     {
         error = update(task, 1, 1);
@@ -666,73 +795,135 @@ static int commit(stage* s, file_task* task)
     return error;
 }
 
-static int copy_tree(stage* s, tree* tr, file_task* task)
+/* Create one item below the stage. A folder keeps a private mode until it is full. */
+static int copy_item(
+    stage* s,
+    node* n,
+    const char* relative,
+    const char* link,
+    file_task* task,
+    uint64_t* done,
+    uint64_t total,
+    int move
+)
 {
-    int error = check_space(s->target, tr->bytes, tr->count - 1);
-    if (!error)
+    int p = parent_at(s->fd, relative, 0), error = 0;
+    if (p < 0)
     {
-        error = begin(s);
+        return errno;
     }
+    const char* name = leaf(relative);
+    if (S_ISDIR(n->st.st_mode))
+    {
+        error = mkdirat(p, name, 0700) ? errno : 0;
+    }
+    else if (link)
+    {
+        error = symlinkat(link, p, name) ? errno : settle_link(p, name, &n->st, move);
+    }
+    else
+    {
+        int fd = openat(p, name, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
+        error = fd < 0 ? errno : copy_bytes(task, n, fd, NULL, done, total);
+        if (!error)
+        {
+            error = settle(fd, &n->st, move);
+        }
+        if (!error && fsync(fd))
+        {
+            error = errno;
+        }
+        if (fd >= 0 && close(fd) && !error)
+        {
+            error = errno;
+        }
+    }
+    if (!error && fsync(p))
+    {
+        error = errno;
+    }
+    close(p);
+    return error;
+}
+
+static int settle_folder(stage* s, const node* n, const char* relative, int move)
+{
+    int p = parent_at(s->fd, relative, 0);
+    if (p < 0)
+    {
+        return errno;
+    }
+    int fd = openat(p, leaf(relative), DIR_FLAGS);
+    int error = fd < 0 ? errno : settle(fd, &n->st, move);
+    if (!error && fsync(fd))
+    {
+        error = errno;
+    }
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+    close(p);
+    return error;
+}
+
+static int copy_tree(stage* s, tree* tr, file_task* task, int move)
+{
+    for (size_t i = 0; i < tr->count; i++)
+    {
+        mode_t mode = tr->nodes[i].st.st_mode;
+        if (!S_ISDIR(mode) && !S_ISREG(mode) && !S_ISLNK(mode))
+        {
+            return EOPNOTSUPP;
+        }
+    }
+    int error = check_space(s->target, tr->bytes, tr->count - 1);
     uint64_t done = 0;
     size_t prefix = strlen(tr->nodes[0].path) + 1;
     for (size_t i = 0; !error && i < tr->count; i++)
     {
         node* n = tr->nodes + i;
-        int dir = S_ISDIR(n->st.st_mode);
-        int fd = s->fd, p = -1;
-        if ((error = update(task, done, tr->bytes)))
+        char text[FILES_PATH_MAX];
+        const char* link = S_ISLNK(n->st.st_mode) ? text : NULL;
+        error = update(task, done, tr->bytes);
+        if (!error && link)
+        {
+            error = read_link(n, text);
+            done += n->st.st_size;
+        }
+        if (!error && !i)
+        {
+            error = begin(s, link);
+        }
+        if (error)
         {
             break;
         }
         if (i)
         {
-            const char* relative = n->path + prefix;
-            p = parent_at(s->fd, relative, 0);
-            if (p < 0)
-            {
-                return errno;
-            }
-            if (dir)
-            {
-                error = mkdirat(p, leaf(relative), 0700) ? errno : 0;
-            }
-            else
-            {
-                fd = openat(p, leaf(relative), O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL, 0600);
-                if (fd < 0)
-                {
-                    error = errno;
-                }
-            }
+            error = copy_item(s, n, n->path + prefix, link, task, &done, tr->bytes, move);
         }
-        if (!error && !dir)
+        else if (S_ISREG(n->st.st_mode))
         {
-            error = copy_bytes(task, n, fd, NULL, &done, tr->bytes);
-            if (!error && fchmod(fd, n->st.st_mode & 0777))
-            {
-                error = errno;
-            }
-            if (!error && !i)
-            {
-                s->made.st_mode = (s->made.st_mode & ~0777) | (n->st.st_mode & 0777);
-            }
-            if (!error && fsync(fd))
-            {
-                error = errno;
-            }
-            if (i && close(fd) && !error)
-            {
-                error = errno;
-            }
+            error = copy_bytes(task, n, s->fd, NULL, &done, tr->bytes);
         }
-        if (p >= 0)
+    }
+    /* Children follow their folder in the tree. Filling a folder changes its times,
+     * and its own mode can forbid the filling. */
+    for (size_t i = tr->count; !error && i > 1; i--)
+    {
+        node* n = tr->nodes + i - 1;
+        if (S_ISDIR(n->st.st_mode))
         {
-            if (!error && fsync(p))
-            {
-                error = errno;
-            }
-            close(p);
+            error = settle_folder(s, n, n->path + prefix, move);
         }
+    }
+    if (!error)
+    {
+        const struct stat* st = &tr->nodes[0].st;
+        error = s->fd >= 0 ? settle(s->fd, st, move) : settle_link(s->parent, s->name, st, move);
+        int failed = restat(s);
+        error = error ? error : failed;
     }
     if (!error)
     {
@@ -751,25 +942,37 @@ static int inside(const char* a, const char* b)
     return !strncmp(a, b, length) && (!b[length] || b[length] == '/');
 }
 
-static int transfer(file_task* task, const file_path* src, const char* target, int move, int owned)
+static int transfer(file_task* task, const file_path* from, const char* to, int move, int owned)
 {
+    file_path src;
+    char target[FILES_PATH_MAX], alternative[FILES_PATH_MAX];
+    int error = locate(from, &src);
+    if (!error)
+    {
+        error = resolve(to, target);
+    }
+    if (error)
+    {
+        return error;
+    }
+    /* A rename takes the tree along unseen, with items that nobody could copy. */
+    int whole = !move || owned;
     tree tr = {0};
-    int error = scan(&tr, src, task, owned, 0);
+    error = whole ? scan(&tr, &src, task, owned ? OWNED : 0) : add_root(&tr, &src, 0);
     if (error)
     {
         release(&tr);
         return error;
     }
-    const struct stat* st = &tr.nodes[0].st;
-    int directory = S_ISDIR(st->st_mode);
-    if (strcmp(src->path, target) && ((directory && inside(src->path, target)) || inside(target, src->path)))
+    struct stat st = tr.nodes[0].st;
+    int directory = S_ISDIR(st.st_mode);
+    if (strcmp(src.path, target) && ((directory && inside(src.path, target)) || inside(target, src.path)))
     {
         release(&tr);
         return EINVAL;
     }
     stage s;
-    char alternative[FILES_PATH_MAX];
-    error = prepare(&s, target, directory, task->replace);
+    error = prepare(&s, target, st.st_mode & S_IFMT, task->replace);
     for (int i = 2; error == EEXIST && task->keep && i <= 9999; i++)
     {
         finish(&s);
@@ -784,15 +987,16 @@ static int transfer(file_task* task, const file_path* src, const char* target, i
             release(&tr);
             return ENAMETOOLONG;
         }
-        error = prepare(&s, alternative, directory, 0);
+        error = prepare(&s, alternative, st.st_mode & S_IFMT, 0);
     }
-    if (!error && s.replace && identity(st, &s.previous))
+    if (!error && s.replace && identity(&st, &s.previous))
     {
         error = EINVAL;
     }
+    int copying = !move;
     if (!error && move)
     {
-        int fd = parent(src->path);
+        int fd = parent(src.path);
         if (fd < 0)
         {
             error = errno;
@@ -802,14 +1006,28 @@ static int transfer(file_task* task, const file_path* src, const char* target, i
             error = verify_tree(&tr);
             if (!error)
             {
-                error = publish(&s, fd, leaf(src->path), st, task);
+                error = publish(&s, fd, leaf(src.path), &st, task);
+                copying = error == EXDEV;
             }
             close(fd);
         }
+        if (copying)
+        {
+            error = 0;
+        }
+        if (copying && !whole)
+        {
+            release(&tr);
+            error = scan(&tr, &src, task, 0);
+            if (!error && !unchanged(&st, &tr.nodes[0].st))
+            {
+                error = ESTALE;
+            }
+        }
     }
-    if ((!error && !move) || (error == EXDEV && move && s.parent >= 0))
+    if (!error && copying)
     {
-        error = copy_tree(&s, &tr, task);
+        error = copy_tree(&s, &tr, task, move);
         /* The destination and its parent have reached disk. Do not interrupt source cleanup. */
         if (!error && move)
         {
@@ -824,7 +1042,7 @@ static int transfer(file_task* task, const file_path* src, const char* target, i
             }
             else
             {
-                error = check_at(p, leaf(s.target), &s.made, 0);
+                error = check_at(p, leaf(s.target), &s.made, 1);
                 close(p);
             }
         }
@@ -847,7 +1065,7 @@ static int read_node(const node* n, uint8_t** bytes, file_task* task)
 {
     if (!S_ISREG(n->st.st_mode))
     {
-        return EINVAL;
+        return EOPNOTSUPP;
     }
     if ((uint64_t)n->st.st_size > ARC_LIMIT)
     {
@@ -882,24 +1100,59 @@ static int write_data(int fd, const uint8_t* p, size_t size, file_task* task)
     return fsync(fd) ? errno : 0;
 }
 
-int files_pack(file_task* task, const file_path* sources, size_t count, const char* target, enum arc_format format)
+static int pack_node(file_task* task, const node* n, arc_entry* e)
+{
+    e->mode = n->st.st_mode & 0777;
+    e->size = S_ISDIR(n->st.st_mode) ? 0 : n->st.st_size;
+    if (S_ISREG(n->st.st_mode))
+    {
+        return read_node(n, &e->data, task);
+    }
+    if (!S_ISLNK(n->st.st_mode))
+    {
+        return S_ISDIR(n->st.st_mode) ? 0 : EOPNOTSUPP;
+    }
+    char text[FILES_PATH_MAX];
+    int error = read_link(n, text);
+    if (error)
+    {
+        return error;
+    }
+    e->link = 1;
+    e->size = strlen(text);
+    e->data = (uint8_t*)strdup(text);
+    return !e->data ? ENOMEM : arc_link_ok(e) ? 0 : EOPNOTSUPP;
+}
+
+int files_pack(file_task* task, const file_path* sources, size_t count, const char* to, enum arc_format format)
 {
     if (!count || count > ARC_COUNT)
     {
         return EINVAL;
     }
+    char target[FILES_PATH_MAX];
+    int error = resolve(to, target);
+    if (error)
+    {
+        return error;
+    }
     stage s;
-    int error = prepare(&s, target, 0, 0);
+    error = prepare(&s, target, S_IFREG, 0);
     archive a = {0};
     for (size_t i = 0; !error && i < count; i++)
     {
         tree tr = {0};
-        error = scan(&tr, &sources[i], task, 0, 0);
+        file_path src;
+        error = locate(&sources[i], &src);
+        if (!error)
+        {
+            error = scan(&tr, &src, task, 0);
+        }
         if (!error && (tr.count > ARC_COUNT - a.count || tr.bytes > ARC_LIMIT - a.total))
         {
             error = EFBIG;
         }
-        size_t prefix = leaf(sources[i].path) - sources[i].path;
+        size_t prefix = leaf(src.path) - src.path;
         if (!error)
         {
             arc_entry* entries = realloc(a.entries, (a.count + tr.count) * sizeof(*entries));
@@ -918,12 +1171,8 @@ int files_pack(file_task* task, const file_path* sources, size_t count, const ch
             arc_entry* e = &a.entries[a.count++];
             *e = (arc_entry){.directory = S_ISDIR(n->st.st_mode)};
             strcpy(e->name, n->path + prefix);
-            if (!e->directory)
-            {
-                e->size = n->st.st_size;
-                a.total += e->size;
-                error = read_node(n, &e->data, task);
-            }
+            error = pack_node(task, n, e);
+            a.total += e->size;
         }
         if (!error)
         {
@@ -944,7 +1193,7 @@ int files_pack(file_task* task, const file_path* sources, size_t count, const ch
     }
     if (!error)
     {
-        error = begin(&s);
+        error = begin(&s, NULL);
     }
     if (!error)
     {
@@ -959,17 +1208,63 @@ int files_pack(file_task* task, const file_path* sources, size_t count, const ch
     return error;
 }
 
-static int extract(file_task* task, archive* a, const char* target)
+static int extract_entry(file_task* task, int p, const arc_entry* e)
 {
+    const char* name = leaf(e->name);
+    if (e->link)
+    {
+        char text[ARC_PATH];
+        memcpy(text, e->data, e->size);
+        text[e->size] = 0;
+        return symlinkat(text, p, name) ? errno : 0;
+    }
+    int fd;
+    if (e->directory)
+    {
+        /* A member can come before the record of its folder. */
+        if (mkdirat(p, name, 0700) && errno != EEXIST)
+        {
+            return errno;
+        }
+        fd = openat(p, name, DIR_FLAGS);
+    }
+    else
+    {
+        fd = openat(p, name, O_CLOEXEC | O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    }
+    if (fd < 0)
+    {
+        return errno;
+    }
+    int error = refused(fchmod(fd, (e->directory ? 0700 : 0600) | (e->mode & 0755)));
+    if (!error)
+    {
+        error = write_data(fd, e->data, e->size, task);
+    }
+    if (close(fd) && !error)
+    {
+        error = errno;
+    }
+    return error;
+}
+
+static int extract(file_task* task, archive* a, const char* to)
+{
+    char target[FILES_PATH_MAX];
+    int error = resolve(to, target);
+    if (error)
+    {
+        return error;
+    }
     stage s;
-    int error = prepare(&s, target, 1, 0);
+    error = prepare(&s, target, S_IFDIR, 0);
     if (!error)
     {
         error = check_space(target, a->total, a->count);
     }
     if (!error)
     {
-        error = begin(&s);
+        error = begin(&s, NULL);
     }
     for (size_t i = 0; !error && i < a->count; i++)
     {
@@ -990,45 +1285,7 @@ static int extract(file_task* task, archive* a, const char* target)
             error = errno;
             break;
         }
-        const char* name = leaf(e->name);
-        if (e->directory)
-        {
-            if (mkdirat(p, name, 0700))
-            {
-                if (errno != EEXIST)
-                {
-                    error = errno;
-                }
-                else
-                {
-                    int fd = openat(p, name, DIR_FLAGS);
-                    if (fd < 0)
-                    {
-                        error = errno;
-                    }
-                    else
-                    {
-                        close(fd);
-                    }
-                }
-            }
-        }
-        else
-        {
-            int fd = openat(p, name, O_CLOEXEC | O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-            if (fd < 0)
-            {
-                error = errno;
-            }
-            else
-            {
-                error = write_data(fd, e->data, e->size, task);
-                if (close(fd) && !error)
-                {
-                    error = errno;
-                }
-            }
-        }
+        error = extract_entry(task, p, e);
         if (!error && fsync(p))
         {
             error = errno;
@@ -1043,20 +1300,50 @@ static int extract(file_task* task, archive* a, const char* target)
     return error;
 }
 
-int files_unpack(file_task* task, const file_path* src, const char* target, archive* preview)
+/* Opening goes through a link, as it does for texts and pictures. */
+static int follow(file_path* path)
 {
-    tree tr = {0};
-    archive a = {0};
-    int fd = parent(src->path);
-    if (fd < 0)
+    struct stat st;
+    if (lstat(path->path, &st))
     {
         return errno;
     }
-    int error = add(&tr, fd, src->path, 0, 0);
-    close(fd);
-    if (!error && !matches(src, &tr.nodes[0].st))
+    if (!S_ISLNK(st.st_mode))
     {
-        error = ESTALE;
+        return 0;
+    }
+    if (!matches(path, &st))
+    {
+        return ESTALE;
+    }
+    char* real = realpath(path->path, NULL);
+    if (!real)
+    {
+        return errno;
+    }
+    int error = strlen(real) >= FILES_PATH_MAX ? ENAMETOOLONG : 0;
+    if (!error)
+    {
+        *path = (file_path){0};
+        strcpy(path->path, real);
+    }
+    free(real);
+    return error;
+}
+
+int files_unpack(file_task* task, const file_path* from, const char* target, archive* preview)
+{
+    tree tr = {0};
+    archive a = {0};
+    file_path src;
+    int error = locate(from, &src);
+    if (!error)
+    {
+        error = follow(&src);
+    }
+    if (!error)
+    {
+        error = add_root(&tr, &src, 0);
     }
     uint8_t* p = NULL;
     if (!error)
@@ -1095,7 +1382,10 @@ int files_trash_path(char* path)
     }
     char name[32];
     snprintf(name, sizeof(name), ".Trash-%lu", (unsigned long)geteuid());
-    return files_join(path, FILES_PATH_MAX, home, name) ? ENAMETOOLONG : 0;
+    char* real = realpath(home, NULL);
+    int error = !real ? errno : files_join(path, FILES_PATH_MAX, real, name) ? ENAMETOOLONG : 0;
+    free(real);
+    return error;
 }
 
 static int private_dir(const char* path, int create)
@@ -1160,20 +1450,35 @@ static int forget(const char* folder)
     return error;
 }
 
-int files_trash(file_task* task, const file_path* src)
+/* The lock on the record tells a running copy from one that a crash cut off. */
+static int write_record(const char* folder, const char* original, int* lock)
+{
+    int dir = open(folder, DIR_FLAGS);
+    if (dir < 0)
+    {
+        return errno;
+    }
+    *lock = openat(dir, "path", O_WRONLY | O_CLOEXEC | O_EXCL | O_CREAT, 0600);
+    int error = *lock < 0 || flock(*lock, LOCK_EX) ? errno : write_all(*lock, original, strlen(original));
+    if (!error && (fsync(*lock) || fsync(dir)))
+    {
+        error = errno;
+    }
+    close(dir);
+    return error;
+}
+
+int files_trash(file_task* task, const file_path* from)
 {
     char bin[FILES_PATH_MAX], folder[FILES_PATH_MAX], target[FILES_PATH_MAX];
-    int error = files_trash_path(bin);
+    file_path src;
+    struct stat st;
+    int error = from->path[0] == '/' ? locate(from, &src) : EINVAL;
     if (error)
     {
         return error;
     }
-    if (src->path[0] != '/' || inside(bin, src->path) || inside(src->path, bin))
-    {
-        return EINVAL;
-    }
-    struct stat st;
-    if (lstat(src->path, &st))
+    if (lstat(src.path, &st))
     {
         return errno;
     }
@@ -1181,9 +1486,17 @@ int files_trash(file_task* task, const file_path* src)
     {
         return FILES_FOREIGN;
     }
+    if (files_trash_path(bin))
+    {
+        return FILES_NO_TRASH;
+    }
+    if (inside(bin, src.path) || inside(src.path, bin))
+    {
+        return EINVAL;
+    }
     if ((error = private_dir(bin, 1)))
     {
-        return error;
+        return lstat(bin, &st) ? FILES_NO_TRASH : error;
     }
     int n = snprintf(folder, sizeof(folder), "%s/t-XXXXXX", bin);
     if (n < 0 || (size_t)n + 6 >= sizeof(folder))
@@ -1192,62 +1505,60 @@ int files_trash(file_task* task, const file_path* src)
     }
     if (!mkdtemp(folder))
     {
-        return errno;
+        return FILES_NO_TRASH;
     }
     files_join(target, sizeof(target), folder, "item");
-    int dir = open(folder, DIR_FLAGS);
-    if (dir < 0)
+    int lock = -1, p = open(bin, DIR_FLAGS);
+    error = p < 0 || fsync(p) || write_record(folder, src.path, &lock) ? FILES_NO_TRASH : 0;
+    if (p >= 0)
     {
-        return errno;
-    }
-    int fd = openat(dir, "path", O_WRONLY | O_CLOEXEC | O_EXCL | O_CREAT, 0600);
-    if (fd < 0)
-    {
-        error = errno;
-    }
-    else
-    {
-        error = write_all(fd, src->path, strlen(src->path));
-        if (!error && fsync(fd))
-        {
-            error = errno;
-        }
-        if (close(fd) && !error)
-        {
-            error = errno;
-        }
-    }
-    if (!error && fsync(dir))
-    {
-        error = errno;
-    }
-    close(dir);
-    int p = open(bin, DIR_FLAGS);
-    if (p < 0)
-    {
-        error = errno;
-    }
-    else
-    {
-        if (fsync(p))
-        {
-            error = errno;
-        }
         close(p);
     }
     if (!error)
     {
-        error = transfer(task, src, target, 1, 1);
+        error = transfer(task, &src, target, 1, 1);
+        if ((error == ENOSPC || error == EDQUOT || error == EOPNOTSUPP) && lstat(target, &st))
+        {
+            error = FILES_NO_TRASH;
+        }
     }
     if (error && lstat(target, &st) && errno == ENOENT)
     {
         forget(folder);
+    }
+    if (lock >= 0)
+    {
+        close(lock);
     }
     if (!error)
     {
         strcpy(task->result.path, leaf(folder));
     }
     return error;
+}
+
+static int purge(file_task* task, const file_path* src)
+{
+    tree tr = {0};
+    int error = scan(&tr, src, task, OWNED | UNLOCK);
+    if (!error)
+    {
+        error = erase(&tr, task);
+    }
+    release(&tr);
+    return error;
+}
+
+int files_purge(file_task* task, const file_path* from)
+{
+    char bin[FILES_PATH_MAX];
+    file_path src;
+    int error = locate(from, &src);
+    if (!error && !files_trash_path(bin) && (inside(bin, src.path) || inside(src.path, bin)))
+    {
+        error = EINVAL;
+    }
+    return error ? error : purge(task, &src);
 }
 
 static int trash_record(const char* id, file_path* item, char* original, char* folder)
@@ -1366,6 +1677,9 @@ static int listing(const char* path, files_entry** out, size_t* count, int trash
             error = ENAMETOOLONG;
             break;
         }
+        struct stat named;
+        int folder_link =
+            !trash && S_ISLNK(st.st_mode) && !fstatat(dirfd(d), name, &named, 0) && S_ISDIR(named.st_mode);
         if (!(used % 32))
         {
             if (used >= SIZE_MAX / sizeof(*entries) - 32)
@@ -1384,6 +1698,7 @@ static int listing(const char* path, files_entry** out, size_t* count, int trash
         files_entry* row = entries + used++;
         *row = (files_entry){
             .directory = S_ISDIR(st.st_mode),
+            .link = folder_link,
             .size = st.st_size,
             .device = st.st_dev,
             .inode = st.st_ino
@@ -1424,31 +1739,97 @@ int files_trash_list(files_entry** out, size_t* count)
     return error == ENOENT ? 0 : error ? error : listing(bin, out, count, 1);
 }
 
+static int purge_record(file_task* task, const char* bin, const char* id, char* name)
+{
+    char original[FILES_PATH_MAX], path[FILES_PATH_MAX];
+    file_path item = {0}, folder = {0};
+    int known = !trash_record(id, &item, original, folder.path);
+    snprintf(name, FILES_PATH_MAX, "%s", known ? leaf(original) : id);
+    if (files_join(folder.path, sizeof(folder.path), bin, id)
+        || files_join(item.path, sizeof(item.path), folder.path, "item")
+        || files_join(path, sizeof(path), folder.path, "path"))
+    {
+        return ENAMETOOLONG;
+    }
+    item.inode = 0;
+    struct stat st;
+    int error = 0, lock = -1;
+    if (!lstat(item.path, &st))
+    {
+        /* The record goes last: it names what an error leaves. */
+        error = purge(task, &item);
+    }
+    else if ((lock = open(path, FILE_FLAGS)) >= 0 && flock(lock, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+    {
+        close(lock);
+        return 0;
+    }
+    if (!error)
+    {
+        error = purge(task, &folder);
+    }
+    if (lock >= 0)
+    {
+        close(lock);
+    }
+    return error;
+}
+
+/* On an error the result names the first item left, and size counts them. */
 int files_empty(file_task* task)
 {
-    files_entry* entries = NULL;
+    char bin[FILES_PATH_MAX], name[FILES_PATH_MAX], (*ids)[9] = NULL;
     size_t count = 0;
-    int error = files_trash_list(&entries, &count);
-    for (size_t i = 0; !error && i < count; i++)
+    task->size = 0;
+    int error = files_trash_path(bin);
+    if (!error)
     {
-        file_path item = {.inode = entries[i].inode, .device = entries[i].device};
-        char original[FILES_PATH_MAX], folder[FILES_PATH_MAX];
-        error = trash_record(entries[i].record, &item, original, folder);
-        tree tr = {0};
-        if (!error)
-        {
-            error = scan(&tr, &item, task, 1, 0);
-        }
-        if (!error)
-        {
-            error = erase(&tr, task);
-        }
-        if (!error)
-        {
-            error = forget(folder);
-        }
-        release(&tr);
+        error = private_dir(bin, 0);
     }
-    free(entries);
+    if (error)
+    {
+        return error == ENOENT ? 0 : error;
+    }
+    DIR* d = opendir(bin);
+    if (!d)
+    {
+        return errno;
+    }
+    for (;;)
+    {
+        errno = 0;
+        struct dirent* e = readdir(d);
+        if (!e)
+        {
+            error = errno;
+            break;
+        }
+        if (strncmp(e->d_name, "t-", 2) || strlen(e->d_name) != 8)
+        {
+            continue;
+        }
+        if (!(count % 64))
+        {
+            void* next = realloc(ids, (count + 64) * sizeof(*ids));
+            if (!next)
+            {
+                error = ENOMEM;
+                break;
+            }
+            ids = next;
+        }
+        strcpy(ids[count++], e->d_name);
+    }
+    closedir(d);
+    for (size_t i = 0; error != ECANCELED && i < count; i++)
+    {
+        int failed = purge_record(task, bin, ids[i], name);
+        if (failed && failed != ECANCELED && !task->size++)
+        {
+            strcpy(task->result.path, name);
+        }
+        error = !error || failed == ECANCELED ? failed : error;
+    }
+    free(ids);
     return error;
 }

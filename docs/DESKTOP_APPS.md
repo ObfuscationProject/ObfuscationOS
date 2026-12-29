@@ -601,7 +601,11 @@ Choose Replace, Keep both or Skip when a name exists, optionally for all
 remaining conflicts. The progress bar tracks the current phase. Esc
 requests cancellation. Already completed items stay in place. Ctrl+Z
 reverses up to 16 recent rename, move and Trash batches in the window.
-Undo refuses a changed identity or an occupied old path. Replacing a
+Undo skips an item that changed or disappeared and goes on with the
+rest. An item that fails for another reason, such as an occupied old
+path, stays in the history behind the older batches and does not block
+them. A cancelled undo comes next again. Ctrl+V after a stopped move
+continues with the items that did not move. Replacing a
 regular file discards its previous contents. Replacing a nonempty folder
 moves the previous folder to Trash first.
 
@@ -611,10 +615,27 @@ its original absolute path synced before the move. Trashing or purging
 a tree checks ownership throughout, including for root. Ctrl+T opens
 Trash. Enter restores to the recorded path without overwriting another
 item. Empty asks for a second activation before removing the contents.
-Missing parents and occupied names leave the item in Trash.
+Missing parents and occupied names leave the item in Trash. Empty goes on
+past an item that it cannot erase, then names the first one left and
+counts the others. It opens folders that their owner closed, and it also
+erases the remains of a copy into Trash that a crash cut off.
+
+When Trash cannot take an item (a full or read-only disk, no room for the
+copy from another file system), a second question names the item and
+offers permanent deletion. Delete confirms. Esc, another command or
+another selection withdraws the question. Files never deletes permanently
+by itself, and Ctrl+Z cannot bring such an item back.
+
+A symbolic link is an item of its own. Trash, deletion, move, copy and
+archives take the link, never what it names. Enter follows it, to a
+folder too. Files works on the real path of the open folder, also when a
+part of that path, such as the home directory, is a link.
 
 `operations.c` walks trees without following links and checks available
 space before staging a copy. Regular files stream in 32 KiB pieces.
+A copy keeps permission bits, access and modification times. A move across
+file systems keeps the owner as well when root does it. Devices, pipes and
+sockets move by rename only.
 A tree may contain up to 65,536 entries on one file system. A move tries
 rename first. On EXDEV it copies, syncs and publishes the destination,
 syncs the parent, then checks both names and rechecks the source tree
@@ -627,12 +648,16 @@ Enter shows archive names and sizes. F8 writes a selection as ZIP
 (DEFLATE, or Store with Shift+F8), tar or tar.gz according to the new
 name. F9 extracts into a fresh folder, by default the archive name plus
 `.out`. `lib/archive` reads classic single-disk ZIP and POSIX tar,
-including gzip and common extended path records. Input, encoded output
-and expanded data are each bounded to 64 MiB, with at most 4,096
-members. ZIP64, encryption, links, special files, duplicate or conflicting
-paths, absolute paths and parent traversal are refused. Extraction
-validates the archive before writing and opens each component relative to
-the staging directory. On error, Files attempts to remove its own
+including gzip, extended path records, global headers and GNU long names.
+Input, encoded output and expanded data are each bounded to 64 MiB, with
+at most 4,096 members. ZIP64, encryption, hard links, special files,
+duplicate or conflicting paths, absolute paths and parent traversal are
+refused, and so is a symbolic link whose target is absolute or outside the
+archive. Packing such a link is refused too. Colons and backslashes are
+ordinary bytes of a name. Archives carry the permission bits. Extraction
+gives group and others no write permission, and its owner always read and
+write. It validates the archive before writing and opens each component
+relative to the staging directory. On error, Files attempts to remove its own
 unpublished staging files.
 
 The follow-up listing runs separately from a mutation. A failed refresh
@@ -655,7 +680,7 @@ itself gives the usual missing-directory view at the original path.
 Open checks content, including archive signatures. Pictures open in
 the viewer. Valid UTF-8 without control characters opens in the editor
 (tab, line ends and form feed are allowed). Files reports unsupported
-content and text above the editor's 1 MiB limit.
+content and text above the editor's 10 MiB limit.
 
 ## wlviewer (apps/gui/viewer)
 

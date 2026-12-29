@@ -26,6 +26,7 @@ enum files_command
     RESTORE
 };
 
+void files_forget_question(files_app* app);
 int files_message(files_app* app, const char* message);
 void files_drop(files_app* app, int command, const char* drop);
 void files_command(files_app* app, int command);

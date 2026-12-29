@@ -853,10 +853,10 @@ class RegistryTests(unittest.TestCase):
 
     def test_files_places_and_progress(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f title=46\nOK_FILES async\n"
-                "OK_FILES place=0 path=2f61\nOK_FILES io=list path=2f result=0 count=0 data=-\n"
+                "OK_FILES cwd=2f62\nOK_FILES place=0 path=2f61\nOK_FILES io=list path=2f result=0 count=0 data=-\n"
                 "OK_FILES ev=1 complete\nOK_FILES ev=2 progress=47\n")
         script, summary = ds.app_script(text, "OK_FILES")
-        self.assertEqual(script[-4:], ["place 0 2f61", "list 0 -", "complete", "progress 47"])
+        self.assertEqual(script[-5:], ["cwd 2f62", "place 0 2f61", "list 0 -", "complete", "progress 47"])
         self.assertEqual(summary["events"], 2)
 
     def test_app_script(self):

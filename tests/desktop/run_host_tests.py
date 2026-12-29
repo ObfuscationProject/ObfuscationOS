@@ -661,9 +661,10 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     root = work / "tree"
     (root / "docs").mkdir(parents=True)
     (root / "notes.txt").write_text("Hello durable desktop\nLine 2: 42")
+    (work / "via").symlink_to("tree")       # the window works on the folder that the link names
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
-                                                     "--editor", str(tools["bin"] / "wledit"), str(root)], env)
+                                                     "--editor", str(tools["bin"] / "wledit"), str(work / "via")], env)
     session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
@@ -686,6 +687,8 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     io = ds.app_script(text, "OK_FILES")[1]["io"]
     if [entry["result"] for entry in io if entry["op"] in ("copy", "rename")] != [0, 0]:
         raise AssertionError(f"files operations failed: {io}")
+    if f"OK_FILES cwd={str(root).encode().hex()}" not in text or any("/via" in entry.get("path", "") for entry in io):
+        raise AssertionError(f"files stayed on the link: {io}")
     if sorted(p.name for p in root.iterdir()) != sorted(["docs", "notes.txt", long_name]) or \
             (root / long_name).read_text() != "Hello durable desktop\nLine 2: 42":
         raise AssertionError(f"tree after copy and rename: {sorted(p.name for p in root.iterdir())}")

@@ -1,4 +1,4 @@
-/* Classic single-disk ZIP and POSIX tar. All offsets are bounded before use. */
+/* Classic single-disk ZIP and POSIX tar with GNU long names. All offsets are bounded before use. */
 #include "archive.h"
 
 #include "../image/inflate.h"
@@ -38,7 +38,7 @@ static unsigned checksum(const byte* p, size_t n)
 
 static int name_ok(const char* s)
 {
-    if (!*s || strpbrk(s, "\\:"))
+    if (!*s)
     {
         return 0;
     }
@@ -64,6 +64,40 @@ static int name_ok(const char* s)
     }
 }
 
+/* ".." may only lead: behind a name it could start from where another link points. */
+int arc_link_ok(const arc_entry* e)
+{
+    const byte *p = e->data, *end = p + e->size;
+    if (!e->size || e->size >= ARC_PATH || memchr(p, 0, e->size) || *p == '/')
+    {
+        return 0;
+    }
+    size_t depth = 0;
+    for (const char* s = e->name; (s = strchr(s, '/')); s++)
+    {
+        depth++;
+    }
+    int named = 0;
+    while (p < end)
+    {
+        const byte* slash = memchr(p, '/', end - p);
+        size_t n = (slash ? slash : end) - p;
+        if (n == 2 && !memcmp(p, "..", 2))
+        {
+            if (named || !depth--)
+            {
+                return 0;
+            }
+        }
+        else if (n && !(n == 1 && *p == '.'))
+        {
+            named = 1;
+        }
+        p = slash ? slash + 1 : end;
+    }
+    return 1;
+}
+
 static int validate(const archive* a)
 {
     if (a->count > ARC_COUNT)
@@ -79,7 +113,8 @@ static int validate(const archive* a)
             return EFBIG;
         }
         total += e->size;
-        if (!memchr(e->name, 0, ARC_PATH) || !name_ok(e->name) || (e->size && (!e->data || e->directory)))
+        if (!memchr(e->name, 0, ARC_PATH) || !name_ok(e->name) || (e->size && (!e->data || e->directory))
+            || (e->link && (e->directory || !arc_link_ok(e))))
         {
             return EINVAL;
         }
@@ -218,11 +253,12 @@ static int read_zip(archive* a, const byte* p, size_t n, arc_monitor m)
         {
             return EINVAL;
         }
-        unsigned flags = le16(c + 8), method = le16(c + 10), crc = le32(c + 16), mode = le16(c + 40) & 0170000;
+        unsigned flags = le16(c + 8), method = le16(c + 10), crc = le32(c + 16), mode = le16(c + 40);
+        unsigned type = mode & 0170000;
         size_t packed = le32(c + 20), size = le32(c + 24), len = le16(c + 28), off = le32(c + 42);
         size_t record = 46 + len + le16(c + 30) + le16(c + 32);
         if (!len || record > end - pos || off > base || base - off < 30 || le16(c + 34) || flags & ~0x80eu
-            || (method != 0 && method != 8) || (mode && mode != 0100000 && mode != 0040000))
+            || (method != 0 && method != 8) || (type && type != 0100000 && type != 0040000 && type != 0120000))
         {
             return EINVAL;
         }
@@ -235,13 +271,16 @@ static int read_zip(archive* a, const byte* p, size_t n, arc_monitor m)
         {
             return EINVAL;
         }
-        int dir = c[45 + len] == '/' || mode == 0040000;
+        int dir = c[45 + len] == '/' || type == 0040000;
         arc_entry* e;
         int error = member(a, c + 46, len, dir, size, &e);
         if (error)
         {
             return error;
         }
+        /* Only a Unix writer gives these bits a meaning. */
+        e->mode = c[5] == 3 ? mode & 0777 : 0;
+        e->link = type == 0120000;
         if (method)
         {
             error = expand(l + header, packed, e->data, size, m);
@@ -295,7 +334,18 @@ static unsigned tar_sum(const byte* h)
     return sum;
 }
 
-static int pax(const byte* data, size_t size, char* path)
+static int pax_value(const byte* data, size_t size, char* out)
+{
+    if (!size || size >= ARC_PATH)
+    {
+        return EINVAL;
+    }
+    memcpy(out, data, size);
+    out[size] = 0;
+    return 0;
+}
+
+static int pax(const byte* data, size_t size, char* path, char* link)
 {
     while (size)
     {
@@ -314,21 +364,9 @@ static int pax(const byte* data, size_t size, char* path)
         }
         const byte* key = data + i;
         size_t len = n - i - 1;
-        if (len >= 5 && !memcmp(key, "path=", 5))
-        {
-            if (len == 5 || len - 5 >= ARC_PATH)
-            {
-                return EINVAL;
-            }
-            memcpy(path, key + 5, len - 5);
-            path[len - 5] = 0;
-            if (!name_ok(path) && path[strlen(path) - 1] != '/')
-            {
-                return EINVAL;
-            }
-        }
-        if ((len >= 5 && !memcmp(key, "size=", 5)) || (len >= 9 && !memcmp(key, "linkpath=", 9))
-            || (len >= 10 && !memcmp(key, "GNU.sparse", 10)))
+        if ((len >= 5 && !memcmp(key, "path=", 5) && pax_value(key + 5, len - 5, path))
+            || (len >= 9 && !memcmp(key, "linkpath=", 9) && pax_value(key + 9, len - 9, link))
+            || (len >= 5 && !memcmp(key, "size=", 5)) || (len >= 10 && !memcmp(key, "GNU.sparse", 10)))
         {
             return EINVAL;
         }
@@ -338,9 +376,16 @@ static int pax(const byte* data, size_t size, char* path)
     return 0;
 }
 
+/* The data of a GNU long name or link target ends with a zero. */
+static int long_name(const byte* data, size_t size, char* out)
+{
+    const byte* end = memchr(data, 0, size);
+    return end ? pax_value(data, end - data, out) : EINVAL;
+}
+
 static int read_tar(archive* a, const byte* p, size_t n, arc_monitor m)
 {
-    char extended[ARC_PATH] = "";
+    char extended[ARC_PATH] = "", target[ARC_PATH] = "";
     size_t pos = 0;
     while (n - pos >= 512)
     {
@@ -351,7 +396,7 @@ static int read_tar(archive* a, const byte* p, size_t n, arc_monitor m)
         const byte* h = p + pos;
         if (!*h)
         {
-            if (*extended || n - pos < 1024)
+            if (*extended || *target || n - pos < 1024)
             {
                 return EINVAL;
             }
@@ -382,19 +427,33 @@ static int read_tar(archive* a, const byte* p, size_t n, arc_monitor m)
         }
         const byte* data = p + pos;
         pos += padded;
-        if (h[156] == 'x')
+        if (h[156] == 'g')
         {
-            if ((error = pax(data, size, extended)))
+            /* Comments and times are of no use here, a name for every member is an error. */
+            char all[ARC_PATH] = "";
+            if ((error = pax(data, size, all, all)) || *all)
+            {
+                return EINVAL;
+            }
+            continue;
+        }
+        if (h[156] == 'x' || h[156] == 'L' || h[156] == 'K')
+        {
+            error = h[156] == 'x' ? pax(data, size, extended, target)
+                                  : long_name(data, size, h[156] == 'L' ? extended : target);
+            if (error)
             {
                 return error;
             }
             continue;
         }
-        int dir = h[156] == '5';
-        if (!dir && h[156] && h[156] != '0')
+        int dir = h[156] == '5', link = h[156] == '2';
+        size_t mode = 0;
+        if ((!dir && !link && h[156] && h[156] != '0') || (link && size) || (!link && *target))
         {
             return EINVAL;
         }
+        octal(h + 100, 8, &mode);
         char name[ARC_PATH];
         int prefix = !memcmp(h + 257, "ustar", 6) && h[345];
         snprintf(
@@ -416,16 +475,28 @@ static int read_tar(archive* a, const byte* p, size_t n, arc_monitor m)
         {
             continue;
         }
+        if (link)
+        {
+            if (!*target)
+            {
+                snprintf(target, sizeof(target), "%.*s", 100, (const char*)h + 157);
+            }
+            data = (const byte*)target;
+            size = strlen(target);
+        }
         arc_entry* e;
         error = member(a, (byte*)name, strlen(name), dir, size, &e);
         if (error)
         {
             return error;
         }
+        e->mode = mode & 0777;
+        e->link = link;
         if (size)
         {
             memcpy(e->data, data, size);
         }
+        *target = 0;
     }
     return EINVAL;
 }
@@ -693,6 +764,11 @@ static void compress_block(buffer* b, const byte* p, size_t n, arc_monitor m)
     bits(b, 0, (8 - b->used) % 8);
 }
 
+static unsigned permissions(const arc_entry* e)
+{
+    return e->mode ? e->mode & 0777 : e->directory ? 0700 : 0600;
+}
+
 static void zip_header(
     buffer* b,
     const arc_entry* e,
@@ -706,7 +782,7 @@ static void zip_header(
     put32(b, central ? CENTRAL : LOCAL);
     if (central)
     {
-        put16(b, 20);
+        put16(b, 3 << 8 | 20);
     }
     put16(b, 20);
     put16(b, 2048);
@@ -722,7 +798,8 @@ static void zip_header(
     {
         put32(b, 0);
         put16(b, 0);
-        put32(b, e->directory ? 16 : 0);
+        unsigned type = e->directory ? 0040000 : e->link ? 0120000 : 0100000;
+        put32(b, (type | permissions(e)) << 16 | (e->directory ? 16 : 0));
         put32(b, off);
     }
     append(b, e->name, strlen(e->name));
@@ -806,11 +883,20 @@ static void write_tar(buffer* b, const archive* a, arc_monitor m)
             name = split + 1;
         }
         memcpy(h, name, strlen(name));
-        memcpy(h + 100, e->directory ? "0000700" : "0000600", 7);
+        snprintf(h + 100, 8, "%07o", permissions(e));
         memcpy(h + 108, "0000000\0000000000", 15);
-        snprintf(h + 124, 12, "%011o", (unsigned)e->size);
+        if (e->link && e->size > 100)
+        {
+            b->error = ENAMETOOLONG;
+            break;
+        }
+        snprintf(h + 124, 12, "%011o", e->link ? 0 : (unsigned)e->size);
         memcpy(h + 136, "00000000000", 11);
-        h[156] = e->directory ? '5' : '0';
+        h[156] = e->directory ? '5' : e->link ? '2' : '0';
+        if (e->link)
+        {
+            memcpy(h + 157, e->data, e->size);
+        }
         memcpy(
             h + 257,
             "ustar\0"
@@ -820,6 +906,10 @@ static void write_tar(buffer* b, const archive* a, arc_monitor m)
         snprintf(h + 148, 7, "%06o", tar_sum((byte*)h));
         h[155] = ' ';
         append(b, h, sizeof(h));
+        if (e->link)
+        {
+            continue;
+        }
         append(b, e->data, e->size);
         append(b, NULL, (512 - e->size % 512) % 512);
     }

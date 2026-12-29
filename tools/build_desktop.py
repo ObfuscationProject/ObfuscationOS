@@ -408,14 +408,14 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                                        [*system, "-Wl,--wrap=malloc", "-Wl,--wrap=sigaction"])
         files_test = builder.objects("files-client", [ROOT / "tests/desktop/files_client_tests.c"], app_flags)
         programs["files_client_tests"] = builder.link("files_client_tests", files_test + files_core, toolkit,
-                                                      [*system, "-Wl,--wrap=gui_list_add"])
+                                                      [*system, "-Wl,--wrap=gui_list_add,--wrap=write"])
         codecs = builder.objects("archive-tests", [ROOT / "tests/desktop/archive_tests.c", ARCHIVE,
                                                     ROOT / "lib/image/inflate.c"], app_flags)
         programs["archive_tests"] = builder.link("archive_tests", codecs, [], system)
         operations = builder.objects("files-operations", [ROOT / "tests/desktop/files_operations_tests.c",
                                                           ROOT / "apps/gui/files/operations.c"], app_flags)
         programs["files_operations_tests"] = builder.link("files_operations_tests", operations + codecs[1:], [],
-            [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid"])
+            [*system, "-Wl,--wrap=syscall,--wrap=fsync,--wrap=statvfs,--wrap=write,--wrap=geteuid,--wrap=unlinkat,--wrap=fchown"])
         viewer_test = builder.objects("viewer-tests", [ROOT / "tests/desktop/viewer_tests.c"], app_flags)
         programs["viewer_tests"] = builder.link("viewer_tests", viewer_test + viewer_core, toolkit, system)
         image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)

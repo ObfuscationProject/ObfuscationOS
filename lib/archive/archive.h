@@ -21,7 +21,8 @@ typedef struct arc_entry
     char name[ARC_PATH];
     uint8_t* data;
     size_t size;
-    int directory;
+    int directory, link; /* the data of a link is its target, without a terminator */
+    unsigned mode;       /* permission bits, or 0 where the archive has none */
 } arc_entry;
 
 typedef struct archive
@@ -39,6 +40,8 @@ typedef struct arc_monitor
     void* user;
 } arc_monitor;
 
+/* Whether the link stays inside the archive's folder, through other such links too. */
+int arc_link_ok(const arc_entry* e);
 int arc_probe(const void* bytes, size_t length);
 int arc_read(archive* out, const void* bytes, size_t length, arc_monitor monitor);
 void arc_free(archive* a);

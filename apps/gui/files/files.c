@@ -17,11 +17,18 @@ int files_in_trash(files_app* app)
     return !strcmp(app->cwd, FILES_TRASH);
 }
 
+void files_forget_question(files_app* app)
+{
+    app->confirm_delete = -1;
+    app->empty_question = 0;
+    free(app->purge.steps);
+    app->purge = (files_batch){0};
+}
+
 int files_message(files_app* app, const char* message)
 {
     /* Any other text takes the question off the screen, and its answer with it. */
-    app->confirm_delete = -1;
-    app->empty_question = 0;
+    files_forget_question(app);
     if (app->quit_after_write)
     {
         message = gui_text(
@@ -93,6 +100,7 @@ static int refused_cleanly(int error)
     switch (error)
     {
         case FILES_FOREIGN:
+        case FILES_NO_TRASH:
         case ECANCELED:
         case ESTALE:
         case EFBIG:
@@ -121,6 +129,12 @@ static files_entry* selected(files_app* app)
     return index >= 0 && (size_t)index < app->count ? &app->entries[index] : NULL;
 }
 
+/* Two items in Trash can have the same name. */
+static const char* row_key(const files_entry* entry)
+{
+    return *entry->record ? entry->record : entry->name;
+}
+
 void files_sync_name(files_app* app)
 {
     if (app->list->selected == app->last_selected)
@@ -132,7 +146,7 @@ void files_sync_name(files_app* app)
     files_entry* entry = selected(app);
     if (app->pending && entry)
     {
-        strcpy(app->chosen, entry->name);
+        strcpy(app->chosen, row_key(entry));
     }
     gui_set_text(app->name_entry, entry ? entry->name : "");
     app->name_entry->caret = app->name_entry->length;
@@ -145,6 +159,10 @@ static void run_files(void* context)
     files_request* r = &app->request;
     if (r->operation == FILES_LIST)
     {
+        if (io->resolve && !r->automatic && !r->refresh)
+        {
+            r->resolved = io->resolve(r->cwd);
+        }
         if (io->places)
         {
             io->places(&r->places);
@@ -191,7 +209,7 @@ static void run_files(void* context)
     {
         r->error = io->rename(io->context, r->from, r->to);
     }
-    else if (r->operation == FILES_REMOVE && io->remove)
+    else if ((r->operation == FILES_REMOVE || r->operation == FILES_PURGE) && io->remove)
     {
         r->error = io->remove(io->context, r->from, r->directory);
     }
@@ -249,13 +267,13 @@ static void listed(void* context, int start_error)
         files_entry* current = selected(app);
         if (current)
         {
-            strcpy(r->name, current->name);
+            strcpy(r->name, row_key(current));
         }
         preserve_name =
             gui_focused(&app->ui) == app->name_entry || strcmp(app->name_entry->text, current ? current->name : "");
         if ((size_t)app->list->top < app->count)
         {
-            strcpy(top, app->entries[app->list->top].name);
+            strcpy(top, row_key(app->entries + app->list->top));
         }
     }
     if (r->automatic)
@@ -308,12 +326,12 @@ static void listed(void* context, int start_error)
                 app->count = 0;
                 break;
             }
-            if (keep && !strcmp(entries[index].name, keep))
+            if (keep && !strcmp(row_key(entries + index), keep))
             {
                 app->list->selected = (int)index;
                 preserve_name |= r->automatic;
             }
-            if (r->automatic && !strcmp(entries[index].name, top))
+            if (r->automatic && !strcmp(row_key(entries + index), top))
             {
                 app->list->top = (int)index;
             }
@@ -445,11 +463,14 @@ static void remember(files_app* app)
     }
     if (r->undo)
     {
-        if (r->error && r->error != ENOENT && r->error != ESTALE && r->next < r->batch.count)
+        /* A cancelled batch comes next again. One with failures goes behind the older ones. */
+        size_t rest = r->batch.count - r->next, at = rest ? app->histories : 0;
+        memmove(r->batch.steps + r->kept, r->batch.steps + r->next, rest * sizeof(files_step));
+        r->batch.count = r->kept + rest;
+        if (r->batch.count)
         {
-            r->batch.count -= r->next;
-            memmove(r->batch.steps, r->batch.steps + r->next, r->batch.count * sizeof(files_step));
-            app->history[app->histories++] = r->batch;
+            memmove(app->history + at + 1, app->history + at, (app->histories++ - at) * sizeof(files_batch));
+            app->history[at] = r->batch;
             r->batch.steps = NULL;
         }
     }
@@ -471,10 +492,58 @@ static void remember(files_app* app)
     r->batch.steps = NULL;
 }
 
+/* A move that stopped goes on with what is still in the clipboard. */
+static void forget_moved(files_app* app)
+{
+    files_request* r = &app->request;
+    size_t kept = 0, done = 0;
+    for (size_t i = 0; i < app->clip_count; i++)
+    {
+        if (done < r->completed && !strcmp(app->clipboard[i].path, r->batch.steps[done].target))
+        {
+            done++;
+        }
+        else
+        {
+            app->clipboard[kept++] = app->clipboard[i];
+        }
+    }
+    app->clip_count = kept;
+    if (!kept || r->completed + r->gone == r->batch.count)
+    {
+        free(app->clipboard);
+        app->clipboard = NULL;
+        app->clip_count = 0;
+        app->cut = 0;
+    }
+}
+
+/* The steps from the one that Trash refused on, for the second question. */
+static files_batch refused_steps(const files_request* r)
+{
+    files_batch out = {0};
+    size_t count = r->batch.count - r->next;
+    if (count && r->operation == FILES_REMOVE && r->error == FILES_NO_TRASH
+        && (out.steps = calloc(count, sizeof(files_step))))
+    {
+        memcpy(out.steps, r->batch.steps + r->next, count * sizeof(files_step));
+        out.count = count;
+    }
+    return out;
+}
+
+static const char* last_part(const char* path)
+{
+    const char* sep = strrchr(path, '/');
+    return sep ? sep + 1 : path;
+}
+
 static const char* failure(int error)
 {
     switch (error)
     {
+        case FILES_NO_TRASH:
+            return gui_text("Trash cannot take this item.", "回收站无法接收此项。");
         case FILES_FOREIGN:
             return gui_text("This item belongs to another user. It cannot be removed.", "此项属于其他用户，无法移除。");
         case ECANCELED:
@@ -483,6 +552,7 @@ static const char* failure(int error)
         case ENOENT:
             return gui_text("The item changed or disappeared.", "此项已更改或消失。");
         case ENOSPC:
+        case EDQUOT:
             return gui_text("There is not enough free space.", "可用空间不足。");
         case EACCES:
         case EPERM:
@@ -572,6 +642,9 @@ static void changed(void* context, int start_error)
         case FILES_REMOVE:
             done = gui_text("Moved to Trash: %s", "已移入回收站：%s");
             break;
+        case FILES_PURGE:
+            done = gui_text("Permanently deleted %s", "已永久删除 %s");
+            break;
         case FILES_RESTORE:
             done = gui_text("Restored %s", "已还原 %s");
             break;
@@ -590,7 +663,54 @@ static void changed(void* context, int start_error)
         default:
             break;
     }
-    if (error && failure(error))
+    files_batch purge = {0};
+    if (!closing)
+    {
+        purge = refused_steps(r);
+    }
+    if (purge.count)
+    {
+        app->write_error = 0;
+        const char* name = last_part(purge.steps->source.path);
+        if (purge.count > 1)
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text(
+                    "Trash failed. Delete %lu items permanently? Press Delete: %s ...",
+                    "回收站无法接收。按删除键永久删除 %lu 项：%s 等"
+                ),
+                (unsigned long)purge.count,
+                name
+            );
+        }
+        else
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Trash failed. Delete permanently? Press Delete: %s", "回收站无法接收。按删除键永久删除：%s"),
+                name
+            );
+        }
+    }
+    else if (error && r->operation == FILES_EMPTY && r->left)
+    {
+        const char* why = failure(error);
+        size_t n = snprintf(message, sizeof(message), gui_text("Still in Trash: %s", "回收站中仍有：%s"), r->name);
+        if (r->left > 1)
+        {
+            n += snprintf(
+                message + n,
+                sizeof(message) - n,
+                gui_text(" and %lu more", "，另有 %lu 项"),
+                (unsigned long)(r->left - 1)
+            );
+        }
+        snprintf(message + n, sizeof(message) - n, "%s%s", gui_text(". ", "。"), why ? why : "");
+    }
+    else if (error && failure(error))
     {
         snprintf(message, sizeof(message), "%s", failure(error));
     }
@@ -602,7 +722,7 @@ static void changed(void* context, int start_error)
     {
         snprintf(message, sizeof(message), refused, error);
     }
-    else if (r->undo)
+    else if (r->undo && r->next == r->completed)
     {
         snprintf(message, sizeof(message), "%s", gui_text("Undone", "已撤销"));
     }
@@ -620,7 +740,7 @@ static void changed(void* context, int start_error)
     {
         snprintf(message, sizeof(message), done, r->name);
     }
-    if (error && r->completed)
+    if (error && r->completed && !purge.count)
     {
         size_t n = strlen(message);
         snprintf(
@@ -630,23 +750,29 @@ static void changed(void* context, int start_error)
             (unsigned long)r->completed
         );
     }
-    files_message(app, message);
+    if (files_message(app, message))
+    {
+        free(purge.steps); /* an unseen question has no answer */
+    }
+    else
+    {
+        app->purge = purge;
+    }
+    if (r->pasting && app->cut)
+    {
+        forget_moved(app);
+    }
     remember(app);
     if (closing)
     {
         app->quit = !app->write_error;
         return;
     }
-    if (!error && r->pasting && app->cut && r->completed == r->next)
+    if (error || r->operation == FILES_REMOVE || r->operation == FILES_PURGE)
     {
-        free(app->clipboard);
-        app->clipboard = NULL;
-        app->clip_count = 0;
-        app->cut = 0;
-    }
-    if (error || r->operation == FILES_REMOVE)
-    {
-        r->name[0] = 0;
+        /* A refusal leaves the cursor where it was. */
+        files_entry* entry = error ? selected(app) : NULL;
+        strcpy(r->name, entry ? row_key(entry) : "");
     }
     r->operation = FILES_LIST;
     r->refresh = 1;
@@ -788,8 +914,7 @@ static void start(files_app* app, enum files_operation operation, const char* di
     app->chosen[0] = 0;
     app->last_selected = app->list->selected;
     app->pending = 1;
-    app->confirm_delete = -1;
-    app->empty_question = 0;
+    files_forget_question(app);
     files_controls(app);
     if (operation == FILES_LIST && app->io.watch)
     {
@@ -813,7 +938,7 @@ static void start(files_app* app, enum files_operation operation, const char* di
 
 void files_refresh(files_app* app)
 {
-    if (!app->pending && !app->conflict && !app->preview->visible)
+    if (!app->pending && !app->conflict && !app->purge.count && !app->preview->visible)
     {
         app->request = (files_request){.automatic = 1};
         start(app, FILES_LIST, app->cwd);
@@ -897,6 +1022,22 @@ static size_t marked(files_app* app)
     return count;
 }
 
+/* What a command names: the only marked item, even with the cursor elsewhere. */
+static files_entry* subject(files_app* app)
+{
+    if (marked(app) == 1)
+    {
+        for (size_t i = 0; i < app->count; i++)
+        {
+            if (app->entries[i].selected)
+            {
+                return app->entries + i;
+            }
+        }
+    }
+    return selected(app);
+}
+
 static int collect(files_app* app, files_batch* batch, int single)
 {
     size_t count = single ? 0 : marked(app);
@@ -946,12 +1087,6 @@ static int destination(files_app* app, const char* name, char* path)
         clean_path(path);
     }
     return 0;
-}
-
-static const char* last_part(const char* path)
-{
-    const char* sep = strrchr(path, '/');
-    return sep ? sep + 1 : path;
 }
 
 static int build_request(files_app* app, int command, const char* drop)
@@ -1012,16 +1147,18 @@ static int build_request(files_app* app, int command, const char* drop)
         drop = app->cwd;
         command = app->cut ? MOVE : COPY;
     }
-    else
+    files_entry* item = entry;
+    if (!r->pasting)
     {
-        int error =
-            collect(app, &r->batch, command == INFO || command == OPEN || command == EXTRACT || command == RENAME);
+        int single = command == INFO || command == OPEN || command == EXTRACT || command == RENAME;
+        int error = collect(app, &r->batch, single);
         if (error)
         {
             return error;
         }
-        r->directory = entry->directory;
-        strcpy(r->name, entry->name);
+        item = single ? entry : subject(app);
+        r->directory = item->directory || (command == OPEN && item->link);
+        strcpy(r->name, item->name);
     }
     files_step* steps = r->batch.steps;
     strcpy(r->from, steps[0].source.path);
@@ -1076,7 +1213,7 @@ static int build_request(files_app* app, int command, const char* drop)
         r->operation = FILES_PACK;
         if (!*name || !strcmp(name, entry->name))
         {
-            snprintf(automatic, sizeof(automatic), "%s.zip", entry->name);
+            snprintf(automatic, sizeof(automatic), "%s.zip", item->name);
             name = automatic;
         }
         size_t n = strlen(name);
@@ -1233,6 +1370,20 @@ void files_command(files_app* app, int command)
     {
         return;
     }
+    if (app->purge.count && command == TRASH)
+    {
+        files_request* r = &app->request;
+        *r = (files_request){.batch = app->purge};
+        app->purge = (files_batch){0};
+        strcpy(r->from, r->batch.steps->source.path);
+        snprintf(r->name, sizeof(r->name), "%.*s", FILES_NAME_MAX - 1, last_part(r->from));
+        start(app, FILES_PURGE, app->cwd);
+        return;
+    }
+    if (app->purge.count)
+    {
+        files_message(app, "");
+    }
     if (command == VIEW)
     {
         app->icons = !app->icons;
@@ -1292,7 +1443,7 @@ void files_command(files_app* app, int command)
                 message,
                 sizeof(message),
                 gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按一次删除键：%s"),
-                selected(app)->name
+                subject(app)->name
             );
         }
         app->confirm_delete = files_message(app, message) ? -1 : app->list->selected;
@@ -1336,6 +1487,7 @@ void files_free(files_app* app)
         free(app->request.batch.steps);
     }
     free(app->clipboard);
+    free(app->purge.steps);
     for (size_t i = 0; i < app->histories; i++)
     {
         free(app->history[i].steps);

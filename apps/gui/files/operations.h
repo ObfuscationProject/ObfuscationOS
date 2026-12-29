@@ -8,11 +8,12 @@
 #define FILES_NAME_MAX 256
 #define FILES_PATH_MAX ARC_PATH
 #define FILES_FOREIGN (-3)
+#define FILES_NO_TRASH (-4)
 
 typedef struct files_entry
 {
     char name[FILES_NAME_MAX];
-    int directory;
+    int directory, link; /* link: names a folder */
     unsigned long long size;
     char record[32];
     dev_t device;
@@ -45,6 +46,7 @@ int files_trash_path(char* path);
 int files_trash(file_task* task, const file_path* source);
 int files_trash_list(files_entry** out, size_t* count);
 int files_restore(file_task* task, const file_path* record);
+int files_purge(file_task* task, const file_path* source);
 int files_empty(file_task* task);
 int files_pack(file_task* task, const file_path* sources, size_t count, const char* target, enum arc_format format);
 int files_unpack(file_task* task, const file_path* source, const char* target, archive* preview);

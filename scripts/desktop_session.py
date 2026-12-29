@@ -459,6 +459,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             match = re.fullmatch(r"place=(\d+) path=([0-9a-f]+)", body)
             if match:
                 lines.append(f"place {match[1]} {match[2]}")
+        elif marker == "OK_FILES" and body.startswith("cwd="):
+            match = re.fullmatch(r"cwd=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"cwd {match[1]}")
         elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):

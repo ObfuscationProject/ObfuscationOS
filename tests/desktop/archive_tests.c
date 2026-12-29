@@ -12,7 +12,12 @@ static int stop(void* context, size_t n, size_t total)
     return n >= 16384;
 }
 
-static void fixture(const char* path, int valid)
+static int starts(const char* s, const char* prefix)
+{
+    return !strncmp(s, prefix, strlen(prefix));
+}
+
+static void fixture(const char* path)
 {
     FILE* f = fopen(path, "rb");
     assert(f && !fseek(f, 0, SEEK_END));
@@ -24,9 +29,29 @@ static void fixture(const char* path, int valid)
     fclose(f);
     archive a;
     int error = arc_read(&a, data, size, (arc_monitor){0});
-    if (valid)
+    if (starts(path, "link"))
     {
-        assert(!error && a.count == 1 && !strcmp(a.entries[0].name, "docs/data"));
+        assert(!error && a.count == 1 && a.entries->link && !a.entries->directory && a.entries->mode == 0777);
+        const char* target = path[4] == '0' ? "../other/./file" : path[4] == '1' ? "missing" : "../../xxx";
+        assert(a.entries->size == (path[4] == '2' ? 126 : strlen(target)));
+        assert(!memcmp(a.entries->data, target, strlen(target)));
+    }
+    else if (starts(path, "names"))
+    {
+        assert(!error && a.count == 3 && !strcmp(a.entries[0].name, "a:b.txt"));
+        assert(!strcmp(a.entries[1].name, "a\\..\\b") && !strcmp(a.entries[2].name, "C:\\outside"));
+    }
+    else if (starts(path, "good"))
+    {
+        assert(!error && a.count == 1);
+        if (!strcmp(path, "good-long.tar"))
+        {
+            assert(!strncmp(a.entries[0].name, "docs/", 5) && strlen(a.entries[0].name) == 125);
+        }
+        else
+        {
+            assert(!strcmp(a.entries[0].name, "docs/data"));
+        }
         assert(a.total == 65536);
         for (size_t i = 0; i < a.total; i++)
         {
@@ -49,11 +74,12 @@ int main(int argc, char** argv)
         payload[i] = i % 251;
     }
     arc_entry entries[] = {
-        {.name = "docs", .directory = 1},
-        {.name = "docs/data", .size = sizeof(payload), .data = payload},
-        {.name = "empty"}
+        {.name = "docs", .directory = 1, .mode = 0750},
+        {.name = "docs/data", .size = sizeof(payload), .data = payload, .mode = 0755},
+        {.name = "empty"},
+        {.name = "docs/link", .link = 1, .size = 8, .data = (uint8_t*)"../empty", .mode = 0777}
     };
-    archive a = {.entries = entries, .count = 3};
+    archive a = {.entries = entries, .count = 4};
     const char* outputs[] = {"store.zip", "out.zip", "out.tar", "out.tar.gz"};
     for (int format = ARC_STORE; format <= ARC_GZIP; format++)
     {
@@ -62,7 +88,9 @@ int main(int argc, char** argv)
         archive read;
         assert(!arc_write(&a, format, &data, &length, (arc_monitor){0}));
         assert(arc_probe(data, length) && !arc_read(&read, data, length, (arc_monitor){0}));
-        assert(read.count == 3 && read.entries[0].directory && read.total == sizeof(payload));
+        assert(read.count == 4 && read.entries[0].directory && read.total == sizeof(payload) + 8);
+        assert(read.entries[0].mode == 0750 && read.entries[1].mode == 0755 && read.entries[2].mode == 0600);
+        assert(read.entries[3].link && !memcmp(read.entries[3].data, "../empty", 8));
         assert(!memcmp(read.entries[1].data, payload, sizeof(payload)));
         arc_free(&read);
         FILE* f = fopen(outputs[format], "wb");
@@ -93,7 +121,7 @@ int main(int argc, char** argv)
     }
     for (int i = 1; i < argc; i++)
     {
-        fixture(argv[i], !strncmp(argv[i], "good", 4));
+        fixture(argv[i]);
     }
     return 0;
 }
