@@ -275,12 +275,12 @@ okcrt lane only.
 
 ## Optional store
 
-`store-packages` runs all [store recipes](STORE.md) offered for each target by
-`tools/build_store.py` across all ten profiles. TinyCC is profile-specific.
-PACE has a separate builder.
-It caches SysToolchain and the archive inputs and rechecks the pins on
-each run. The x86_64 and arm32 jobs reuse the verified SDK and ports
-artifacts. Each package gets a fresh copy of the ext4 image for
+`store-packages` cross-builds all offered [store recipes](STORE.md) in
+`tools/build_store.py` across the ten profiles. TinyCC is offered only on i386,
+x86_64, aarch64 and arm32. Each recipe has its own work directory, driver,
+HOME and log. The parent assembles the catalogue in recipe order and runs
+the combined repository checks. PACE has a separate builder.
+The x86_64 and arm32 jobs reuse the verified SDK and ports artifacts. Each package gets a fresh copy of the ext4 image for
 `scripts/test_store_package.py`. The other profiles need only the cross
 compiler and musl. The mips64 job builds the binary128 supplement. The
 ppc job uses the same pinned GCC sources to build and cache a multilib
