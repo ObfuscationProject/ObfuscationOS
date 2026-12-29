@@ -27,7 +27,9 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLICATIONS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
+APPLICATIONS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks",
+                "wlcalc",
+                )
 SHELL = ("wlgreeter", "wldesktop")
 SEEDS, STEPS = 6, 800
 

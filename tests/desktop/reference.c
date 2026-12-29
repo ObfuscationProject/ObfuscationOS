@@ -26,6 +26,8 @@
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
+ *   calc WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, input, clipboard results and frames
+ * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
  * With "async", file work waits for "complete", counted like input.
@@ -38,6 +40,7 @@
  * window. Exit status 1 when a frame differs.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "calc.h"
 #include "editor.h"
 #include "files.h"
 #include "gui.h"
@@ -549,6 +552,7 @@ struct target
 {
     void* state;
     gui_ui* ui;
+    calculator* calc;
     editor* ed;
     files_app* files;
     struct replay* replay;
@@ -681,6 +685,11 @@ static int replay_events(
                 editor_focus(target->ed, 0);
                 ++events;
             }
+            else if (target->calc && !strcmp(line, "close"))
+            {
+                calc_close(target->calc);
+                ++events;
+            }
             else if (target->files && !strcmp(line, "close"))
             {
                 files_request_quit(target->files);
@@ -760,6 +769,10 @@ static int replay_events(
             continue;
         }
         target->draw(target->state, &canvas);
+        if (target->calc)
+        {
+            target->calc->shown = target->calc->warning;
+        }
         if (target->ed)
         {
             target->ed->quit_shown = target->ed->quit_warning;
@@ -817,6 +830,46 @@ static int replay_clipboard_copy(void* context, const char* text, size_t length)
 static void replay_ask(void* context)
 {
     (void)context;
+}
+
+static const char* calc_description(void* state)
+{
+    calculator* calc = state;
+    return calc->plain;
+}
+
+static int run_calc(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    static gui_chrome chrome;
+    static calculator calc;
+    if (open_app(script->lines[0], "calc", font_dir, &width, &height, &fonts, &chrome)
+        || calc_init(&calc, fonts, &chrome, width, height))
+    {
+        return 2;
+    }
+    struct replay replay = {.script = script};
+    struct target target = {
+        .state = &calc,
+        .calc = &calc,
+        .ui = &calc.ui,
+        .key = calc_key,
+        .button = calc_button,
+        .wheel = calc_wheel,
+        .draw = calc_draw,
+        .describe = calc_description,
+        .chrome = &chrome,
+        .motion = calc_motion,
+        .paste = calc_paste,
+        .paste_failed = calc_paste_failed,
+        .text = calc_text
+    };
+    calc.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
+    int failures = replay_events(script, &target, width, height, "calc");
+    gui_ui_free(&calc.ui);
+    gui_chrome_close(&chrome);
+    return failures || replay.failed ? 1 : 0;
 }
 
 static void ed_paste(void* s, const char* text, size_t length)
@@ -1277,6 +1330,7 @@ int main(int argc, char** argv)
     int status = !strncmp(script.lines[0], "terminal ", 9)   ? run_terminal(&script, argv[2])
                  : !strncmp(script.lines[0], "editor ", 7)   ? run_editor(&script, argv[2])
                  : !strncmp(script.lines[0], "files ", 6)    ? run_files(&script, argv[2])
+                 : !strncmp(script.lines[0], "calc ", 5)     ? run_calc(&script, argv[2])
                  : !strncmp(script.lines[0], "logs ", 5)     ? run_logs(&script, argv[2])
                  : !strncmp(script.lines[0], "tasks ", 6)    ? run_tasks(&script, argv[2])
                  : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2])

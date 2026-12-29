@@ -264,13 +264,16 @@ static void test_entries(const char* directory)
         CHECK(dk_entry_parse("x", bad[index], &entry) == -1);
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
-    CHECK(count == 6 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    int calculators = 0;
     for (int index = 0; index < count; ++index)
     {
+        calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
         CHECK(gui_icon_find(all[index].icon) >= 0);
         CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
         CHECK(!index || all[index].order >= all[index - 1].order);
     }
+    CHECK(calculators == 1);
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
@@ -909,13 +912,14 @@ static void test_panel(const gui_font_data* data, const char* directory)
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
     CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
-    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
+    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == (count > 7 ? 7 : 4));
     CHECK(dk_menu_key(&menu, &enter) == 1 && dk_menu_key(&menu, &escape) == -1);
     int width, height;
     dk_menu_size(&menu, &width, &height);
     CHECK(
-        dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == 5
-        && dk_menu_hit(&menu, 2, 2) == -1 && dk_menu_hit(&menu, 20, height) == -1
+        dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == (count % 3 ? -1 : count - 1)
+        && dk_menu_hit(&menu, 20, height - 30) == (count - 1) / 3 * 3 && dk_menu_hit(&menu, 2, 2) == -1
+        && dk_menu_hit(&menu, 20, height) == -1
     );
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);

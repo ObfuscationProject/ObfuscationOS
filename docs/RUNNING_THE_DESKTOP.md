@@ -138,7 +138,7 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator. Click an entry or
    choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
@@ -158,6 +158,20 @@ console switches to the login prompt automatically.
 Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The login and lock screens use the system's: change its
 language with `admin desktop-settings locale zh` (or `en`).
+
+### Calculator
+
+Open **Calculator** (计算器) from the panel or run `wlcalc`. Type
+`0.1+0.2` and press Enter to get `0.3`. Try `Ans*10000`. The display
+shows `3,000` and Ctrl+C copies `3000`. Ctrl+V pastes an expression.
+Click a history row or use Up and Down to bring it back.
+
+Choose **Fn** for scientific functions. F3 switches between radians and
+degrees. In degrees, `sin(30)` gives `0.5`. Choose **HEX**, type
+`FF and F` and press Enter. Choosing **DEC** now shows `15`. **Bits**
+opens the bitwise keypad. F2 changes keypad and F4 cycles modes.
+[Calculator details](DESKTOP_APPS.md#wlcalc-appsguicalc) cover precision
+and limits.
 
 ## The administrator
 

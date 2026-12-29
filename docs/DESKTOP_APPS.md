@@ -2,7 +2,7 @@
 
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
-decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
+decision 0006), the terminal `wlterm`, the editor `wledit`, the calculator `wlcalc`, the file manager
 `wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
@@ -26,6 +26,7 @@ backend; select it with `--desktop_backend=wayland`.
    |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
+   +-- /bin/wlcalc
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
@@ -254,6 +255,64 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
+
+## wlcalc (apps/gui/calc)
+
+`wlcalc [--size WxH] [--font-size PX] [--font-dir DIR]` runs as the desktop
+user. Both backends use the same keypad, expression line and history.
+The default content is 580 by 390 pixels, the minimum 480 by 360. Include
+the 32 px client title bar in the height on Wayland. The default font is
+14 px (12–17). The launcher and title follow the registry in [NAMING](NAMING.md).
+
+- Enter or = evaluates. The number pad works too. Type a number to
+  start again, an operator to
+  continue from the displayed result, or move the caret to edit. Ctrl+C
+  copies the result unless text is selected. Ctrl+V pastes an expression.
+  The display groups decimal thousands with commas. Input and copied
+  results use a dot and no grouping. Full-width ASCII, ideographic space,
+  minus (−), × and ÷ work in typed, pasted and committed text.
+- The last 24 successes stay in this window. Click a row or use Up and
+  Down in the entry to restore its expression, mode and result. An ellipsis
+  marks a shortened row. Recall restores the complete value. Enter
+  evaluates it again with the current `Ans`. Math and programmer modes
+  have separate last answers. Errors leave them alone. Closing with
+  unevaluated text asks first. After the warning appears, Ctrl+Q or
+  Discard confirms, Esc or Keep returns to the expression.
+- Tab and Shift+Tab move focus. Enter or Space activates a button.
+  Use the arrow keys on the mode selector. F2 alternates keypads,
+  F3 switches radians (initially) and degrees, F4 cycles the five modes.
+- Math accepts `+`, `-`, `*`, `/`, remainder `%` (sign of the dividend),
+  parentheses, unary signs and right-associative power `^` above unary
+  minus. `-2^2` gives −4. Use explicit multiplication. Constants are
+  `pi` and `e`. Names ignore case. The entry accepts 4096 UTF-8 bytes
+  and up to 64 nested parser calls.
+- The calculator uses 40 significant decimal digits internally and rounds
+  results and answers to 34, nearest with ties to even. The leading
+  digit's decimal exponent ranges from −999 to 999. Literals accept
+  exponent notation such as `1.2e-7`. Integer powers use decimal
+  multiplication and reciprocal, with exponents up to nine digits.
+  `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `ln` (natural),
+  `log` (base ten) and fractional powers use double precision and
+  return up to 15 significant digits. These are approximations. Accuracy
+  drops near singularities and for large angles. Trigonometric inputs in
+  radians must have magnitude below 10^13. Tangent reports an error
+  within 10^−15 radians of a pole. Inverse trig returns
+  the selected angle unit. Out-of-range inputs and undefined results
+  produce a message.
+- BIN, OCT, DEC and HEX select unsigned 64-bit programmer arithmetic.
+  Changing base after evaluation converts the result. Arithmetic wraps
+  modulo 2^64 and division truncates. From low to high precedence use
+  `or` (`|`), `xor` (`^`), `and` (`&`), logical shifts `<<` and `>>`,
+  addition and subtraction, multiplication, division and remainder,
+  then unary signs and `not` (`~`). Shift counts run from 0 to 63 in
+  the selected base. Use spaces around words. Prefixes `0x` and `0o`
+  override the base. `0b` selects binary except in HEX where B is a digit.
+
+The hosted tests run `calc_tests`, compare 5,000 expressions with Python
+`decimal` and replay `OK_CALC` frames in both languages on Wayland.
+The native and Wayland repaint tests compare complete and incremental
+drawings. The desktop workflow launches the calculator, checks the sum
+of 0.1 and 0.2, replays its frames and compares the window pixels.
 
 ## wledit (apps/gui/editor)
 
@@ -609,7 +668,8 @@ a menu dismissal on focus loss and `close` records a window close request.
 ## Native programs
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
-build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
+build time for `wlcalc`,
+`wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
@@ -634,7 +694,9 @@ no Wayland scanner or protocol generation. The [Wayland bridge](../apps/wayland-
 remains a separate optional package.
 
 The target stages the programs in `stage/bin` and fonts, licences, launchers,
-samples and the names registry in `stage/share`. Keep this build separate from the
+samples and the names registry in `stage/share`. The desktop build lists
+the launcher files explicitly. Rootfs staging checks each launcher against
+its recorded source digest before installing the programs. Keep this build separate from the
 Wayland image's `--desktop_build`. A native image takes it as `--desktop_build`
 with `--desktop_backend=native` and the [window compositor](WINDOW_COMPOSITOR.md)
 as `--compositor_build`; [sessiond](SEAT_SESSION.md#native-windows) then starts
@@ -650,7 +712,7 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The six application windows set minimum dimensions for their initial
+  The application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
@@ -735,9 +797,10 @@ python3 scripts/test_input_method_lock.py --package COMPOSITOR_BUILD/stage ...  
 xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
 ```
 
-`--desktop_build` stages `/bin/compositor`, `/bin/wlterm` and `/bin/wledit`
-(staging hashes private copies before `objcopy --strip-all` removes symbols
-and debug sections) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
+The desktop image stages the compositor and applications including
+`/bin/wlterm`, `/bin/wledit` and `/bin/wlcalc` (staging hashes private copies
+before `objcopy --strip-all` removes symbols and debug sections) and
+`/usr/share/{applications,fonts/okgui,licenses,desktop-apps,okgui}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
 them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan

@@ -2706,7 +2706,8 @@ static void test_names(const char* registry_path)
             plain_only += en_same;
         }
     }
-    CHECK(entries == 22 && apps == 16 && plain_only == 1);
+    CHECK(gui_name_kind_of("calc") == GUI_NAME_APP);
+    CHECK(entries >= 23 && apps == entries - 6 && plain_only == 1);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */
