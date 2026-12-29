@@ -759,7 +759,7 @@ jobs:
             ${{ runner.temp }}/app-sdk.tar
             ${{ runner.temp }}/app-sdk.tar.sha256
           if-no-files-found: error
-      - name: Build and pack both examples from the unpacked SDK outside the checkout
+      - name: Build and pack the examples from the unpacked SDK outside the checkout
         run: |
           work=$(mktemp -d "$RUNNER_TEMP/consumer.XXXXXXXX")
           cd "$work"
@@ -769,10 +769,10 @@ jobs:
           sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
           sdk verify
           mkdir project
-          install -m 644 app-sdk/examples/app-sdk/{xmake.lua,button.c,hello.c} project/
+          install -m 644 app-sdk/examples/app-sdk/* project/
           cd project
           xmake build -P . -j2
-          for name in sdk-button sdk-hello; do
+          for name in sdk-button sdk-hello sdk-welcome sdk-notes sdk-pictures sdk-network sdk-gallery; do
             sdk check "build/bin/$name"
             sdk pkg inspect "build/repo/$name-1.0.okpkg"
             test -s "build/records/$name-1.0.okpkg.json"

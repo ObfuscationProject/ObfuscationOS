@@ -52,7 +52,13 @@ int gui_preedit_draw(
 {
     int from = gui_text_caret_x(fonts, joined, length, caret);
     int to = gui_text_caret_x(fonts, joined, length, caret + preedit->length);
-    gui_fill(canvas, x + from, top + height - 1, to - from, 1, GUI_TEXT);
+    if (from > to)
+    {
+        int tmp = from;
+        from = to;
+        to = tmp;
+    }
+    gui_fill(canvas, x + from, top + height - 1, to - from, 1, preedit->dark ? OK_THEME_PAPER_HI : GUI_TEXT);
     return preedit->begin < 0 ? -1 : gui_text_caret_x(fonts, joined, length, caret + (size_t)preedit->begin);
 }
 

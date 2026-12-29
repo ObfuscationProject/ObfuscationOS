@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -87,22 +88,44 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 app_build.profile(root, sdk, root, clang, root)
 
+    def test_appkit_symbols(self):
+        expected = (ROOT / "sdk/appkit.symbols").read_text().splitlines()
+        header = (ROOT / "lib/gui/appkit.h").read_text()
+        self.assertIn("#define AK_VERSION 1", header)
+        self.assertEqual(sorted(re.findall(r"\b(ak_\w+)\s*\(", header)), expected)
+        self.assertNotRegex(header, r"struct ak_(app|view)\s*\{")
+        reference = (ROOT / "docs/APPKIT.md").read_text()
+        for name in expected:
+            self.assertIn("`" + name + "`", reference)
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            sources = [*build_desktop.APPKIT, ROOT / "lib/gui/widget.c"]
+            subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Werror", "-c", *sources],
+                           cwd=work, check=True)
+            symbols = subprocess.check_output(["nm", "-g", "--defined-only", *work.glob("*.o")], text=True)
+            self.assertEqual(sorted(re.findall(r" T (ak_\w+)$", symbols, re.M)), expected)
+
     def test_c_headers_link_from_cxx(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            for source in ("gui/find.c", "image/png_encode.c"):
+            for source in ("gui/find.c", "gui/widget.c", "image/png_encode.c"):
                 subprocess.run(["cc", "-std=c11", "-ffunction-sections", "-c", ROOT / "lib" / source], cwd=work,
                                check=True)
             write(work / "caller.cpp", """
 #include <gui/find.h>
+#include <gui/appkit.hpp>
+#include <image/image.h>
 #include <image/png_encode.h>
 int main() {
+    static_assert(AK_VERSION == 1);
+    ak_rect cell{};
+    if (ak_cell({0, 0, 50, 50}, 2, 1, 8, 0, 0, &cell)) return 1;
     gui_find bar{};
     gui_find_clear(&bar);
     return png_encode(nullptr, 0, 0, 0, nullptr, nullptr);
 }
 """)
-            subprocess.run(["g++", "-std=c++20", "-I", ROOT / "lib", "caller.cpp", "find.o", "png_encode.o",
+            subprocess.run(["g++", "-std=c++20", "-I", ROOT / "lib", "caller.cpp", "find.o", "widget.o", "png_encode.o",
                             "-Wl,--gc-sections", "-o", "caller"], cwd=work, check=True)
 
     def test_program_check(self):
@@ -332,6 +355,13 @@ class ExportTests(unittest.TestCase):
         self.assertFalse(any("okcrt" in name or "wayland" in name or "signing.key" in name for name in files))
         self.assertIsNone(self.manifest["cxx"])
         self.assertIn("examples/app-sdk/button.c", files)
+        for name in ("welcome", "notes", "pictures", "network", "gallery"):
+            self.assertIn(f"examples/app-sdk/{name}.c", files)
+        for name in ("gui/appkit.h", "gui/appkit.hpp", "image/image.h"):
+            self.assertIn(app_sdk.USR + "include/" + name, files)
+        self.assertNotIn(app_sdk.USR + "include/gui/kit_internal.h", files)
+        self.assertIn("wlabout", build_desktop.NATIVE_PROGRAMS)
+        self.assertIn("apps/gui/entries/about.desktop", build_desktop.source_hashes(True))
 
     def test_source_checks(self):
         args = argparse.Namespace(**vars(self.args))
@@ -542,6 +572,22 @@ int main(void) { return 0; }
             self.build_app(out, source, "demo-2")
         self.assertEqual(app_sdk.inventory(out), snapshot)
 
+    def test_launcher(self):
+        out = self.root / "launcher"
+        source = self.sdk / "examples/app-sdk/hello.c"
+        launcher = self.sdk / "examples/app-sdk/sdk-welcome.desktop"
+        args = argparse.Namespace(command="build", name="sdk-welcome", version="1", gui=True, sources=[source],
+                                  launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None)
+        with patch.dict(os.environ):
+            app_build.run(self.sdk, self.manifest, args)
+            blob = (out / "repo/sdk-welcome-1.okpkg").read_bytes()
+            self.assertIn(b"share/applications/sdk-welcome.desktop 0644", blob)
+            self.assertIn(launcher.read_bytes(), blob)
+            args.name = "another"
+            with self.assertRaises(ValueError):
+                app_build.run(self.sdk, self.manifest, args)
+            self.assertFalse((out / "repo/another-1.okpkg").exists())
+
     def test_consumer_and_packages(self):
         project = self.root / "consumer"
         project.mkdir()
@@ -557,9 +603,12 @@ int main(void) { return 0; }
         def sdk(*args):
             run(sys.executable, "-IB", self.sdk / "tools/app_sdk.py", "--interface", "1", *args)
 
-        for name in ("hello.c", "button.c", "xmake.lua"):
+        for name in ("hello.c", "button.c", "xmake.lua", "sdk-welcome.desktop"):
             shutil.copyfile(self.sdk / "examples/app-sdk" / name, project / name)
         sdk("configure", "--out", "local")
+        sdk("build", "--name", "sdk-welcome", "--version", "1", "--gui", "--launcher", "sdk-welcome.desktop",
+            "--out", "with-launcher", "hello.c")
+        self.assertIn(b"share/applications/sdk-welcome.desktop", (project / "with-launcher/repo/sdk-welcome-1.okpkg").read_bytes())
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-fsyntax-only", "button.c")
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-g", "hello.c", "-o", "raw")
         with self.assertRaisesRegex(ValueError, "stripped"):

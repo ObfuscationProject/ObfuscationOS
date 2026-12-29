@@ -14,12 +14,15 @@ The manifest gives the target triple in `toolchain.triple`.
 The SDK supplies libraries and build tools. It does not contain a compiler,
 an operating system image or any signing key.
 
-## Start with the two examples
+## From an empty directory to a launcher
 
 Get the SDK archive for your system's **architecture and mode** and its
 SHA-256 from a trusted source. Start in a fresh directory containing
 `app-sdk.tar`. Set `TRUSTED_ARCHIVE_SHA256` to the expected hash and
 substitute your toolchain directory below. This example uses x86_64 debug.
+The archive contains the complete project. Its windowed hello example
+opens a label and a primary Done button. Follow the signing and installation
+steps below in the same shell.
 
 ```sh
 set -e
@@ -35,9 +38,10 @@ mkdir project
 install -m 644 "$OK_APP_SDK"/examples/app-sdk/* project/
 cd project
 xmake build -P . -j2
-sdk check build/bin/sdk-hello
-sdk check build/bin/sdk-button
-sdk pkg inspect build/repo/sdk-button-1.0.okpkg
+for name in hello button welcome notes pictures network gallery; do
+    sdk check "build/bin/sdk-$name"
+done
+sdk pkg inspect build/repo/sdk-welcome-1.0.okpkg
 ```
 
 Verify the archive checksum **before unpacking or running any SDK code**.
@@ -46,9 +50,19 @@ Keep that pin in the consuming project's build configuration. Recomputing
 it on each invocation would accept a replacement SDK. An adjacent checksum
 alone cannot authenticate a download.
 
-The [examples](../examples/app-sdk) create two commands in `build/bin`, two
+The [examples](../examples/app-sdk) create commands in `build/bin`,
 installable store packages in `build/repo` and one JSON producer record per
 package in `build/records`.
+
+| Target | What to try |
+| --- | --- |
+| `sdk-welcome` | Windowed hello and a packaged launcher. Start a project with `welcome.c`, `sdk-welcome.desktop` and its target in `xmake.lua`. |
+| `sdk-notes` | Type a single-line note. Enter saves it privately. Close and reopen to load it. |
+| `sdk-pictures` | Pass picture paths as arguments. Browse with Previous and Next and scroll tall images. Without arguments it opens the desktop's ridge sample. The example shows the first frame in file orientation. |
+| `sdk-network` | Send Hello to a UDP echo service on loopback port 7070. The UI stays responsive. A missing service produces a failure label. |
+| `sdk-gallery` | Switch Light and Dark, open Options and try all controls. Drag rows to progress. Show a dialog and dismiss its toast. |
+| `sdk-hello`, `sdk-button` | Earlier console and low-level okgui examples. |
+
 Each package exports its command under `/usr/pkg/bin`. Keep each build
 profile in a separate output directory. The commands are target programs.
 Do not try to run them on the build host.
@@ -62,18 +76,36 @@ executable. It compiles for Linux. The powerpc-eabi GCC links with its
 ## Write your own program
 
 Use a normal `main` function. The example project includes the SDK rule once.
-To add a target, put the following in the project's `xmake.lua` after the
-`includes` line and provide the corresponding sources.
+The bundled Welcome target looks like this. To start a new project, keep
+the first two lines of the example `xmake.lua`, add the target below and
+bring along its source and declaration.
 
 ```lua
-target("counter")
+target("sdk-welcome")
     set_kind("phony")
     set_targetdir("build")
     add_rules("ok.app", {app_interface = 1, version = "1.0", gui = true,
-                         sources = {"button.c"}})
+                         launcher = "sdk-welcome.desktop", sources = {"welcome.c"}})
 ```
 
 The rule owns compilation, linking, stripping, inspection and packing.
+For a GUI target `launcher` (CLI `--launcher`) copies a declaration to
+`share/applications` in the store package. The host runs the guest parser
+before publishing. Match ID to the file stem, EXEC to the exported command
+and APP_ID to the identifier passed to `ak_create`. Provide both labels.
+
+```text
+ID=sdk-welcome
+EXEC=/usr/pkg/bin/sdk-welcome
+NAME_EN=Welcome
+NAME_ZH=欢迎
+ORDER=100
+APP_ID=org.example.welcome
+ICON=app
+```
+
+Use a built-in icon in this rule. For an additional PNG or other assets
+follow the manual staging instructions below.
 It rechecks the SDK on every build. Omit `gui` for a console application.
 The target name is also the package name and exported command. Use lowercase
 letters, digits, `+`, `-` and `_`, starting with a letter or digit. Keep the
@@ -90,7 +122,7 @@ For a project with its own build system, the same operations are available
 without xmake.
 
 ```sh
-sdk build --name counter --version 1.0 --gui --out separate button.c
+sdk build --name sdk-welcome --version 1.0 --gui --launcher sdk-welcome.desktop --out separate welcome.c
 sdk configure --out local
 python3 -IB "$OK_APP_SDK/tools/musl_cc.py" local/driver.json -O2 -s hello.c -o local/hello
 sdk check local/hello
@@ -117,12 +149,13 @@ rebuild. See [decision 0012](decisions/0012-application-sdk.md).
 | Surface | What an application can use |
 | --- | --- |
 | C | The static musl headers, startup objects and archives under `sysroot/usr`. The kernel implements a subset of Linux system calls. A declaration alone does not guarantee a feature works. |
+| AppKit | [AppKit 1 reference](APPKIT.md), `<gui/appkit.h>` and the optional `<gui/appkit.hpp>` owner. The stable C layer handles the event loop, widgets and services. |
 | Desktop | `<gui/gui.h>` for windows, drawing, text and widgets, `<gui/find.h>` for searching and `<gui/theme.h>` for colours and sizes. The rule enables `OK_GUI_NATIVE` and `OK_GUI_SERVER_FRAME`. |
-| Images | `<image/png_encode.h>` and `png_encode` in `libimage.a`. The caller frees the returned buffer. The stride counts pixels. |
+| Images | `<image/image.h>` for the desktop decoder in `libokgui.a`. Keep input bytes until `image_free`. Use `<image/png_encode.h>` and `png_encode` in `libimage.a`. The caller frees the returned buffer. The stride counts pixels. |
 | Window protocol | `<ok/uapi/window.h>` for the program role and `<ok/uapi/input.h>` for key and button codes. Prefer the toolkit. Direct record access is provisional and bound to the recorded window version. |
 | Packages | OKPKG 1 store layout, the host `pkg` subcommands and private producer records. The guest accepts signed repository indexes using keys it already trusts. |
 
-Open UI fonts with `gui_open_ui_fonts(NULL, OK_THEME_FONT_UI)`. At runtime
+AppKit loads fonts automatically. With low-level okgui, open UI fonts with `gui_open_ui_fonts(NULL, OK_THEME_FONT_UI)`. At runtime
 `GUI_FONT_DIR` is `/usr/share/fonts/okgui`. The UI uses
 `NotoSans-Regular-subset.ttf` then `NotoSansMonoCJKsc-subset.otf` as fallback.
 The monospaced set uses the second file alone. Both subsets ship in the SDK
@@ -182,14 +215,43 @@ catalogue, records and secret key outside the published directory. Use the
 real producer's record, even when signing on a different host. A new local
 key does not grant installation rights on a production image.
 
+### Install Welcome
+
+Use a disposable matching debug image with an empty package state.
+The guest reads a public key as hex and a newline. On the host, compare
+the ID in the verified signature with the ID printed by keygen and
+prepare a separate test key directory.
+
+```sh
+mkdir build/guest-keys
+id=$(cut -d' ' -f2 build/repo/INDEX.sig)
+cut -d' ' -f2 build/test-keys/signing.pub > "build/guest-keys/$id.pub"
+```
+
+Transfer `build/guest-keys` through a trusted channel to the guest at
+`/root/guest-keys` and `build/repo` to `/srv/welcome`. Keep the private key
+on the host. In the guest's root console use that test key directory
+for this installation.
+
+```sh
+pkg -K /root/guest-keys -r /srv/welcome install sdk-welcome
+pkg verify sdk-welcome
+```
+
+On an image with an existing trust policy use the operator's admitted
+signer and a fresh serial instead. From the logged-in desktop open the
+launcher and choose **Welcome**. It runs `/usr/pkg/bin/sdk-welcome`.
+Press Enter or click Done. To remove the test package run
+`admin pkg remove sdk-welcome` from the session terminal.
+See [store launchers](PACKAGES.md#store-launcher-entries) for the declaration limits.
+
 To package extra data, stage your own directory with `bin/NAME` mode 0755,
 data files and applicable licence notices. Run `sdk check` on every program,
 then use `sdk pkg pack --name NAME --version 1.0 --layout store --arch
 "$OK_APP_ARCH" --root STAGE --export bin/NAME --out REPO/NAME-1.0.okpkg
 --record RECORD --build-root BUILD`. Repeat `--build-root` for all source
 and build directories. See [PACKAGES](PACKAGES.md) for size limits,
-catalogues, key admission and installation. The examples package the
-executables alone. Review the component licences and source distribution
+catalogues, key admission and installation. Welcome also includes its launcher declaration. Review the component licences and source distribution
 requirements before redistribution.
 
 ## Refuse the wrong SDK
@@ -275,13 +337,12 @@ and compare manifest hashes. Paths and dates from the build logs stay out of
 the manifest. The private records and configured driver contain local paths
 by design. Compare the packages themselves across builds. CI creates a
 sorted tar with fixed ownership, modes and time, unpacks it outside the OS
-checkout and builds both examples there for x86_64 and arm32 debug.
+checkout and builds the bundled examples there for x86_64 and arm32 debug.
 Run `python3 -B tests/tools/test_app_sdk.py` with `OK_TEST_KERNEL_SDK` set
 to an x86_64 debug SDK for the full hosted model.
 
 For guest qualification, use a matching image and a repository signed with
-a trusted test key. Install both packages. Run `sdk-hello` and check the
+a trusted test key. Install the example packages. Run `sdk-hello` and check the
 greeting and zero exit status. In a terminal on the native desktop, start
 `sdk-button`, check the text and colours, click twice, activate it with the
-keyboard, then close the window. Verify both installed packages and remove
-them. Repeat on the target matrix before claiming coverage.
+keyboard, then close the window. Exercise the AppKit examples above, verify the installed packages and remove them. Repeat on the target matrix before claiming coverage.

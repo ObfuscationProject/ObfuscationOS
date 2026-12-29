@@ -1,4 +1,9 @@
-# Workspace GUI
+# Workspace GUI fixture
+
+These images document the frozen renderer from decision 0002. The native
+desktop uses the [shared palette](../../lib/gui/theme.h) and [AppKit](../APPKIT.md).
+Its [applications](../DESKTOP_APPS.md) run as musl processes. The fixture
+images below describe only the older workspace.
 
 The compositor uses a 480 x 270 logical framebuffer, displayed at 960 x 540. Kernel
 `ok/gui/theme.hpp` defines the shared light, cool-gray and blue tokens;

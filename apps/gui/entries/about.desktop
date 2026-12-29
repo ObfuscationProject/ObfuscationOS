@@ -1,0 +1,5 @@
+ID=about
+EXEC=/bin/wlabout
+NAME_KEY=about
+ICON=app
+ORDER=99
