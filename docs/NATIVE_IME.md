@@ -71,7 +71,12 @@ entire activation. A menu, password or change of recipient ends it.
 Reset the local text field when replacing a document. Never activate on a
 password, including during enrollment. The kernel denies greeter fields.
 
-The terminal has no widget. Its text belongs to the program that reads the
+The terminal's Find entry is an ordinary widget on both backends.
+Opening it retires the PTY field. The input method gets only the query
+and commits into the entry. Leaving Find retires that field before the
+terminal can bind another PTY field.
+
+Text sent to the terminal program belongs to the program that reads the
 PTY, and only the kernel knows when that changes. `apps/gui/terminal` binds
 a field with `BEGIN_PTY_FIELD` and sends each conversion with
 `WRITE_PTY_TEXT` and the field it was made for. The rules are in the
@@ -91,8 +96,8 @@ kernel's `docs/modules/window-service.md`, "PTY fields".
   The kernel cannot recognize a password on a remote host or one drawn as
   stars. `OK_TERMINAL_PRIVATE` in the environment starts in this mode.
 
-On the Wayland backend the terminal has no text field: the compositor's
-text input knows nothing of hidden lines. Keys are always the program's.
+On Wayland the PTY has no input method field. The compositor cannot
+detect hidden lines, so program input goes directly to the PTY.
 
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and

@@ -8,7 +8,7 @@
  * terminal and the window's size in TIOCSWINSZ, feeds the master's output
  * through the VT model (vt.c) and draws the grid (view.c). Keys go to the
  * master in xterm encoding; Shift+PageUp/PageDown and the wheel scroll the
- * scrollback. The mouse selects text (double click: a word, triple: a
+ * scrollback. Ctrl+Shift+F or right click searches it. The mouse selects text (double click: a word, triple: a
  * line), Ctrl+Shift+C copies it and Ctrl+Shift+V pastes, bracketed when the
  * program asked for that (Ctrl+Insert and Shift+Insert do the same).
  * The terminal exits with status 0 when the program's side of the PTY
@@ -18,6 +18,7 @@
  * tests/desktop/reference.c, replay them):
  *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
+ *   OK_TERM find=...                     the search controls in the following frame
  *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F select=L,C-L,C|- digest=0x...
  *                                         a presented frame, the bytes and the selection it shows
  *   OK_TERM preedit=HEX|- caret=B,E     what an input method composes at the cursor, before the
@@ -33,6 +34,7 @@
  */
 #define _GNU_SOURCE
 #include "gui.h"
+#include "search.h"
 #include "select.h"
 #include "view.h"
 #include "vt.h"
@@ -65,6 +67,8 @@ struct terminal
     gui_fontset* mono;
     vt term;
     term_view view;
+    term_search search;
+    char drawn_find[2 * GUI_ENTRY_LIMIT + 2 * sizeof(gui_preedit) + 256];
     term_picture picture;
     unsigned long long requested_bytes;
     int master;
@@ -156,6 +160,7 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    term_search_draw(&terminal->search, &terminal->view, canvas);
     terminal->drawn_warning = 0;
     terminal->drawn_language = 0;
     if (terminal->asking)
@@ -173,6 +178,42 @@ static void draw(void* user, gui_canvas* canvas)
     if (!gui_reporting())
     {
         return;
+    }
+    terminal->drawn_find[0] = 0;
+    if (terminal->search.bar.mode)
+    {
+        const gui_ui* ui = &terminal->search.ui;
+        const gui_find* bar = &terminal->search.bar;
+        const gui_widget* q = bar->query;
+        char query[2 * GUI_ENTRY_LIMIT + 1], preedit[2 * sizeof(gui_preedit) + 1];
+        gui_hex(query, q->text, q->length);
+        gui_hex(preedit, ui->preedit.text, ui->preedit.length);
+        int pressed = -1;
+        for (int i = 0; i < ui->count; ++i)
+        {
+            if (ui->widgets[i].pressed)
+            {
+                pressed = i;
+            }
+        }
+        snprintf(
+            terminal->drawn_find,
+            sizeof(terminal->drawn_find),
+            "%d %d %d %d %zu %zu %d %d %zu %d %d %s %s",
+            gui_names_locale(),
+            ui->focus,
+            pressed,
+            bar->pattern.exact,
+            q->caret,
+            q->mark,
+            q->marked,
+            q->scroll_x,
+            bar->current,
+            ui->preedit.begin,
+            ui->preedit.end,
+            *preedit ? preedit : "-",
+            *query ? query : "-"
+        );
     }
     terminal->drawn_select = terminal->select;
     terminal->drawn_preedit = terminal->preedit;
@@ -235,6 +276,10 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         gui_hex(hex, preedit->text, preedit->length);
         gui_report("OK_TERM preedit=%s caret=%d,%d\n", preedit->length ? hex : "-", preedit->begin, preedit->end);
         terminal->reported_preedit = *preedit;
+    }
+    if (terminal->drawn_find[0])
+    {
+        gui_report("OK_TERM find=%s\n", terminal->drawn_find);
     }
     gui_report(
         "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d\n",
@@ -466,6 +511,10 @@ static void scroll_view(struct terminal* terminal, int view)
     if (view != terminal->scrollback)
     {
         reset_field(terminal);
+        if (terminal->search.bar.mode)
+        {
+            terminal->picture.valid = 0;
+        }
         terminal->scrollback = view;
         refresh(terminal);
     }
@@ -485,9 +534,43 @@ static void copy_selection(struct terminal* terminal)
     free(text);
 }
 
+static void search_changed(struct terminal* t)
+{
+    gui_find_sync(&t->search.bar);
+    if (t->search.ui.dirty)
+    {
+        t->picture.valid = 0;
+        gui_window_redraw(t->window);
+    }
+}
+
+static void open_search(struct terminal* t)
+{
+    if (t->search.ui.reserved)
+    {
+        return;
+    }
+    reset_field(t);
+    gui_find_show(&t->search.bar, GUI_FIND);
+    search_changed(t);
+}
+
 static void paste(void* user, const char* text, size_t length, int error)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        if (error)
+        {
+            terminal->search.ui.paste_target = -1;
+        }
+        else
+        {
+            gui_ui_paste(&terminal->search.ui, text, length);
+        }
+        search_changed(terminal);
+        return;
+    }
     if (error)
     {
         gui_message("OK_TERM paste error=%d\n", error);
@@ -519,6 +602,11 @@ static int text_state(void* user, gui_text_state* out)
 {
     struct terminal* terminal = user;
     const term_view* view = &terminal->view;
+    if (terminal->search.bar.mode)
+    {
+        *out = (gui_text_state){0};
+        return gui_ui_text_state(&terminal->search.ui, out);
+    }
     if (!accepts_text(terminal))
     {
         return 0;
@@ -590,6 +678,12 @@ static const gui_text_recipient field = {begin_field, reserve_commit, cancel_com
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* t = user;
+    if (t->search.bar.mode)
+    {
+        gui_ui_text_edit(&t->search.ui, edit);
+        search_changed(t);
+        return;
+    }
     if (edit->commit_length)
     {
         if (!edit->prepared || t->reserved != edit->commit_length || t->pending_length)
@@ -729,6 +823,38 @@ static void key(void* user, const gui_key* key_event)
     struct terminal* terminal = user;
     if (!key_event->pressed || confirm_close(terminal, key_event))
     {
+        return;
+    }
+    if (key_event->sym == GUI_KEY_CHAR
+        && (key_event->mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT | GUI_MOD_ALT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT)
+        && (key_event->utf8[0] == 'f' || key_event->utf8[0] == 'F'))
+    {
+        if (key_event->pressed == 1)
+        {
+            open_search(terminal);
+        }
+        return;
+    }
+    if (terminal->search.bar.mode)
+    {
+        gui_key edit = *key_event;
+        if ((edit.mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT) && edit.sym == GUI_KEY_CHAR)
+        {
+            if (edit.utf8[0] == 'C' || edit.utf8[0] == 'c')
+            {
+                copy_selection(terminal);
+                return;
+            }
+            if (edit.utf8[0] == 'V' || edit.utf8[0] == 'v')
+            {
+                edit.mods &= ~GUI_MOD_SHIFT;
+            }
+        }
+        if (!gui_find_key(&terminal->search.bar, &edit))
+        {
+            gui_ui_key(&terminal->search.ui, &edit);
+        }
+        search_changed(terminal);
         return;
     }
     if ((key_event->mods & GUI_MOD_SHIFT) && (key_event->sym == GUI_KEY_PAGE_UP || key_event->sym == GUI_KEY_PAGE_DOWN))
@@ -918,6 +1044,11 @@ static void ready(void* user, int fd, short revents)
             {
                 name_window(terminal);
             }
+            if (terminal->search.bar.mode && terminal->search.bar.pattern.length)
+            {
+                term_search_refresh(&terminal->search);
+                search_changed(terminal);
+            }
             if (terminal->hidden)
             {
                 /* The program went on: its line may be a visible one now. */
@@ -966,6 +1097,11 @@ static void selection_changed(struct terminal* terminal, term_select before)
 static void end_drag(void* user)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        gui_ui_pointer_cancel(&terminal->search.ui);
+        search_changed(terminal);
+    }
     if (terminal->select.dragging)
     {
         term_select_release(&terminal->select, &terminal->term);
@@ -977,8 +1113,19 @@ static void end_drag(void* user)
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct terminal* terminal = user;
+    if (button == 0x111u && pressed && y >= TERM_HEADER)
+    {
+        open_search(terminal);
+        return;
+    }
     if (button != 0x110u)
     {
+        return;
+    }
+    if (terminal->search.bar.mode && (!pressed || y >= TERM_HEADER))
+    {
+        gui_ui_pointer_button(&terminal->search.ui, x, y, button, pressed);
+        search_changed(terminal);
         return;
     }
     if (!pressed)
@@ -1009,6 +1156,15 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
 static void pointer_motion(void* user, int x, int y)
 {
     struct terminal* terminal = user;
+    if (terminal->search.bar.mode)
+    {
+        if (terminal->search.ui.drag >= 0)
+        {
+            gui_ui_pointer_motion(&terminal->search.ui, x, y);
+            search_changed(terminal);
+        }
+        return;
+    }
     if (!terminal->select.dragging)
     {
         return;
@@ -1189,6 +1345,10 @@ int main(int argc, char** argv)
     }
     term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
     terminal.view.preedit = &terminal.preedit;
+    if (term_search_init(&terminal.search, &terminal.view, &terminal.term, &terminal.select, &terminal.scrollback))
+    {
+        return fail("search");
+    }
     terminal.picture.cells = calloc((size_t)rows * (size_t)cols, sizeof(vt_cell));
     if (gui_reporting())
     {
@@ -1202,6 +1362,7 @@ int main(int argc, char** argv)
     term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
     gui_window_handlers handlers = {
         .text_cursor = 1,
+        .widgets = &terminal.search.ui,
         .draw = draw,
         .key = key,
         .ready = ready,
@@ -1234,6 +1395,7 @@ int main(int argc, char** argv)
         return fail("window");
     }
     terminal.chrome.window = terminal.window;
+    terminal.search.ui.clipboard = gui_window_clipboard(terminal.window);
     name_window(&terminal);
     terminal.child = spawn(&terminal, program);
     if (terminal.child < 0)
@@ -1256,6 +1418,7 @@ int main(int argc, char** argv)
     {
         close(terminal.master);
     }
+    term_search_free(&terminal.search);
     vt_free(&terminal.term);
     gui_chrome_close(&terminal.chrome);
     free(terminal.picture.cells);

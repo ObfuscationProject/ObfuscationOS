@@ -472,7 +472,8 @@ class ReadTests(unittest.TestCase):
 
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
-                       "apps/gui/terminal/view.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
+                       "apps/gui/terminal/view.c", "apps/gui/terminal/search.c", "lib/gui/find.c", "lib/gui/widget.c",
+                       "lib/gui/names.c", "lib/gui/icons.c", "lib/gui/fileio.c", "lib/gui/preedit.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
 
 
 class MarkerTests(unittest.TestCase):
@@ -493,6 +494,12 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(row, {"text": "# 中A", "wide": [2]})
         self.assertEqual(ds.column_of(row, "A"), 4)
         self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
+
+    def test_terminal_find_frame(self):
+        bar = "1 1 -1 0 3 0 0 0 1 0 0 - e4b8ad"
+        text = TERMINAL.replace("OK_TERM frame=1", f"OK_TERM find={bar}\nOK_TERM frame=1")
+        script, _ = ds.terminal_script(text)
+        self.assertEqual(script[2:4], [f"find {bar}", "frame 1 2 0 0000abcd 1 -"])
 
     def test_terminal_warning(self):
         script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))

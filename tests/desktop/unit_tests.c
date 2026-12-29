@@ -13,6 +13,7 @@
 #include "gui.h"
 #include "logs.h"
 #include "prefs.h"
+#include "search.h"
 #include "select.h"
 #include "tasks.h"
 #include "view.h"
@@ -2612,7 +2613,7 @@ static void test_logs(gui_fontset* fonts)
     logs_tick(&app);
     CHECK(fake.reads == 2 && app.line_count == 3 && !strcmp(app.lines[2], "line three"));
     gui_key key;
-    gui_key_translate(33, GUI_MOD_CTRL, 1, &key); /* Ctrl+F: follow off */
+    gui_key_translate(33, GUI_MOD_CTRL | GUI_MOD_SHIFT, 1, &key); /* Ctrl+Shift+F: follow off */
     logs_key(&app, &key);
     strcat(fake.data, "line four\n");
     logs_tick(&app);
@@ -3549,7 +3550,7 @@ static void test_languages(gui_fontset* fonts, const char* font_dir)
         CHECK(editor_init(&ed, fonts, NULL, &document, 560, 400 + GUI_CONTENT_Y) == 0);
         labels_fit(&ed.ui, fonts, "wledit");
         editor_paste_failed(&ed, ENOENT);
-        CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容" : "Nothing to paste"));
+        CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容  LF" : "Nothing to paste  LF"));
         editor_free(&ed);
         files_io files = {
             .list = fake_list,
@@ -3578,6 +3579,276 @@ static void test_languages(gui_fontset* fonts, const char* font_dir)
     gui_fontset_close(small);
 }
 
+static void test_find(void)
+{
+    gui_find bar = {0};
+    gui_widget query = {.text = "aa", .length = 2};
+    gui_pattern_set(&bar.pattern, &query, 0);
+    gui_find_scan(&bar, "aAaaa", 5, 7);
+    CHECK(bar.count == 2 && bar.offsets[0] == 7 && bar.offsets[1] == 9);
+    gui_find_step(&bar, -1);
+    CHECK(bar.current == 1);
+    gui_find_step(&bar, 1);
+    CHECK(!bar.current);
+    gui_find_clear(&bar);
+    query = (gui_widget){.text = "a", .length = 1};
+    gui_pattern_set(&bar.pattern, &query, 1);
+    gui_find_scan(
+        &bar,
+        "Aa\xcc\x81"
+        "a",
+        5,
+        0
+    );
+    CHECK(bar.count == 1 && bar.offsets[0] == 4);
+    query = (gui_widget){.text = "中", .length = 3};
+    gui_pattern_set(&bar.pattern, &query, 0);
+    CHECK(gui_pattern_next(&bar.pattern, "中文", 6, 0) == 0);
+    query.length = 0;
+    gui_pattern_set(&bar.pattern, &query, 0);
+    CHECK(gui_pattern_next(&bar.pattern, "abc", 3, 0) == 3);
+    gui_find_free(&bar);
+}
+
+static void editor_button(editor* ed, gui_widget* button)
+{
+    editor_pointer_button(ed, button->x + 5, button->y + 6, 0x110, 1);
+    editor_pointer_button(ed, button->x + 5, button->y + 6, 0x110, 0);
+}
+
+static void test_editor_find(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.path = "note", .data = "Cat cat\r\n猫cat\r\n", .exists = 1};
+    fs.length = strlen(fs.data);
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    CHECK(ed.crlf && strstr(ed.status->text, "CRLF"));
+    editor_press(&ed, 107, 0);
+    CHECK(ed.caret == 7);
+    editor_press(&ed, 106, 0);
+    CHECK(ed.caret == 9);
+    editor_press(&ed, 14, 0);
+    CHECK(document_is(&ed, "Cat cat猫cat\r\n"));
+    editor_undo(&ed);
+    CHECK(ed.caret == 9);
+    editor_press(&ed, 105, 0);
+    CHECK(ed.caret == 7);
+    editor_press(&ed, 111, 0);
+    CHECK(document_is(&ed, "Cat cat猫cat\r\n"));
+    editor_undo(&ed);
+    ctrl(&ed, 102);
+    ctrl(&ed, 33);
+    gui_find* bar = &ed.find;
+    type(&ed, "cat");
+    CHECK(bar->count == 3 && ed.mark == 0 && ed.caret == 3 && !ed.dirty);
+    editor_press(&ed, 28, GUI_MOD_SHIFT);
+    CHECK(ed.mark == 12 && ed.caret == 15);
+    editor_button(&ed, bar->next);
+    CHECK(!ed.mark && ed.caret == 3);
+    editor_press(&ed, 1, 0);
+    gui_damage damage = {0};
+    gui_key next;
+    gui_key_translate(61, 0, 1, &next);
+    editor_key_damage(&ed, &next, &damage);
+    CHECK(bar->mode == GUI_FIND && ed.mark == 4 && damage.count == 1 && damage.rects[0].height == ed.height);
+    editor_button(&ed, bar->match_case);
+    CHECK(bar->count == 2 && ed.mark == 4);
+    ctrl(&ed, 35);
+    CHECK(bar->mode == GUI_REPLACE);
+    editor_press(&ed, 15, 0);
+    CHECK(gui_focused(&ed.ui) == bar->extra);
+    gui_text_edit ime = {.commit = "猫", .commit_length = 3, .preedit = ""};
+    CHECK(gui_ui_text_reserve(&ed.ui, &ime));
+    ime.prepared = 1;
+    editor_text_edit(&ed, &ime);
+    editor_press(&ed, 28, 0);
+    CHECK(document_is(&ed, "Cat 猫\r\n猫cat\r\n") && ed.change_at == 1 && bar->count == 1);
+    ctrl(&ed, 44);
+    CHECK(document_is(&ed, fs.data) && !ed.dirty && bar->count == 2);
+    editor_button(&ed, bar->all);
+    CHECK(document_is(&ed, "Cat 猫\r\n猫猫\r\n") && ed.change_at == 1 && !bar->count);
+    editor_undo(&ed);
+    CHECK(document_is(&ed, fs.data) && !ed.dirty);
+    editor_redo(&ed);
+    ctrl(&ed, 33);
+    gui_text_edit composing = {.preedit = "mao", .preedit_length = 3, .commit = ""};
+    editor_text_edit(&ed, &composing);
+    CHECK(!strcmp(bar->query->text, "cat") && ed.ui.preedit.length == 3);
+    ime.prepared = 0;
+    editor_text_edit(&ed, &ime);
+    CHECK(bar->count == 3 && !ed.ui.preedit.length);
+    ctrl(&ed, 34);
+    type(&ed, "99\n");
+    CHECK(bar->mode == GUI_LINE && strstr(ed.status->text, "1 to 3"));
+    ctrl(&ed, 30);
+    type(&ed, "2\n");
+    CHECK(!bar->mode && ed.caret == 9 && gui_focused(&ed.ui) == ed.text);
+    type(&ed, "\n");
+    ed.ui.paste_target = (int)(ed.text - ed.ui.widgets);
+    editor_paste(&ed, "x\ny\r\n", 5);
+    editor_save(&ed);
+    CHECK(
+        fs.length == ed.length && document_is(&ed, "Cat 猫\r\n\r\nx\r\ny\r\n猫猫\r\n")
+        && !memcmp(ed.data, fs.data, fs.length)
+    );
+    ctrl(&ed, 35);
+    editor_press(&ed, 15, 0);
+    ctrl(&ed, 30);
+    editor_press(&ed, 14, 0);
+    editor_button(&ed, bar->all);
+    CHECK(document_is(&ed, "Cat \r\n\r\nx\r\ny\r\n\r\n"));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && ed.length == fs.length && !memcmp(ed.data, fs.data, ed.length));
+    editor_press(&ed, 1, 0);
+    strcpy(fs.data, "a\r\nb\nc");
+    fs.length = strlen(fs.data);
+    editor_open(&ed, "note");
+    CHECK(ed.mixed && strstr(ed.status->text, "Mixed"));
+    ctrl(&ed, 34);
+    type(&ed, "2");
+    editor_button(&ed, bar->go);
+    CHECK(ed.caret == 3);
+    editor_text_edit(&ed, &(gui_text_edit){.before = 1, .commit = "!", .commit_length = 1, .preedit = ""});
+    CHECK(document_is(&ed, "a!b\nc"));
+    editor_undo(&ed);
+    CHECK(document_is(&ed, "a\r\nb\nc"));
+    editor_free(&ed);
+}
+
+static void test_full_find(gui_fontset* fonts)
+{
+    static editor ed;
+    editor_io io = {.load = full_load, .save = full_save};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "full");
+    memset(ed.data, 'a', ed.length);
+    ctrl(&ed, 35);
+    type(&ed, "a");
+    CHECK(ed.find.count == EDITOR_MAX_DOCUMENT);
+    editor_press(&ed, 28, GUI_MOD_SHIFT);
+    CHECK(ed.caret == ed.length && ed.view_start > ed.length - 32);
+    uint32_t* pixels = calloc(560 * 432, 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 560, 432, 560);
+    editor_draw(&ed, &canvas);
+    free(pixels);
+    editor_press(&ed, 15, 0);
+    type(&ed, "bb");
+    editor_press(&ed, 28, GUI_MOD_CTRL);
+    CHECK(!ed.dirty && !ed.change_at && strstr(ed.status->text, "too large"));
+    editor_press(&ed, 14, 0);
+    editor_press(&ed, 28, GUI_MOD_CTRL);
+    CHECK(ed.length == EDITOR_MAX_DOCUMENT && !memchr(ed.data, 'a', ed.length) && ed.change_at == 1);
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !memchr(ed.data, 'b', ed.length));
+    char pattern[GUI_ENTRY_LIMIT + 1];
+    memset(pattern, 'a', GUI_ENTRY_LIMIT);
+    pattern[GUI_ENTRY_LIMIT - 1] = 'b';
+    pattern[GUI_ENTRY_LIMIT] = 0;
+    ctrl(&ed, 33);
+    editor_text_edit(&ed, &(gui_text_edit){.commit = pattern, .commit_length = GUI_ENTRY_LIMIT, .preedit = ""});
+    CHECK(!ed.find.count && ed.find.pattern.length == GUI_ENTRY_LIMIT);
+    if (ed.refused[0])
+    {
+        editor_press(&ed, 1, 0);
+    }
+    editor_press(&ed, 1, 0);
+    ctrl(&ed, 30);
+    char* lines = malloc(EDITOR_MAX_DOCUMENT);
+    memset(lines, '\n', EDITOR_MAX_DOCUMENT);
+    ed.ui.paste_target = (int)(ed.text - ed.ui.widgets);
+    editor_paste(&ed, lines, EDITOR_MAX_DOCUMENT);
+    CHECK(ed.length == EDITOR_MAX_DOCUMENT && !memcmp(ed.data, lines, ed.length));
+    free(lines);
+    ctrl(&ed, 34);
+    type(&ed, "1048577\n");
+    CHECK(ed.caret == EDITOR_MAX_DOCUMENT && ed.text->offset > 0 && !ed.find.mode);
+    editor_free(&ed);
+}
+
+static void test_log_find(gui_fontset* fonts)
+{
+    static logs_app app;
+    struct fake_logs fake = {.path = "/var/log/system.log", .data = "Error 你好\ninfo\nerror 中中\n"};
+    logs_io io = {.size = fake_size, .read = fake_read, .context = &fake};
+    CHECK(!logs_init(&app, fonts, NULL, &io, 600, 420));
+    logs_select(&app, 1);
+    gui_key key;
+    gui_key_translate(38, GUI_MOD_CTRL, 1, &key);
+    logs_key(&app, &key);
+    logs_text_edit(&app, &(gui_text_edit){.commit = "error", .commit_length = 5, .preedit = ""});
+    CHECK(app.follow && app.shown == 2 && app.visible[1] == 2);
+    gui_key_translate(33, GUI_MOD_CTRL, 1, &key);
+    logs_key(&app, &key);
+    app.ui.paste_target = app.ui.focus;
+    logs_paste(&app, "中", 3);
+    CHECK(app.find.count == 2 && app.shown == 2 && app.follow);
+    gui_key_translate(28, 0, 1, &key);
+    logs_key(&app, &key);
+    CHECK(app.find.current == 1);
+    strcat(fake.data, "error 中\n");
+    logs_tick(&app);
+    CHECK(app.find.count == 3 && app.shown == 3 && app.line_count == 4);
+    gui_widget* button = app.find.match_case;
+    logs_pointer_button(&app, button->x + 3, button->y + 4, 0x110, 1);
+    logs_pointer_button(&app, button->x + 3, button->y + 4, 0x110, 0);
+    CHECK(app.shown == 2 && app.visible[0] == 2 && app.find.count == 3);
+    gui_key_translate(1, 0, 1, &key);
+    logs_key(&app, &key);
+    CHECK(!app.find.mode && app.shown == 4 && app.follow);
+    logs_free(&app);
+}
+
+static void test_term_find(gui_fontset* mono)
+{
+    vt term;
+    CHECK(!vt_init(&term, 5, 3));
+    term_view view;
+    term_view_init(&view, NULL, mono, 5, 3);
+    term_select selection = {0};
+    int back = 0;
+    term_search search;
+    CHECK(!term_search_init(&search, &view, &term, &selection, &back));
+    feed(
+        &term,
+        "abcD界\xcc\x81"
+        "e\r\nd\r\n界\xcc\x81"
+        "e\r\nend"
+    );
+    gui_find_show(&search.bar, GUI_FIND);
+    gui_set_text(
+        search.bar.query,
+        "d界\xcc\x81"
+        "e"
+    );
+    gui_find_sync(&search.bar);
+    CHECK(
+        search.bar.count == 1 && back && selection.from.line == 0 && selection.from.col == 3 && selection.to.line == 1
+        && selection.to.col == 3
+    );
+    size_t length;
+    char* text = term_select_text(&selection, &term, &length);
+    CHECK(
+        text
+        && !strcmp(
+            text,
+            "D界\xcc\x81"
+            "e"
+        )
+    );
+    free(text);
+    for (int i = 0; i < VT_SCROLLBACK; ++i)
+    {
+        feed(&term, "\r\nnew");
+    }
+    term_search_refresh(&search);
+    CHECK(!search.bar.count && term_select_empty(&selection));
+    term_search_free(&search);
+    vt_free(&term);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 3)
@@ -3604,6 +3875,11 @@ int main(int argc, char** argv)
     test_keys();
     test_widgets(ui);
     test_edit_helpers();
+    test_find();
+    test_editor_find(ui);
+    test_full_find(ui);
+    test_log_find(ui);
+    test_term_find(mono);
     test_entry_selection(ui);
     test_long_line(argv[1]);
     test_text(ui, mono);

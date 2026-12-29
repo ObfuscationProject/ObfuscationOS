@@ -113,11 +113,106 @@ static void clear_lines(logs_app* app)
     app->line_count = 0;
 }
 
-static void keep_bottom(logs_app* app)
+/* Each decoded line fits one slot in the match index. */
+#define LINE_BYTES 1024
+
+static void show_match(logs_app* app)
 {
+    gui_find* bar = &app->find;
+    gui_find_count(bar);
+    if (bar->count)
+    {
+        int line = (int)(bar->offsets[bar->current] / LINE_BYTES);
+        gui_scroll_to(app->text, PAD + line * line_height(app) - app->text->height / 2);
+        app->ui.dirty = 1;
+    }
+}
+
+static void rebuild(logs_app* app, int follow)
+{
+    gui_find* bar = &app->find;
+    gui_find_clear(bar);
+    app->shown = 0;
+    for (int i = 0; i < app->line_count; ++i)
+    {
+        const char* text = app->lines[i];
+        size_t length = strlen(text);
+        if (bar->mode)
+        {
+            if (app->filter.length && gui_pattern_next(&app->filter, text, length, 0) == length)
+            {
+                continue;
+            }
+            gui_find_scan(bar, text, length, (uint32_t)app->shown * LINE_BYTES);
+        }
+        app->visible[app->shown++] = i;
+    }
     gui_widget* text = app->text;
-    text->content_height = app->line_count * line_height(app) + 2 * PAD;
-    gui_scroll_to(text, text->content_height);
+    text->content_height = app->shown * line_height(app) + 2 * PAD;
+    gui_scroll_to(text, follow || !bar->count ? text->content_height : 0);
+    if (bar->mode)
+    {
+        if (follow && bar->count)
+        {
+            bar->current = bar->count - 1;
+        }
+        if (follow)
+        {
+            gui_find_count(bar);
+        }
+        else
+        {
+            show_match(app);
+        }
+    }
+}
+
+static void find_action(void* user, enum gui_find_action action)
+{
+    logs_app* app = user;
+    gui_find* bar = &app->find;
+    if (action == GUI_FIND_CLOSE)
+    {
+        gui_find_show(bar, GUI_FIND_CLOSED);
+        gui_focus(&app->ui, app->sources);
+        app->text->height += app->text->y - TOP;
+        app->text->y = app->sources->y = TOP;
+        app->sources->height = app->text->height;
+        rebuild(app, 1);
+    }
+    else if (action == GUI_FIND_UPDATE)
+    {
+        gui_pattern_set(&app->filter, bar->extra, bar->pattern.exact);
+        rebuild(app, 0);
+    }
+    else
+    {
+        gui_find_step(bar, action == GUI_FIND_PREVIOUS ? -1 : 1);
+        show_match(app);
+    }
+}
+
+static void sync_find(logs_app* app)
+{
+    gui_find_sync(&app->find);
+    if (app->find.mode && strcmp(app->filter.text, app->find.extra->text))
+    {
+        find_action(app, GUI_FIND_UPDATE);
+    }
+}
+
+static void open_find(gui_widget* widget, int index, void* user)
+{
+    (void)widget, (void)index;
+    logs_app* app = user;
+    if (!app->find.mode)
+    {
+        int height = app->find.height + 34;
+        app->text->y = app->sources->y = TOP + height;
+        app->text->height -= height;
+        app->sources->height = app->text->height;
+    }
+    gui_find_show(&app->find, GUI_FILTER);
 }
 
 static void load(logs_app* app, const char* data, size_t length, int decode)
@@ -130,7 +225,7 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
         const char* newline = memchr(data, '\n', length);
         start = newline ? (size_t)(newline - data) + 1 : length;
     }
-    char decoded[1024];
+    char decoded[LINE_BYTES];
     for (size_t at = start; at < length;)
     {
         const char* end = memchr(data + at, '\n', length - at);
@@ -248,7 +343,7 @@ static void refreshed(void* context, int start_error)
         app->known_size = 1;
         load(app, r->data, r->length, source->decode);
         free(r->data);
-        keep_bottom(app);
+        rebuild(app, 1);
         snprintf(
             status,
             sizeof(status),
@@ -263,7 +358,7 @@ static void refreshed(void* context, int start_error)
         return;
     }
     clear_lines(app);
-    keep_bottom(app);
+    rebuild(app, 1);
     app->known_size = 0;
     app->path[0] = 0;
     if (app->current == 0)
@@ -320,7 +415,7 @@ void logs_select(logs_app* app, int source)
     if (app->current != source || !app->known_size)
     {
         clear_lines(app);
-        keep_bottom(app);
+        rebuild(app, 1);
         set_label(app->title, app->source_list[source].label);
         set_label(app->status, gui_text("Opening...", "正在打开…"));
     }
@@ -345,22 +440,31 @@ static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int 
     logs_app* app = user;
     int height = line_height(app), ascent = gui_fontset_ascent(app->fonts);
     int first = (scroll->offset - PAD) / height - 1;
-    for (int line = first < 0 ? 0 : first; line < app->line_count; ++line)
+    for (int line = first < 0 ? 0 : first; line < app->shown; ++line)
     {
         int y = origin_y + PAD + line * height;
         if (y >= canvas->clip_y1)
         {
             break;
         }
-        gui_draw_text(
-            canvas,
-            app->fonts,
-            origin_x + PAD,
-            y + ascent + 1,
-            app->lines[line],
-            strlen(app->lines[line]),
-            GUI_TEXT
-        );
+        const char* text = app->lines[app->visible[line]];
+        gui_find* bar = &app->find;
+        size_t from = 0, to = 0;
+        if (bar->count && (int)(bar->offsets[bar->current] / LINE_BYTES) == line)
+        {
+            from = bar->offsets[bar->current] % LINE_BYTES;
+            to = from + bar->pattern.length;
+        }
+        int x = origin_x + PAD;
+        if (from)
+        {
+            int dx = gui_text_caret_x(app->fonts, text, strlen(text), to) - (scroll->width - 2 * PAD - 12);
+            if (dx > 0)
+            {
+                x -= dx;
+            }
+        }
+        gui_draw_selected_text(canvas, app->fonts, x, y + ascent + 1, y, height, text, strlen(text), from, to, 1, 0);
     }
 }
 
@@ -433,12 +537,16 @@ int logs_init(logs_app* app, gui_fontset* fonts, gui_chrome* chrome, const logs_
     const int bottom = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8;
     app->follow_button = gui_button(ui, left, top, 112, 26, gui_text("Follow: on", "跟随：开"), follow_action, app);
     app->reload_button = gui_button(ui, left + 120, top, 72, 26, gui_text("Reload", "刷新"), reload_action, app);
-    app->title = gui_label(ui, left + 204, top, right - left - 204, 26, "");
+    app->title = gui_label(ui, left + 204, top, right - left - 276, 26, "");
+    if (!gui_button(ui, right - 64, top, 64, 26, gui_text("Find", "查找"), open_find, app))
+    {
+        return -1;
+    }
     app->sources = gui_list(ui, left, TOP, 160, bottom - TOP, source_action, app);
     app->text = gui_scroll(ui, left + 168, TOP, right - left - 168, bottom - TOP, draw_text, app);
     app->status =
         gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
-    if (!app->status)
+    if (!app->status || gui_find_init(&app->find, ui, left, TOP, right - left, GUI_FILTER, find_action, app))
     {
         return -1;
     }
@@ -457,6 +565,7 @@ int logs_init(logs_app* app, gui_fontset* fonts, gui_chrome* chrome, const logs_
 void logs_free(logs_app* app)
 {
     clear_lines(app);
+    gui_find_free(&app->find);
     gui_ui_free(&app->ui);
 }
 
@@ -471,11 +580,11 @@ static void follow_selection(logs_app* app)
 
 void logs_key(logs_app* app, const gui_key* key)
 {
-    if (!key->pressed)
+    if (!key->pressed || app->ui.reserved || gui_find_key(&app->find, key))
     {
         return;
     }
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
+    if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
     {
         switch (key->utf8[0])
         {
@@ -485,7 +594,19 @@ void logs_key(logs_app* app, const gui_key* key)
                 return;
             case 'f':
             case 'F':
-                follow_action(NULL, 0, app);
+                if (key->mods & GUI_MOD_SHIFT)
+                {
+                    follow_action(NULL, 0, app);
+                }
+                else
+                {
+                    open_find(NULL, 0, app);
+                }
+                return;
+            case 'l':
+            case 'L':
+                open_find(NULL, 0, app);
+                gui_focus(&app->ui, app->find.extra);
                 return;
             case 'r':
             case 'R':
@@ -496,7 +617,20 @@ void logs_key(logs_app* app, const gui_key* key)
         }
     }
     gui_ui_key(&app->ui, key);
+    sync_find(app);
     follow_selection(app);
+}
+
+void logs_text_edit(logs_app* app, const gui_text_edit* edit)
+{
+    gui_ui_text_edit(&app->ui, edit);
+    sync_find(app);
+}
+
+void logs_paste(logs_app* app, const char* text, size_t length)
+{
+    gui_ui_paste(&app->ui, text, length);
+    sync_find(app);
 }
 
 void logs_pointer_button(logs_app* app, int x, int y, unsigned button, int pressed)

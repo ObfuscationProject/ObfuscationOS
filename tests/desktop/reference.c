@@ -8,6 +8,7 @@
  * SCRIPT (scripts/test_desktop_apps.py writes it from the guest's markers):
  *   terminal COLS ROWS FONT_SIZE TITLE_HEX then
  *   pty HEX                               every chunk the guest read, in order
+ *   find LOCALE FOCUS PRESSED EXACT CARET MARK MARKED SCROLL HIT BEGIN END PREEDIT QUERY
  *   preedit HEX|- BEGIN END                what the following frames show at the cursor
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
@@ -43,6 +44,7 @@
 #include "gui.h"
 #include "logs.h"
 #include "prefs.h"
+#include "search.h"
 #include "tasks.h"
 #include "view.h"
 #include "vt.h"
@@ -176,6 +178,105 @@ static void write_ppm(const gui_canvas* canvas)
     fclose(stream);
 }
 
+/* Recompute the hits from the PTY stream. Only the bar's input and focus
+ * are supplied by the frame, as for the terminal's selection. */
+static int draw_find(
+    const char* line,
+    const term_view* view,
+    const vt* term,
+    gui_canvas* canvas,
+    int scroll,
+    term_select selection
+)
+{
+    int locale, focus, pressed, exact, marked, shift, begin, end, at = 0;
+    size_t caret, mark, current;
+    if (sscanf(
+            line,
+            "%d %d %d %d %zu %zu %d %d %zu %d %d %n",
+            &locale,
+            &focus,
+            &pressed,
+            &exact,
+            &caret,
+            &mark,
+            &marked,
+            &shift,
+            &current,
+            &begin,
+            &end,
+            &at
+        ) != 11
+        || !at)
+    {
+        return -1;
+    }
+    gui_names_configure(GUI_NAMES_PLAIN, locale ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+    term_select expected = selection;
+    int back = scroll;
+    term_search search;
+    if (term_search_init(&search, view, term, &selection, &back))
+    {
+        return -1;
+    }
+    gui_find* bar = &search.bar;
+    gui_ui* ui = &search.ui;
+    gui_find_show(bar, GUI_FIND);
+    gui_widget* q = bar->query;
+    const char* query = strchr(line + at, ' ');
+    if (!query)
+    {
+        return -1;
+    }
+    unsigned char* bytes;
+    size_t length;
+    if (unhex(query + 1, &bytes, &length) || length > GUI_ENTRY_LIMIT || caret > length || (marked && mark > length))
+    {
+        return -1;
+    }
+    gui_set_text(q, (const char*)bytes);
+    free(bytes);
+    char* preedit = strndup(line + at, (size_t)(query - (line + at)));
+    if (!preedit || unhex(preedit, &bytes, &length))
+    {
+        return -1;
+    }
+    free(preedit);
+    gui_text_edit edit = {.preedit = (const char*)bytes, .preedit_length = length, .begin = begin, .end = end};
+    gui_preedit_set(&ui->preedit, &edit);
+    free(bytes);
+    if (focus < 0 || focus >= ui->count || pressed >= ui->count)
+    {
+        return -1;
+    }
+    ui->focus = focus;
+    if (pressed >= 0)
+    {
+        ui->widgets[pressed].pressed = 1;
+    }
+    q->caret = caret;
+    q->mark = mark;
+    q->marked = marked;
+    q->scroll_x = shift;
+    bar->match_case->primary = exact;
+    gui_find_sync(bar);
+    if (current && current >= bar->count)
+    {
+        return -1;
+    }
+    bar->current = current;
+    term_search_select(&search);
+    if (expected.from.line != selection.from.line || expected.from.col != selection.from.col
+        || expected.to.line != selection.to.line || expected.to.col != selection.to.col)
+    {
+        return -1;
+    }
+    back = scroll;
+    term_search_draw(&search, view, canvas);
+    term_search_free(&search);
+    return 0;
+}
+
 static int run_terminal(const struct line_list* script, const char* font_dir)
 {
     int cols, rows, size, title_at = 0;
@@ -230,6 +331,7 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
     uint32_t* pixels = calloc((size_t)view.width * (size_t)view.height, sizeof(uint32_t));
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
+    const char* find = NULL;
     unsigned long long fed = 0;
     int failures = 0, frames = 0;
     gui_preedit preedit = {0};
@@ -239,6 +341,11 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         unsigned frame;
         unsigned long long consumed;
         int scroll, focused = 1;
+        if (!strncmp(script->lines[index], "find ", 5))
+        {
+            find = script->lines[index] + 5;
+            continue;
+        }
         if (!strncmp(script->lines[index], "preedit ", 8))
         {
             gui_text_edit edit;
@@ -287,6 +394,14 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         char reply[128];
         vt_take_response(&term, reply, sizeof(reply));
         term_view_draw(&view, &term, scroll, &select, &canvas, term.title[0] ? term.title : NULL);
+        if (find)
+        {
+            if (draw_find(find, &view, &term, &canvas, scroll, select))
+            {
+                return 2;
+            }
+            find = NULL;
+        }
         const char* warning = strstr(script->lines[index], " warning=");
         if (warning && atoi(warning + 9))
         {
@@ -1031,6 +1146,21 @@ static const char* lg_describe(void* s)
     return description;
 }
 
+static void log_motion(void* s, int x, int y)
+{
+    gui_ui_pointer_motion(&((logs_app*)s)->ui, x, y);
+}
+
+static void log_edit(void* s, const gui_text_edit* edit)
+{
+    logs_text_edit(s, edit);
+}
+
+static void log_paste(void* s, const char* text, size_t length)
+{
+    logs_paste(s, text, length);
+}
+
 static int run_logs(const struct line_list* script, const char* font_dir)
 {
     int width, height;
@@ -1062,6 +1192,10 @@ static int run_logs(const struct line_list* script, const char* font_dir)
         .describe = lg_describe,
         .chrome = &chrome
     };
+    target.motion = log_motion;
+    target.text = log_edit;
+    target.paste = log_paste;
+    app.ui.clipboard = (gui_clipboard){.copy = replay_clipboard_copy, .paste = replay_ask, .context = &replay};
     int failures = replay_events(script, &target, width, height, "logs");
     printf("logs io_failed=%d\n", replay.failed);
     logs_free(&app);

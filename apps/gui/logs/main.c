@@ -6,7 +6,7 @@
  * Shows the kernel log, logd's service log (/var/log/system.log, decoded
  * OKLR1 records) and its rotated file, and every FILE given; --source picks
  * the one shown first (0 kernel, 1 system, 2 previous, 3.. the files). In
- * follow mode (the default; Ctrl+F or the button toggles it) the shown
+ * follow mode (the default; Ctrl+Shift+F or the button toggles it) the shown
  * source is checked every --interval ms (500) and reread when its size
  * changed, keeping the newest lines in view. Ctrl+R rereads, Ctrl+Q quits.
  *
@@ -222,6 +222,63 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     after_event(app);
 }
 
+static void motion(void* user, int x, int y)
+{
+    struct app* app = user;
+    if (app->logs.ui.drag < 0)
+    {
+        return;
+    }
+    gui_report("OK_LOGS ev=%u motion x=%d y=%d\n", ++app->events, x, y);
+    gui_ui_pointer_motion(&app->logs.ui, x, y);
+    after_event(app);
+}
+
+static int text_state(void* user, gui_text_state* out)
+{
+    return gui_ui_text_state(&((struct app*)user)->logs.ui, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    struct app* app = user;
+    gui_report_text("OK_LOGS", ++app->events, edit);
+    logs_text_edit(&app->logs, edit);
+    after_event(app);
+}
+
+static int copy_text(void* user, const char* text, size_t length)
+{
+    int result = gui_window_copy(user, text, length);
+    gui_report("OK_LOGS copy result=%d\n", result);
+    return result;
+}
+
+static void paste(void* user, const char* text, size_t length, int error)
+{
+    struct app* app = user;
+    if (error)
+    {
+        app->logs.ui.paste_target = -1;
+        return;
+    }
+    if (length > GUI_ENTRY_LIMIT)
+    {
+        length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
+    }
+    char* hex = hex_of(text, length);
+    gui_report(
+        "OK_LOGS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+        ++app->events,
+        hex && length ? hex : "-",
+        (unsigned long)length,
+        gui_fnv1a(text, length)
+    );
+    free(hex);
+    logs_paste(&app->logs, text, length);
+    after_event(app);
+}
+
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
@@ -360,6 +417,10 @@ int main(int argc, char** argv)
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
+        .pointer_motion = motion,
+        .text_state = text_state,
+        .text_edit = text_edit,
+        .paste = paste,
         .wheel = wheel,
         .presented = presented,
         .close = close_request,
@@ -372,6 +433,8 @@ int main(int argc, char** argv)
         return fail("window");
     }
     app.chrome.window = app.window;
+    app.logs.ui.clipboard = gui_window_clipboard(app.window);
+    app.logs.ui.clipboard.copy = copy_text;
     char* title_hex = hex_of(name, strlen(name));
     gui_report(
         "OK_LOGS ready window=%dx%d font=%d files=%s language=%d title=%s\n",

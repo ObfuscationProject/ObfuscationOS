@@ -40,6 +40,7 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
+TERM_FIND = re.compile(r"OK_TERM find=([^\n]+)\n")
 TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
 EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) "
@@ -162,6 +163,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     total = 0
     events = sorted([(m.start(), "pty", m) for m in TERM_PTY.finditer(text)] +
                     [(m.start(), "preedit", m) for m in TERM_PREEDIT.finditer(text)] +
+                    [(m.start(), "find", m) for m in TERM_FIND.finditer(text)] +
                     [(m.start(), "frame", m) for m in TERM_FRAME.finditer(text)], key=lambda item: item[0])
     frames = []
     for _, kind, match in events:
@@ -170,6 +172,8 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
                 raise RuntimeError(f"PTY report gap: offset {match.group(1)}, expected {total}")
             total += len(match.group(2)) // 2
             lines.append(f"pty {match.group(2)}")
+        elif kind == "find":
+            lines.append(f"find {match.group(1)}")
         elif kind == "preedit":
             lines.append(f"preedit {match.group(1)} {match.group(2)} {match.group(3)}")
         else:

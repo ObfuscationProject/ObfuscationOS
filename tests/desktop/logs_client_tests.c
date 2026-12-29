@@ -63,7 +63,7 @@ int main(int argc, char** argv)
     assert(redraws == 1 && strstr(app.logs.status->text, "not present"));
     int previous = changes;
     gui_key toggle;
-    gui_key_translate(33, GUI_MOD_CTRL, 1, &toggle);
+    gui_key_translate(33, GUI_MOD_CTRL | GUI_MOD_SHIFT, 1, &toggle);
     key(&app, &toggle);
     assert(!interval && changes == previous + 1);
     key(&app, &toggle);
