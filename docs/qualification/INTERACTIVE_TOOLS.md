@@ -74,12 +74,29 @@ vim note.txt
 
 ## Cell widths
 
-wlterm and the ash line editor use musl's `wcwidth`. Check U+1F972
-(one cell on musl 1.2.5) and U+2DE0 (zero) as well as U+1F600 (two).
-The BusyBox port also passes characters above U+2FFFF to libc, including
-U+30000 and the supplementary variation selectors.
-Hosted renderers use their linked libc, whose Unicode version can differ.
-Run the desktop PTY model against musl to check the distribution tables.
+Both builds of wlterm use the utf8proc 2.12.0 width table. Check
+U+1F972 and U+1F600 (two cells), U+2DE0 (zero), U+30000 (two)
+and the supplementary variation selectors (zero). The ash line editor
+still uses musl’s `wcwidth`. U+1F972 takes one cell there on musl 1.2.5.
+Check cursor placement and erasure at a margin when these tables differ.
+
+## Graphical programs
+
+Repeat on both backends in English and Chinese.
+
+- In Terminal, check `TERM=wlterm-256color` and `COLORTERM=truecolor`.
+  Change directory and start a tab with Ctrl+Shift+T. Verify `pwd` in
+  the new tab. Close the idle shell with a middle click. Repeat during
+  a foreground job and verify the warning and Escape.
+- Check Vim, Neovim, tmux, htop and the full-screen editor when available.
+  Verify colours, cursor shape, mouse actions, paste, focus and return to
+  the shell after a resize. Zoom with Ctrl+wheel. Run continuous output
+  in another tab while typing. Check both refusal and approval of a
+  clipboard write and confirm that reads receive no clipboard bytes.
+- Open the 10 MiB fixture from Files and a long single-line file in a
+  second editor tab. Exercise line navigation, syntax, comments, indentation,
+  tab switches during pending input, undo and save. Reopen through Ctrl+E
+  after exit and verify the caret, file contents and private history mode.
 
 ## ash at a margin
 

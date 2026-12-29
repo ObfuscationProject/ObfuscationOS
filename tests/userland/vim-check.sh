@@ -2,7 +2,7 @@
 set -eu
 test "$EDITOR" = vim && test "$VISUAL" = vim || exit 1
 case "$TERM" in
-    vt100|xterm|xterm-256color) ;;
+    vt100|xterm|xterm-256color|wlterm-256color) ;;
     *) echo "Unexpected terminal $TERM" >&2; exit 1 ;;
 esac
 test -s "/usr/share/terminfo/${TERM%"${TERM#?}"}/$TERM"

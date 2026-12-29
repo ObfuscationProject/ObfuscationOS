@@ -44,7 +44,7 @@ C11, one header (`gui.h`), no global state:
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with ash on musl |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, general toolkit widths from libc `wcwidth`. Terminal uses the utf8proc table in `widths.h` |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
@@ -114,7 +114,11 @@ Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
 does not retain old glyph bounds. Scrolling and changes to document
 height can also require the scrollbar and chrome to be repainted. The terminal compares the visible cells, cursor, selection,
-preedit and title with the previous request. Output with no visible effect
+preedit and title with the previous request. A single grid raster per
+window avoids drawing unchanged glyphs when several damage rectangles
+merge or a second buffer needs repair. Above four million pixels or on
+allocation failure the view draws directly into the damaged region.
+Output with no visible effect
 can advance the byte count without a new picture. Both use the same
 clipped drawing functions as a full render. Each buffer starts with a full
 paint and accumulates the damage it missed while idle or in use by the
@@ -165,7 +169,7 @@ while the owner is still connected. Up to eight pastes from that copy can
 run independently.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
-past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
+past 10 MiB. An entry takes at most 4 KiB. Pasted text loses every control
 character but tab and line ends, and bytes that are not UTF-8 become U+FFFD.
 wlterm queues what it writes to its PTY (at most 2 MiB) and polls for room,
 so a program that does not read cannot stop the window.
@@ -248,36 +252,45 @@ time and keeps byte offsets for subsequent steps.
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
 default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
-- PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
-  master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
-  with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
-  current PTY size after a resize. The master is non-blocking and
-  polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
-  drains replies every 512 bytes and requests one picture for the read. EOF, EIO or hangup
-  stops the master watch. The window stays responsive while a 50 ms timer
-  checks for child exit with `waitpid(WNOHANG)`.
-- With a live child, Close or Ctrl+Shift+Q shows a warning. Only a new
-  Ctrl+Shift+Q after the full instruction has been drawn and its frame
-  completed sends SIGHUP and hangs up. The window ends with the program, or
-  two seconds later if that ignores the signal. When the program ends by
-  itself its last output is read, and the window closes even if a background
-  job still holds the terminal. Ctrl+Q alone goes to the program: it is the line
-  discipline's resume character after Ctrl+S. Escape cancels without sending a byte.
-  On a terminal too narrow for the warning, exit the program directly.
-- The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
-  charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
-  a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
-  modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
-  first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
-  DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
-  hold a base and up to two trailing zero-width code points shaped together,
-  width (1, 2, or 0 for the right half of a wide
-  character), colours and attributes; writing over either half of a wide
-  character clears both. Insertion before a wide character moves both
-  cells. Inserting between them clears the pair. A wide character at the
-  last column wraps whole and its padding is omitted from copied text.
-  Autowrap uses the pending-wrap rule. 256 lines of scrollback
-  (Shift+PageUp/PageDown, the wheel) and an alternate screen.
+- Ctrl+Shift+T, the plus sign or a middle click on the grid opens a
+  shell in the current directory. The terminal uses the child’s
+  `/proc/PID/cwd` link or the OSC 7 directory reported by the prompt.
+  Each of six tabs has its own PTY, history, title and zoom. Click a tab,
+  use Ctrl+Tab with optional Shift, or Ctrl+PageUp and Ctrl+PageDown.
+  Middle-click a tab, press Ctrl+Shift+Q or use Close to close that tab.
+  An idle shell closes directly. A foreground job or a separate program
+  needs a fresh Ctrl+Shift+Q after the complete warning has been shown.
+  Escape cancels. Ctrl+Q resumes output after Ctrl+S.
+- The session leader opens the slave as its controlling terminal. The
+  master sets `TIOCSWINSZ` on launch, resize and Ctrl+wheel zoom. The child
+  has `TERM=wlterm-256color`, `COLORTERM=truecolor` and no `COLUMNS` or
+  `LINES` override. The terminfo source is `wlterm.terminfo` in the app
+  directory. Compile with `tic -x` for the extended capabilities.
+- A poll reads at most 2 KiB per ready PTY and drains replies every
+  512 bytes. Input stays live between reads. A 16 ms timer groups output
+  before searching and comparing cells. The parser honours synchronized
+  output (2026) with a one-second escape from an unfinished update.
+  Exit is reaped asynchronously. After a confirmed hangup a program can
+  keep its tab for at most two more seconds.
+- The VT model handles scrolling regions, insertion, erasure, pending
+  autowrap, DEC line drawing, device and cursor reports, application
+  cursors and alternate screens. SGR supports the theme's 16 colours,
+  the xterm cube and greys, 24-bit RGB, bold, italic, reverse, strike
+  and single, double, curly, dotted and dashed underline. DECSCUSR selects
+  a block, underline or bar. The shapes are steady.
+- Widths come from the pinned utf8proc port. Run
+  `tools/desktop/terminal_widths.c` against that port to regenerate
+  `widths.h`. A cell holds a base plus up to four zero-width marks. A
+  double-width character occupies two cells and wraps whole. The primary
+  screen reflows soft wraps together with up to 256 history rows. Alternate
+  screen coordinates stay fixed. The grid is at most 256 by 128 cells.
+  Use Shift+PageUp, Shift+PageDown or the wheel for history.
+- Programs can request SGR mouse reports (1006 with 1000, 1002 or
+  1003), focus reports (1004) and bracketed paste (2004). Shift keeps
+  mouse actions local. OSC 0 and 2 set the title. Ctrl+click copies an
+  underlined OSC 8 target from the last 32 links. OSC 52 accepts a
+  clipboard write up to 3072 decoded bytes only after the question is
+  presented and Ctrl+Shift+Y is pressed. Escape refuses. Reads are ignored.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
   blanks after a line's text dropped, wide characters taken whole; words
@@ -295,9 +308,14 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
-- Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
-  default), mouse reporting, resizing (the compositor ignores it), a primary
-  selection.
+The hosted `program_tests FONT_DIR` checks work per frame, PTY input
+under sustained output and recorded 44 by 10 screens from Vim, Neovim
+and htop. Split panes and a full-screen editor have synthetic fixtures.
+For another capture run `tests/desktop/record_terminal.py` with Python and
+the program plus arguments, redirecting stdout to a binary file. The
+single argument `tmux` starts a session with a fixed status line on hosts
+that support its local socket. Run `program_tests STREAM EXPECTED` with
+ten UTF-8 rows of independently expected text, omitting trailing blanks.
 
 ## wlpkg (apps/gui/packages)
 
@@ -389,7 +407,30 @@ of 0.1 and 0.2, replays its frames and compares the window pixels.
 
 ## wledit (apps/gui/editor)
 
-Documents up to and including 1 MiB can be saved and reopened. A missing
+Ctrl+T creates an empty tab. Ctrl+O and Open take a path and select an
+existing tab or open the file in one of six tabs. Click a tab or press
+Ctrl+Tab or Ctrl+Shift+Tab to switch. Middle-click or Ctrl+W closes a
+tab. Confirm discarding edits separately for each affected document.
+Ctrl+E lists six recent files. Click or press 1–6 to reopen at the
+saved byte offset. On exit, paths and offsets go to the private file
+`$HOME/.wledit-recent`. Undo history stays in memory with the tab.
+
+The gutter numbers lines. The current line and a matching pair of
+brackets are highlighted. The bracket scan skips strings and comments
+and looks up to 64 KiB away with a depth limit of 1024. The line tokenizer recognises C, C++,
+Python, shell, Lua, JSON, Markdown and INI by extension. Each token
+records its outgoing state so recolouring can stop as soon as the
+unchanged text has the same state. The file worker builds the first
+index. Edits update nearby line checkpoints and shift the suffix.
+The visible run of a long line is limited to 1024 bytes for shaping.
+
+Enter carries indentation forward. An opening brace, parenthesis,
+square bracket or Python colon can add a level. Ctrl+/ toggles comments
+on the current or selected lines in one undo step. JSON has no comments.
+Tab actions, indentation and comment changes use the same ordered queue
+as typing, conversion, paste, undo and save.
+
+Documents up to and including 10 MiB can be saved and reopened. A missing
 path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
@@ -401,7 +442,7 @@ document shows a warning. Only a fresh Ctrl+Q after the warning frame
 can discard it. Further close requests leave it open. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
-erasing is one step. The editor keeps up to 512 steps or 4 MiB. An edit
+erasing is one step. The editor keeps up to 512 steps or 4 MiB per tab, always retaining the newest step. An edit
 whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
@@ -432,7 +473,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   match. Ctrl+Enter in either field or **All** replaces every match.
   An empty replacement deletes matches. Each action is one undo step.
   Replace All builds the changed span once, without searching inserted
-  text. If it would exceed 1 MiB, the whole action is refused.
+  text. If it would exceed 10 MiB, the whole action is refused.
 - Ctrl+G opens Go to line. Enter a line number starting at 1 and press
   Enter or click **Go**. The last empty line after a line break counts.
 - The status bar shows LF, CRLF or Mixed for the opened file. New files
@@ -441,7 +482,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   line endings and use LF for new ones. Both bytes of CRLF count toward
   the size limit. The editor indexes line counts by KiB and shapes a
   window of very long lines to keep distant matches visible.
-- load: a regular file through exactly 1 MiB. Only an extra byte exceeds
+- load: a regular file through exactly 10 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
   its save path, selection and history. Even an empty untitled document
@@ -609,7 +650,7 @@ Open looks at the content, never at the name's ending. The worker reads the
 file: a picture's signature selects the viewer, valid UTF-8 without control
 characters (tab, line ends and form feed are allowed) the editor. For
 anything else Files says that the file is neither text nor a supported
-picture. Text above the editor's 1 MiB reports an error.
+picture. Text above the editor's 10 MiB reports an error.
 
 ## wlviewer (apps/gui/viewer)
 
@@ -962,8 +1003,8 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The application windows set minimum dimensions for their initial
-  layouts. Larger canvases show extra background. There is no terminal reflow.
+  Fixed layouts set minimum dimensions. Terminal accepts size changes
+  on both backends and reflows the primary grid.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
 - A redraw needs both a completed frame and a writable buffer. The

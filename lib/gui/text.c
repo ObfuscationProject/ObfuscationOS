@@ -753,14 +753,15 @@ int gui_text_width(gui_fontset* fonts, const char* utf8, size_t length)
     return width;
 }
 
-int gui_draw_text(
+static int draw_run(
     gui_canvas* canvas,
     gui_fontset* fonts,
     int x,
     int baseline,
     const char* utf8,
     size_t length,
-    uint32_t rgb
+    uint32_t rgb,
+    const uint32_t* inks
 )
 {
     gui_shaped shaped = {0};
@@ -772,11 +773,32 @@ int gui_draw_text(
     for (size_t index = 0; index < shaped.count; ++index)
     {
         const gui_glyph* value = &shaped.glyphs[index];
-        draw_glyph(canvas, fonts, value->font, value->id, x + round26(value->x), baseline + round26(value->y), rgb);
+        draw_glyph(
+            canvas,
+            fonts,
+            value->font,
+            value->id,
+            x + round26(value->x),
+            baseline + round26(value->y),
+            inks && value->cluster < length ? inks[value->cluster] : rgb
+        );
     }
     int advance = (int)round26(shaped.width);
     gui_shaped_free(&shaped);
     return advance;
+}
+
+int gui_draw_text(
+    gui_canvas* canvas,
+    gui_fontset* fonts,
+    int x,
+    int baseline,
+    const char* utf8,
+    size_t length,
+    uint32_t rgb
+)
+{
+    return draw_run(canvas, fonts, x, baseline, utf8, length, rgb, NULL);
 }
 
 int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset)
@@ -853,7 +875,26 @@ void gui_draw_selected_text(
     int newline
 )
 {
-    gui_draw_text(canvas, fonts, x, baseline, utf8, length, GUI_TEXT);
+    gui_draw_colored_text(canvas, fonts, x, baseline, top, height, utf8, length, from, to, focused, newline, NULL);
+}
+
+void gui_draw_colored_text(
+    gui_canvas* canvas,
+    gui_fontset* fonts,
+    int x,
+    int baseline,
+    int top,
+    int height,
+    const char* utf8,
+    size_t length,
+    size_t from,
+    size_t to,
+    int focused,
+    int newline,
+    const uint32_t* inks
+)
+{
+    draw_run(canvas, fonts, x, baseline, utf8, length, GUI_TEXT, inks);
     if (to > length)
     {
         to = length;

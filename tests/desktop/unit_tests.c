@@ -116,7 +116,10 @@ static void test_vt_basic(void)
     CHECK(cell->codepoint == 'R' && cell->fg == 1 && (cell->attrs & VT_UNDERLINE));
     CHECK(vt_view_cell(&term, 0, 0, 1)->fg == VT_DEFAULT);
     feed(&term, "\x1b[38;5;12mX\x1b[38;2;1;2;3mY\x1b[m");
-    CHECK(vt_view_cell(&term, 0, 0, 1)->fg == 12 && vt_view_cell(&term, 0, 0, 2)->fg == VT_DEFAULT);
+    CHECK(
+        vt_view_cell(&term, 0, 0, 1)->fg == 12
+        && vt_view_cell(&term, 0, 0, 2)->fg == (VT_DIRECT | (1u << 16) | (2u << 8) | 3u)
+    );
     /* DSR and DA replies. */
     feed(&term, "\x1b[3;4H\x1b[6n\x1b[c");
     char reply[64];
@@ -1281,7 +1284,7 @@ static void point_of(const editor* ed, int line, size_t start, size_t offset, in
     {
         ++end;
     }
-    *x = text->x + 2 + 6 + gui_text_caret_x(ed->fonts, ed->data + start, end - start, offset - start);
+    *x = text->x + 2 + 6 + ed->gutter + gui_text_caret_x(ed->fonts, ed->data + start, end - start, offset - start);
     *y = text->y + 2 + 6 + line * (gui_fontset_line_height(ed->fonts) + 2) + 4;
 }
 
@@ -1431,8 +1434,8 @@ static void test_editor_selection(gui_fontset* fonts)
     editor_draw(&ed, &canvas);
     uint32_t digest = gui_canvas_digest(&canvas);
     CHECK(
-        pixels[(size_t)y1 * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK
-        || pixels[(size_t)(y1 - 3) * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK
+        pixels[(size_t)y1 * 400 + (size_t)(ed.text->x + ed.gutter + 8)] == OK_THEME_INK
+        || pixels[(size_t)(y1 - 3) * 400 + (size_t)(ed.text->x + ed.gutter + 8)] == OK_THEME_INK
     );
     editor_draw(&ed, &canvas);
     CHECK(gui_canvas_digest(&canvas) == digest);
@@ -3804,7 +3807,7 @@ static void test_full_find(gui_fontset* fonts)
     CHECK(ed.length == EDITOR_MAX_DOCUMENT && !memcmp(ed.data, lines, ed.length));
     free(lines);
     ctrl(&ed, 34);
-    type(&ed, "1048577\n");
+    type(&ed, "10485761\n");
     CHECK(ed.caret == EDITOR_MAX_DOCUMENT && ed.text->offset > 0 && !ed.find.mode);
     editor_free(&ed);
 }

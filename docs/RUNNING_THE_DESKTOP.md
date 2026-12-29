@@ -204,6 +204,16 @@ In Files, press Enter to open a folder, text file or supported picture. Backspac
 
 In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
 
+In Text Editor, Ctrl+T starts a tab. Ctrl+O opens a path and Ctrl+E lists recent files. Press a number to reopen one at its saved position. Ctrl+W closes the tab.
+
+Text Editor colours code by file extension. Enter continues indentation. Ctrl+/ adds or removes comments on the current or selected lines. Ctrl+Z undoes an edit.
+
+In Terminal, Ctrl+Shift+T or a middle click in the grid opens a shell in the same folder. Ctrl+Shift+Q closes the tab. A running program asks for confirmation.
+
+In either program click a tab or press Ctrl+Tab to switch. Add Shift to go back. Middle-click a tab to close it.
+
+In Terminal use Ctrl and the wheel to zoom. Hold Shift to select text when a program uses the mouse. Ctrl+click copies a link. If a program asks to replace the clipboard, Ctrl+Shift+Y allows it and Esc refuses.
+
 Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.
 
 Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.

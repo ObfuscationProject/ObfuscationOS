@@ -60,6 +60,71 @@ struct app
     int drawn_dirty;
 };
 
+/* User paths and byte offsets only. Never store document contents. */
+static void positions(editor* ed, int save)
+{
+    const char* home = getenv("HOME");
+    char name[640];
+    if (!home || *home != '/' || snprintf(name, sizeof(name), "%s/.wledit-recent", home) >= (int)sizeof(name))
+    {
+        return;
+    }
+    gui_document* file = NULL;
+    size_t size = 0;
+    char* data = NULL;
+    int error = gui_document_open_private(&file, name, 4096, &data, &size);
+    if (save && (!error || error == ENOENT))
+    {
+        editor_remember(ed);
+        char out[4096];
+        size_t used = 0;
+        for (int i = 0; i < EDITOR_RECENT; ++i)
+        {
+            const editor_position* pos = &ed->recent[i];
+            if (pos->path[0] && !strpbrk(pos->path, "\r\n\t"))
+            {
+                used += (size_t)snprintf(out + used, sizeof(out) - used, "%zu\t%s\n", pos->caret, pos->path);
+            }
+        }
+        if (used)
+        {
+            gui_operation_error("OK_EDIT", "recent", gui_document_save(file, name, out, used));
+        }
+    }
+    else if (!save && !error)
+    {
+        size_t at = 0;
+        for (int i = 0; i < EDITOR_RECENT && at < size; ++i)
+        {
+            size_t caret = 0;
+            while (at < size && data[at] >= '0' && data[at] <= '9' && caret <= EDITOR_MAX_DOCUMENT)
+            {
+                caret = caret * 10 + (size_t)(data[at++] - '0');
+            }
+            if (at >= size || data[at++] != '\t' || caret > EDITOR_MAX_DOCUMENT)
+            {
+                break;
+            }
+            const char* newline = memchr(data + at, '\n', size - at);
+            if (!newline)
+            {
+                break;
+            }
+            size_t length = (size_t)(newline - data) - at;
+            if (!length || length >= sizeof(ed->recent[i].path) || memchr(data + at, 0, length))
+            {
+                break;
+            }
+            memcpy(ed->recent[i].path, data + at, length);
+            ed->recent[i].path[length] = 0;
+            ed->recent[i].caret = caret;
+            at += length + 1;
+        }
+    }
+    free(data);
+    gui_document_close(file);
+}
+
 static int fail(const char* step)
 {
     gui_message("OK_EDIT fail=%s errno=%d\n", step, errno);
@@ -464,13 +529,25 @@ int main(int argc, char** argv)
         }
         else
         {
-            fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n");
+            fputs(
+                gui_text(
+                    "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
+                    "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+                ),
+                stderr
+            );
             return 2;
         }
     }
     if (!path || strlen(path) >= 500)
     {
-        fprintf(stderr, "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n");
+        fputs(
+            gui_text(
+                "usage: wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH|--guide\n",
+                "用法：wledit [--size 宽x高] [--font-size 像素] [--font-dir 目录] 路径|--guide\n"
+            ),
+            stderr
+        );
         return 2;
     }
     const char* name = gui_display_name("editor", "Text Editor");
@@ -524,6 +601,16 @@ int main(int argc, char** argv)
             title_hex
         );
     }
+    positions(&app.ed, 0);
+    if (gui_reporting())
+    {
+        for (int i = 0; i < EDITOR_RECENT && app.ed.recent[i].path[0]; ++i)
+        {
+            char hex[1025];
+            report_path(hex, app.ed.recent[i].path);
+            gui_report("OK_EDIT recent=%zu path=%s\n", app.ed.recent[i].caret, hex);
+        }
+    }
     gui_report("OK_EDIT async\n");
     if (gui_file_watch_exit(app.window))
     {
@@ -560,6 +647,10 @@ int main(int argc, char** argv)
     gui_watch_stop(&app.watch, app.window);
     gui_file_stop(&app.job);
     gui_window_close(app.window);
+    if (!app.ed.pending)
+    {
+        positions(&app.ed, 1);
+    }
     editor_free(&app.ed);
     gui_chrome_close(&app.chrome);
     gui_report("OK_EDIT exit=%d\n", status);

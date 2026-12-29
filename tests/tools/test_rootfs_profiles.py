@@ -248,7 +248,8 @@ class RootfsProfileTests(unittest.TestCase):
         for link in ("vi", "view", "vimdiff"):
             self.assertEqual(os.readlink(out / "bin" / link), "vim")
         for name in ("vim/vimrc", "vim/doc/tags", "vim/defaults.vim", "vim/syntax/python.vim", "terminfo/v/vt100",
-                     "terminfo/x/xterm", "terminfo/x/xterm-256color", "licenses/vim/LICENSE", "licenses/ncurses/COPYING"):
+                     "terminfo/x/xterm", "terminfo/x/xterm-256color", "terminfo/w/wlterm-256color",
+                     "licenses/vim/LICENSE", "licenses/ncurses/COPYING"):
             self.assertEqual(stat.S_IMODE((out / "usr/share" / name).stat().st_mode), 0o644, name)
         self.assertFalse((out / "usr/share/vim/plugin/netrwPlugin.vim").exists())
 

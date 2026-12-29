@@ -62,6 +62,9 @@ class FontSetTests(unittest.TestCase):
         pages = build_desktop.guide_pages()
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        for page in pages.values():
+            for shortcut in ("Ctrl+T", "Ctrl+/", "Ctrl+E", "Ctrl+Tab", "Ctrl+Shift+T", "Ctrl+Shift+Y"):
+                self.assertIn(shortcut, page.replace("\n", ""))
         self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
         for native in (True, False):
             sources = build_desktop.source_hashes(native)
@@ -191,6 +194,22 @@ class BackendTests(unittest.TestCase):
             for name in ("wlsettings", "passwd"):
                 self.assertIn(ROOT / "apps/passwd/client.c", links[name])
                 self.assertIn(ROOT / "apps/admind/protocol.c", links[name])
+
+    def test_terminal_and_editor_share_sources(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], False, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            for name, folder, sources in (("wlterm", "terminal", ("main", "vt", "select", "view", "search")),
+                                          ("wledit", "editor", ("main", "editor", "syntax"))):
+                for source in sources:
+                    self.assertIn(ROOT / "apps/gui" / folder / f"{source}.c", links[name])
+            hashes = build_desktop.source_hashes(bool(sdk))
+            for path in ("apps/gui/editor/syntax.h", "apps/gui/terminal/widths.h", "ports/utf8proc/LICENSE.md"):
+                self.assertIn(path, hashes)
 
     def test_native_has_no_wayland_inputs(self):
         builder = Mock()
@@ -614,6 +633,16 @@ class MarkerTests(unittest.TestCase):
     def test_terminal_gap_is_refused(self):
         with self.assertRaises(RuntimeError):
             ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
+
+    def test_saved_position_replay(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\n"
+                "OK_EDIT recent=42 path=2f61\nOK_EDIT async\n")
+        self.assertEqual(ds.editor_script(text)[0][-1], "recent 42 2f61")
+
+    def test_recent_serial_lines(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\r\n"
+                "OK_EDIT recent=0 path=2f62\r\nOK_EDIT recent=73 path=2f61\r\n")
+        self.assertEqual(ds.editor_script(text)[0][-2:], ["recent 0 2f62", "recent 73 2f61"])
 
     def test_editor_script(self):
         text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874 title=466f72676574706164\n"

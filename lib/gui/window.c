@@ -48,7 +48,7 @@ struct gui_window
     struct xdg_surface* xdg_surface;
     struct xdg_toplevel* toplevel;
     struct gui_shm pool;
-    int width, height;
+    int width, height, proposed_width, proposed_height;
     int configured, frame_due, quit, status;
     gui_damage damage;
     gui_buffer_age age[2];
@@ -155,6 +155,24 @@ static void xdg_surface_configure(void* data, struct xdg_surface* xdg_surface, u
 {
     gui_window* window = data;
     xdg_surface_ack_configure(xdg_surface, serial);
+    if (window->proposed_width && window->proposed_height)
+    {
+        int w = window->proposed_width, h = window->proposed_height;
+        if (w != window->width || h != window->height)
+        {
+            gui_shm_destroy(&window->pool);
+            if (window->configured && gui_shm_create(&window->pool, window->shm, w, h, 2, WL_SHM_FORMAT_XRGB8888))
+            {
+                gui_window_quit(window, 1);
+                return;
+            }
+            window->width = w;
+            window->height = h;
+            memset(window->age, 0, sizeof(window->age));
+            window->damage.count = 0;
+        }
+        window->proposed_width = window->proposed_height = 0;
+    }
     window->configured = 1;
     gui_window_redraw(window);
 }
@@ -169,9 +187,13 @@ static void toplevel_configure(
     struct wl_array* states
 )
 {
-    /* The window keeps its own size: the compositor accepts and ignores
-     * resizing (docs/COMPOSITOR.md). */
-    (void)data, (void)toplevel, (void)width, (void)height, (void)states;
+    (void)toplevel, (void)states;
+    gui_window* window = data;
+    if (window->handlers.resizable && width > 0 && height > 0 && width <= 4096 && height <= 4096)
+    {
+        window->proposed_width = width;
+        window->proposed_height = height;
+    }
 }
 
 static void toplevel_close(void* data, struct xdg_toplevel* toplevel)
@@ -382,6 +404,10 @@ static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time
     window->pointer_y = wl_fixed_to_int(y);
     if (window->handlers.pointer_motion)
     {
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
         window->handlers.pointer_motion(window->user, window->pointer_x, window->pointer_y);
     }
 }
@@ -421,6 +447,10 @@ static void pointer_button(
     }
     if (window->handlers.pointer_button)
     {
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
         window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button, pressed);
         gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
@@ -436,6 +466,10 @@ static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, 
     }
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && window->handlers.wheel)
     {
+        if (window->handlers.pointer_mods)
+        {
+            *window->handlers.pointer_mods = window->mods;
+        }
         window->handlers.wheel(window->user, window->pointer_x, window->pointer_y, value > 0 ? 1 : -1);
     }
 }

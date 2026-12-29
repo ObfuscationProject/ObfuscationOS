@@ -312,10 +312,22 @@ extern "C"
     int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset);
     /* Byte offset of the cluster boundary nearest to pixel x. */
     size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, int x);
-    /* gui_draw_text of a string whose bytes [from, to) are selected: the
-     * selection's box is `height` high from `top`, ink with paper text with the
-     * focus, aged without (as a list's). `newline` extends it past the end of
-     * the text, for a selected line end. */
+    /* One ink per UTF-8 byte. Clusters take the ink of their first byte. */
+    void gui_draw_colored_text(
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int baseline,
+        int top,
+        int height,
+        const char* utf8,
+        size_t length,
+        size_t from,
+        size_t to,
+        int focused,
+        int newline,
+        const uint32_t* inks
+    );
     void gui_draw_selected_text(
         gui_canvas* canvas,
         gui_fontset* fonts,
@@ -1036,6 +1048,8 @@ int gui_chrome_hit(int width, int x, int y);
         gui_ui* widgets;
         const gui_text_recipient* recipient;
         int text_cursor;
+        int resizable;
+        unsigned* pointer_mods; /* Effective modifiers at a pointer event. */
     } gui_window_handlers;
 
     uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */

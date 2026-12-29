@@ -599,6 +599,9 @@ int main(int argc, char** argv)
 {
     assert(argc == 2);
     setenv("OKGUI_TRACE", "0", 1);
+    char home[] = "./positions-XXXXXX", cwd[1024], recent[1100];
+    assert(getcwd(cwd, sizeof(cwd)) && mkdtemp(home) && !chdir(home));
+    assert(getcwd(recent, sizeof(recent)) && !setenv("HOME", recent, 1) && !chdir(cwd));
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static struct app app;
     app.watch.fd = -1;
@@ -622,6 +625,15 @@ int main(int argc, char** argv)
         app.ed.length == EDITOR_MAX_DOCUMENT - 1 && app.ed.dirty && app.ed.change_count == 1
         && !strcmp(app.ed.path, path)
     );
+    app.ed.caret = 912;
+    positions(&app.ed, 1);
+    memset(app.ed.recent, 0, sizeof(app.ed.recent));
+    positions(&app.ed, 0);
+    assert(app.ed.recent[0].caret == 912 && !strcmp(app.ed.recent[0].path, path));
+    char record[1200];
+    snprintf(record, sizeof(record), "%s/.wledit-recent", recent);
+    struct stat status;
+    assert(!stat(record, &status) && (status.st_mode & 0777) == 0600 && !unlink(record));
     close(fd);
     unlink(path);
     editor_free(&app.ed);
@@ -690,6 +702,11 @@ int main(int argc, char** argv)
     test_slow_io(fonts);
     test_shutdown(argv[1]);
     test_signal_fallback();
+    if (unlink(record))
+    {
+        assert(errno == ENOENT);
+    }
+    assert(!rmdir(home));
     gui_fontset_close(fonts);
     return 0;
 }

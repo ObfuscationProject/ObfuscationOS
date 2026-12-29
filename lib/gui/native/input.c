@@ -147,6 +147,10 @@ void native_key(gui_window* window, const gui_key* key)
 void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action)
 {
     const int32_t* value = event->values;
+    if (window->handlers.pointer_mods)
+    {
+        *window->handlers.pointer_mods = modifiers(event->modifiers);
+    }
     switch (event->type)
     {
         case OK_WINDOW_EVENT_SYNC_LOST:

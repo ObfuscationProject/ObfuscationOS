@@ -60,8 +60,23 @@
  * some typing; more is refused. */
 #define QUEUE_LIMIT (2u * GUI_PASTE_LIMIT)
 
+#define TERM_TABS 6
+
+struct tab_set
+{
+    struct terminal *items[TERM_TABS], *active, *drawn;
+    term_search* search;
+    int count, width, height, ticking;
+    unsigned mods;
+    term_cache cache;
+};
+
 struct terminal
 {
+    struct tab_set* tabs;
+    int shell, mouse_button, pending_frame, sync_ticks, retry_ticks;
+    unsigned clip_drawn, clip_shown;
+    char directory[512];
     gui_window* window;
     gui_chrome chrome;
     gui_fontset* mono;
@@ -112,6 +127,35 @@ struct terminal
 
 static int child_pipe[2] = {-1, -1};
 
+static struct terminal* current(void* user)
+{
+    struct terminal* t = user;
+    return t->tabs ? t->tabs->active : t;
+}
+
+static term_search* ui_bar(struct terminal* t)
+{
+    return t->tabs ? t->tabs->search : &t->search;
+}
+
+static void schedule(struct terminal* t, int interval)
+{
+    if (!t->tabs)
+    {
+        gui_window_set_timer(t->window, interval);
+    }
+    else if (interval && !t->tabs->ticking)
+    {
+        t->tabs->ticking = 1;
+        gui_window_set_timer(t->window, 16);
+    }
+}
+
+static void layout(struct tab_set* tabs, int width, int height);
+static int tab_key(struct terminal* t, const gui_key* key);
+static void tab_press(struct terminal* t, int x, int middle);
+static void draw_tabs(struct terminal* t, gui_canvas* canvas);
+
 static int fail(const char* step)
 {
     gui_message("OK_TERM fail=%s errno=%d\n", step, errno);
@@ -151,16 +195,55 @@ static void append_report(struct terminal* terminal, const char* line)
 
 static void draw(void* user, gui_canvas* canvas)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
+    if (terminal->tabs)
+    {
+        terminal->tabs->drawn = terminal;
+        if (canvas->width != terminal->view.width || canvas->height != terminal->view.height)
+        {
+            layout(terminal->tabs, canvas->width, canvas->height);
+        }
+    }
+    const term_picture* before = &terminal->picture;
+    const vt* grid = &terminal->term;
+    vt frozen;
+    int back = terminal->scrollback;
+    if (grid->synchronized && before->valid && before->cells)
+    {
+        frozen = *grid;
+        frozen.screen = before->cells;
+        frozen.x = before->x;
+        frozen.y = before->y;
+        frozen.cursor_visible = before->cursor;
+        frozen.cursor_shape = before->shape;
+        frozen.history_total = before->first;
+        grid = &frozen;
+        back = 0;
+    }
+    if (terminal->tabs)
+    {
+        terminal->view.cache = &terminal->tabs->cache;
+    }
     term_view_draw(
         &terminal->view,
-        &terminal->term,
-        terminal->scrollback,
-        &terminal->select,
+        grid,
+        back,
+        grid == &frozen ? &before->selection : &terminal->select,
         canvas,
         document_of(terminal)
     );
-    term_search_draw(&terminal->search, &terminal->view, canvas);
+    draw_tabs(terminal, canvas);
+    term_search_draw(ui_bar(terminal), &terminal->view, canvas);
+    terminal->clip_drawn = 0;
+    if (terminal->term.clipboard_pending && !terminal->asking && !terminal->term.synchronized)
+    {
+        const char* prompt = gui_text("Replace clipboard? Ctrl+Shift+Y / Esc", "替换剪贴板？Ctrl+Shift+Y / Esc");
+        gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, prompt);
+        if (gui_text_width(terminal->chrome.status, prompt, strlen(prompt)) + 28 <= canvas->width)
+        {
+            terminal->clip_drawn = terminal->term.clipboard_pending;
+        }
+    }
     terminal->drawn_warning = 0;
     terminal->drawn_language = 0;
     if (terminal->asking)
@@ -180,10 +263,10 @@ static void draw(void* user, gui_canvas* canvas)
         return;
     }
     terminal->drawn_find[0] = 0;
-    if (terminal->search.bar.mode)
+    if (ui_bar(terminal)->bar.mode)
     {
-        const gui_ui* ui = &terminal->search.ui;
-        const gui_find* bar = &terminal->search.bar;
+        const gui_ui* ui = &ui_bar(terminal)->ui;
+        const gui_find* bar = &ui_bar(terminal)->bar;
         const gui_widget* q = bar->query;
         char query[2 * GUI_ENTRY_LIMIT + 1], preedit[2 * sizeof(gui_preedit) + 1];
         gui_hex(query, q->text, q->length);
@@ -250,7 +333,12 @@ static void draw(void* user, gui_canvas* canvas)
 
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
+    if (terminal->tabs && terminal->tabs->drawn != terminal)
+    {
+        return;
+    }
+    terminal->clip_shown = terminal->clip_drawn;
     terminal->shown_warning = terminal->drawn_warning;
     if (!gui_reporting())
     {
@@ -409,7 +497,8 @@ static int flush_queue(struct terminal* t)
     if (converted || t->retry_ms)
     {
         t->retry_ms = !converted ? 0 : t->retry_ms ? t->retry_ms < 640 ? 2 * t->retry_ms : 640 : 10;
-        gui_window_set_timer(t->window, t->retry_ms);
+        schedule(t, t->retry_ms);
+        t->retry_ticks = (t->retry_ms + 15) / 16;
     }
     int waiting = !converted && t->queue_done < t->queue_length;
     if (!converted && !waiting)
@@ -467,6 +556,10 @@ static int send_bytes(struct terminal* terminal, const char* data, size_t length
 
 static void refresh(struct terminal* terminal)
 {
+    if (terminal->term.synchronized || (terminal->tabs && terminal->tabs->active != terminal))
+    {
+        return;
+    }
     gui_damage changed = {0};
     term_view_damage(
         &terminal->view,
@@ -511,7 +604,7 @@ static void scroll_view(struct terminal* terminal, int view)
     if (view != terminal->scrollback)
     {
         reset_field(terminal);
-        if (terminal->search.bar.mode)
+        if (ui_bar(terminal)->bar.mode)
         {
             terminal->picture.valid = 0;
         }
@@ -536,8 +629,8 @@ static void copy_selection(struct terminal* terminal)
 
 static void search_changed(struct terminal* t)
 {
-    gui_find_sync(&t->search.bar);
-    if (t->search.ui.dirty)
+    gui_find_sync(&ui_bar(t)->bar);
+    if (ui_bar(t)->ui.dirty)
     {
         t->picture.valid = 0;
         gui_window_redraw(t->window);
@@ -546,27 +639,27 @@ static void search_changed(struct terminal* t)
 
 static void open_search(struct terminal* t)
 {
-    if (t->search.ui.reserved)
+    if (ui_bar(t)->ui.reserved)
     {
         return;
     }
     reset_field(t);
-    gui_find_show(&t->search.bar, GUI_FIND);
+    gui_find_show(&ui_bar(t)->bar, GUI_FIND);
     search_changed(t);
 }
 
 static void paste(void* user, const char* text, size_t length, int error)
 {
-    struct terminal* terminal = user;
-    if (terminal->search.bar.mode)
+    struct terminal* terminal = current(user);
+    if (ui_bar(terminal)->bar.mode)
     {
         if (error)
         {
-            terminal->search.ui.paste_target = -1;
+            ui_bar(terminal)->ui.paste_target = -1;
         }
         else
         {
-            gui_ui_paste(&terminal->search.ui, text, length);
+            gui_ui_paste(&ui_bar(terminal)->ui, text, length);
         }
         search_changed(terminal);
         return;
@@ -600,12 +693,12 @@ static void paste(void* user, const char* text, size_t length, int error)
  * told to it. */
 static int text_state(void* user, gui_text_state* out)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
     const term_view* view = &terminal->view;
-    if (terminal->search.bar.mode)
+    if (ui_bar(terminal)->bar.mode)
     {
         *out = (gui_text_state){0};
-        return gui_ui_text_state(&terminal->search.ui, out);
+        return gui_ui_text_state(&ui_bar(terminal)->ui, out);
     }
     if (!accepts_text(terminal))
     {
@@ -613,7 +706,7 @@ static int text_state(void* user, gui_text_state* out)
     }
     int col = terminal->term.x < view->cols ? terminal->term.x : view->cols - 1;
     out->x = GUI_CONTENT_X + TERM_PAD + col * view->cell_width;
-    out->y = TERM_HEADER + TERM_PAD + terminal->term.y * view->cell_height;
+    out->y = TERM_HEADER + view->tab_height + TERM_PAD + terminal->term.y * view->cell_height;
     out->width = view->cell_width;
     out->height = view->cell_height;
     out->terminal = 1;
@@ -625,7 +718,7 @@ static int text_state(void* user, gui_text_state* out)
 /* Refused while the program reads a hidden line: its keys stay direct. */
 static uint64_t begin_field(void* user, int windows, uint32_t window)
 {
-    struct terminal* t = user;
+    struct terminal* t = current(user);
     struct ok_window_pty_field record = {.size = sizeof(record), .window = window, .master_fd = t->master};
     int result = ioctl(windows, OK_WINDOW_IOC_BEGIN_PTY_FIELD, &record);
     t->hidden = result && errno == ENXIO;
@@ -649,7 +742,7 @@ static int plain_text(const char* text, size_t length)
 
 static int reserve_commit(void* user, const gui_text_edit* edit)
 {
-    struct terminal* t = user;
+    struct terminal* t = current(user);
     if (!t->bound || t->reserved)
     {
         return 0;
@@ -669,7 +762,7 @@ static int reserve_commit(void* user, const gui_text_edit* edit)
 
 static void cancel_commit(void* user)
 {
-    ((struct terminal*)user)->reserved = 0;
+    current(user)->reserved = 0;
 }
 
 static const gui_text_recipient field = {begin_field, reserve_commit, cancel_commit};
@@ -677,10 +770,10 @@ static const gui_text_recipient field = {begin_field, reserve_commit, cancel_com
 
 static void text_edit(void* user, const gui_text_edit* edit)
 {
-    struct terminal* t = user;
-    if (t->search.bar.mode)
+    struct terminal* t = current(user);
+    if (ui_bar(t)->bar.mode)
     {
-        gui_ui_text_edit(&t->search.ui, edit);
+        gui_ui_text_edit(&ui_bar(t)->ui, edit);
         search_changed(t);
         return;
     }
@@ -756,9 +849,16 @@ static int clipboard_key(struct terminal* terminal, const gui_key* key)
     return 1;
 }
 
+static void leave(struct terminal* terminal);
+
 static void close_request(void* user)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
+    if (terminal->shell && terminal->child > 0 && tcgetpgrp(terminal->master) == terminal->child)
+    {
+        leave(terminal);
+        return;
+    }
     if (terminal->child > 0 && !terminal->asking)
     {
         terminal->asking = 1;
@@ -781,7 +881,7 @@ static void leave(struct terminal* terminal)
     {
         kill(terminal->child, SIGHUP);
     }
-    terminal->leaving = LEAVE_POLLS;
+    terminal->leaving = terminal->tabs ? 125 : LEAVE_POLLS;
     if (terminal->master >= 0)
     {
         hangup(terminal);
@@ -820,8 +920,28 @@ static int confirm_close(struct terminal* terminal, const gui_key* key)
 
 static void key(void* user, const gui_key* key_event)
 {
-    struct terminal* terminal = user;
-    if (!key_event->pressed || confirm_close(terminal, key_event))
+    struct terminal* terminal = current(user);
+    if (!key_event->pressed)
+    {
+        return;
+    }
+    if (terminal->term.clipboard_pending && !terminal->asking)
+    {
+        if (key_event->pressed != 1 || key_event->sym == GUI_KEY_MODIFIER)
+        {
+            return;
+        }
+        if (key_event->sym == GUI_KEY_CHAR && (key_event->utf8[0] == 'Y' || key_event->utf8[0] == 'y')
+            && (key_event->mods & (GUI_MOD_ALT | GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT)
+            && terminal->clip_shown == terminal->term.clipboard_pending)
+        {
+            gui_window_copy(terminal->window, terminal->term.clipboard, terminal->term.clipboard_length);
+        }
+        terminal->term.clipboard_pending = terminal->clip_shown = terminal->clip_drawn = 0;
+        gui_window_redraw(terminal->window);
+        return;
+    }
+    if (confirm_close(terminal, key_event) || tab_key(terminal, key_event))
     {
         return;
     }
@@ -835,7 +955,7 @@ static void key(void* user, const gui_key* key_event)
         }
         return;
     }
-    if (terminal->search.bar.mode)
+    if (ui_bar(terminal)->bar.mode)
     {
         gui_key edit = *key_event;
         if ((edit.mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT)) == (GUI_MOD_CTRL | GUI_MOD_SHIFT) && edit.sym == GUI_KEY_CHAR)
@@ -850,9 +970,9 @@ static void key(void* user, const gui_key* key_event)
                 edit.mods &= ~GUI_MOD_SHIFT;
             }
         }
-        if (!gui_find_key(&terminal->search.bar, &edit))
+        if (!gui_find_key(&ui_bar(terminal)->bar, &edit))
         {
-            gui_ui_key(&terminal->search.ui, &edit);
+            gui_ui_key(&ui_bar(terminal)->ui, &edit);
         }
         search_changed(terminal);
         return;
@@ -919,6 +1039,10 @@ static void reap_child(void* user)
         gui_message("OK_TERM child=exited status=%d\n", terminal->child_status);
     }
     terminal->finished = 1;
+    if (terminal->tabs)
+    {
+        return;
+    }
     gui_window_set_timer(terminal->window, 0);
     gui_window_quit(terminal->window, 0);
 }
@@ -932,7 +1056,7 @@ static void hangup(struct terminal* terminal)
     terminal->queue_length = terminal->queue_done = 0;
     terminal->retry_ms = 0;
     reset_field(terminal);
-    gui_window_set_timer(terminal->window, 50);
+    schedule(terminal, 50);
     reap_child(terminal);
 }
 
@@ -963,10 +1087,6 @@ static void child_signal(int number)
  * holds the terminal would otherwise keep the window for good. */
 static void child_ended(struct terminal* terminal)
 {
-    char bytes[16];
-    while (read(child_pipe[0], bytes, sizeof(bytes)) > 0)
-    {
-    }
     if (!collect_child(terminal))
     {
         return;
@@ -1027,11 +1147,15 @@ static void ready(void* user, int fd, short revents)
                 }
                 unsigned long long scrolled = terminal->term.history_total;
                 vt_write(&terminal->term, data, bytes);
-                term_select_check(&terminal->select, &terminal->term);
+
                 /* A view into the scrollback stays on its lines. */
                 if (terminal->scrollback)
                 {
-                    scroll_view(terminal, terminal->scrollback + (int)(terminal->term.history_total - scrolled));
+                    terminal->scrollback += (int)(terminal->term.history_total - scrolled);
+                    if (terminal->scrollback > terminal->term.history_count)
+                    {
+                        terminal->scrollback = terminal->term.history_count;
+                    }
                 }
                 char reply[128];
                 size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
@@ -1040,13 +1164,22 @@ static void ready(void* user, int fd, short revents)
                     send_bytes(terminal, reply, length);
                 }
             }
-            if (strcmp(title, terminal->term.title))
+            if (terminal->tabs)
+            {
+                terminal->pending_frame = 1;
+                schedule(terminal, 16);
+                if (terminal->tabs->active != terminal || terminal->term.synchronized)
+                {
+                    return;
+                }
+            }
+            if (!terminal->tabs && strcmp(title, terminal->term.title))
             {
                 name_window(terminal);
             }
-            if (terminal->search.bar.mode && terminal->search.bar.pattern.length)
+            if (!terminal->tabs && ui_bar(terminal)->bar.mode && ui_bar(terminal)->bar.pattern.length)
             {
-                term_search_refresh(&terminal->search);
+                term_search_refresh(ui_bar(terminal));
                 search_changed(terminal);
             }
             if (terminal->hidden)
@@ -1055,7 +1188,11 @@ static void ready(void* user, int fd, short revents)
                 terminal->hidden = 0;
                 ++terminal->text_field;
             }
-            refresh(terminal);
+            if (!terminal->tabs)
+            {
+                term_select_check(&terminal->select, &terminal->term);
+                refresh(terminal);
+            }
             return;
         }
         if (got < 0 && (errno == EAGAIN || errno == EINTR))
@@ -1074,10 +1211,14 @@ static void ready(void* user, int fd, short revents)
 
 static void focus(void* user, int focused)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
     if (terminal->chrome.focused == focused)
     {
         return;
+    }
+    if (terminal->term.focus_events)
+    {
+        send_bytes(terminal, focused ? "\033[I" : "\033[O", 3);
     }
     terminal->chrome.focused = focused;
     gui_window_redraw(terminal->window);
@@ -1096,10 +1237,10 @@ static void selection_changed(struct terminal* terminal, term_select before)
 
 static void end_drag(void* user)
 {
-    struct terminal* terminal = user;
-    if (terminal->search.bar.mode)
+    struct terminal* terminal = current(user);
+    if (ui_bar(terminal)->bar.mode)
     {
-        gui_ui_pointer_cancel(&terminal->search.ui);
+        gui_ui_pointer_cancel(&ui_bar(terminal)->ui);
         search_changed(terminal);
     }
     if (terminal->select.dragging)
@@ -1110,9 +1251,65 @@ static void end_drag(void* user)
 
 /* The title bar's squares: close asks before hanging up, minimise asks
  * the compositor. On the text, a press starts a selection. */
+static int report_mouse(struct terminal* t, int x, int y, int button, int motion, int release)
+{
+    if (t->scrollback || ui_bar(t)->bar.mode || !t->tabs)
+    {
+        return 0;
+    }
+    int row, cell, edge;
+    term_view_cell(&t->view, x, y, &row, &cell, &edge);
+    char bytes[40];
+    size_t n = vt_mouse(&t->term, cell, row, button, motion, release, t->tabs->mods, bytes);
+    if (!n)
+    {
+        return 0;
+    }
+    send_bytes(t, bytes, n);
+    return 1;
+}
+
+static void zoom(struct terminal* t, int steps);
+static void new_tab(struct terminal* parent);
+
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
-    struct terminal* terminal = user;
+    struct terminal* terminal = current(user);
+    if (terminal->tabs && pressed && y >= TERM_HEADER && y < TERM_HEADER + terminal->view.tab_height
+        && !ui_bar(terminal)->bar.mode)
+    {
+        tab_press(terminal, x, button == 0x112u);
+        return;
+    }
+    if (terminal->tabs && y >= TERM_HEADER + terminal->view.tab_height && !ui_bar(terminal)->bar.mode)
+    {
+        int code = button == 0x110u ? 0 : button == 0x112u ? 1 : 2;
+        if (report_mouse(terminal, x, y, code, 0, !pressed))
+        {
+            terminal->mouse_button = pressed ? code + 1 : 0;
+            return;
+        }
+        if (button == 0x112u && pressed)
+        {
+            new_tab(terminal);
+            return;
+        }
+        if ((terminal->tabs->mods & GUI_MOD_CTRL) && button == 0x110u && pressed)
+        {
+            int row, col, edge;
+            term_view_cell(&terminal->view, x, y, &row, &col, &edge);
+            if (row >= 0 && row < terminal->term.rows)
+            {
+                const char* uri =
+                    vt_link(&terminal->term, vt_view_cell(&terminal->term, terminal->scrollback, row, col));
+                if (uri)
+                {
+                    gui_window_copy(terminal->window, uri, strlen(uri));
+                    return;
+                }
+            }
+        }
+    }
     if (button == 0x111u && pressed && y >= TERM_HEADER)
     {
         open_search(terminal);
@@ -1122,9 +1319,9 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     {
         return;
     }
-    if (terminal->search.bar.mode && (!pressed || y >= TERM_HEADER))
+    if (ui_bar(terminal)->bar.mode && (!pressed || y >= TERM_HEADER))
     {
-        gui_ui_pointer_button(&terminal->search.ui, x, y, button, pressed);
+        gui_ui_pointer_button(&ui_bar(terminal)->ui, x, y, button, pressed);
         search_changed(terminal);
         return;
     }
@@ -1155,14 +1352,18 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
 
 static void pointer_motion(void* user, int x, int y)
 {
-    struct terminal* terminal = user;
-    if (terminal->search.bar.mode)
+    struct terminal* terminal = current(user);
+    if (ui_bar(terminal)->bar.mode)
     {
-        if (terminal->search.ui.drag >= 0)
+        if (ui_bar(terminal)->ui.drag >= 0)
         {
-            gui_ui_pointer_motion(&terminal->search.ui, x, y);
+            gui_ui_pointer_motion(&ui_bar(terminal)->ui, x, y);
             search_changed(terminal);
         }
+        return;
+    }
+    if (report_mouse(terminal, x, y, terminal->mouse_button ? terminal->mouse_button - 1 : 3, 1, 0))
+    {
         return;
     }
     if (!terminal->select.dragging)
@@ -1188,8 +1389,15 @@ static void pointer_motion(void* user, int x, int y)
 static void wheel(void* user, int x, int y, int steps)
 {
     (void)x, (void)y;
-    struct terminal* terminal = user;
-    scroll_view(terminal, terminal->scrollback - 3 * steps);
+    struct terminal* terminal = current(user);
+    if (terminal->tabs && (terminal->tabs->mods & GUI_MOD_CTRL))
+    {
+        zoom(terminal, steps);
+    }
+    else if (!report_mouse(terminal, x, y, steps < 0 ? 64 : 65, 0, 0))
+    {
+        scroll_view(terminal, terminal->scrollback - 3 * steps);
+    }
 }
 
 static void shell_defaults(void)
@@ -1228,10 +1436,13 @@ static pid_t spawn(struct terminal* terminal, char** program)
         return fail("TIOCSWINSZ"), -1;
     }
     struct sigaction ended = {.sa_handler = child_signal, .sa_flags = SA_RESTART | SA_NOCLDSTOP};
-    if (pipe2(child_pipe, O_CLOEXEC | O_NONBLOCK) || sigaction(SIGCHLD, &ended, NULL))
+    if (child_pipe[0] < 0 && (pipe2(child_pipe, O_CLOEXEC | O_NONBLOCK) || sigaction(SIGCHLD, &ended, NULL)))
     {
         return fail("SIGCHLD"), -1;
     }
+    terminal->shell =
+        !program[1]
+        && (!strcmp(program[0], "/bin/sh") || !strcmp(program[0], "/bin/ash") || !strcmp(program[0], "/bin/bash"));
     pid_t child = fork();
     if (child < 0)
     {
@@ -1256,7 +1467,25 @@ static pid_t spawn(struct terminal* terminal, char** program)
         {
             close(slave);
         }
-        setenv("TERM", "xterm", 1);
+        if (terminal->directory[0] && chdir(terminal->directory))
+        {
+            _exit(126);
+        }
+        if (terminal->directory[0])
+        {
+            setenv("PWD", terminal->directory, 1);
+        }
+        setenv("TERM", "wlterm-256color", 1);
+        setenv("COLORTERM", "truecolor", 1);
+        if (terminal->shell && !getenv("PS1"))
+        {
+            setenv(
+                "PS1",
+                geteuid() ? "\\[\033]7;file://$PWD\007\033[33m\\]$ \\[\033[0m\\]"
+                          : "\\[\033]7;file://$PWD\007\033[33m\\]# \\[\033[0m\\]",
+                0
+            );
+        }
         /* BusyBox lets environment sizes override later PTY resizes. */
         unsetenv("COLUMNS");
         unsetenv("LINES");
@@ -1293,9 +1522,425 @@ static pid_t spawn(struct terminal* terminal, char** program)
     return child;
 }
 
+static void layout(struct tab_set* tabs, int width, int height)
+{
+    term_cache_free(&tabs->cache);
+    tabs->width = width;
+    tabs->height = height;
+    int strip = tabs->count > 1 ? OK_THEME_STATUS_HEIGHT : 0;
+    for (int i = 0; i < tabs->count; ++i)
+    {
+        struct terminal* t = tabs->items[i];
+        term_view view;
+        term_view_init(&view, &t->chrome, t->mono, 0, 0);
+        int cols = (width - view.width) / view.cell_width;
+        int rows = (height - view.height - strip) / view.cell_height;
+        cols = cols < 2 ? 2 : cols > VT_MAX_COLS ? VT_MAX_COLS : cols;
+        rows = rows < 2 ? 2 : rows > VT_MAX_ROWS ? VT_MAX_ROWS : rows;
+        if (cols != t->term.cols || rows != t->term.rows)
+        {
+            if (vt_resize(&t->term, cols, rows))
+            {
+                continue;
+            }
+            term_select_clear(&t->select);
+            t->scrollback = 0;
+            free(t->picture.cells);
+            t->picture = (term_picture){.cells = calloc((size_t)rows * cols, sizeof(vt_cell))};
+            struct winsize size = {
+                .ws_col = cols,
+                .ws_row = rows,
+                .ws_xpixel = cols * view.cell_width,
+                .ws_ypixel = rows * view.cell_height
+            };
+            if (t->master >= 0)
+            {
+                ioctl(t->master, TIOCSWINSZ, &size);
+            }
+        }
+        view.cols = cols;
+        view.rows = rows;
+        view.width = width;
+        view.height = height;
+        view.tab_height = strip;
+        view.preedit = &t->preedit;
+        t->view = view;
+        t->picture.valid = 0;
+    }
+    if (tabs->search->bar.mode)
+    {
+        term_search_refresh(tabs->search);
+    }
+}
+
+static void zoom(struct terminal* t, int steps)
+{
+    int size = t->font_size - steps;
+    if (size < 8)
+    {
+        size = 8;
+    }
+    if (size > 40)
+    {
+        size = 40;
+    }
+    if (size == t->font_size)
+    {
+        return;
+    }
+    gui_fontset* mono = gui_font_data_open(t->chrome.data, GUI_FACE_MONO, size);
+    if (!mono)
+    {
+        return;
+    }
+    if (t->mono != t->chrome.content)
+    {
+        gui_fontset_close(t->mono);
+    }
+    t->mono = mono;
+    t->font_size = size;
+    layout(t->tabs, t->view.width, t->view.height);
+    gui_window_redraw(t->window);
+}
+
+static void activate(struct terminal* t)
+{
+    struct tab_set* tabs = t->tabs;
+    struct terminal* old = tabs->active;
+    if (old == t)
+    {
+        return;
+    }
+    term_search* s = tabs->search;
+    if (s->bar.mode)
+    {
+        gui_find_show(&s->bar, GUI_FIND_CLOSED);
+        gui_focus(&s->ui, NULL);
+    }
+    gui_ui_pointer_cancel(&s->ui);
+    gui_ui_text_reset(&s->ui);
+    ++s->ui.text_field;
+    old->asking = old->clip_drawn = old->clip_shown = old->shown_warning = old->drawn_warning = 0;
+    old->select.dragging = 0;
+    if (old->term.focus_events && old->chrome.focused)
+    {
+        send_bytes(old, "\033[O", 3);
+    }
+    reset_field(old);
+    t->text_field = old->text_field + 1;
+    t->bound = 0;
+    t->chrome.focused = old->chrome.focused;
+    term_cache_free(&tabs->cache);
+    tabs->active = t;
+    tabs->drawn = NULL;
+    s->term = &t->term;
+    s->selection = &t->select;
+    s->back = &t->scrollback;
+    if (t->term.focus_events && t->chrome.focused)
+    {
+        send_bytes(t, "\033[I", 3);
+    }
+    t->picture.valid = 0;
+    name_window(t);
+    gui_window_redraw(t->window);
+}
+
+static void free_tab(struct terminal* t)
+{
+    if (t->master >= 0)
+    {
+        close(t->master);
+    }
+    if (t->mono && t->mono != t->chrome.content)
+    {
+        gui_fontset_close(t->mono);
+    }
+    vt_free(&t->term);
+    free(t->picture.cells);
+    free(t->drawn_rows);
+    free(t->row_report);
+    free(t->queue);
+    /* The first tab also holds the window callback context. */
+    if (&t->search != t->tabs->search)
+    {
+        free(t);
+    }
+}
+
+static void new_tab(struct terminal* parent)
+{
+    struct tab_set* tabs = parent->tabs;
+    if (tabs->count == TERM_TABS || parent->reserved || tabs->search->ui.reserved)
+    {
+        return;
+    }
+    struct terminal* t = calloc(1, sizeof(*t));
+    if (!t)
+    {
+        return;
+    }
+    t->master = -1;
+    t->tabs = tabs;
+    t->window = parent->window;
+    t->chrome = parent->chrome;
+    t->default_title = parent->default_title;
+    t->private_input = parent->private_input;
+    t->font_size = parent->font_size;
+    t->mono = parent->mono == parent->chrome.content ? parent->mono
+                                                     : gui_font_data_open(t->chrome.data, GUI_FACE_MONO, t->font_size);
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/cwd", (int)parent->child);
+    ssize_t n = readlink(path, t->directory, sizeof(t->directory));
+    if (n > 0 && n < (ssize_t)sizeof(t->directory))
+    {
+        t->directory[n] = 0;
+    }
+    else
+    {
+        strcpy(t->directory, parent->term.directory[0] ? parent->term.directory : parent->directory);
+    }
+    int cols = parent->term.cols, rows = parent->term.rows;
+    if (tabs->count == 1 && rows > 3)
+    {
+        rows -= (OK_THEME_STATUS_HEIGHT + parent->view.cell_height - 1) / parent->view.cell_height;
+    }
+    if (!t->mono || vt_init(&t->term, cols, rows))
+    {
+        goto fail;
+    }
+    term_view_init(&t->view, &t->chrome, t->mono, cols, rows);
+    t->picture.cells = calloc((size_t)cols * rows, sizeof(vt_cell));
+    if (gui_reporting() && !(t->drawn_rows = calloc(VT_MAX_ROWS, sizeof(*t->drawn_rows))))
+    {
+        goto fail;
+    }
+    char* program[] = {"/bin/sh", NULL};
+    t->child = spawn(t, program);
+    if (t->child < 0)
+    {
+        goto fail;
+    }
+    if (gui_window_watch(t->window, t->master, POLLIN))
+    {
+        kill(t->child, SIGHUP);
+        goto fail;
+    }
+    tabs->items[tabs->count++] = t;
+    activate(t);
+    layout(tabs, tabs->width, tabs->height);
+    return;
+fail:
+    free_tab(t);
+}
+
+static int tab_key(struct terminal* t, const gui_key* key)
+{
+    if (!t->tabs || !(key->mods & GUI_MOD_CTRL) || (key->mods & GUI_MOD_ALT))
+    {
+        return 0;
+    }
+    int shift = key->mods & GUI_MOD_SHIFT;
+    if (shift && key->sym == GUI_KEY_CHAR && (key->utf8[0] == 't' || key->utf8[0] == 'T'))
+    {
+        if (key->pressed == 1)
+        {
+            new_tab(t);
+        }
+        return 1;
+    }
+    if (key->sym != GUI_KEY_TAB && key->sym != GUI_KEY_PAGE_UP && key->sym != GUI_KEY_PAGE_DOWN)
+    {
+        return 0;
+    }
+    struct tab_set* tabs = t->tabs;
+    if (key->pressed == 1 && !t->reserved && !tabs->search->ui.reserved)
+    {
+        int step = (key->sym == GUI_KEY_PAGE_UP || (key->sym == GUI_KEY_TAB && shift)) ? -1 : 1;
+        for (int i = 0; i < tabs->count; ++i)
+        {
+            if (tabs->items[i] == t)
+            {
+                activate(tabs->items[(i + step + tabs->count) % tabs->count]);
+            }
+        }
+    }
+    return 1;
+}
+
+static int tab_width(struct tab_set* tabs)
+{
+    int w = (tabs->width - OK_THEME_STATUS_HEIGHT - 2 * GUI_CONTENT_X) / tabs->count;
+    return w > 0 ? w : 1;
+}
+
+static void tab_press(struct terminal* t, int x, int middle)
+{
+    struct tab_set* tabs = t->tabs;
+    if (t->reserved || tabs->search->ui.reserved)
+    {
+        return;
+    }
+    int i = (x - GUI_CONTENT_X) / tab_width(tabs);
+    if (i >= tabs->count)
+    {
+        new_tab(t);
+    }
+    else if (i >= 0)
+    {
+        activate(tabs->items[i]);
+        if (middle)
+        {
+            close_request(tabs->items[i]);
+        }
+    }
+}
+
+static void draw_tabs(struct terminal* t, gui_canvas* canvas)
+{
+    int h = t->view.tab_height;
+    if (!h || canvas->clip_y0 >= TERM_HEADER + h)
+    {
+        return;
+    }
+    struct tab_set* tabs = t->tabs;
+    int w = tab_width(tabs);
+    int x = GUI_CONTENT_X, y = TERM_HEADER;
+    gui_fill(canvas, x, y, tabs->width - 2 * x, h, OK_THEME_DAI);
+    for (int i = 0; i < tabs->count; ++i, x += w)
+    {
+        struct terminal* item = tabs->items[i];
+        char label[160];
+        snprintf(label, sizeof(label), "%d  %s", i + 1, document_of(item) ? document_of(item) : item->default_title);
+        if (item == t)
+        {
+            gui_fill(canvas, x, y + h - 3, w, 3, OK_THEME_CINNABAR);
+        }
+        gui_canvas_clip(canvas, x + 2, y, w - 4, h);
+        gui_draw_text(
+            canvas,
+            t->chrome.status,
+            x + 5,
+            y + 16,
+            label,
+            strlen(label),
+            item == t ? OK_THEME_PAPER_HI : OK_THEME_NOTE_TEXT
+        );
+        gui_canvas_unclip(canvas);
+    }
+    gui_draw_text(canvas, t->chrome.title, x + 5, y + 17, "+", 1, OK_THEME_GAMBOGE);
+}
+
+static void sweep(struct tab_set* tabs)
+{
+    for (int i = tabs->count - 1; i >= 0; --i)
+    {
+        struct terminal* t = tabs->items[i];
+        if (!t->finished)
+        {
+            continue;
+        }
+        if (tabs->count == 1)
+        {
+            gui_window_quit(t->window, 0);
+            return;
+        }
+        if (t == tabs->active)
+        {
+            activate(tabs->items[i ? i - 1 : 1]);
+        }
+        if (tabs->drawn == t)
+        {
+            tabs->drawn = NULL;
+        }
+        --tabs->count;
+        memmove(tabs->items + i, tabs->items + i + 1, (size_t)(tabs->count - i) * sizeof(t));
+        free_tab(t);
+        layout(tabs, tabs->width, tabs->height);
+        gui_window_redraw(tabs->active->window);
+    }
+}
+
+static void tab_ready(void* user, int fd, short events)
+{
+    struct tab_set* tabs = current(user)->tabs;
+    if (fd == child_pipe[0])
+    {
+        char buf[64];
+        while (read(fd, buf, sizeof(buf)) > 0)
+        {
+        }
+    }
+    for (int i = 0; i < tabs->count; ++i)
+    {
+        if (fd == child_pipe[0] || fd == tabs->items[i]->master)
+        {
+            ready(tabs->items[i], fd, events);
+        }
+    }
+    sweep(tabs);
+}
+
+/* Coalesce PTY floods before scanning selections, search results or damage. */
+static void tab_timer(void* user)
+{
+    struct tab_set* tabs = current(user)->tabs;
+    int again = 0;
+    for (int i = 0; i < tabs->count; ++i)
+    {
+        struct terminal* t = tabs->items[i];
+        if (!t->retry_ms || --t->retry_ticks <= 0)
+        {
+            timer(t);
+        }
+        if (t->pending_frame && t->term.synchronized && ++t->sync_ticks >= 63)
+        {
+            t->term.synchronized = 0;
+        }
+        if (t->pending_frame && !t->term.synchronized)
+        {
+            t->pending_frame = t->sync_ticks = 0;
+            term_select_check(&t->select, &t->term);
+            if (strcmp(t->term.title, t->picture.title) && tabs->count > 1)
+            {
+                gui_window_redraw(t->window);
+            }
+            if (t == tabs->active)
+            {
+                if (strcmp(t->term.title, t->picture.title))
+                {
+                    name_window(t);
+                }
+                if (tabs->search->bar.mode && tabs->search->bar.pattern.length)
+                {
+                    term_search_refresh(tabs->search);
+                    search_changed(t);
+                }
+                if (t->term.clipboard_pending != t->clip_shown)
+                {
+                    gui_window_redraw(t->window);
+                }
+                refresh(t);
+            }
+            else
+            {
+                strcpy(t->picture.title, t->term.title);
+            }
+        }
+        again |= t->pending_frame || t->retry_ms || t->master < 0;
+    }
+    if (!again)
+    {
+        tabs->ticking = 0;
+        gui_window_set_timer(tabs->active->window, 0);
+    }
+    sweep(tabs);
+}
+
 int main(int argc, char** argv)
 {
     static struct terminal terminal;
+    struct tab_set tabs = {.items = {&terminal}, .count = 1, .active = &terminal, .search = &terminal.search};
+    terminal.tabs = &tabs;
     int cols = 80, rows = 18, size = 14;
     const char* font_dir = NULL;
     char* default_program[] = {"/bin/sh", NULL};
@@ -1327,7 +1972,11 @@ int main(int argc, char** argv)
         {
             fprintf(
                 stderr,
-                "usage: wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]\n"
+                "%s",
+                gui_text(
+                    "usage: wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]\n",
+                    "用法：wlterm [--cols 列数] [--rows 行数] [--font-size 像素] [--font-dir 目录] [-- 程序 参数]\n"
+                )
             );
             return 2;
         }
@@ -1354,7 +2003,7 @@ int main(int argc, char** argv)
     terminal.picture.cells = calloc((size_t)rows * (size_t)cols, sizeof(vt_cell));
     if (gui_reporting())
     {
-        terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
+        terminal.drawn_rows = calloc(VT_MAX_ROWS, sizeof(*terminal.drawn_rows));
     }
     if (gui_reporting() && !terminal.drawn_rows)
     {
@@ -1362,13 +2011,17 @@ int main(int argc, char** argv)
     }
     gui_damage initial = {0};
     term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
+    tabs.width = terminal.view.width;
+    tabs.height = terminal.view.height;
     gui_window_handlers handlers = {
+        .resizable = 1,
+        .pointer_mods = &tabs.mods,
         .text_cursor = 1,
         .widgets = &terminal.search.ui,
         .draw = draw,
         .key = key,
-        .ready = ready,
-        .timer = timer,
+        .ready = tab_ready,
+        .timer = tab_timer,
         .presented = presented,
         .close = close_request,
         .focus = focus,
@@ -1416,17 +2069,13 @@ int main(int argc, char** argv)
         fail("dispatch");
     }
     gui_window_close(terminal.window);
-    if (terminal.master >= 0)
-    {
-        close(terminal.master);
-    }
+    term_cache_free(&tabs.cache);
     term_search_free(&terminal.search);
-    vt_free(&terminal.term);
+    for (int i = 0; i < tabs.count; ++i)
+    {
+        free_tab(tabs.items[i]);
+    }
     gui_chrome_close(&terminal.chrome);
-    free(terminal.picture.cells);
-    free(terminal.drawn_rows);
-    free(terminal.row_report);
-    free(terminal.queue);
     gui_report("OK_TERM exit=%d\n", status);
     return status;
 }

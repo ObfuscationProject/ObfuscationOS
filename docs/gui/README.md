@@ -1,5 +1,12 @@
 # Workspace GUI
 
+The distribution uses the [desktop applications](../DESKTOP_APPS.md) and
+shared `lib/gui/theme.h` palette. See the [quick guide](../RUNNING_THE_DESKTOP.md#quick-guide)
+for Terminal and Text Editor. The following describes the frozen renderer
+fixture from [decision 0002](../decisions/0002-desktop-moves-to-user-space.md).
+
+## Renderer fixture
+
 The compositor uses a 480 x 270 logical framebuffer, displayed at 960 x 540. Kernel
 `ok/gui/theme.hpp` defines the shared light, cool-gray and blue tokens;
 `ok/gui/paint.hpp` supplies bounded drawing helpers. These are exported SDK headers.

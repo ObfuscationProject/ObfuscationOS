@@ -118,7 +118,8 @@ def lua(b: Build, source: Path):
     return files
 
 
-TERMINALS = ("vt100", "xterm", "xterm-256color")
+WLTERM = ROOT / "apps/gui/terminal/wlterm.terminfo"
+TERMINALS = ("vt100", "xterm", "xterm-256color", "wlterm-256color")
 TERMINFO = "/var/pkg/store/nano/cur/files/share/terminfo"
 
 
@@ -132,7 +133,8 @@ def build_ncurses(b: Build, ncurses: Path, terminfo: str):
     b.log.run([ncurses / "configure", *options], host)
     b.log.run(["make", "-C", "include"], host)
     b.log.run(["make", "-C", "progs", "tic"], host)
-    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(TERMINALS), ncurses / "misc/terminfo.src"], host)
+    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(TERMINALS[:-1]), ncurses / "misc/terminfo.src"], host)
+    b.log.run([host / "progs/tic", "-x", "-o", info, WLTERM], host)
 
     shim = b.shim()
     tools = ["env", f"CC={shim}", "BUILD_CC=gcc", f"AR={b.prefix}ar", f"RANLIB={b.prefix}ranlib",
@@ -223,7 +225,7 @@ RECIPES = {
     "sqlite": Recipe(sqlite, "SQLite library and command line shell", {"sqlite/NOTICE": "sqlite3.h"}),
     "lua": Recipe(lua, "Lua interpreter, bytecode compiler and library", {"lua/readme.html": "doc/readme.html"}),
     "nano": Recipe(nano, "GNU nano full-screen editor and terminal descriptions",
-                   {"nano/COPYING": "COPYING", "nano/AUTHORS": "AUTHORS", "ncurses/COPYING": "COPYING"}),
+                   {"nano/COPYING": "COPYING", "nano/AUTHORS": "AUTHORS", "ncurses/COPYING": "COPYING"}, (WLTERM,)),
     "mbedtls": Recipe(mbedtls, "Mbed TLS, CA certificates and HTTPS fetch client",
                       {"mbedtls/LICENSE": "LICENSE", "cacert/NOTICE": ROOT / "ports/cacert/NOTICE",
                        "https-fetch/LICENSE": ROOT / "LICENSE"}, tuple(TLS_INPUTS)),

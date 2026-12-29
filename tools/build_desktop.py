@@ -95,7 +95,7 @@ NATIVE_TEST = ROOT / "tests/desktop/native_tests.c"
 WINDOW_HEADER = "include/ok/uapi/window.h"
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c", "search.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
-EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
+EDITOR_CORE = [ROOT / "apps/gui/editor" / name for name in ("editor.c", "syntax.c")]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
 IMAGE_PROBE = ROOT / "lib/image/probe.c"
 IMAGE = [ROOT / "lib/image" / name for name in ("image.c", "inflate.c", "png.c", "jpeg.c", "gif.c")]
@@ -141,7 +141,8 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "apps/gui/editor/syntax.h", ROOT / "apps/gui/terminal/widths.h", ROOT / "ports/utf8proc/LICENSE.md",
+           ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
@@ -162,6 +163,8 @@ GUIDE = ROOT / "docs/RUNNING_THE_DESKTOP.md"
 GUIDE_ZH = ROOT / "apps/gui/editor/guide.zh.tsv"
 SAMPLES = ROOT / "apps/gui/samples"
 HOST_TESTS = [ROOT / "tests/desktop/unit_tests.c"]
+PROGRAM_TEST = ROOT / "tests/desktop/program_tests.c"
+RECORDINGS = ROOT / "tests/desktop/terminal_recordings.h"
 REFERENCE = ROOT / "tests/desktop/reference.c"
 LEAVE_TESTS = [ROOT / "tests/desktop/window_leave_tests.c", ROOT / "tests/desktop/layer_leave_tests.c"]
 SHELL_TESTS = [ROOT / "tests/desktop/shell_tests.c", ROOT / "tests/desktop/shell_reference.c"]
@@ -401,6 +404,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                 programs[name] = builder.link(name, [test] + core + ime_core, headless, ["-lm"])
             layer_test = builder.objects("layer-client", [ROOT / "tests/desktop/layer_client_tests.c"], app_flags)
             programs["layer_client_tests"] = builder.link("layer_client_tests", layer_test, toolkit, system)
+        programs["program_tests"] = builder.link("program_tests", builder.objects(
+            "program-tests", [PROGRAM_TEST], app_flags) + terminal_core + editor_core, toolkit, system)
         edit_test = builder.objects("edit-client", [ROOT / "tests/desktop/editor_client_tests.c"], app_flags)
         programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit,
                                                        [*system, "-Wl,--wrap=malloc", "-Wl,--wrap=sigaction"])
@@ -504,7 +509,7 @@ def source_hashes(native: bool = False) -> dict:
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *ports.tree_files(SAMPLES), *HOST_TESTS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, PROGRAM_TEST, RECORDINGS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
              wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]
@@ -631,6 +636,8 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
     (licenses / "freetype").mkdir()
     for name in ("LICENSE.TXT", "docs/FTL.TXT"):
         shutil.copyfile(trees["freetype"] / name, licenses / "freetype" / Path(name).name)
+    (licenses / "utf8proc").mkdir()
+    shutil.copyfile(ROOT / "ports/utf8proc/LICENSE.md", licenses / "utf8proc/LICENSE.md")
     (licenses / "harfbuzz").mkdir()
     shutil.copyfile(trees["harfbuzz"] / "COPYING", licenses / "harfbuzz/COPYING")
     for directory, destination in ((SAMPLES, "desktop-apps"), (ENTRIES, "applications")):

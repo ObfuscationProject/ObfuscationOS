@@ -246,6 +246,7 @@ def event_line(match: re.Match) -> str:
 
 
 def editor_script(text: str) -> tuple[list[str], dict]:
+    text = text.replace("\r\n", "\n")
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
@@ -256,6 +257,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     events, frames, io = 0, [], []
     if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
         lines.append("async")
+    for position, path in re.findall(r"^OK_EDIT recent=(\d+) path=([0-9a-f]+)$", text[ready.end():], re.M):
+        lines.append(f"recent {position} {path}")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]

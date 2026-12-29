@@ -11,7 +11,7 @@ Descriptors stay planned with no qualified profiles until guest runs.
 | --- | --- | --- |
 | sqlite | sqlite | SQLite 3.50.4, `sqlite3`, `lib/libsqlite3.a`, public headers |
 | lua | lua | Lua 5.4.9, `lua`, `luac`, `lib/liblua.a`, public headers |
-| nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and three terminfo entries |
+| nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and four terminfo entries |
 | neovim | `tools/ports.py order neovim` | Neovim 0.13.0, `nvim`, Lua 5.1, eight static parsers and a compact runtime |
 | mbedtls | mbedtls, cacert | Mbed TLS 3.6.8, Mozilla roots dated 2026-12-03 and `https-fetch` |
 | pace | pace, libstdcxx, openssl, zlib, cacert, tomlplusplus, doctest | PACE 1.3.11, paced, pace-get, static SDK and roots |
@@ -105,7 +105,8 @@ and runs the bytecode after reboot on the same profile.
 
 Fetch both ports and build with `--name nano`. Host gcc and make build
 `tic` from the same ncurses archive. It compiles the vt100 (login default),
-xterm and xterm-256color entries. The target library searches the active
+xterm, xterm-256color and wlterm-256color entries. The last comes from
+`apps/gui/terminal/wlterm.terminfo` and is also installed with system Vim. The target library searches the active
 package's `share/terminfo`. No system terminfo installation is needed.
 Use the release makefiles and nano's portable terminal handling. The
 editor does not probe Linux virtual consoles.

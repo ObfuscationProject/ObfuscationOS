@@ -60,8 +60,8 @@ Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 On native connections, the toolkit defers presentation callbacks and the
 next draw until reads reach EAGAIN, even across a full dispatch quota.
-This also keeps older Ctrl+Q presses from confirming an editor or
-terminal warning.
+This keeps older Ctrl+Q and Ctrl+W presses from confirming an editor
+warning and older Ctrl+Shift+Q presses from closing a busy terminal tab.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
 On native desktops the root session service owns the programs. A shell

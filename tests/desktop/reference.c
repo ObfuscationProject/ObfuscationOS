@@ -13,7 +13,7 @@
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
  *   editor WIDTH HEIGHT FONT_SIZE         then
- *   open PATH_HEX, language N (1: Chinese)
+ *   recent OFFSET PATH_HEX for each saved position, open PATH_HEX, language N (1: Chinese)
  *   load RESULT DATA_HEX|-  /  save RESULT     file results, in order
  *   key CODE MODS PRESSED / button B PRESSED X Y / wheel S X Y
  *   motion X Y / cancel / blur / close / paste HEX|- / pastefail ERRNO
@@ -1179,6 +1179,24 @@ static int run_editor(const struct line_list* script, const char* font_dir)
     if (editor_init(&ed, fonts, &chrome, &io, width, height))
     {
         return 2;
+    }
+    int recent = 0;
+    for (size_t i = 1; i < script->count && recent < EDITOR_RECENT; ++i)
+    {
+        size_t offset, length;
+        int start = 0;
+        unsigned char* path;
+        if (sscanf(script->lines[i], "recent %zu %n", &offset, &start) != 1 || !start)
+        {
+            continue;
+        }
+        if (unhex(script->lines[i] + start, &path, &length) || length >= sizeof(ed.recent[0].path))
+        {
+            return 2;
+        }
+        strcpy(ed.recent[recent].path, (const char*)path);
+        ed.recent[recent++].caret = offset;
+        free(path);
     }
     struct target target = {
         .replay = &replay,

@@ -241,7 +241,7 @@ static int probe_file(const char* path)
             break;
         }
         total += used;
-        if (total > (1u << 20))
+        if (total > (10u << 20))
         {
             result = EFBIG;
             break;

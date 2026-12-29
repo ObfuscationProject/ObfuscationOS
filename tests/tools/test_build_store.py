@@ -329,6 +329,13 @@ case "$*" in
         cat > compiler <<'SH'
 #!/bin/sh
 set -eu
+if [ "$1" = -x ]; then
+    test "$2" = -o
+    grep -q '^wlterm-256color|' "$4"
+    mkdir -p "$3/w"
+    printf '\032\001' > "$3/w/wlterm-256color"
+    exit 0
+fi
 test "$4" = vt100,xterm,xterm-256color
 for term in vt100 xterm xterm-256color; do
     dir=$2/$(echo "$term" | cut -c1)
@@ -357,7 +364,7 @@ printf 'all: ../lib/ready\n\ttest -f "$(LIBS)"\n\t$(CC) $(CPPFLAGS) -static main
         files = self.checked()
         self.assertEqual(files["share/licenses/nano/COPYING"]["data"], b"GPL")
         self.assertEqual(files["share/licenses/ncurses/COPYING"]["data"], b"X11")
-        for term in ("vt100", "xterm", "xterm-256color"):
+        for term in ("vt100", "xterm", "xterm-256color", "wlterm-256color"):
             self.assertIn(f"share/terminfo/{term[0]}/{term}", files)
 
     def test_system_vim(self):
