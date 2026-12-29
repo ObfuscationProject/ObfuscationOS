@@ -14,7 +14,7 @@ import okpkg
 from static_elf import inspect_static_elf
 
 
-def check(program: Path, arch: str) -> dict:
+def check(program: Path, arch: str, *, c_only: bool = False) -> dict:
     """Require a stripped executable, including a readable section name table."""
     data = program.read_bytes()
     result = inspect_static_elf(data, arch)
@@ -35,13 +35,15 @@ def check(program: Path, arch: str) -> dict:
         if end < 0 or (kind != 8 and pos + length > len(data)):
             raise ValueError("invalid section bounds or name")
         label = names[name:end]
+        if c_only and label == b".ctors" and length:
+            raise ValueError("musl C startup does not run .ctors")
         if kind in (2, 6, 11) or label.startswith((b".debug", b".zdebug", b".stab", b".gnu_debug",
                                                  b".symtab", b".dynsym", b".dynamic", b".interp")):
             raise ValueError("application must be static and stripped")
     return {**result, "stripped": True, "arch": arch, "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path) -> dict:
+def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path, source_dirs=()) -> dict:
     """Only this local driver profile contains installation paths."""
     toolchain = sdk["toolchain"]
     triple = toolchain["triple"]
@@ -75,8 +77,10 @@ def profile(root: Path, sdk: dict, tools: Path, clang: Path | None, work: Path) 
     if not builtin.is_absolute() or not builtin.is_dir():
         raise ValueError("missing GCC builtin headers")
     usr = root / app_sdk.USR
-    roots = [(root, "sdk"), (tools, "toolchain"), (Path.cwd(), "app"), (work, "build")]
-    maps = [f"-ffile-prefix-map={path}=/usr/src/{name}" for path, name in sorted(roots, key=lambda p: len(str(p[0])))]
+    roots = {root: "sdk", tools: "toolchain", Path.cwd(): "app", work: "build"}
+    for index, path in enumerate(source_dirs):
+        roots.setdefault(path, f"source{index}")
+    maps = [f"-ffile-prefix-map={path}=/usr/src/{roots[path]}" for path in sorted(roots, key=lambda p: len(str(p)))]
     return {**flags, "schema_version": 1, "arch": sdk["arch"], "mode": sdk["mode"], "compiler": compiler,
             "prefix_maps": maps, "frontend": frontend, "compiler_include": str(builtin),
             "include": str(usr / "include"), "lib": str(usr / "lib"), "linker_script": str(root / "static-exec.ld"),
@@ -99,6 +103,8 @@ def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, o
             flags = ["-isystem", str(headers), "-isystem", str(headers / cxx["host"]), *flags]
         elif source.suffix != ".c":
             raise ValueError(f"expected a C or C++ source file: {source}")
+        elif gui:
+            flags += ["-std=c11", "-D_POSIX_C_SOURCE=200809L"]
         obj = str(work / f"{index}.o")
         compile_driver = {**driver, "defines": [*driver["defines"], *flags]}
         subprocess.run(musl_cc.compile_command(compile_driver, ["-c", str(source), "-o", obj]), check=True)
@@ -115,7 +121,7 @@ def build(sdk: dict, driver: dict, sources: list[Path], gui: bool, work: Path, o
     subprocess.run(command, check=True)
     subprocess.run([driver["compiler"].removesuffix("gcc") + "strip", output], check=True)
     musl_cc.mark_linux(output, driver)
-    check(output, sdk["arch"])
+    check(output, sdk["arch"], c_only=not cxx)
     output.chmod(0o755)
 
 
@@ -127,7 +133,9 @@ def run(root: Path, sdk: dict, args) -> None:
     out, tools = args.out.resolve(), args.toolchain.resolve()
     if out.is_relative_to(root):
         raise ValueError("keep application outputs outside the SDK")
-    driver = profile(root, sdk, tools, args.ppc_clang, out)
+    sources = [p.parent.resolve() / p.name if p.is_absolute() else p for p in getattr(args, "sources", [])]
+    source_dirs = list(dict.fromkeys(p.parent.resolve() for p in sources))
+    driver = profile(root, sdk, tools, args.ppc_clang, out, source_dirs)
     out.mkdir(parents=True, exist_ok=True)
     if args.command == "configure":
         (out / "driver.json").write_bytes(app_sdk.encoded(driver))
@@ -143,14 +151,23 @@ def run(root: Path, sdk: dict, args) -> None:
         stage = work / "stage"
         (stage / "bin").mkdir(parents=True)
         (stage / "bin").chmod(0o755)
-        build(sdk, driver, args.sources, args.gui, work, stage / "bin" / name)
+        build(sdk, driver, sources, args.gui, work, stage / "bin" / name)
         blob = okpkg.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
         okpkg.admit_bytes("package", blob)
-        roots = [root, tools, Path.cwd(), out, *[p.resolve().parent for p in args.sources]]
-        record = okpkg.producer_record(blob, roots)
+        record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
         okpkg.check_producer(filename, blob, record)
         (out / "bin").mkdir(exist_ok=True)
-        (stage / "bin" / name).replace(out / "bin" / name)
-        (records / (filename + ".json")).write_bytes(app_sdk.encoded(record))
-        (repo / filename).write_bytes(blob)
+        package = repo / filename
+        (work / "record").write_bytes(app_sdk.encoded(record))
+        (work / "package").write_bytes(blob)
+        with okpkg.repository_lock(repo):
+            if (repo / "INDEX").exists() or (repo / "INDEX.sig").exists():
+                raise ValueError("cannot publish into an indexed repository")
+            if package.exists():
+                old = okpkg.parse(package.read_bytes())
+                if (old["name"], old["version"], old["arch"], old["layout"]) != (name, version, sdk["arch"], "store"):
+                    raise ValueError(f"package identity collision: {filename}")
+            (stage / "bin" / name).replace(out / "bin" / name)
+            (work / "record").replace(records / (filename + ".json"))
+            (work / "package").replace(package)
     print(f"{filename} {record['sha256']}")

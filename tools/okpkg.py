@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import atexit
+from contextlib import contextmanager
+import fcntl
 import functools
 import hashlib
 import json
@@ -506,10 +508,22 @@ def read_public(path: Path) -> bytes:
     return bytes.fromhex(match[1].decode())
 
 
+@contextmanager
+def repository_lock(repo: Path):
+    # The directory stays in place across package replacements.
+    fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def unsigned_index(repo: Path, arch: str, serial: int) -> None:
-    text = index_text(repo, arch, serial)
-    with (repo / "INDEX").open("x", encoding="ascii") as file:
-        file.write(text)
+    with repository_lock(repo):
+        text = index_text(repo, arch, serial)
+        with (repo / "INDEX").open("x", encoding="ascii") as file:
+            file.write(text)
 
 
 def sign_index(repo: Path, key: Path, catalogue: Path) -> None:

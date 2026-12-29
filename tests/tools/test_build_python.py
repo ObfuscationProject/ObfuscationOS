@@ -29,6 +29,7 @@ unsigned long long add_8(volatile void*, unsigned long long, int) __asm__("__ato
 unsigned long long sub_8(volatile void*, unsigned long long, int) __asm__("__atomic_fetch_sub_8");
 unsigned long long and_8(volatile void*, unsigned long long, int) __asm__("__atomic_fetch_and_8");
 unsigned long long or_8(volatile void*, unsigned long long, int) __asm__("__atomic_fetch_or_8");
+unsigned long long xor_8(volatile void*, unsigned long long, int) __asm__("__atomic_fetch_xor_8");
 void load_any(size_t, const void*, void*, int) __asm__("__atomic_load");
 void store_any(size_t, void*, const void*, int) __asm__("__atomic_store");
 
@@ -77,7 +78,7 @@ int main(void)
     load_any(sizeof value, &value, &copy, 5);
     copy += 1;
     store_any(sizeof value, &value, &copy, 5);
-    return value == 6 ? 0 : 4;
+    return xor_8(&value, 0x100000003ull, 5) == 6 && value == 0x100000005ull ? 0 : 4;
 }
 '''
 

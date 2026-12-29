@@ -35,7 +35,10 @@ small while the dynamic loader and hosted C++ support are still developing.
 - Export ordinary window clients only. Session policy, privileged roles,
   kernel modules and compatibility backends stay inside the system.
 - Carry the same package parser and signing tools used by the distribution.
-  Keep private producer paths and keys out of packages and SDKs.
+  Publish packages only before indexing and reject filename collisions
+  between distinct package identities. Keep private producer paths and keys
+  out of packages and SDKs. Check runtime identities before stripping the
+  exporter's copies and pin the bytes that ship.
 - Rebuild statically linked applications to take library fixes. Pin an exact
   SDK for provisional surfaces, including C++ and low-level window records.
   The [application guide](../APP_SDK.md) defines the boundary and the checks.

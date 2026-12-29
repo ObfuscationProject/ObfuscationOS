@@ -18,6 +18,7 @@ import musl_source
 import okpkg
 import ports
 from build_musl_probe import admit_musl_build
+from release_paths import check_paths
 from stage_rootfs import VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +48,7 @@ MAX_CLIPBOARD MAX_PTY_TEXT ROLE_PROGRAM KIND_TOPLEVEL KIND_POPUP RELEASE_CANCELL
 EVENT_CONFIGURE EVENT_CLOSE EVENT_BUFFER_RELEASED EVENT_DISMISSED EVENT_DESKTOP_ENDED EVENT_FOCUS
 EVENT_KEY EVENT_BUTTON EVENT_POINTER EVENT_WHEEL EVENT_SYNC_LOST EVENT_CLIPBOARD EVENT_FRAME
 EVENT_OUTPUT_CHANGED EVENT_KEY_CONSUMED EVENT_REPEAT_STOP KEY_DISPATCHED
+KEY_FORWARD KEY_CONSUME
 IOC_CONNECT IOC_CREATE_WINDOW IOC_DESTROY_WINDOW IOC_SET_WINDOW IOC_CREATE_BUFFER IOC_DESTROY_BUFFER
 IOC_PRESENT IOC_ACT IOC_SET_CLIPBOARD IOC_GET_CLIPBOARD IOC_GET_OUTPUT IOC_REPOSITION IOC_SET_TEXT_FIELD
 IOC_RETURN_KEY IOC_GET_BUDGET IOC_BEGIN_PTY_FIELD IOC_WRITE_PTY_TEXT
@@ -122,12 +124,18 @@ def export_cxx(args, usr: Path, profile: dict, compiler_hash: str) -> dict | Non
     lib = usr / "lib"
     for name in ("libstdc++.a", "libsupc++.a"):
         artifact(build, record["files"], record["library_dir"] + "/" + name, lib / name)
+    libgcc_hash = app_sdk.digest(lib / "libgcc.a")
+    default = "runtime-inputs/default-libgcc/libgcc.a"
+    if default in musl["files"] and musl["files"][default] != libgcc_hash:
+        raise ValueError("shared musl libgcc mismatch")
     runtimes = []
     for value in record["runtime"]["link_libraries"]:
         path = Path(value)
         if value == record["runtime"]["libgcc"]:
-            if record["runtime"]["libgcc_sha256"] != app_sdk.digest(lib / "libgcc.a"):
+            if record["runtime"]["libgcc_sha256"] != libgcc_hash:
                 raise ValueError("libstdc++ libgcc mismatch")
+            continue
+        if path == shared / default and value in musl["_runtimes"]:
             continue
         name = f"cxx/runtime-{len(runtimes)}.a"
         if value in musl["_runtimes"]:
@@ -223,6 +231,12 @@ def produce(args, root: Path) -> dict:
             subprocess.run(command, env=ports.clean_env(), check=True)
             subprocess.run([ar, "rcsD", lib / name, obj], env=ports.clean_env(), check=True)
     cxx = export_cxx(args, usr, profile, tools["tool_sha256"]["gcc"])
+    # Compare original runtime hashes before removing debug and FILE symbols.
+    strip = Path(tools["bindir"]) / (tools["triple"] + "-strip")
+    private = ["libgcc.a"]
+    if cxx:
+        private += ["libstdc++.a", "libsupc++.a", *cxx["runtimes"]]
+    subprocess.run([strip, "-D", "--strip-debug", *(lib / name for name in private)], env=ports.clean_env(), check=True)
     components = {"ObfuscationOS": {"version": VERSION, "license": "GPL-3.0"},
                   "libgcc": {"version": tools["version"], "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
                              "url": f"https://ftp.gnu.org/gnu/gcc/gcc-{tools['version']}/gcc-{tools['version']}.tar.xz"}}
@@ -257,6 +271,13 @@ def export(args) -> str:
         record = produce(args, root)
         manifest = root / "manifest.json"
         manifest.write_bytes(app_sdk.encoded(record))
+        paths = [root.parent.resolve(), Path.cwd(), *(path.resolve() for path in vars(args).values()
+                                                      if isinstance(path, Path))]
+        for name in (*record["files"], "manifest.json"):
+            try:
+                check_paths(name, (root / name).read_bytes(), paths, source=name in app_sdk.HOST_FILES)
+            except SystemExit as error:
+                raise ValueError(str(error)) from error
         pin = app_sdk.digest(manifest)
         app_sdk.admit(root, pin, args.arch, args.mode, app_sdk.INTERFACE)
         root.rename(out)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -43,10 +44,14 @@ class ProfileTests(unittest.TestCase):
                 front = dict(flags=musl_source.PPC_CLANG_FLAGS, path="/build/clang",
                              sha256=musl_source.PPC_CLANG_SHA256, target=musl_source.PPC_CLANG_TARGET, version="18")
             with self.subTest(arch=arch), patch("subprocess.check_output", return_value="/tools/include"):
-                manifest = dict(cflags=musl_source.FLAGS[arch] + ["-g", "-O2"], mode="debug", ldflags=[])
+                ldflags = ["-Wl,--oformat=elf64-bigmips"] if arch == "mips64" else []
+                manifest = dict(cflags=musl_source.FLAGS[arch] + ["-g", "-O2"], mode="debug", ldflags=ldflags)
                 profile = ports.driver_profile(arch, Path("/musl"), manifest, dict(bindir="/tc/bin", compiler="/tc/gcc"),
                                                front, [], Path("/build"))
                 flags = producer.driver_settings(profile, front)
+                self.assertEqual(flags["abi_flags"], app_sdk.ABI_FLAGS[arch])
+                self.assertEqual(flags["ldflags"], app_sdk.LDFLAGS.get(arch, []))
+                self.assertEqual(flags["defines"], app_sdk.DEFINES)
                 self.assertNotIn(b"/build", app_sdk.encoded(flags))
                 self.assertEqual(flags["elf_abi_version"], int(arch in ("mips", "mips64")))
                 self.assertEqual("-fno-short-enums" in flags["abi_flags"], arch == "arm32")
@@ -54,6 +59,7 @@ class ProfileTests(unittest.TestCase):
                 self.assertEqual(bool(flags["frontend"]), arch == "ppc")
                 if front:
                     self.assertEqual(flags["frontend"]["flags"], musl_source.PPC_CLANG_FLAGS)
+                    self.assertEqual(flags["frontend"]["flags"], app_sdk.PPC_FLAGS)
                 required = app_sdk.required_files(arch, None)
                 self.assertEqual(app_sdk.USR + "lib/" + app_sdk.SOFTFP in required, arch == "mips64")
                 self.assertEqual(app_sdk.USR + "lib/libapp-atomic.a" in required, arch in ("mips", "ppc", "rv32"))
@@ -80,6 +86,24 @@ class ProfileTests(unittest.TestCase):
             (root / "bin/powerpc-eabi-gcc").write_text("changed")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 app_build.profile(root, sdk, root, clang, root)
+
+    def test_c_headers_link_from_cxx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for source in ("gui/find.c", "image/png.c"):
+                subprocess.run(["cc", "-std=c11", "-ffunction-sections", "-c", ROOT / "lib" / source], cwd=work,
+                               check=True)
+            write(work / "caller.cpp", """
+#include <gui/find.h>
+#include <image/png.h>
+int main() {
+    gui_find bar{};
+    gui_find_clear(&bar);
+    return png_encode(nullptr, 0, 0, 0, nullptr, nullptr);
+}
+""")
+            subprocess.run(["g++", "-std=c++20", "-I", ROOT / "lib", "caller.cpp", "find.o", "png.o",
+                            "-Wl,--gc-sections", "-o", "caller"], cwd=work, check=True)
 
     def test_program_check(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,6 +150,7 @@ class ProfileTests(unittest.TestCase):
 #endif
 _Static_assert(sizeof(struct ok_window_event) == 56, "event");
 _Static_assert(OK_WINDOW_ROLE_PROGRAM == 2 && OK_INPUT_BTN_LEFT == 0x110, "program");
+_Static_assert(OK_WINDOW_KEY_FORWARD == 1 && OK_WINDOW_KEY_CONSUME == 2 && OK_WINDOW_KEY_DISPATCHED == 3, "key");
 """
             subprocess.run(["cc", "-std=c11", "-fsyntax-only", "-I", include, "-xc", "-"], input=source,
                            text=True, check=True)
@@ -134,15 +159,26 @@ _Static_assert(OK_WINDOW_ROLE_PROGRAM == 2 && OK_INPUT_BTN_LEFT == 0x110, "progr
                 producer.program_headers(root, kernel, include / "again")
 
 
+def model_archive(path: Path, symbol: str, body="return 1;"):
+    source = path.with_suffix(".c")
+    obj = path.with_suffix(".o")
+    write(source, f"int {symbol}(void) {{ {body} }}\n")
+    subprocess.run(["cc", "-g", "-c", source, "-o", obj], cwd=path.parent, check=True)
+    subprocess.run(["ar", "rcsD", path, obj], check=True)
+    return app_sdk.digest(path)
+
+
 def model_tools(root: Path, version: str) -> dict:
     # Use the host assembler and linker. Only the target query replies are modelled.
+    model_archive(root / "libgcc.a", "model_gcc")
     for tool in ("gcc", "ar", "ranlib", "strip", "nm", "objcopy", "objdump", "readelf", "as", "ld"):
         executable = root / "bin" / ("x86_64-elf-" + tool)
         script = f'exec {tool} "$@"'
         if tool == "gcc":
-            script = f'''case "$1" in
+            script = f'''case "$*" in
 -dumpmachine) echo x86_64-elf;;
 -dumpfullversion) echo {version};;
+*-print-libgcc-file-name) echo "$(dirname "$0")/../libgcc.a";;
 *) exec gcc -no-pie -Wl,--build-id=none "$@";;
 esac'''
         write(executable, "#!/bin/sh\n" + script + "\n")
@@ -170,7 +206,7 @@ def model_musl(root: Path, tools: dict) -> str:
                          ("crti.o", ""), ("crtn.o", ""), ("puts.o", "int puts(const char *s) { return 0; }")):
         subprocess.run(["cc", "-c", "-xc", "-o", lib / name, "-"], input=source, text=True, check=True)
     subprocess.run(["ar", "rcsD", lib / "libc.a", lib / "puts.o"], check=True)
-    runtime = Path(subprocess.check_output(["gcc", "-print-libgcc-file-name"], text=True).strip())
+    runtime = Path(tools["bindir"]).parent / "libgcc.a"
     record = dict(schema_version=1, version=musl_source.VERSION, architecture="x86_64", mode="debug",
                   archive_sha256=musl_source.source_pin()["archive_sha256"], sources=musl_source.musl_inputs(),
                   status="built-not-executed", native_execution=False, compiler_runtime=dict(sha256=app_sdk.digest(runtime)),
@@ -271,6 +307,23 @@ class ExportTests(unittest.TestCase):
             pin = write(manifest, app_sdk.encoded({**self.manifest, **change}))
             with self.subTest(change=reason), self.assertRaisesRegex(ValueError, reason):
                 app_sdk.admit(root, pin, "x86_64", "debug", 1)
+        for name, field, value in (("libgcc", "version", "0.1"), ("musl", "sha256", "bad")):
+            data = json.loads(app_sdk.encoded(self.manifest))
+            data["components"][name][field] = value
+            pin = write(manifest, app_sdk.encoded(data))
+            with self.subTest(name=name), patch.object(app_sdk, "inventory", return_value=data["files"]), \
+                    self.assertRaisesRegex(ValueError, name):
+                app_sdk.admit(root, pin, "x86_64", "debug", 1)
+        arm = dict(self.manifest, arch="arm32", toolchain=dict(self.manifest["toolchain"], triple="arm-none-eabi"),
+                   driver=dict(self.manifest["driver"], abi_flags=musl_source.FLAGS["arm32"],
+                               user_base="0x10000000", ldflags=["-Wl,--no-enum-size-warning"]))
+        with patch.object(app_sdk, "inventory", return_value=arm["files"]):
+            pin = write(manifest, app_sdk.encoded(arm))
+            with self.assertRaisesRegex(ValueError, "compiler"):
+                app_sdk.admit(root, pin, "arm32", "debug", 1)
+            arm["driver"]["abi_flags"] = [*musl_source.FLAGS["arm32"], "-fno-short-enums"]
+            pin = write(manifest, app_sdk.encoded(arm))
+            app_sdk.admit(root, pin, "arm32", "debug", 1)
 
     def test_export_boundary(self):
         files = self.manifest["files"]
@@ -303,6 +356,24 @@ class ExportTests(unittest.TestCase):
                 archive.write_bytes(data)
         self.assertFalse(args.out.exists())
 
+    def test_path_in_archive_data(self):
+        args = argparse.Namespace(**vars(self.args))
+        args.out = self.root / "leaked"
+        archive = args.desktop_build / "lib/libokgui.a"
+        original = archive.read_bytes()
+        desktop = json.loads((args.desktop_build / "manifest.json").read_bytes())
+        kernel = json.loads((args.kernel_sdk / "manifest.json").read_bytes())
+        try:
+            desktop["libraries"]["lib/libokgui.a"] = model_archive(
+                archive, "path_length", 'extern int puts(const char *); return puts(__FILE__);')
+            with patch.object(kernel_sdk, "validate_sdk", return_value=kernel), \
+                    patch.object(build_desktop, "admit", return_value=desktop), \
+                    self.assertRaisesRegex(ValueError, "libokgui.a contains a build directory"):
+                producer.export(args)
+        finally:
+            archive.write_bytes(original)
+        self.assertFalse(args.out.exists())
+
     def test_optional_cxx(self):
         import build_libstdcxx as cxx
         args = argparse.Namespace(**vars(self.args))
@@ -311,19 +382,22 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires both"):
             producer.export_cxx(args, self.root, {}, "")
         gcc = self.manifest["toolchain"]["sha256"]["gcc"]
-        runtime = self.sdk / app_sdk.USR / "lib/libgcc.a"
+        runtime = args.toolchain / "libgcc.a"
+        default = shared / "runtime-inputs/default-libgcc/libgcc.a"
+        write(default, runtime.read_bytes())
         support = shared / "runtime.a"
-        write(support, b"!<arch>\n")
+        model_archive(support, "model_support")
         for name in ("lib/libc.so", "lib/Scrt1.o", "lib/crti.o", "lib/crtn.o", "include/dlfcn.h", "include/pthread.h"):
             write(shared / app_sdk.USR / name, "shared only")
         common = dict(schema=1, architecture="x86_64", mode="debug", status="built-not-executed")
-        record = dict(**common, version=musl_source.VERSION, loader_path="/lib/ld-musl-model.so.1",
-                      tools={"gcc": {"sha256": gcc}}, files=app_sdk.inventory(shared),
-                      commands=[{"log": "configure.log", "argv": ["LIBCC=" + str(support)]}])
+        shared_record = dict(**common, version=musl_source.VERSION, loader_path="/lib/ld-musl-model.so.1",
+                             tools={"gcc": {"sha256": gcc}}, files=app_sdk.inventory(shared),
+                             commands=[{"log": "configure.log", "argv": [f"LIBCC={default} {support}"]}])
         args.shared_build = shared
-        args.shared_manifest_sha256 = write(shared / "manifest.json", app_sdk.encoded(record))
-        for lib in ("libstdc++.a", "libsupc++.a"):
-            write(hosted / "stage/usr/lib" / lib, b"!<arch>\n")
+        args.shared_manifest_sha256 = write(shared / "manifest.json", app_sdk.encoded(shared_record))
+        libraries = hosted / "stage/usr/lib"
+        model_archive(libraries / "libstdc++.a", "model_cxx")
+        model_archive(libraries / "libsupc++.a", "model_sup")
         headers = hosted / "stage/usr/include/c++" / cxx.VERSION
         write(headers / "vector", "#include <bits/c++config.h>\n")
         write(headers / cxx.HOSTS["x86_64"] / "bits/c++config.h", "// model\n")
@@ -331,22 +405,142 @@ class ExportTests(unittest.TestCase):
                       archive_sha256=json.loads(cxx.PORT.read_bytes())["sha256"], library_dir="stage/usr/lib",
                       shared_manifest_sha256=args.shared_manifest_sha256, files=app_sdk.inventory(hosted),
                       runtime=dict(libgcc=str(runtime), libgcc_sha256=app_sdk.digest(runtime),
-                                   link_libraries=[str(support), str(runtime)]))
+                                   link_libraries=[str(default), str(support), str(runtime)]))
         args.libstdcxx_manifest_sha256 = write(hosted / "manifest.json", app_sdk.encoded(record))
         args.out = self.root / "cxx"
         kernel = json.loads((args.kernel_sdk / "manifest.json").read_bytes())
+        inputs = [runtime, default, support, libraries / "libstdc++.a", libraries / "libsupc++.a"]
+        original = {path: app_sdk.digest(path) for path in inputs}
+        for path in inputs:
+            self.assertIn(os.fsencode(self.root), path.read_bytes())
         with patch.object(kernel_sdk, "validate_sdk", return_value=kernel):
             pin = producer.export(args)
+            repeat = argparse.Namespace(**vars(args))
+            repeat.out = self.root / "elsewhere/repeat"
+            self.assertEqual(producer.export(repeat), pin)
+        self.assertEqual({path: app_sdk.digest(path) for path in inputs}, original)
         sdk = app_sdk.admit(args.out, pin, "x86_64", "debug", 1)
+        self.assertEqual(sdk["cxx"]["runtimes"], ["cxx/runtime-0.a"])
+        for name in (*sdk["files"], "manifest.json"):
+            data = (args.out / name).read_bytes()
+            self.assertNotIn(os.fsencode(self.root), data, name)
+            self.assertEqual(data, (repeat.out / name).read_bytes(), name)
         self.assertNotIn(app_sdk.USR + "lib/libc.so", sdk["files"])
         self.assertNotIn(str(shared), json.dumps(sdk))
         driver = app_build.profile(args.out, sdk, args.toolchain, None, self.root)
         source = self.root / "example.cpp"
-        write(source, "#include <vector>\nint main() { return 0; }\n")
+        write(source, """#include <vector>
+extern "C" int model_gcc(), model_support(), model_cxx();
+int main() { return model_gcc() + model_support() + model_cxx(); }
+""")
         app_build.build(sdk, driver, [source], False, self.root, self.root / "example")
+        sdk["components"]["libstdcxx"]["version"] = "0.1"
+        pin = write(args.out / "manifest.json", app_sdk.encoded(sdk))
+        with self.assertRaisesRegex(ValueError, "libstdc"):
+            app_sdk.admit(args.out, pin, "x86_64", "debug", 1)
         (headers / "vector").write_text("changed")
         with self.assertRaisesRegex(ValueError, "checksum"):
             producer.export_cxx(args, self.root / "refused-headers", driver, gcc)
+        shared_record["files"][str(default.relative_to(shared))] = write(default, support.read_bytes())
+        args.shared_manifest_sha256 = write(shared / "manifest.json", app_sdk.encoded(shared_record))
+        record["shared_manifest_sha256"] = args.shared_manifest_sha256
+        record["files"] = {name: app_sdk.digest(hosted / name) for name in record["files"]}
+        args.libstdcxx_manifest_sha256 = write(hosted / "manifest.json", app_sdk.encoded(record))
+        args.out = self.root / "wrong-runtime"
+        with patch.object(kernel_sdk, "validate_sdk", return_value=kernel), self.assertRaisesRegex(ValueError, "libgcc"):
+            producer.export(args)
+        self.assertFalse(args.out.exists())
+
+    def build_app(self, out, source, name="demo", version="1", gui=False):
+        args = argparse.Namespace(command="build", out=out, sources=[source], gui=gui, name=name, version=version,
+                                  toolchain=self.args.toolchain, ppc_clang=None)
+        with patch.dict(os.environ):
+            app_build.run(self.sdk, self.manifest, args)
+
+    def test_c_startup(self):
+        out = self.root / "ctors"
+        source = self.root / "ctor.c"
+        write(source, """
+static void init(void) {}
+void (*entry)(void) __attribute__((section(".ctors"), used)) = init;
+int main(void) { return 0; }
+""")
+        with self.assertRaisesRegex(ValueError, r"\.ctors"):
+            self.build_app(out, source)
+        self.assertFalse((out / "bin/demo").exists())
+        self.assertFalse((out / "repo/demo-1.okpkg").exists())
+
+    def test_gui_c_dialect(self):
+        source = self.root / "gui.c"
+        write(source, """
+#if __STDC_VERSION__ != 201112L || !defined(__STRICT_ANSI__) || _POSIX_C_SOURCE != 200809L
+#error expected the desktop C profile
+#endif
+int main(void) { return 0; }
+""")
+        self.build_app(self.root / "gui", source, gui=True)
+
+    def test_external_sources(self):
+        source = self.root / "external/file.c"
+        write(source, '#include <stdio.h>\nint main(void) { return puts(__FILE__); }\n')
+        out = self.root / "project/output"
+        out.parent.mkdir()
+        previous = Path.cwd()
+        try:
+            os.chdir(out.parent)
+            self.build_app(out, source)
+        finally:
+            os.chdir(previous)
+        blob = (out / "repo/demo-1.okpkg").read_bytes()
+        self.assertIn(b"/usr/src/source0/file.c", blob)
+        record = json.loads((out / "records/demo-1.okpkg.json").read_bytes())
+        self.assertIn(str(source.parent), record["build_roots"])
+
+    def test_publication(self):
+        out = self.root / "publish"
+        source = self.root / "demo.c"
+        write(source, "int main(void) { return 0; }")
+        self.build_app(out, source, "demo-2")
+        package = out / "repo/demo-2-1.okpkg"
+        record = out / "records/demo-2-1.okpkg.json"
+        program = out / "bin/demo-2"
+        original = [path.read_bytes() for path in (package, record, program)]
+        write(source, "int main(void) { return 1; }")
+        with self.assertRaisesRegex(ValueError, "collision"):
+            self.build_app(out, source, "demo", "2-1")
+        self.assertFalse((out / "bin/demo").exists())
+        self.assertEqual(original, [path.read_bytes() for path in (package, record, program)])
+
+        def check_locked():
+            fd = os.open(out / "repo", os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+
+        replace, index_text = Path.replace, okpkg.index_text
+
+        def publish(path, target):
+            check_locked()
+            return replace(path, target)
+
+        def index(*args):
+            check_locked()
+            return index_text(*args)
+
+        with package.open("rb") as old_package, record.open("rb") as old_record, patch.object(Path, "replace", publish):
+            self.build_app(out, source, "demo-2")
+            self.assertEqual([old_package.read(), old_record.read()], original[:2])
+        self.assertNotEqual(package.read_bytes(), original[0])
+        okpkg.check_producer(package.name, package.read_bytes(), json.loads(record.read_bytes()))
+        with patch.object(okpkg, "index_text", index):
+            okpkg.unsigned_index(out / "repo", "x86_64", 1)
+        snapshot = app_sdk.inventory(out)
+        write(source, "int main(void) { return 2; }")
+        with self.assertRaisesRegex(ValueError, "indexed"):
+            self.build_app(out, source, "demo-2")
+        self.assertEqual(app_sdk.inventory(out), snapshot)
 
     def test_consumer_and_packages(self):
         project = self.root / "consumer"

@@ -153,6 +153,15 @@ def build_unwinder(args, source: Path, shared: Path, compiler: Path, profile: li
     return archive
 
 
+def compiler_flags(cflags: list[str], toolchain: Path, shared: Path, output: Path) -> list[str]:
+    # Keep the shared ABI and linker adapter, but map this build's own inputs.
+    flags = [flag for flag in cflags
+             if not flag.startswith(('-ffile-prefix-map=', '-fdebug-prefix-map=')) and flag not in ('-O2', '-g')]
+    roots = {'os': PROJECT, 'toolchain': toolchain, 'shared-musl': shared, 'libstdcxx': output}
+    return flags + [f'-ffile-prefix-map={path}=/usr/src/{name}'
+                    for name, path in sorted(roots.items(), key=lambda item: len(str(item[1])))]
+
+
 def build(args) -> dict:
     output = args.out.resolve()
     if args.out.is_symlink() or output.exists():
@@ -170,9 +179,7 @@ def build(args) -> dict:
            if key not in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH', 'COMPILER_PATH',
                           'GCC_EXEC_PREFIX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS', 'MAKEFLAGS')}
     env.update(LC_ALL='C', SOURCE_DATE_EPOCH='1708128000')
-    # The shared build's own ABI flags and linker adapter; no PIC requirement here.
-    profile = [flag for flag in manifest['cflags']
-               if not flag.startswith(('-ffile-prefix-map=', '-fdebug-prefix-map=')) and flag not in ('-O2', '-g')]
+    profile = compiler_flags(manifest['cflags'], toolchain, shared, output)
     selection = [f for f in profile if f.startswith('-m') or f in ('-EB', '-G0')] or FLAGS[args.arch]
     builtin = Path(subprocess.check_output([str(compiler), *selection, '-print-file-name=include'],
                                            env=env, text=True).strip())

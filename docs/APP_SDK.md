@@ -79,6 +79,13 @@ The target name is also the package name and exported command. Use lowercase
 letters, digits, `+`, `-` and `_`, starting with a letter or digit. Keep the
 complete `NAME-VERSION.okpkg` filename within 31 bytes.
 
+The rule and `sdk build` compile GUI C sources with `-std=c11` and
+`-D_POSIX_C_SOURCE=200809L`. They map absolute source directories to
+stable names under `/usr/src`, including filenames used by `__FILE__`.
+For C-only programs they reject a nonempty `.ctors` section before
+packaging. Musl runs `.init_array` at startup. Only the C++ link adds
+the startup code that walks `.ctors`.
+
 For a project with its own build system, the same operations are available
 without xmake.
 
@@ -125,6 +132,8 @@ pixel metrics, theme values and public struct layouts can change across
 builds. Do not persist toolkit structs or mix headers and archives across pins.
 
 The window service gives an ordinary program access to its own desktop.
+Clients handling keys directly can distinguish `OK_WINDOW_KEY_FORWARD`
+and `OK_WINDOW_KEY_CONSUME` and report `OK_WINDOW_KEY_DISPATCHED`.
 Launch from a logged-in graphical session so the process inherits
 `OK_DESKTOP`. The session manager, shell and input method have separate
 privileges. Their protocols, seat leases, compositor scene access, the
@@ -135,7 +144,8 @@ They do not extend the target's public headers.
 Hosted C++ is optional and experimental. A non-null `cxx` record identifies
 the installed libstdc++ headers, static archives and support objects.
 `sdk build` accepts `.cc`, `.cpp` and `.cxx` files in C++20 mode on those
-SDKs. There is no stable C++ ABI promise. The existing
+SDKs. The toolkit, search and PNG headers provide C linkage for C++ callers.
+There is no stable C++ ABI promise. The existing
 [hosted C++ results](qualification/HOSTED_LIBSTDCXX.md) used dynamic musl.
 Static exceptions, constructors and threads need separate guest tests.
 The current i386 compiler's types prevent a hosted libstdc++ build. The C
@@ -147,6 +157,10 @@ The guest verifies the signature on `INDEX`, which binds each package's name,
 size and SHA-256. There is no separate per-package signature. To try signing
 locally with a new disposable key, run the following in the example project.
 Use a new repository directory for each signed snapshot.
+The SDK serializes publication with index creation. Before indexing, a
+rebuild can replace its own package and producer record. A different name,
+version, architecture or layout at the same filename fails. Once `INDEX`
+or `INDEX.sig` exists, use a fresh output directory for `sdk build`.
 
 ```sh
 python3 - <<'PY'
@@ -203,9 +217,12 @@ No Kernel SDK files are needed on the application build machine.
 - The manifest records schema, application interface, target, mode, backend,
   package format, kernel version, module ABI, window version and Kernel SDK
   manifest hash. Components record versions, licences and upstream source
-  pins where applicable. Licence files are under `sysroot/usr/share/licenses`.
+  pins where applicable. Admission checks the source SHA-256 format and
+  matches libgcc and libstdc++ versions to the toolchain and C++ records,
+  respectively. Licence files are under `sysroot/usr/share/licenses`.
 - The driver and toolchain records contain ABI flags, target triple, link
-  layout, compiler version and tool hashes. Building binds local executable
+  layout, compiler version and tool hashes. Admission requires the target's
+  exact flags, including int-sized enums on arm32. Building binds local executable
   and builtin-header paths and checks the tools. Use a trusted installation
   of the complete toolchain. The hashes cover the named tools, not every
   compiler subprocess or builtin header.
@@ -241,12 +258,18 @@ before publishing the directory. Record the printed manifest SHA-256.
 - ppc requires `--ppc-clang=FILE`. mips64 requires `--softfp-build=DIR`
   and `--softfp-manifest-sha256=HEX` for the desktop's binary128 supplement.
   The SDK includes the selected libgcc and MIPS64 popcount helpers, plus
-  atomic helpers where needed on mips, ppc and rv32.
+  atomic helpers including 64-bit fetch-XOR on mips, ppc and rv32.
 - To include a completed `xmake libstdcxx-build`, pass `--libstdcxx-build`,
   `--libstdcxx-manifest-sha256`, `--shared-build` and
   `--shared-manifest-sha256` together. The shared build supplies checked
-  compiler runtime inputs. Its loader and shared libc stay out of the SDK.
+  compiler runtime inputs. Its default libgcc copy must match the selected
+  libgcc before stripping and is omitted from the C++ link list. Its loader
+  and shared libc stay out of the SDK.
 
+The hosted C++ build maps its own build, source, toolchain and shared musl
+paths. The exporter strips debug and file symbols from private copies of
+libgcc, the hosted C++ archives and their support libraries before hashing.
+It checks the payload and manifest for producer paths before publication.
 For identical input bytes and tools, repeat the export to a second directory
 and compare manifest hashes. Paths and dates from the build logs stay out of
 the manifest. The private records and configured driver contain local paths

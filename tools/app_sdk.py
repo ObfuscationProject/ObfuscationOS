@@ -17,6 +17,19 @@ TRIPLES = {
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
     "loongarch64": "loongarch64-elf", "mips": "mips-elf", "mips64": "mips64-elf", "ppc": "powerpc-eabi",
 }
+# Admission runs without the producer's musl and desktop recipes.
+ABI_FLAGS = {
+    "i386": ["-m32", "-march=i686"], "x86_64": ["-m64", "-mno-red-zone"],
+    "aarch64": ["-march=armv8-a"], "arm32": ["-march=armv7-a", "-marm", "-mfloat-abi=soft", "-fno-short-enums"],
+    "rv64": ["-march=rv64gc", "-mabi=lp64d"], "rv32": ["-march=rv32gc", "-mabi=ilp32d"],
+    "loongarch64": ["-march=loongarch64", "-mabi=lp64d", "-msimd=none", "-mno-explicit-relocs"],
+    "mips": ["-march=mips32r2", "-mabi=32", "-EB", "-mhard-float", "-mabicalls", "-G0"],
+    "mips64": ["-march=mips64r2", "-mabi=64", "-EB", "-mhard-float", "-mabicalls", "-G0"],
+    "ppc": ["-mcpu=8548", "-msoft-float", "-mlong-double-64", "-msdata=none"],
+}
+LDFLAGS = {"arm32": ["-Wl,--no-enum-size-warning"], "mips64": ["-Wl,--oformat=elf64-bigmips"]}
+DEFINES = ["-D__linux__=1", "-D__linux=1", "-D__unix__=1", "-D__unix=1", "-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]
+PPC_FLAGS = ["--target=powerpc-linux-musl", "-mcpu=8548", "-msoft-float", "-mlong-double-64", "-ftls-model=local-exec"]
 TOOLS = ("gcc", "as", "ld", "ar", "ranlib", "strip")
 HOST_FILES = (
     "tools/app_sdk.py", "tools/app_build.py", "tools/musl_cc.py", "tools/static_elf.py",
@@ -113,12 +126,10 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
                 type(kernel["abi"]) is not int or kernel["abi"] < 1 or not kernel["version"] or
                 type(kernel["window_version"]) is not int or kernel["window_version"] != 3):
             raise ValueError("kernel SDK identity mismatch")
-        for field in ("abi_flags", "defines", "ldflags"):
-            if not isinstance(driver[field], list) or not all(isinstance(arg, str) for arg in driver[field]):
-                raise ValueError(f"invalid driver flags: {field}")
-        if (tools["triple"] != TRIPLES[arch] or not tools["version"] or
+        if (tools["triple"] != TRIPLES[arch] or not isinstance(tools["version"], str) or not tools["version"] or
                 any(not re.fullmatch("[0-9a-f]{64}", tools["sha256"][tool]) for tool in TOOLS) or
-                not driver["abi_flags"] or not {"-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"}.issubset(driver["defines"]) or
+                driver["abi_flags"] != ABI_FLAGS[arch] or driver["defines"] != DEFINES or
+                driver["ldflags"] != LDFLAGS.get(arch, []) or
                 type(driver["elf_abi_version"]) is not int or
                 driver["elf_abi_version"] != int(arch in ("mips", "mips64")) or
                 driver["user_base"] != ("0x10000000" if arch in ("aarch64", "arm32") else "0x40000000") or
@@ -126,7 +137,7 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
             raise ValueError("application SDK compiler profile mismatch")
         if arch == "ppc":
             frontend = driver["frontend"]
-            if (frontend["target"] != "powerpc-unknown-linux-musl" or "-msoft-float" not in frontend["flags"] or
+            if (frontend["target"] != "powerpc-unknown-linux-musl" or frontend["flags"] != PPC_FLAGS or
                     not frontend["version"] or not re.fullmatch("[0-9a-f]{64}", frontend["sha256"])):
                 raise ValueError("invalid ppc frontend")
         required = required_files(arch, data["cxx"])
@@ -138,8 +149,16 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
         if data["cxx"] is not None:
             components.append("libstdcxx")
         for name in components:
-            if not data["components"][name]["version"] or not data["components"][name]["license"]:
+            component = data["components"][name]
+            if (not isinstance(component["version"], str) or not component["version"] or
+                    not isinstance(component["license"], str) or not component["license"]):
                 raise ValueError(f"incomplete SDK component: {name}")
+            if name not in ("ObfuscationOS", "libgcc") and not re.fullmatch("[0-9a-f]{64}", component["sha256"]):
+                raise ValueError(f"invalid SDK component source SHA-256: {name}")
+        if data["components"]["libgcc"]["version"] != tools["version"]:
+            raise ValueError("libgcc version mismatch")
+        if data["cxx"] is not None and data["components"]["libstdcxx"]["version"] != data["cxx"]["version"]:
+            raise ValueError("libstdc++ version mismatch")
     except (KeyError, TypeError) as error:
         raise ValueError("incomplete SDK manifest") from error
     actual = inventory(root)
