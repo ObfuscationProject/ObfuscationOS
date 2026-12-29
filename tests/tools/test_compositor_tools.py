@@ -5,6 +5,7 @@ tests/compositor/run_host_tests.py and the guest gate scripts/test_compositor.py
 
 import argparse
 import hashlib
+import io
 import importlib
 import importlib.util
 import json
@@ -30,6 +31,24 @@ harness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(harness)
 
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+
+
+class ObjectTests(unittest.TestCase):
+    def test_parallel_compile_order_and_failure(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, OK_GUI_JOBS="2"):
+            work = Path(directory)
+            # Simulate two compiler commands without invoking a compiler.
+            driver = [sys.executable, "-c", "import sys; print(sys.argv[-3]); sys.exit(int('bad.c' in sys.argv))"]
+            log = io.StringIO()
+            builder = build_compositor.Builder(driver, "ar", work, log, False, False)
+            paths = builder.objects("ok", [Path("z.c"), Path("a.c")], [])
+            self.assertEqual([p.name for p in paths], ["z.o", "a.o"])
+            self.assertEqual([c[-3] for c in builder.commands], ["z.c", "a.c"])
+            with self.assertRaises(subprocess.CalledProcessError):
+                builder.objects("failed", [Path("first.c"), Path("bad.c")], [])
+            self.assertEqual(log.getvalue().splitlines().count("bad.c"), 1)
+            with self.assertRaisesRegex(ValueError, "collision"):
+                builder.objects("collision", [Path("same.c"), Path("same.c")], [])
 
 
 @unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")

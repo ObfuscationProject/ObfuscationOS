@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -109,6 +110,16 @@ GREETER = ("OK_GREETER frame={} secret={} digest={} mode={} message=none confirm
 
 
 class MarkerTests(unittest.TestCase):
+    def test_stable_screen_difference_is_final(self):
+        import test_desktop_shell as gate
+        guest = Mock(out=ROOT)
+        frame = Mock(line="stable")
+        with patch.object(shell, "frames", return_value=[frame]), patch.object(shell, "run_reference"), \
+                patch.object(shell, "compare_screen", side_effect=AssertionError("mismatch")) as compare:
+            with self.assertRaisesRegex(AssertionError, "mismatch"):
+                gate.Guest.screen(guest, "sample", {"panel": (0, 0)}, [])
+            compare.assert_called_once()
+
     def test_frames(self):
         text = "\n".join(["OK_DESKTOP ready", PANEL, GREETER.format(1, "empty", "0x0000000b", "login"), PANEL[:40]])
         frames = shell.frames(text, None, (1024, 768))
