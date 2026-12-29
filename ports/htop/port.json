@@ -1,0 +1,22 @@
+{
+  "name": "htop",
+  "version": "3.4.1",
+  "archive": "htop-3.4.1.tar.xz",
+  "url": "https://github.com/htop-dev/htop/releases/download/3.4.1/htop-3.4.1.tar.xz",
+  "sha256": "904f7d4580fc11cffc7e0f06895a4789e0c1c054435752c151e812fead9f6220",
+  "license": "GPL-2.0-or-later",
+  "depends": [
+    "musl",
+    "ncurses"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py",
+    "skip_symlinks": [
+      "htop-3.4.1/README"
+    ]
+  },
+  "notes": "Linux process viewer. Start with threads hidden because procfs lacks the per-thread subtree. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

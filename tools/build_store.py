@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import sys
@@ -40,6 +41,8 @@ def unpack(port: dict, archives: Path, out: Path) -> Path:
         port = {**port, "name": "sqlite-autoconf", "version": version}
     if port["name"] == "lua51":
         port = {**port, "name": "lua"}
+    if "source_version" in port["build"]:
+        port = {**port, "version": port["build"]["source_version"]}
     top = ports.admit_archive(archive, port)
     ports.extract(archive, out / "source")
     return out / "source" / top
@@ -122,7 +125,7 @@ TERMINALS = ("vt100", "xterm", "xterm-256color")
 TERMINFO = "/var/pkg/store/nano/cur/files/share/terminfo"
 
 
-def build_ncurses(b: Build, ncurses: Path, terminfo: str):
+def build_ncurses(b: Build, ncurses: Path, terminfo: str, terminals=TERMINALS):
     host, target, info = (b.out / name for name in ("host", "target", "terminfo"))
     for directory in (host, target, info):
         directory.mkdir()
@@ -132,7 +135,7 @@ def build_ncurses(b: Build, ncurses: Path, terminfo: str):
     b.log.run([ncurses / "configure", *options], host)
     b.log.run(["make", "-C", "include"], host)
     b.log.run(["make", "-C", "progs", "tic"], host)
-    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(TERMINALS), ncurses / "misc/terminfo.src"], host)
+    b.log.run([host / "progs/tic", "-o", info, "-e", ",".join(terminals), ncurses / "misc/terminfo.src"], host)
 
     shim = b.shim()
     tools = ["env", f"CC={shim}", "BUILD_CC=gcc", f"AR={b.prefix}ar", f"RANLIB={b.prefix}ranlib",
@@ -147,7 +150,7 @@ def build_ncurses(b: Build, ncurses: Path, terminfo: str):
     if not library.is_file():
         raise ValueError("missing static ncursesw")
     files = {"share/licenses/ncurses/COPYING": ncurses / "COPYING"}
-    for name in TERMINALS:
+    for name in terminals:
         entry = info / name[0] / name
         if entry.read_bytes()[:2] not in (b"\x1a\x01", b"\x1e\x02"):
             raise ValueError(f"invalid terminfo entry for {name}")
@@ -177,16 +180,20 @@ TLS_INPUTS = [*FETCH, NET / "net.h", PROTO / "include/netproto/netproto.h", TLS_
               TLS_DIR / "store_entropy.c", ROOT / "ports/cacert/NOTICE", ROOT / "LICENSE"]
 
 
-def mbedtls(b: Build, source: Path, cacert: Path):
-    flags = [f"-I{TLS_DIR}", '-DMBEDTLS_USER_CONFIG_FILE="store_config.h"']
+def tls_libraries(b: Build, source: Path, flags):
     shim = b.shim(flags)
     lib = source / "library"
     b.log.run(["make", "static", f"CC={shim}", f"AR={b.prefix}ar", "ARFLAGS=rcsD",
                "CFLAGS=" + " ".join(b.flags)], lib)
+    return [lib / name for name in ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a")]
+
+
+def mbedtls(b: Build, source: Path, cacert: Path):
+    flags = [f"-I{TLS_DIR}", '-DMBEDTLS_USER_CONFIG_FILE="store_config.h"']
+    libraries = tls_libraries(b, source, flags)
     flags += [f"-I{source}/include", f"-I{NET}", f"-I{PROTO}/include"]
     entropy = b.compile(TLS_DIR / "store_entropy.c", flags)
-    libraries = [lib / name for name in ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a")]
-    b.log.run([b.prefix + "ar", "rcsD", libraries[-1], entropy], lib)
+    b.log.run([b.prefix + "ar", "rcsD", libraries[-1], entropy], source / "library")
     objects = [b.compile(path, flags) for path in FETCH]
     fetch = b.program("https-fetch", [*objects, *libraries])
     # Some PSA header names exceed the package format's component limit.
@@ -208,6 +215,170 @@ def mbedtls(b: Build, source: Path, cacert: Path):
     return files
 
 
+def prefix(name):
+    return f"/var/pkg/store/{name}/cur/files"
+
+
+def configure(b, source, *options, cppflags="", ldflags="", variables=(), flags=()):
+    # Extraction order must not make Automake regenerate the release files.
+    epoch = int(b.log.env["SOURCE_DATE_EPOCH"])
+    for path in source.rglob("*"):
+        if path.is_file():
+            os.utime(path, (epoch, epoch))
+    # The libevent and tmux config.sub releases predate LoongArch.
+    if b.profile["arch"] == "loongarch64" and source.name.startswith(("tmux-", "libevent-")):
+        variables = (*variables, "ac_cv_host=loongarch64-unknown-linux-musl")
+    tools = ["env", f"CC={b.shim(flags)}", f"AR={b.prefix}ar", f"RANLIB={b.prefix}ranlib",
+             f"NM={b.prefix}nm", f"STRIP={b.prefix}strip", "PKG_CONFIG=false", "CFLAGS=" + " ".join(b.flags),
+             f"CPPFLAGS={cppflags}", f"LDFLAGS=-static -Wl,--gc-sections {ldflags}", *variables]
+    b.log.run([*tools, "./configure", "--build=x86_64-pc-linux-gnu", f"--host={b.linux_target}",
+               "--prefix=/usr", *options], source)
+
+
+def http_client(b, name, source, mbedtls, cacert, zlib):
+    flags = [f"-I{ROOT}/ports/curl", '-DMBEDTLS_USER_CONFIG_FILE="tls.h"']
+    libraries = tls_libraries(b, mbedtls, flags)
+    b.log.run(["env", f"CC={b.shim()}", f"AR={b.prefix}ar", f"RANLIB={b.prefix}ranlib",
+               "CFLAGS=" + " ".join(b.flags), "./configure", "--static"], zlib)
+    b.log.run(["make", "libz.a"], zlib)
+    root = prefix(name)
+    configure(b, source, "--disable-shared", "--enable-static", "--with-mbedtls", "--with-zlib",
+              "--without-libpsl", "--without-libidn2", "--without-libssh2", "--without-nghttp2",
+              "--without-brotli", "--without-zstd", "--disable-ldap", "--disable-ldaps", "--disable-docs",
+              "--disable-manual", "--disable-threaded-resolver", "--without-ca-path",
+              f"--with-ca-bundle={root}/share/cacert.pem",
+              cppflags=f"-I{mbedtls}/include -I{zlib}", ldflags=f"-L{mbedtls}/library -L{zlib}", flags=flags)
+    b.log.run(["make", "-C", "lib", "libcurl.la"], source)
+    return [source / "lib/.libs/libcurl.a", *libraries, zlib / "libz.a"], {"share/cacert.pem": cacert}
+
+
+def curl(b, source, mbedtls, cacert, zlib):
+    _, files = http_client(b, "curl", source, mbedtls, cacert, zlib)
+    b.log.run(["make", "-C", "src", "curl"], source)
+    files["bin/curl"] = b.strip("curl", source / "src/curl")
+    return files
+
+
+def git(b, source, curl, mbedtls, cacert, zlib):
+    libs, files = http_client(b, "git", curl, mbedtls, cacert, zlib)
+    root = prefix("git")
+    b.log.run(["make", "git", "git-remote-http", f"prefix={root}", f"gitexecdir={root}/libexec",
+               f"CC={b.shim()}", f"AR={b.prefix}ar", "CFLAGS=" + " ".join(b.flags),
+               f"CPPFLAGS=-I{zlib}", f"LDFLAGS=-static -Wl,--gc-sections -L{zlib}",
+               "CURL_CONFIG=false", f"CURL_CFLAGS=-I{curl}/include", "CURL_LDFLAGS=" + " ".join(map(str, libs)),
+               "NO_REGEX=1", "NO_OPENSSL=1", "NO_EXPAT=1", "NO_GETTEXT=1", "NO_PERL=1", "NO_PYTHON=1", "NO_TCLTK=1",
+               "NO_STRLCPY=", "HAVE_SYNC_FILE_RANGE=", "uname_S=Linux", "uname_R=musl",
+               "HOST_CPU=" + b.linux_target.split("-")[0]], source)
+    files["bin/git"] = b.strip("git", source / "git")
+    files["libexec/git-remote-http"] = b.strip("git-remote-http", source / "git-remote-http")
+    files["libexec/git-remote-https"] = "git-remote-http"
+    for helper in ("upload-pack", "receive-pack", "upload-archive"):
+        files["libexec/git-" + helper] = "../bin/git"
+    files["share/git-core/templates/description"] = source / "templates/description"
+    return files
+
+
+HTTP_NOTICES = {"curl/COPYING": "COPYING", "mbedtls/LICENSE": "LICENSE", "zlib/LICENSE": "LICENSE",
+                "cacert/NOTICE": ROOT / "ports/cacert/NOTICE"}
+HTTP_INPUTS = (ROOT / "ports/curl/tls.h", ROOT / "ports/cacert/NOTICE")
+
+
+def terminal(b, source, ncurses, libevent=None):
+    name = source.name.split("-")[0]
+    _, _, target, _, files = build_ncurses(b, ncurses, prefix(name) + "/share/terminfo",
+                                            TERMINALS + ("screen", "screen-256color", "tmux", "tmux-256color"))
+    includes, links = f"-I{target}/include", f"-L{target}/lib"
+    if name in ("htop", "tmux"):
+        (target / "include/ncurses.h").symlink_to("curses.h")
+    if name == "tmux":
+        configure(b, libevent, "--disable-shared", "--disable-openssl", "--disable-samples",
+                  "--disable-libevent-regress", "--disable-gcc-warnings")
+        b.log.run(["make", "include/event2/event-config.h"], libevent)
+        b.log.run(["make", "libevent_core.la"], libevent)
+        configure(b, source, "--enable-static", "--disable-utf8proc", "--disable-systemd",
+                  cppflags=includes, ldflags=links,
+                  variables=(f"LIBEVENT_CORE_CFLAGS=-I{libevent}/include",
+                             f"LIBEVENT_CORE_LIBS={libevent}/.libs/libevent_core.a",
+                             f"LIBNCURSESW_CFLAGS={includes}", "LIBNCURSESW_LIBS=-lncursesw"))
+    elif name == "htop":
+        includes += f" -I{HTOP_INCLUDE}"
+        # procfs has process records but no /proc/PID/task/PID/stat.
+        files["etc/htoprc"] = HTOP_INCLUDE.parent / "htoprc"
+        configure(b, source, "--enable-static", "--disable-sensors", "--disable-capabilities",
+                  "--disable-delayacct", "--disable-hwloc", "--with-proc=/proc",
+                  f"--sysconfdir={prefix(name)}/etc", cppflags=includes, ldflags=links,
+                  variables=(f"CURSES_CFLAGS={includes}", "CURSES_LIBS=-lncursesw"))
+    else:
+        configure(b, source, cppflags=includes, ldflags=links)
+    # The freestanding GCC linker has no -rdynamic.
+    options = ["AM_LDFLAGS="] if name == "htop" else []
+    b.log.run(["make", *options, name], source)
+    files[f"bin/{name}"] = b.strip(name, source / name)
+    return files
+
+
+def gnu_make(b, source):
+    configure(b, source, "--disable-nls", "--disable-load", "--without-guile", "--disable-posix-spawn")
+    b.log.run(["make", "-C", "lib"], source)
+    b.log.run(["make", "make"], source)
+    return {"bin/make": b.strip("make", source / "make")}
+
+
+def tree(b, source):
+    b.log.run(["make", f"CC={b.shim()}", "CFLAGS=" + " ".join(b.flags),
+               "LDFLAGS=-static -Wl,--gc-sections"], source)
+    return {"bin/tree": b.strip("tree", source / "tree")}
+
+
+HTOP_INCLUDE = ROOT / "ports/htop/include"
+CURSES_NOTICE = {"ncurses/COPYING": "COPYING"}
+
+
+TCC_PORT = ROOT / "ports/tcc"
+TCC_MUSL = ("crt1.o", "crti.o", "crtn.o", "libc.a", "libm.a", "libpthread.a", "librt.a", "libdl.a")
+TCC_RUNTIME = {
+    "i386": ("libtcc1.c", "alloca86.S", "alloca86-bt.S"),
+    "x86_64": ("libtcc1.c", "alloca86_64.S", "alloca86_64-bt.S", "va_list.c"),
+    "arm32": ("libtcc1.c", "armeabi.c", "alloca-arm.S", "armflush.c"),
+    "aarch64": ("lib-arm64.c",),
+}
+
+
+def tcc(b, source):
+    arch = b.profile["arch"]
+    root = prefix("tcc")
+    required = {"include/stdio.h", *("lib/" + name for name in TCC_MUSL)}
+    if any("sysroot/usr/" + name not in b.musl_files for name in required):
+        raise ValueError("TinyCC needs the complete static musl development files")
+    # Use {B} throughout so one -B relocates both the compiler and musl.
+    config = {"TCC_VERSION": (source / "VERSION").read_text().strip(), "CONFIG_TCCDIR": root + "/lib",
+              "CONFIG_TCC_SYSINCLUDEPATHS": "{B}/include:{B}/../include",
+              "CONFIG_TCC_LIBPATHS": "{B}", "CONFIG_TCC_CRTPREFIX": "{B}"}
+    (source / "config.h").write_text("".join(f'#define {key} "{value}"\n' for key, value in config.items()))
+    flags = ["-DONE_SOURCE=1", "-DTCC_MUSL", f"-I{TCC_PORT}", "-DSTORE_BASE=" + b.profile["user_base"]]
+    if arch == "arm32":
+        # Auto-detection in 0.9.27 assumes the hard-float calling convention.
+        flags.extend(("-DTCC_TARGET_ARM", "-DTCC_ARM_EABI", "-DTCC_ARM_VFP"))
+    files = {"bin/tcc": b.program("tcc", [b.compile(source / "tcc.c", flags)])}
+    if arch == "arm32":
+        runtime = b.compiler_runtime
+        if not runtime or ports.digest(Path(runtime["path"])) != runtime["sha256"]:
+            raise ValueError("arm32 musl compiler runtime mismatch")
+        files["lib/libgcc.a"] = b.out / "libgcc.a"
+        b.log.run([b.prefix + "strip", "-g", "-x", "-D", "-o", files["lib/libgcc.a"], runtime["path"]], b.out)
+    runtime = [b.compile(source / "lib" / name, []) for name in TCC_RUNTIME[arch]]
+    files["lib/libtcc1.a"] = b.library("libtcc1.a", runtime)
+    for path in sorted((source / "include").glob("*.h")):
+        files["lib/include/" + path.name] = path
+    for name in b.musl_files:
+        if name.startswith("sysroot/usr/include/"):
+            member = name.removeprefix("sysroot/usr/include/")
+            files["include/" + member] = Path(b.profile["include"]) / member
+    for name in TCC_MUSL:
+        files["lib/" + name] = Path(b.profile["lib"]) / name
+    return files
+
+
 @dataclass(frozen=True)
 class Recipe:
     build: Callable
@@ -215,9 +386,28 @@ class Recipe:
     # Paths under share/licenses and their sources in the named port or OS tree.
     notices: dict[str, str | Path]
     inputs: tuple[Path, ...] = ()
+    offered: tuple[str, ...] = tuple(ARCH_TRIPLES)
 
 
 RECIPES = {
+    "tcc": Recipe(tcc, "Tiny C Compiler with static musl development files",
+                  {"tcc/COPYING": "COPYING", "tcc/NOTICES": TCC_PORT / "NOTICES", "tcc/GPL-2": TCC_PORT / "GPL-2",
+                   "tcc/GPL-3": ROOT / "LICENSE", "tcc/COPYING.RUNTIME": TCC_PORT / "COPYING.RUNTIME"},
+                  (TCC_PORT / "run.h",), tuple(TCC_RUNTIME)),
+    "tmux": Recipe(terminal, "tmux terminal multiplexer",
+                   {**CURSES_NOTICE, "tmux/COPYING": "COPYING", "tmux/NOTICES": ROOT / "ports/tmux/NOTICES",
+                    "libevent/LICENSE": "LICENSE"}),
+    "htop": Recipe(terminal, "htop interactive process viewer",
+                   {**CURSES_NOTICE, "htop/COPYING": "COPYING", "htop/AUTHORS": "AUTHORS"},
+                   (HTOP_INCLUDE / "linux/capability.h", HTOP_INCLUDE.parent / "htoprc")),
+    "less": Recipe(terminal, "less terminal pager", {**CURSES_NOTICE, "less/LICENSE": "LICENSE"}),
+    "make": Recipe(gnu_make, "GNU Make build tool", {"make/COPYING": "COPYING", "make/AUTHORS": "AUTHORS"}),
+    "tree": Recipe(tree, "tree directory listing", {"tree/LICENSE": "LICENSE"}),
+    "curl": Recipe(curl, "curl with Mbed TLS and Mozilla roots", HTTP_NOTICES, HTTP_INPUTS),
+    "git": Recipe(git, "Git version control with HTTPS transport",
+                  {**HTTP_NOTICES, "git/COPYING": "COPYING", "git/sha1dc.txt": "sha1dc/LICENSE.txt",
+                   "git/reftable.txt": "reftable/LICENSE", "git/NOTICES": ROOT / "ports/git/NOTICES",
+                   "git/LGPL-2.1": ROOT / "ports/git/LGPL-2.1"}, HTTP_INPUTS),
     "neovim": Recipe(build_neovim.neovim, "Neovim editor with Lua and Tree-sitter", build_neovim.NOTICES,
                      tuple(build_neovim.INPUTS)),
     "sqlite": Recipe(sqlite, "SQLite library and command line shell", {"sqlite/NOTICE": "sqlite3.h"}),
@@ -244,8 +434,11 @@ def package(out: Path, port: dict, arch: str, files: dict) -> dict:
     for name, source in files.items():
         target = tree / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-        target.chmod(0o755 if name in exports else 0o644)
+        if isinstance(source, str):
+            target.symlink_to(source)
+        else:
+            shutil.copyfile(source, target)
+            target.chmod(0o755 if name in exports or name.startswith("libexec/") else 0o644)
     for directory in (tree, *(p for p in tree.rglob("*") if p.is_dir())):
         directory.chmod(0o755)
     name, version = port["name"], port["version"]
@@ -282,6 +475,8 @@ def prepare(args):
     b = Build(out, profile, prefix, [sys.executable, "-B", musl_cc.__file__, driver], log)
     b.linux_target = tools["linux_target"]
 
+    b.musl_files = sysroot.get("files", {})
+    b.compiler_runtime = sysroot.get("compiler_runtime")
     b.musl_archive = sysroot["archive_sha256"]
     return b, {"schema_version": 1, "architecture": args.arch, "mode": args.mode,
                "musl_manifest_sha256": ports.digest(musl / "manifest.json"), "toolchain": tools, "frontend": frontend,
@@ -291,6 +486,8 @@ def prepare(args):
 
 
 def build(args):
+    if args.arch not in RECIPES[args.name].offered:
+        raise ValueError(f"{args.name} is not offered on {args.arch}")
     descriptors = ports.load()
     port = descriptors[args.name]
     b, manifest = prepare(args)
@@ -299,6 +496,7 @@ def build(args):
     inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "package_seed.py",
                                                 "release_paths.py", "static_elf.py")]
     inputs.extend(recipe.inputs)
+    inputs.extend(path for path in recipe.notices.values() if isinstance(path, Path))
     names = ports.order(descriptors, [args.name])
     manifest.update(name=args.name + "-package", version=port["version"],
                     **ports.target_inputs(ports.source_hashes(inputs, names)),
@@ -347,7 +545,10 @@ def build_all(args):
               "executed": False, "packages": {}}
     producers = {}
     try:
-        for name in RECIPES:
+        for name, recipe in RECIPES.items():
+            if args.arch not in recipe.offered:
+                report.setdefault("not_offered", []).append(name)
+                continue
             report["packages"][name] = {"status": "build-failed"}
             options = argparse.Namespace(**{**vars(args), "name": name, "out": out / name})
             manifest = build(options)

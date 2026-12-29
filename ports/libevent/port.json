@@ -1,0 +1,18 @@
+{
+  "name": "libevent",
+  "version": "2.1.12-stable",
+  "archive": "libevent-2.1.12-stable.tar.gz",
+  "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
+  "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb",
+  "license": "BSD-3-Clause",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Private static event loop for tmux. No OpenSSL dependency. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+}

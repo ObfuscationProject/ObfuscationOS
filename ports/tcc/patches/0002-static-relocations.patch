@@ -1,0 +1,26 @@
+Reason: The musl startup objects and GCC use PLT calls. Static output must
+bind calls directly and apply GOT data relocations before dropping sections.
+Upstream state: local fix for the 0.9.27 linker, not submitted.
+
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -1035,6 +1035,10 @@
+             gotplt_entry = gotplt_entry_type(type);
+             sym_index = ELFW(R_SYM)(rel->r_info);
+             sym = &((ElfW(Sym) *)symtab_section->data)[sym_index];
++
++            /* Static calls have no dynamic resolver or PLT trampoline. */
++            if (s1->static_link && code_reloc(type))
++                continue;
+ 
+             if (gotplt_entry == NO_GOTPLT_ENTRY) {
+                 continue;
+@@ -1833,7 +1837,7 @@
+     for(i = 1; i < s1->nb_sections; i++) {
+         s = s1->sections[i];
+ #if defined(TCC_TARGET_I386) || defined(TCC_MUSL)
+-        if (s->reloc && s != s1->got && (s->sh_flags & SHF_ALLOC)) //gr
++        if (s->reloc && (s1->static_link || s != s1->got) && (s->sh_flags & SHF_ALLOC))
+         /* On X86 gdb 7.3 works in any case but gdb 6.6 will crash if SHF_ALLOC
+         checking is removed */
+ #else

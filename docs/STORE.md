@@ -1,8 +1,9 @@
 # Additional store packages
 
 These optional programs use pinned upstream sources and static musl 1.2.5 on
-all ten profiles. A signed product seed can offer them offline without
-preinstalling them. [PACE](PACE.md) carries a native platform patch series and
+all ten profiles, with the [TinyCC exceptions](#tinycc) below. A signed
+product seed can offer them offline without preinstalling them.
+[PACE](PACE.md) carries a native platform patch series and
 uses the static libraries in the shared musl sysroot. The other recipes below
 use the [static musl build](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
@@ -14,6 +15,14 @@ Descriptors stay planned with no qualified profiles until guest runs.
 | nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and three terminfo entries |
 | neovim | `tools/ports.py order neovim` | Neovim 0.13.0, `nvim`, Lua 5.1, eight static parsers and a compact runtime |
 | mbedtls | mbedtls, cacert | Mbed TLS 3.6.8, Mozilla roots dated 2026-12-03 and `https-fetch` |
+| git | git, curl, mbedtls, cacert, zlib | Git 2.50.1, pack helpers and HTTP(S) transport |
+| curl | curl, mbedtls, cacert, zlib | curl 8.15.0 and Mozilla roots |
+| tmux | tmux, libevent, ncurses | tmux 3.5a (package 3.5-1), libevent 2.1.12-stable |
+| less | less, ncurses | less 679 |
+| make | make | GNU Make 4.4.1 |
+| tree | tree | tree 2.2.1 |
+| htop | htop, ncurses | htop 3.4.1 and default process view |
+| tcc | tcc, musl | TinyCC 0.9.27, musl headers, startup objects and static libraries. See [availability](#tinycc). |
 | pace | pace, libstdcxx, openssl, zlib, cacert, tomlplusplus, doctest | PACE 1.3.11, paced, pace-get, static SDK and roots |
 
 ## Build and verify
@@ -21,15 +30,16 @@ Descriptors stay planned with no qualified profiles until guest runs.
 For PACE follow [the offline C++ build](PACE.md#offline-build) with
 `tools/build_pace.py`. Its package uses the same guest runner and producer
 record. Keep the test fixtures beside the package for that run. The
-following build commands cover the other five recipes.
+following build commands cover the recipes in `tools/build_store.py`.
 
-The descriptor notes link to published hashes. Verify each URL, release and
-SHA-256 against upstream before qualification. Fetch rechecks the bytes.
+The command-line ports use pins from the offline `ports4/SHA256SUMS`.
+Verify each URL, release and SHA-256 against upstream before qualification.
+Fetch rechecks the bytes.
 Use a checkout with the new descriptors tracked, as required by the ports
 inventory check, or an exported source tree.
 
 ```sh
-for name in $(python3 -B tools/ports.py order sqlite lua nano neovim mbedtls); do
+for name in $(python3 -B tools/ports.py order sqlite lua nano neovim mbedtls git curl tmux less make tree htop tcc); do
     python3 -B tools/ports.py fetch --name "$name" --dir ARCHIVES
 done
 python3 -B tools/build_store.py --name all --arch x86_64 --mode release \
@@ -42,7 +52,7 @@ Supply the matching `--ppc-clang` on ppc and both `--softfp-build` and
 `--softfp-manifest-sha256` on mips64. The tool builds serially, checks stripped static Linux executables
 and tests the combined repository with the guest format parser. It stops
 on the first error. Check `OUT/report.json` for the overall status, package
-paths, sizes and hashes. Each `OUT/NAME/manifest.json` records commands,
+paths, sizes, hashes and any `not_offered` entries. Each `OUT/NAME/manifest.json` records commands,
 inputs and the private `package.producer` record.
 
 Use `OUT/packages` as the repository and `OUT/catalogue.json` as the private
@@ -55,6 +65,18 @@ Keep the pinned archives for [release packaging](RELEASES.md).
 
 The active package root is `/var/pkg/store/NAME/cur/files`. Only commands are
 exported. See `share/licenses` there for upstream notices, including musl.
+These commands have no window or launcher entry. Each source dependency
+is declared in `port.json`. The signed producer record covers its transitive
+closure. Libraries are linked privately and data is installed alongside
+each consumer so there is no installation order or shared runtime upgrade.
+Retain the complete pinned sources, patches, local inputs and rebuild
+instructions with the release, including what is needed to relink.
+
+For a reproducibility check run the same command in two fresh directories
+using the same inputs and compare each pair of `.okpkg` files with `cmp`.
+The build fixes the release file timestamps used by Automake, maps compiler
+paths and checks the final bytes against the producer roots. Compare the
+packages separately from private manifests, logs and test keys.
 
 Run `python3 -B tests/tools/test_build_store.py` on the host. For each
 package and architecture, use a fresh journalled rootfs-ext4 built with
@@ -183,7 +205,7 @@ need to establish that these operations work together under load.
 | File watches | inotify_init1, inotify_add_watch and inotify_rm_watch are absent (ENOSYS). The automatic file watcher plugin is omitted. Use `:checktime` for external changes. Plugins requesting native watches can fail. |
 | I/O submission | io_uring_setup, io_uring_enter and io_uring_register are absent (ENOSYS). Failed setup falls back to direct epoll_ctl and synchronous or worker-thread filesystem calls. Filesystem SQPOLL is optional. |
 | Metadata | All profiles route the 256-byte statx ABI, including AT_EMPTY_PATH and AT_SYMLINK_NOFOLLOW. libuv can fall back to stat, lstat or fstat on ENOSYS, EINVAL, EPERM or EOPNOTSUPP. Check file modes, sizes and timestamps when editing. |
-| Procfs | The Linux-style `/proc/self/exe` and `/proc/self/fd/N` links are missing. Neovim can resolve argv[0] through PATH for re-exec. musl ttyname_r can fail, so libuv uses the inherited TTY descriptor with blocking writes. Keep `/usr/pkg/bin` in PATH. |
+| Procfs | The kernel supplies `/proc/self/fd/N` descriptor links. It lacks `/proc/self/exe`. Neovim can resolve argv[0] through PATH for re-exec. libuv can use the inherited TTY descriptor with blocking writes. Keep `/usr/pkg/bin` in PATH. |
 
 ## Mbed TLS and HTTPS
 
@@ -226,3 +248,118 @@ networked guest with synchronized time, fetch a known file from a trusted
 HTTPS server and compare its digest. Repeat with a wrong hostname, an
 expired certificate and an untrusted issuer. Each must fail and preserve
 the previous file. Also check a truncated response and a redirect.
+
+## Git and curl
+
+Install either package independently with `admin pkg install git` or
+`admin pkg install curl`. Git omits Perl, Python, Tcl/Tk, gettext, Expat
+and OpenSSL. It uses the bundled regex implementation for REG_STARTEND.
+The private `libexec` directory contains the HTTP transport, its HTTPS
+alias and links for upload-pack, receive-pack and upload-archive. The
+package includes the description template and no sample hooks.
+
+Both programs link libcurl with zlib and the portable Mbed TLS configuration
+in `ports/curl/tls.h`. They use the upstream system entropy source and
+`share/cacert.pem` under their own active package. Git uses the GPL-2.0
+option for Mbed TLS and curl uses Apache-2.0. Keep the MPL-2.0 notice with
+each unmodified PEM. Refresh both consumer packages when updating roots.
+
+The guest creates a repository, stages a file, commits with a local identity,
+checks the log and clones from the local directory using `--no-local` to
+exercise upload-pack. It checks the clone again after reboot. For curl the
+guest checks the TLS backend and fetches a known response from a one-shot
+HTTP server on 127.0.0.1. On a networked guest also run `git ls-remote`
+against a known HTTPS repository and repeat the certificate checks above
+with curl. The local checks need neither DNS nor an external server.
+
+## Terminal and build tools
+
+Use `admin pkg install NAME` with `tmux`, `less`, `make`, `tree` or `htop`.
+The three terminal applications include ncursesw and vt100, xterm,
+xterm-256color, screen, screen-256color, tmux and tmux-256color entries.
+tmux links only the libevent core. GNU Make uses fork and the system shell
+without Guile or loadable objects. htop uses Linux procfs and starts with
+user threads hidden. Its small capability layout declaration supplies the
+two data words per set that the version 3 capability query can write.
+Sensors, libcap, delay accounting and hwloc are disabled.
+
+Build the disposable packages fixture for the same profile. The guest
+runner checks the recorded hash of `programs/store-peer` before staging it
+under `/srv` for curl, less, make or htop. For each terminal check the peer
+opens a PTY, runs the installed command, waits for actual output and checks
+its exit status. It quits the pager and process viewer with `q`. The htop
+check requires a row for the peer process. The Make recipe requires a
+terminal on stdout. The runner also checks that tmux creates a detached
+session, splits it into two panes and shuts down, and that tree lists a
+nested file. It repeats the checks after reboot. Check attached tmux
+input, resize and pane hangup interactively.
+
+## TinyCC
+
+The pinned TinyCC 0.9.27 has native Linux backends for **i386, x86_64,
+arm32 and aarch64**. The compiler is not offered on **rv32, loongarch64,
+mips, mips64 or ppc**. **rv64 is blocked** because the archive lacks
+both the RISC-V code generator and ELF relocation backend. A pinned
+RISC-V-capable release and native runtime objects are needed before
+offering rv64. An explicit unsupported build fails. The aggregate build
+lists the omission and builds the other packages on every profile.
+
+Install with `admin pkg install tcc`. Compile a C file with
+`tcc -o hello hello.c` and run `./hello`, or use `tcc -run hello.c`.
+The compiler finds its own headers, libtcc1, the admitted target musl
+headers, crt objects and static libraries relative to its library directory.
+Arm32 selects the soft-float calling convention explicitly and also links
+the matching libgcc archive from the musl compiler for EABI arithmetic.
+Use `-B` with the relocated `lib` directory for a hosted check.
+
+The patches under `ports/tcc/patches` select static Linux executables at
+the profile load address and resolve static calls and data references.
+For `-run` the compiler links into a private temporary directory, executes
+the file with its arguments, waits and cleans up. This avoids writable
+executable mappings and gives musl normal startup. The guest compiles
+a stdio program both ways and reruns the linked file after reboot.
+For the optional hosted checks, set `STORE_ARCHIVES` to the directory
+containing the command-line archives and SHA256SUMS to check pins, patches
+and the AArch64 runtime with GCC. Set `STORE_TCC` to an x86_64 release
+package for the compile, ELF and execution test.
+
+## Kernel interface review for the command-line ports
+
+This is a source review against the Linux personality at module ABI 107.
+It identifies missing interfaces and limited behaviour in these builds.
+A successful cross-link does not establish guest behaviour. Check the
+guest logs on each profile, including errors from optional probes.
+
+| Consumer | Gaps and consequences |
+| --- | --- |
+| Git | `/proc/self/exe` is absent. The build fixes the helper and template paths in the package prefix. `sync_file_range` is unavailable and disabled. There is no native inotify monitor. Local repositories need working file locks, links, rename, fsync, file-backed mappings and exec pipes. Exercise pack transfer, object permissions and lock cleanup. |
+| curl and Git HTTP | The socket ABI lacks the Linux `AF_NETLINK` route dump used by musl `getifaddrs` for interface selection. Do not rely on enumeration by interface name. `TCP_KEEPIDLE`, `TCP_KEEPINTVL`, `TCP_KEEPCNT` and TCP Fast Open are outside the exposed TCP options. Check ordinary connect, poll, SO_ERROR, TCP_NODELAY, SO_KEEPALIVE and read/write shutdown separately. HTTPS also needs entropy and correct realtime. The image supplies resolver configuration through netd. |
+| tmux | `/proc/PGID/cwd` and the `/proc/SID/cwd` fallback are absent. Pane working directory discovery can fail. `/proc/PID/cmdline` and `/proc/PID/fd` exist. Confirm Unix socket credentials, SCM_RIGHTS, flock, libevent reinitialization after fork and PTY hangup. The PTY pool is bounded. |
+| less | No missing ioctl identified on the configured termios path. The old terminal driver and line discipline alternatives are inactive. Test paging on a controlling terminal, input, resize and mode restoration. |
+| GNU Make | No missing call identified for the serial recipe. The kernel handles FIFO creation through mknod/mknodat. Check the parallel jobserver and SIGCHLD separately. `/proc/loadavg` reports zero load averages, which limits load-based scheduling. |
+| tree | No missing interface identified for ordinary directory traversal. Owner and group names depend on the image account databases. Check symlinks, nested directories and file types. |
+| TinyCC | Writable executable memory for the upstream in-process runner is unavailable. The patched runner needs a writable temporary directory with executable files, fork, execve, wait4, unlink and rmdir. The linked program must run without the compiler process. |
+| htop | `capget`, `ioprio_get` and `ioprio_set` are absent. Capability and I/O priority information or changes are unavailable. The basic view uses `/proc/stat` including btime, `meminfo`, `uptime`, `loadavg` and process records. Missing entries below limit optional fields and meters. |
+
+The reviewed PTY paths use `/dev/tty`, `/dev/ptmx`, `/dev/pts/N`,
+TIOCSPTLCK, TIOCGPTN, TIOCSCTTY, TIOCGSID, TIOCGPGRP, TIOCSPGRP,
+TCGETS, TCSETS, TCSETSW, TCSETSF, TIOCGWINSZ, TIOCSWINSZ, FIONREAD and
+FIONBIO. The kernel routes these requests. No missing mandatory ioctl
+was identified. Verify the request numbers and behaviour in each guest.
+
+The following htop file probes lack entries in the process and CPU providers.
+
+* `/proc/PID/task/` including per-thread stat and io, `/proc/PID/ns/pid`
+  including self, and `/proc/PID/{attr/current,autogroup,cgroup,cwd,environ,exe,fdinfo,io,maps,oom_score,smaps,smaps_rollup}`.
+* `/proc/1/mounts`, `/proc/cpuinfo`, `/proc/diskstats`, `/proc/net/dev`,
+  `/proc/pressure/{cpu,io,memory}`, `/proc/sys/fs/file-nr`,
+  `/proc/sys/kernel/{pid_max,sched_autogroup_enabled}`, `/proc/tty/drivers`,
+  `/proc/spl/kstat/zfs/arcstats`, `/proc/acpi/ac_adapter/AC/state` and
+  `/proc/acpi/battery/*/{info,state}`.
+* `/sys/block/zramN/{disksize,mm_stat}`, `/sys/class/power_supply/*/{type,online,uevent}`,
+  `/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq`,
+  `/sys/fs/selinux/enforce` and
+  `/sys/kernel/mm/hugepages/*/{free_hugepages,nr_hugepages}`.
+
+Files such as `/etc/os-release`, timezone data, per-user settings and shell
+profiles are image policy. They are distinct from kernel-provided files.

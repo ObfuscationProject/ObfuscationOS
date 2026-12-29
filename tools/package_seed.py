@@ -106,7 +106,8 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
             if isinstance(source, Path):
                 notices[name] = ports.digest(source)
     if embedded and blob is not None:
-        for name, value in embedded_notices(blob, embedded).items():
+        offered = RECIPES[store].offered if store else okpkg.ARCHES
+        for name, value in embedded_notices(blob, embedded, offered).items():
             if notices[name] is not None and notices[name] != value:
                 raise ValueError(f"changed package notice: {name}")
             notices[name] = value
@@ -114,8 +115,11 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
-def embedded_notices(blob: bytes, paths: dict) -> dict:
-    entries = {e["path"]: e["data"] for e in okpkg.parse(blob)["entries"] if e["kind"] == "file"}
+def embedded_notices(blob: bytes, paths: dict, offered=okpkg.ARCHES) -> dict:
+    info = okpkg.parse(blob)
+    if info["arch"] not in offered:
+        raise ValueError(f"{info['name']} is not offered on {info['arch']}")
+    entries = {e["path"]: e["data"] for e in info["entries"] if e["kind"] == "file"}
     result = {}
     for name, leaf in paths.items():
         data = entries.get("share/licenses/" + leaf, b"")
@@ -184,6 +188,7 @@ def source_inventory(catalogue: dict) -> dict:
         if store:
             from build_store import RECIPES
             inputs.update((ROOT / "tools/build_python.py", *RECIPES[store].inputs))
+            inputs.update(path for path in RECIPES[store].notices.values() if isinstance(path, Path))
     if "pace" in names:
         from build_pace import recipe_files
         inputs.update(recipe_files())

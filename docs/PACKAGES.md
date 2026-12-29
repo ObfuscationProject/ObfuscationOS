@@ -44,9 +44,12 @@ checks the profile, sources, inventory and static executable and signs a
 separate `/srv/bridge` repository with the fixture key. These arguments
 cannot be combined with product keys. Neither route preinstalls the bridge.
 
-The [store builder](STORE.md) packages SQLite, Lua, GNU nano, Neovim and
-Mbed TLS with `https-fetch`. Use `--name all` to build them together for
-one profile.
+The [store builder](STORE.md) packages SQLite, Lua, GNU nano, Neovim,
+Mbed TLS with `https-fetch`, Git, curl, tmux, less, GNU Make, tree, htop
+and TinyCC. Use `--name all` to build the set offered on one profile.
+The disposable packages build also produces `programs/store-peer` for
+the loopback and PTY checks. Only the guest runner injects this test
+executable into its private disk copy.
 
 ## Package format
 
@@ -228,11 +231,12 @@ port archive hashes including static dependencies, notice hashes and local
 `tools/package_seed.py` and this revision's port descriptors. Python needs
 musl, Python and zlib. The Wayland bridge needs musl and the compositor
 builder's six ports. The [store recipes](STORE.md#add-a-package) include
-musl and the named port, plus ncurses for nano, cacert for Mbed TLS and the
-complete `tools/ports.py order neovim` list for Neovim. The public inventory
-covers the Neovim helper, its ordered patches, ABI shim and compiler support
-code. Use the exact descriptor versions. Old catalogues with a single notice
-or an empty port list fail.
+the named port and the complete `tools/ports.py order NAME` list, including
+musl. For example Git includes curl, Mbed TLS, zlib and cacert. The public
+inventory covers local build helpers, ordered patches, configuration files,
+ABI declarations, notices and compiler support code. Admission also checks
+that the recipe offers this architecture. Use the exact descriptor versions.
+Old catalogues with a single notice or an empty port list fail.
 
 Place only the packages for one architecture in a new directory. Make the
 index, transfer the repository and private catalogue to the signing host,
