@@ -29,6 +29,7 @@
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
  *   OKSESS1 LOGOUT id=N            (the graphical leader, root)
  *   OKSESS1 SHUTDOWN | REBOOT      (root, login greeter, graphical leader)
+ *   OKSESS1 FAULT app=ID signal=N (Wayland graphical leader)
  *   OKSESS1 WATCH                  OK, then EVENT lines until either side closes
  * sessiond to client:
  *   OKSESS1 CREATED id=N
@@ -82,6 +83,7 @@ enum ss_kind
     SS_SHUTDOWN,
     SS_REBOOT,
     SS_WATCH,
+    SS_FAULT,
     SS_CREATED,
     SS_OK,
     SS_ERROR
@@ -91,7 +93,8 @@ struct ss_message
 {
     enum ss_kind kind;
     uint64_t id;
-    char text[SS_NAME]; /* tty name, account name, appearance or error code */
+    unsigned signal;
+    char text[SS_NAME]; /* tty, account, launcher ID, appearance or error code */
     /* Raw bytes decoded from the line's hex. Whoever parsed the message clears
      * it (and the line) after use. */
     size_t secret_size;

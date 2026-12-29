@@ -88,7 +88,10 @@ int main(void)
     clients[1].state = WATCHING;
     control.count = 0;
     table.sessions[0] = (struct ss_session){.id = 1, .phase = SS_CONSOLE};
-    assert(wait_timeout() == PROBE_MS);
+    console_due = now + CONSOLE_MS;
+    assert(wait_timeout() == 1000);
+    now += 990;
+    assert(wait_timeout() == 10);
     table.sessions[0].phase = SS_RUNNING;
     login.phase = LAUNCH_STARTING;
     login.deadline = now + 300;

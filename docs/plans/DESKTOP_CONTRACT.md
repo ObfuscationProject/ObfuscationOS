@@ -99,6 +99,7 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the graphical session leader or root | `OK` |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` on submission to logd, or an error |
 | `SHUTDOWN`, `REBOOT` | root, the greeter without a graphical session, or the graphical session leader | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
 

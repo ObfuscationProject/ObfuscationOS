@@ -201,8 +201,16 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
 typedef struct dk_notice
 {
     char title[96], body[160];
+    int fault, pressed;
 } dk_notice;
 
+enum dk_action
+{
+    DK_NONE,
+    DK_DISMISS,
+    DK_REOPEN
+};
+enum dk_action dk_notice_hit(int x, int y);
 void dk_notice_size(const dk_notice* notice, const dk_fonts* fonts, int* width, int* height);
 void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* canvas);
 

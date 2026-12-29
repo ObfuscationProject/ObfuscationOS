@@ -28,6 +28,7 @@ enum sc_request
     SC_REBOOT,
     SC_WATCH,
     SC_APPEARANCE,
+    SC_FAULT,
 };
 
 enum sc_kind

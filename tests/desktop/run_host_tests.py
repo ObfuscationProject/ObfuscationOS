@@ -277,7 +277,7 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     # A program that ignores the hangup does not either, once the user confirmed.
     stubborn = Session(work / "stubborn", compositor, [str(tools["bin"] / "wlterm"), "--font-dir", str(tools["fonts"]),
                                                        "--", "/bin/sh", "-c", "trap '' HUP; echo deaf; sleep 20"], env)
-    stubborn.until(lambda t: any(r["text"] == "deaf" for r in ds.terminal_script(t)[1]["screen"].values()),
+    stubborn.until(lambda t: "OK_TERM ready" in t and any(r["text"] == "deaf" for r in ds.terminal_script(t)[1]["screen"].values()),
                    "the program that ignores SIGHUP")
     stubborn.settle()
     stubborn.tap("q", "ctrl", "shift")

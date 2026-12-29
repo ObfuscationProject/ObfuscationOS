@@ -49,8 +49,20 @@ size_t sc_encode(
         int size = snprintf(out, capacity, "OKSESS1 APPEARANCE id=%u look=%s\n", id, value);
         return size > 0 && (size_t)size < capacity ? (size_t)size : 0;
     }
-    static const char* const verbs[] =
-        {"STATE", "USERS", "ENROLL_LOGIN", "AUTHENTICATE", "LOCK", "UNLOCK", "LOGOUT", "SHUTDOWN", "REBOOT", "WATCH"};
+    static const char* const verbs[] = {
+        "STATE",
+        "USERS",
+        "ENROLL_LOGIN",
+        "AUTHENTICATE",
+        "LOCK",
+        "UNLOCK",
+        "LOGOUT",
+        "SHUTDOWN",
+        "REBOOT",
+        "WATCH",
+        "APPEARANCE",
+        "FAULT"
+    };
     const int named = request == SC_ENROLL_LOGIN || request == SC_AUTHENTICATE;
     const int numbered = request == SC_LOCK || request == SC_UNLOCK || request == SC_LOGOUT;
     const int secretive = named || request == SC_UNLOCK;
@@ -59,6 +71,15 @@ size_t sc_encode(
         return 0;
     }
     size_t used = (size_t)snprintf(out, capacity, "OKSESS1 %s", verbs[request]);
+    if (request == SC_FAULT && used < capacity)
+    {
+        if (!value || !*value || strlen(value) >= SC_NAME
+            || value[strspn(value, "abcdefghijklmnopqrstuvwxyz0123456789-")] || !id || id > 127)
+        {
+            return 0;
+        }
+        used += (size_t)snprintf(out + used, capacity - used, " app=%s signal=%u", value, id);
+    }
     if (named && used < capacity)
     {
         used += (size_t)snprintf(out + used, capacity - used, " user=%s", value);

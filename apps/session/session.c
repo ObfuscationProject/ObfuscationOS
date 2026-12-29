@@ -99,6 +99,7 @@ enum arguments
     ARG_TTY,
     ARG_ID,
     ARG_CODE,
+    ARG_FAULT,
     ARG_USER_SECRET,
     ARG_ID_SECRET
 };
@@ -124,6 +125,7 @@ static const struct form
     {"LOGOUT", SS_LOGOUT, ARG_ID},
     {"SHUTDOWN", SS_SHUTDOWN, ARG_NONE},
     {"REBOOT", SS_REBOOT, ARG_NONE},
+    {"FAULT", SS_FAULT, ARG_FAULT},
     {"WATCH", SS_WATCH, ARG_NONE},
     {"CREATED", SS_CREATED, ARG_ID},
     {"OK", SS_OK, ARG_NONE},
@@ -167,6 +169,22 @@ static int arguments_of(const char* text, size_t size, size_t at, const struct f
             }
             memcpy(m->text, value, n);
             break;
+        case ARG_FAULT:
+        {
+            uint64_t signal;
+            if (field(text, size, &at, "app", &value, &n) || n >= sizeof(m->text) || !token(value, n, 0))
+            {
+                return -1;
+            }
+            memcpy(m->text, value, n);
+            if (strchr(m->text, '_') || field(text, size, &at, "signal", &value, &n) || number(value, n, 127, &signal)
+                || !signal)
+            {
+                return -1;
+            }
+            m->signal = (unsigned)signal;
+            break;
+        }
         case ARG_CODE:
             if (field(text, size, &at, "code", &value, &n) || n >= sizeof(m->text) || !token(value, n, 1))
             {
@@ -311,7 +329,8 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
     const char* parts[3] = {
         prefix,
         form->word,
-        form->arguments == ARG_TTY    ? " tty="
+        form->arguments == ARG_FAULT  ? " app="
+        : form->arguments == ARG_TTY  ? " tty="
         : form->arguments == ARG_CODE ? " code="
         : form->arguments == ARG_ID   ? " id="
                                       : ""
@@ -322,7 +341,7 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         memcpy(out + size, parts[i], n);
         size += n;
     }
-    if (form->arguments == ARG_TTY || form->arguments == ARG_CODE)
+    if (form->arguments == ARG_TTY || form->arguments == ARG_CODE || form->arguments == ARG_FAULT)
     {
         size_t n = bounded_length(m->text, sizeof(m->text));
         if (n >= sizeof(m->text) || size + n + 1 > SS_LINE)
@@ -332,11 +351,16 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         memcpy(out + size, m->text, n);
         size += n;
     }
-    else if (form->arguments == ARG_ID)
+    if (form->arguments == ARG_FAULT)
+    {
+        memcpy(out + size, " signal=", 8);
+        size += 8;
+    }
+    if (form->arguments == ARG_ID || form->arguments == ARG_FAULT)
     {
         char digits[12];
         unsigned count = 0;
-        uint64_t v = m->id;
+        uint64_t v = form->arguments == ARG_FAULT ? m->signal : m->id;
         do
         {
             digits[count++] = (char)('0' + v % 10);

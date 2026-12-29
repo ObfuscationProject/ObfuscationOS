@@ -229,8 +229,35 @@ static void second_engine(ime_learn* learn)
     assert(words_close(&second, learn) && words_close(&first, learn));
 }
 
+static void idle(void)
+{
+    assert(!pipe2(stop_pipe, O_CLOEXEC | O_NONBLOCK));
+    stop(SIGTERM);
+    struct pollfd stop_fd = {.fd = stop_pipe[0], .events = POLLIN};
+    char byte;
+    assert(poll(&stop_fd, 1, 0) == 1 && read(stop_fd.fd, &byte, 1) == 1);
+    struct ime_stream streams[STREAMS] = {0};
+    struct pollfd fds[STREAMS];
+    int64_t admitted[STREAMS] = {0};
+    ime_indicator panel = {.fd = 4, .path = "panel"};
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        fds[i].fd = -1;
+    }
+    assert(wait_time(1000, 0, 0, &panel, fds, streams, admitted) == -1);
+    assert(wait_time(1000, 0, 1, &panel, fds, streams, admitted) == SAVE_MS);
+    assert(wait_time(1000, 1400, 0, &panel, fds, streams, admitted) == 400);
+    panel.fd = -1;
+    panel.retry = 2500;
+    assert(wait_time(1000, 0, 0, &panel, fds, streams, admitted) == 1500);
+    fds[1].fd = 8;
+    assert(wait_time(1000, 0, 0, &panel, fds, streams, admitted) == 1000);
+    assert(!wait_time(2001, 0, 0, &panel, fds, streams, admitted));
+}
+
 int main(void)
 {
+    idle();
     umask(077);
     assert(!setenv("HOME", getenv("XDG_RUNTIME_DIR"), 1));
     char path[512];

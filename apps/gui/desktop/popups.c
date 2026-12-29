@@ -431,11 +431,35 @@ static int notice_lines(const dk_notice* notice, const dk_fonts* fonts)
     return lines;
 }
 
+enum dk_action dk_notice_hit(int x, int y)
+{
+    if (y < 64 || y >= 94)
+    {
+        return DK_NONE;
+    }
+    return x >= 52 && x < 152 ? DK_DISMISS : x >= 160 && x < 286 ? DK_REOPEN : DK_NONE;
+}
+
+static void action(gui_canvas* canvas, gui_fontset* font, int x, int width, const char* label, int pressed)
+{
+    int left = x + (width - gui_text_width(font, label, strlen(label))) / 2;
+    gui_fill_round(canvas, x, 64, width, 30, OK_THEME_RADIUS_CONTROL, pressed ? OK_THEME_GAMBOGE : OK_THEME_LINE_DARK);
+    gui_draw_text(
+        canvas,
+        font,
+        left,
+        middle(font, 64, 30),
+        label,
+        strlen(label),
+        pressed ? OK_THEME_INK : OK_THEME_PAPER
+    );
+}
+
 void dk_notice_size(const dk_notice* notice, const dk_fonts* fonts, int* width, int* height)
 {
     int lines = notice_lines(notice, fonts);
     *width = NOTICE_WIDTH + SHADOW;
-    *height = 12 + 24 + lines * LINE + 12 + SHADOW;
+    *height = (notice->fault ? 106 : 12 + 24 + lines * LINE + 12) + SHADOW;
 }
 
 void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* canvas)
@@ -444,15 +468,12 @@ void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* 
     card(canvas, OK_THEME_DAI, OK_THEME_LINE_DARK);
     gui_fill_round(canvas, 12, 12, seal, seal, 5, OK_THEME_CINNABAR);
     gui_seal(canvas, fonts->seal_large, 12, 12, seal, "哄", OK_THEME_PAPER);
-    gui_draw_text(
-        canvas,
-        fonts->bold,
-        52,
-        middle(fonts->bold, 12, 24),
-        notice->title,
-        strlen(notice->title),
-        OK_THEME_PAPER
-    );
+    dk_draw_cut(canvas, fonts->bold, 52, middle(fonts->bold, 12, 24), NOTICE_TEXT, notice->title, OK_THEME_PAPER);
+    if (notice->fault)
+    {
+        action(canvas, fonts->ui, 52, 100, gui_text("Close", "关闭"), notice->pressed == DK_DISMISS);
+        action(canvas, fonts->ui, 160, 126, gui_text("Open again", "重新打开"), notice->pressed == DK_REOPEN);
+    }
     const char* at = notice->body;
     for (int line = 0; *at && line < 4; ++line)
     {

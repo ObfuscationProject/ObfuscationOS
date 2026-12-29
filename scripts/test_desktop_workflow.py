@@ -22,6 +22,7 @@ First boot
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
              closed, opened again from the launcher
   runaway    the task manager finds a busy loop and ends it
+  fault      Files stops on SIGSEGV, its notice opens Files again
   lock       the lock screen follows the user's language, names and wallpaper.
              While locked, a program of the session that starts and maps a
              window is offered no clipboard and the greeter pastes nothing; a
@@ -507,6 +508,27 @@ def runaway(g: Guest) -> dict:
     return {"pid": pid, "ticks": spent[pid]}
 
 
+def fault(g: Guest) -> None:
+    started(g, "files", "OK_FILES")
+    title = g.expect(r"^OK_FILES ready .* title=([0-9a-f]+)$", "the Files display name")[1]
+    show(g, "terminal")
+    g.type("kill -11 $(pidof wlfiles)\n", "terminal")
+    g.until_tasks(lambda rows: all(app != "org.obfuscationos.files" for app, _ in rows), "Files gone")
+    g.expect_since("OK_FILES ready", rf"^OK_DESKTOP frame=\d+ surface=notice .* title={title} body=[0-9a-f]+ fault=1 pressed=0$",
+                   "the fault notice names Files")
+    x, y = g.popup_at("notice")
+    g.screen("files-fault", {"notice": (x, y)}, [])
+    before = g.count(r"^OK_FILES ready ")
+    g.click(x + 220, y + 79)
+    g.expect(r"^OK_FILES ready ", "Files opened again", before + 1)
+    g.until_tasks(lambda rows: ("org.obfuscationos.files", 1) in rows, "Files in front")
+    g.quiet()
+    closed(g, "OK_FILES")
+    g.quiet()
+    if " fault=1 " in g.since("OK_FILES ready"):
+        raise RuntimeError("a normal close produced a fault notice")
+
+
 def lock(g: Guest) -> dict:
     """The clipboard still holds the word."""
     gate.settings(g)
@@ -760,11 +782,14 @@ def main() -> int:
             if args.arch not in NO_RTC:
                 step("clock", lambda g: {"shown": clock(g, g.offset)})
             for name, action in (("administrator", administrator), ("password", password),
-                                 ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
+                                 ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("fault", fault), ("lock", lock),
                                  ("ordinary-account", ordinary_account), ("reset-password", reset_password),
                                  ("ordinary", ordinary), ("shut-down", again)):
                 step(name, action)
             finish("boot1")
+            record = b"desktop fault app=files signal=11".hex().encode()
+            if not any(b" " + record + b" #" in on_disk(disk, "/var/log/system." + name) for name in ("log", "prev")):
+                raise RuntimeError("missing Files fault record in the system log")
             if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:
                 raise RuntimeError("the fetched file on the disk is not the server's")
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")
