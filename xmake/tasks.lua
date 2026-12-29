@@ -57,10 +57,13 @@ local function task_configure_args(config, mode, arch)
     -- reconfiguring that same architecture and mode.
     if config.get("userland_build") and arch == task_normalize_arch(config.get("arch")) and
             mode == (config.get("mode") or "release") then
-        assert(config.get("vim_build"), "the musl userland requires --vim_build")
+        -- Functions of this file have neither assert nor raise. Without Vim the
+        -- staging refuses the userland and says so.
         for _, name in ipairs({"userland", "vim"}) do
-            table.insert(args, "--" .. name .. "_build=" .. path.absolute(config.get(name .. "_build")))
-            table.insert(args, "--" .. name .. "_manifest_sha256=" .. (config.get(name .. "_manifest_sha256") or ""))
+            if config.get(name .. "_build") then
+                table.insert(args, "--" .. name .. "_build=" .. path.absolute(config.get(name .. "_build")))
+                table.insert(args, "--" .. name .. "_manifest_sha256=" .. (config.get(name .. "_manifest_sha256") or ""))
+            end
         end
     end
     if config.get("shared_musl_build") and arch == task_normalize_arch(config.get("arch")) and
