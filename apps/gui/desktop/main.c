@@ -22,7 +22,7 @@
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
-#include "../../../lib/audio/audio.h"
+#include "../../../lib/audio/protocol.h"
 #include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
@@ -117,7 +117,7 @@ struct desktop
     int listed, overflow, waiting, operation;
     uint64_t close_deadline;
     int leaving; /* sessiond granted a log out, restart or shut down */
-    uint64_t notice_due, sound_due;
+    uint64_t notice_due;
     int sliding;
     int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
@@ -206,10 +206,16 @@ static void close_popups(struct desktop* d)
     set_open(d, DK_HIT_NONE);
 }
 
+static int sound_granted(void)
+{
+    struct stat st;
+    return getenv(AUDIO_CHANNEL) && !stat(AUDIO_GRANT, &st);
+}
+
 static void sound(struct desktop* d, enum audio_action action, int value)
 {
     struct audio_state state = {0};
-    int available = !audio_control(action, NULL, value, &state);
+    int available = sound_granted() && !audio_control(action, NULL, value, &state);
     if (available != d->panel.sound || state.master.volume != d->panel.volume || state.master.muted != d->panel.muted)
     {
         d->panel.sound = available;
@@ -1643,10 +1649,6 @@ static void schedule(struct desktop* d)
 {
     uint64_t now = gui_now_ms();
     uint64_t due = d->refresh_due < d->minute_due ? d->refresh_due : d->minute_due;
-    if (d->sound_due && d->sound_due < due)
-    {
-        due = d->sound_due;
-    }
     if (d->waiting && d->close_deadline < due)
     {
         due = d->close_deadline;
@@ -1679,14 +1681,10 @@ static void tick(void* user)
     {
         d->panel.now = local;
     }
-    if (ms >= d->sound_due && getenv("OK_AUDIO_FD"))
-    {
-        sound(d, AUDIO_GET, 0);
-        d->sound_due = ms + 500;
-    }
     if (ms >= d->refresh_due)
     {
         d->refresh_due = ms + (settings_open(d) ? SETTINGS_REFRESH_MS : REFRESH_MS);
+        sound(d, AUDIO_GET, 0);
         read_settings(d);
         report_appearance(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];

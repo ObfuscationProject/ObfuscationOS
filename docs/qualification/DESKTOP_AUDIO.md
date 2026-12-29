@@ -29,7 +29,9 @@ The [direct probe](AUDIO_PLAYBACK.md) remains a separate maintenance test.
 
 The native service graph starts audiod as `audio` (73) after sessiond.
 Devd gives it `/dev/audio0` mode 0600. Only sessiond uses a root read-only
-control open. An absent node leaves login and applications usable.
+control open. With no node at boot or after permanent loss, audiod sleeps
+indefinitely so PID1 need not restart it. Sessiond closes its controller
+quietly on ENXIO. Login and applications remain usable.
 
 Sessiond creates a sealed memfd holding 16 random bytes per graphical
 login. The desktop and programs launched into its job inherit the fd.
@@ -47,6 +49,16 @@ Audiod must acquire that generation on a new writable open before it listens
 at `/run/audio/playback`. Peers verify the mixer UID. The mixer checks the
 connecting UID with SO_PEERCRED and requires the capability on requests.
 The grant also lets a restarted mixer acquire the current active session.
+When the running, shown desktop registers with a replacement compositor,
+sessiond checks admission again. It renews an inactive or stale generation
+using the same login capability. A matching active grant keeps its lease.
+
+While admission is closed, audiod waits on an unleased writable open.
+The next session change hangs it up. Activation can precede the grant
+rename, so audiod retries after 100 ms if the active grant is missing or
+stale. The speaker uses the shell's existing refresh interval (five
+seconds, one with Settings open) and skips connections without a grant.
+Panel actions query the mixer immediately.
 
 At entry to locking or termination, sessiond closes kernel admission before
 waiting for the screen change. The kernel also revokes on seat loss and
@@ -89,9 +101,17 @@ An empty producer contributes silence while the others advance. Each
 accepted device write commits one rendered period. EAGAIN and a rejected
 refill leave the samples in place. On published exhaustion the service
 prepares again and prefills from unconsumed input. A discontinuity can be
-audible. `audioctl` reports the lease's missed refill count. Drain waits
-for completion of the producer's last period. Once all streams and the
-notice sound finish, the device drains to idle.
+audible. `audioctl` reports the lease's missed refill count. Drain normally
+waits for completion of the producer's last period. Recovery retires drain
+targets for lost periods. Exact discards never advance the completion
+count. After an uncertain stop, PREPARE starts fresh frame totals and
+clears all old targets. Both cases keep client connections open.
+
+Once all streams and the notice sound finish, the device drains to idle.
+If producers stay connected with empty queues, the mixer allows three
+seconds of silence before draining. Fresh data restarts playback. The
+service waits for socket and device events, client deadlines and pending
+saves. Only a pending client drain needs a short completion check.
 
 Levels are percentages with a squared amplitude curve. Mute preserves
 the level. Changes ramp for 240 frames during playback. The mixer adds
@@ -103,7 +123,9 @@ One writer coalesces changes for 500 ms and saves a fixed-size snapshot
 off the refill path using a temporary file, sync and rename under
 `/var/audio/UID.v1`. The service waits for its outstanding writer and
 flushes pending changes after closing an outgoing lease. A crash may lose
-recent adjustments. Read-only storage leaves changes in memory. Invalid
+recent adjustments. If the final save fails, the next grant for the same
+UID reuses the unsaved preferences and retries the save. Switching to
+another UID or restarting audiod drops that in-memory copy. Invalid
 state falls back to 100%, unmuted, notices enabled. Up to 32 program
 settings are retained per user. An inactive slot, preferably one still
 at defaults, can be reused when full.
@@ -115,8 +137,9 @@ With `OK_TEST_KERNEL_SDK` pointing to the validated debug SDK, run
 device loop, clients and a model of device acceptance and completion.
 Connected UNIX pairs stand in for pathname establishment. Credentials
 and the control ioctl are injected. Short transfers use read and write.
-It also runs the Settings controls, panel geometry, state and capability
-tests and checks native header compilation at both word sizes.
+It also exercises exact and uncertain recovery, idle waits, failed saves,
+Settings selection, panel geometry, grant renewal and device loss. It
+checks native header compilation at both word sizes.
 Run `test_sessiond_loop.py`, `test_native_user_registry.py`,
 `test_desktop_tools.py`, `test_service_manifest_config.py` and
 `test_rootfs_profiles.py` under `tests/tools` for integration checks.
@@ -173,6 +196,12 @@ Use a separate run for these checks.
 - Lock during playback, unlock, log out, restart the compositor and mixer,
   and test rescue takeover. Require fresh playback after revocation with
   no replay of the previous queue. Measure any host tail separately.
+- Restart the compositor during an unlocked session and verify playback
+  with a new client. Check mixer availability within half a second of
+  unlock. Check idle wakeups at the greeter, while locked and without a
+  device. Pause the only producer for five seconds and verify drain and
+  restart. End a selected program and verify the level buttons leave
+  Master unchanged. Repeat lock and unlock with a failed preference save.
 - Test storage stalls through and beyond the queue depth. Check missed
   refills, silence and recovery. Check clean shutdown, the ordinary
   networked desktop with no sound device and disabled controls.

@@ -13,6 +13,7 @@
 
 static uint64_t generation;
 static unsigned active;
+static int lost;
 
 long ok_syscall_ret(long r)
 {
@@ -22,6 +23,11 @@ long ok_syscall_ret(long r)
 long ok_syscall3(long number, long fd, long request, long arg)
 {
     assert(number == OK_SYS_IOCTL && fd == controller);
+    if (lost)
+    {
+        errno = ENXIO;
+        return -1;
+    }
     if (request == OK_AUDIO_IOC_GET_INFO)
     {
         struct ok_audio_info* info = (void*)arg;
@@ -57,9 +63,20 @@ int main(void)
 {
     assert(!ok_account_name_available("audio"));
     assert(session_audio_new() < 0);
-    controller = 14;
+    controller = open("/dev/null", O_RDONLY);
+    assert(controller >= 0);
     int fd = session_audio_new();
     assert(fd >= 3 && !active && access(AUDIO_GRANT, F_OK));
+    session_audio_activate(1001);
+    check_grant(fd, 1001);
+    uint64_t current = generation;
+    session_audio_activate(1001);
+    assert(generation == current);
+    ++generation;
+    session_audio_activate(1001);
+    assert(generation == current + 2);
+    check_grant(fd, 1001);
+    active = 0;
     session_audio_activate(1001);
     check_grant(fd, 1001);
     int old = dup(fd);
@@ -82,6 +99,11 @@ int main(void)
     fd = session_audio_new();
     session_audio_activate(1002);
     check_grant(fd, 1002);
+    int device = controller;
+    lost = 1;
+    session_audio_stop(0);
+    assert(controller < 0 && fcntl(device, F_GETFD) < 0 && errno == EBADF && access(AUDIO_GRANT, F_OK));
     session_audio_stop(1);
+    assert(capability < 0 && session_audio_new() < 0);
     return 0;
 }

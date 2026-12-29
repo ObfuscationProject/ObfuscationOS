@@ -170,6 +170,10 @@ static void update_sound(prefs_app* app, enum audio_action action, int value)
 {
     int selected = app->outputs->selected;
     const char* name = selected > 0 && selected <= app->audio.count ? app->audio.programs[selected - 1].name : NULL;
+    if (selected != 0 && !name && (action == AUDIO_STEP || action == AUDIO_MUTE))
+    {
+        return;
+    }
     struct audio_state state = {0};
     int available = app->io.sound && !app->io.sound(action, name, value, &state);
     if (action == AUDIO_GET && app->available == available && !memcmp(&state, &app->audio, sizeof state))
@@ -178,6 +182,10 @@ static void update_sound(prefs_app* app, enum audio_action action, int value)
     }
     int top = app->outputs->top;
     gui_list_clear(app->outputs);
+    if (selected != 0)
+    {
+        app->outputs->selected = -1;
+    }
     app->outputs->disabled = app->quieter->disabled = app->louder->disabled = app->mute->disabled =
         app->test->disabled = app->notices->disabled = !available;
     for (unsigned i = 0; available && i <= state.count; i++)

@@ -8,8 +8,17 @@
 
 void store_open(struct store* s, struct mixer* m, uint32_t uid)
 {
+    if (s->failed && s->uid == uid)
+    {
+        /* Keep only the outgoing preferences, never the streams. */
+        mix_init(m, &s->snapshot);
+        s->dirty = 1;
+        s->due = 0;
+        return;
+    }
     memset(s, 0, sizeof *s);
     atomic_init(&s->done, 0);
+    s->uid = uid;
     snprintf(s->path, sizeof s->path, AUDIO_STORE "/%u.v1", (unsigned)uid);
     int fd = open(s->path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     struct preferences p;
@@ -59,6 +68,10 @@ void store_update(struct store* s, const struct mixer* m, uint64_t now, int clos
             s->due = now + 5000;
         }
     }
+    if (s->running && now >= s->due)
+    {
+        s->due = now + 500;
+    }
     if (!s->dirty || s->running || (!closing && now < s->due))
     {
         return;
@@ -67,6 +80,7 @@ void store_update(struct store* s, const struct mixer* m, uint64_t now, int clos
     if (closing)
     {
         save(s);
+        s->dirty = s->failed;
         return;
     }
     atomic_store_explicit(&s->done, 0, memory_order_relaxed);
@@ -76,5 +90,6 @@ void store_update(struct store* s, const struct mixer* m, uint64_t now, int clos
         return;
     }
     s->running = 1;
+    s->due = now + 500;
     s->dirty = 0;
 }

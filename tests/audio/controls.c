@@ -1,5 +1,10 @@
+#define _GNU_SOURCE
 #include "../../apps/audiod/mixer.h"
-#include "../../apps/gui/desktop/desktop.h"
+#undef AUDIO_GRANT
+#define AUDIO_GRANT "desktop.grant"
+#define main desktop_main
+#include "../../apps/gui/desktop/main.c"
+#undef main
 #include "../../apps/gui/settings/prefs.h"
 
 #include <assert.h>
@@ -7,6 +12,7 @@
 
 static struct mixer mixer;
 static int offline;
+static unsigned sound_requests;
 
 int gui_text_width(gui_fontset* fonts, const char* text, size_t length)
 {
@@ -35,6 +41,7 @@ int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t
 
 static int control(enum audio_action op, const char* name, int value, struct audio_state* state)
 {
+    ++sound_requests;
     struct audio_request r = {.action = op, .value = value};
     if (offline)
     {
@@ -59,6 +66,12 @@ static void click(prefs_app* app, gui_widget* button)
 
 int main(void)
 {
+    assert(!setenv(AUDIO_CHANNEL, "7", 1));
+    assert(!sound_granted());
+    int grant = open(AUDIO_GRANT, O_CREAT | O_EXCL | O_WRONLY, 0400);
+    assert(grant >= 0 && !close(grant) && sound_granted());
+    assert(!unlink(AUDIO_GRANT) && !sound_granted());
+
     static dk_panel panel = {.width = 800, .im = "EN", .net = 1, .sound = 1, .volume = 65, .muted = 1};
     dk_fonts fonts = {0};
     int task;
@@ -89,6 +102,20 @@ int main(void)
     mix_close(a);
     prefs_refresh_sound(&app);
     assert(app.outputs->selected == 1);
+    mix_close(b);
+    prefs_refresh_sound(&app);
+    assert(app.outputs->selected == -1);
+    assert(mix_open(&mixer, "c"));
+    prefs_refresh_sound(&app);
+    unsigned before = sound_requests;
+    click(&app, app.louder);
+    click(&app, app.mute);
+    click(&app, app.quieter);
+    assert(sound_requests == before);
+    assert(app.outputs->selected == -1 && mixer.prefs.master.volume == 95 && !mixer.prefs.master.muted);
+    app.outputs->selected = 0;
+    click(&app, app.quieter);
+    assert(mixer.prefs.master.volume == 90);
     click(&app, app.notices);
     assert(!mixer.prefs.notices);
     click(&app, app.test);

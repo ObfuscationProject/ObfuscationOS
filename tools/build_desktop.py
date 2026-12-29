@@ -443,6 +443,7 @@ def launcher_files() -> list[Path]:
 def source_hashes(native: bool = False) -> dict:
     if native:
         files = [*SHOT_CORE, SHOT_MAIN, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h",
+                 ROOT / "apps/lib/poll_deadline.h",
                  *[path for sources in AUDIO_PROGRAMS.values() for path in sources],
                  *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),

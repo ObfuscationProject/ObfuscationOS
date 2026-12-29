@@ -681,6 +681,8 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 
 **Sound** shows the native mixer's output format and active programs.
 Select Master or a program and use the five-point buttons or mute.
+When the selected program exits, the selection clears. Choose another
+row before adjusting the level or mute again.
 Mute preserves the level. Test sound respects master volume and mute
 even when notices are disabled. The controls refresh every half second
 and are disabled when playback is unavailable. The [mixer](qualification/DESKTOP_AUDIO.md)

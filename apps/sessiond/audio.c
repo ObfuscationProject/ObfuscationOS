@@ -25,6 +25,12 @@ static int control(unsigned request, void* arg)
     {
         r = (int)ok_syscall_ret(ok_syscall3(OK_SYS_IOCTL, controller, request, (long)arg));
     } while (r < 0 && errno == EINTR);
+    if (r < 0 && errno == ENXIO)
+    {
+        close(controller);
+        controller = -1;
+        unlink(AUDIO_GRANT);
+    }
     return r;
 }
 
@@ -34,6 +40,11 @@ static int change(int active)
     if (controller < 0 || control(OK_AUDIO_IOC_GET_INFO, &info) || info.session == UINT64_MAX)
     {
         return -1;
+    }
+    if (active && info.active && info.session == grant.session)
+    {
+        /* A repeat registration must leave the live lease alone. */
+        return 1;
     }
     struct ok_audio_session session = {sizeof session, OK_AUDIO_UAPI_VERSION, info.session + 1, (uint32_t)active, 0};
     if (control(OK_AUDIO_IOC_SESSION, &session))
@@ -69,8 +80,11 @@ void session_audio_init(void)
     }
     if (change(0) || directory(AUDIO_DIRECTORY, 0711))
     {
-        close(controller);
-        controller = -1;
+        if (controller >= 0)
+        {
+            close(controller);
+            controller = -1;
+        }
         return;
     }
     directory(AUDIO_STORE, 0700);
@@ -78,16 +92,15 @@ void session_audio_init(void)
 
 void session_audio_stop(int logout)
 {
-    if (controller < 0)
-    {
-        return;
-    }
     /* The kernel fences old writable opens before we touch the filesystem. */
-    if (change(0))
+    if (controller >= 0)
     {
-        perror("sessiond: audio revoke");
+        if (change(0) && controller >= 0)
+        {
+            perror("sessiond: audio revoke");
+        }
+        unlink(AUDIO_GRANT);
     }
-    unlink(AUDIO_GRANT);
     if (logout && capability >= 0)
     {
         close(capability);

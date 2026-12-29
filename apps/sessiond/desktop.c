@@ -7,6 +7,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "audio.h"
 #include "fault.h"
 #include "launch.h"
 
@@ -746,6 +747,11 @@ static void users_step(uint64_t now)
     }
     users.fd = fd;
     users.desktop = session.desktop;
+    /* Losing the previous compositor's seat also revoked playback. */
+    if (served && !session.locked)
+    {
+        session_audio_activate(session.uid);
+    }
 }
 
 static void number(char* out, uint32_t value)

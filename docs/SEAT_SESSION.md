@@ -638,7 +638,9 @@ seatd, and the compositor (71) after sessiond. On native windows,
 PID1 also starts [audiod](qualification/DESKTOP_AUDIO.md) as audio (73)
 after sessiond. Sessiond grants playback only after showing a user desktop,
 revokes it at the start of locking and on logout, and keeps the inherited
-capability out of greeter and console launches. It is the distribution's graph
+capability out of greeter and console launches. On registration with a new
+compositor it restores stale or inactive playback only for a running,
+shown and unlocked session. It is the distribution's graph
 whenever the compositor, desktop and userland builds are configured:
 `xmake -b rootfs-desktop` packs `rootfs.desktop.img`
 ([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no

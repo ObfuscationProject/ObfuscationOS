@@ -16,6 +16,17 @@ static int control(int fd, unsigned op, void* record)
     return r;
 }
 
+int output_active(int fd, uint64_t* session)
+{
+    struct ok_audio_info info = {.size = sizeof info, .version = OK_AUDIO_UAPI_VERSION};
+    if (control(fd, OK_AUDIO_IOC_GET_INFO, &info))
+    {
+        return -1;
+    }
+    *session = info.session;
+    return info.active;
+}
+
 int output_open(struct output* o, int fd, uint64_t session)
 {
     *o = (struct output){
@@ -49,8 +60,8 @@ int output_step(struct output* o, struct mixer* m)
         .session = o->lease.session,
         .generation = o->lease.generation
     };
-    if (control(o->fd, OK_AUDIO_IOC_GET_STATUS, &st) || st.flags || st.discarded_frames
-        || (st.error && st.state != OK_AUDIO_XRUN))
+    if (control(o->fd, OK_AUDIO_IOC_GET_STATUS, &st)
+        || (st.state != OK_AUDIO_XRUN && (st.flags || st.error || st.discarded_frames != o->discarded)))
     {
         return -1;
     }
@@ -73,6 +84,20 @@ int output_step(struct output* o, struct mixer* m)
         {
             return -1;
         }
+        if (st.state == OK_AUDIO_XRUN)
+        {
+            /* Drain targets use the completion timeline, excluding lost periods. */
+            int reset = st.flags & OK_AUDIO_POSITION_UNCERTAIN;
+            o->discarded = reset ? 0 : st.discarded_frames;
+            o->submitted = o->completed = reset ? 0 : st.completed_frames;
+            for (unsigned i = 0; i < AUDIO_STREAMS; i++)
+            {
+                if (reset || m->sources[i].through > o->completed)
+                {
+                    m->sources[i].through = 0;
+                }
+            }
+        }
         o->filling = mix_ready(m);
         if (!o->filling)
         {
@@ -92,7 +117,8 @@ int output_step(struct output* o, struct mixer* m)
         {
             live |= m->sources[i].level != NULL;
         }
-        if (!live)
+        /* Allow a paused producer three seconds before draining. */
+        if (!live || (o->silent >= 3 * OK_AUDIO_RATE / AUDIO_FRAMES && !mix_ready(m)))
         {
             o->filling = 0;
             int r = control(o->fd, OK_AUDIO_IOC_DRAIN, &o->lease);
@@ -107,6 +133,7 @@ int output_step(struct output* o, struct mixer* m)
     {
         /* Put the first data period last so a short first write can be followed seamlessly. */
         int lead = !o->running && queued + 1 < OK_AUDIO_TARGET;
+        int silent = !lead && !mix_ready(m);
         unsigned char data[AUDIO_BYTES] = {0};
         if (!lead)
         {
@@ -122,6 +149,7 @@ int output_step(struct output* o, struct mixer* m)
             return -1;
         }
         o->submitted += AUDIO_FRAMES;
+        o->silent = silent ? o->silent + 1 : 0;
         if (!lead)
         {
             mix_commit(m, o->submitted);

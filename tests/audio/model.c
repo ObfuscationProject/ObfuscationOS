@@ -1,9 +1,73 @@
 /* The real protocol loop, with a device that consumes one period per tick. */
+#include <ok/uapi/audio.h>
+
+#include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 
 #include <assert.h>
+#include <string.h>
 static int incoming;
+static int open_error, active, waited, watched, idle_pass;
+static unsigned state, queued;
+static uint64_t next;
+static uint64_t milliseconds(void);
+
+static int model_open(const char* path, int flags)
+{
+    if (strcmp(path, "/dev/audio0"))
+    {
+        return open(path, flags);
+    }
+    assert(flags == (O_WRONLY | O_NONBLOCK | O_CLOEXEC));
+    if (open_error)
+    {
+        errno = open_error;
+        return -1;
+    }
+    return open("/dev/null", flags);
+}
+
+static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
+{
+    if (count < 2)
+    {
+        waited = timeout;
+        watched = count;
+        return 0;
+    }
+    if (idle_pass)
+    {
+        if (idle_pass++ == 1)
+        {
+            assert(count == 2 && timeout == -1 && fds[1].events == POLLIN);
+            fds[0].revents = POLLIN;
+        }
+        else
+        {
+            assert(count == 3 && timeout > 0 && timeout <= 2000);
+            fds[1].revents = POLLHUP;
+        }
+        return 1;
+    }
+    if (queued && (state == OK_AUDIO_RUNNING || state == OK_AUDIO_DRAINING))
+    {
+        uint64_t now = milliseconds();
+        int tick = next > now ? (int)(next - now) : 0;
+        if (timeout < 0 || tick <= timeout)
+        {
+            int result = poll(fds, count, tick);
+            if (!result)
+            {
+                fds[1].revents = POLLIN;
+                return 1;
+            }
+            return result;
+        }
+    }
+    return poll(fds, count, timeout);
+}
 
 static int accept_model(int listener, struct sockaddr* address, socklen_t* length, int flags)
 {
@@ -20,17 +84,21 @@ static int accept_model(int listener, struct sockaddr* address, socklen_t* lengt
 }
 
 #define accept4 accept_model
+#define poll model_poll
+#define open model_open
 #define main service_main
 #include "../../apps/audiod/main.c"
 #undef main
+#undef open
+#undef poll
 #include <sys/ioctl.h>
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static unsigned state, queued;
-static uint64_t completed, submitted, missed, next;
+static uint64_t completed, submitted, missed, discarded;
+static unsigned position_flags;
 static int stall, fail;
 static FILE* capture;
 
@@ -40,12 +108,21 @@ static int device_ioctl(int fd, unsigned op, void* record)
     struct ok_audio_lease* lease = record;
     switch (op)
     {
+        case OK_AUDIO_IOC_GET_INFO:
+        {
+            struct ok_audio_info* info = record;
+            assert(info->size == sizeof *info && info->version == OK_AUDIO_UAPI_VERSION);
+            info->session = 17;
+            info->active = active;
+            break;
+        }
         case OK_AUDIO_IOC_ACQUIRE:
             if (lease->session != 17)
             {
                 return -1;
             }
             lease->generation = 2;
+            submitted = completed = discarded = missed = queued = position_flags = 0;
             state = OK_AUDIO_ACQUIRED;
             break;
         case OK_AUDIO_IOC_CONFIGURE:
@@ -60,6 +137,10 @@ static int device_ioctl(int fd, unsigned op, void* record)
         }
         case OK_AUDIO_IOC_PREPARE:
             assert(state == OK_AUDIO_CONFIGURED || state == OK_AUDIO_XRUN);
+            if (position_flags & OK_AUDIO_POSITION_UNCERTAIN)
+            {
+                submitted = completed = discarded = position_flags = 0;
+            }
             state = OK_AUDIO_PREPARED;
             break;
         case OK_AUDIO_IOC_START:
@@ -73,6 +154,7 @@ static int device_ioctl(int fd, unsigned op, void* record)
             break;
         case OK_AUDIO_IOC_GET_STATUS:
         {
+            assert(!idle_pass);
             struct ok_audio_status* st = record;
             assert(st->session == 17 && st->generation == 2);
             if (capture && queued && state != OK_AUDIO_PREPARED && milliseconds() >= next)
@@ -89,6 +171,8 @@ static int device_ioctl(int fd, unsigned op, void* record)
             st->queued_periods = queued;
             st->completed_frames = completed;
             st->submitted_frames = submitted;
+            st->discarded_frames = discarded;
+            st->flags = position_flags;
             st->missed_refills = missed;
             if (state == OK_AUDIO_XRUN)
             {
@@ -306,9 +390,133 @@ static void device(void)
     samples(0, 0);
 }
 
+static void recovery(void)
+{
+    static struct server s;
+    struct output* o = &s.output;
+    struct mixer* m = &s.mix;
+    assert(!output_open(o, 5, 17));
+    mix_init(m, NULL);
+    struct client* c = s.clients;
+    c->source = mix_open(m, "first");
+    c->used = sizeof c->request;
+    c->request.action = AUDIO_DRAIN;
+    struct source* other = mix_open(m, "second");
+    period(c->source, 1, 2);
+    assert(!output_step(o, m) && blocked(&s, c));
+    state = OK_AUDIO_XRUN;
+    queued = 0;
+    discarded = AUDIO_FRAMES;
+    completed = submitted - discarded;
+    assert(!output_step(o, m) && state == OK_AUDIO_PREPARED);
+    assert(o->completed == 4 * AUDIO_FRAMES && !blocked(&s, c));
+    period(c->source, 3, 4);
+    period(other, 5, 6);
+    assert(!output_step(o, m) && state == OK_AUDIO_RUNNING);
+    samples(8, 10);
+    assert(c->source->through == submitted - discarded);
+    queued = 1;
+    completed = submitted - discarded - AUDIO_FRAMES;
+    assert(!output_step(o, m) && blocked(&s, c));
+    --queued;
+    completed += AUDIO_FRAMES;
+    assert(!output_step(o, m) && !blocked(&s, c));
+
+    period(c->source, 7, 8);
+    period(other, 9, 10);
+    queued = 3;
+    completed = submitted - discarded - queued * AUDIO_FRAMES;
+    assert(!output_step(o, m) && blocked(&s, c));
+    state = OK_AUDIO_XRUN;
+    queued = 0;
+    position_flags = OK_AUDIO_POSITION_UNCERTAIN;
+    assert(!output_step(o, m) && state == OK_AUDIO_PREPARED);
+    assert(!o->submitted && !o->completed && !c->source->through && !other->through && !blocked(&s, c));
+    period(other, 11, 12);
+    assert(!output_step(o, m) && other->through == 5 * AUDIO_FRAMES);
+    samples(11, 12);
+    position_flags = OK_AUDIO_POSITION_UNCERTAIN;
+    assert(output_step(o, m) < 0);
+}
+
+static void idle(void)
+{
+    struct audio_grant g = {.session = 16};
+    open_error = ENOENT;
+    assert(wait_grant(&g) < 0 && waited == -1 && !watched);
+    open_error = ENXIO;
+    waited = 0;
+    assert(wait_grant(&g) < 0 && waited == -1 && !watched);
+    open_error = 0;
+    assert(wait_grant(&g) < 0 && watched && waited == -1);
+    active = 1;
+    assert(wait_grant(&g) < 0 && watched && waited > 0 && waited < 500);
+    FILE* f = fopen(AUDIO_GRANT, "wb");
+    assert(f && fwrite(&g, sizeof g, 1, f) == 1 && !fclose(f));
+    assert(wait_grant(&g) < 0);
+    g.session = 17;
+    f = fopen(AUDIO_GRANT, "wb");
+    assert(f && fwrite(&g, sizeof g, 1, f) == 1 && !fclose(f));
+    int fd = wait_grant(&g);
+    assert(fd >= 0 && !close(fd) && !unlink(AUDIO_GRANT));
+
+    static struct server s;
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    incoming = pair[1];
+    s.grant.uid = geteuid();
+    idle_pass = 1;
+    serve(&s, -1);
+    assert(idle_pass == 3);
+    idle_pass = 0;
+    close(pair[0]);
+    s.clients[0].fd = s.clients[1].fd = 1;
+    assert(timeout_ms(&s, 100) == -1);
+    s.clients[0].deadline = 2000;
+    s.clients[1].deadline = 1000;
+    assert(timeout_ms(&s, 100) == 900);
+    s.store.dirty = 1;
+    s.store.due = 500;
+    assert(timeout_ms(&s, 100) == 400 && !timeout_ms(&s, 501));
+    s.store.dirty = 0;
+    s.store.running = 1;
+    assert(timeout_ms(&s, 100) == 400);
+    s.store.running = 0;
+    s.clients[0].deadline = s.clients[1].deadline = 0;
+    struct output* o = &s.output;
+    assert(!output_open(o, 5, 17));
+    mix_init(&s.mix, NULL);
+    struct client* c = s.clients;
+    c->source = mix_open(&s.mix, "paused");
+    period(c->source, 1, 2);
+    assert(!output_step(o, &s.mix) && timeout_ms(&s, 100) == -1);
+    c->used = sizeof c->request;
+    c->request.action = AUDIO_DRAIN;
+    assert(timeout_ms(&s, 100) == 20);
+    for (int i = 0; i < 100 && state == OK_AUDIO_RUNNING; i++)
+    {
+        queued -= 2;
+        completed += 2 * AUDIO_FRAMES;
+        assert(!output_step(o, &s.mix));
+        if (i < 50)
+        {
+            assert(state == OK_AUDIO_RUNNING);
+        }
+    }
+    assert(state == OK_AUDIO_DRAINING && !timeout_ms(&s, 100));
+    c->used = 0;
+    completed = submitted;
+    queued = 0;
+    state = OK_AUDIO_CONFIGURED;
+    assert(!output_step(o, &s.mix) && timeout_ms(&s, 100) == -1);
+    period(c->source, 3, 4);
+    assert(!output_step(o, &s.mix) && state == OK_AUDIO_RUNNING);
+    samples(3, 4);
+}
+
 static void persistence(void)
 {
-    struct store store;
+    struct store store = {0};
     static struct mixer m;
     store_open(&store, &m, 1001);
     action(&m, AUDIO_VOLUME, 35, "player");
@@ -323,6 +531,22 @@ static void persistence(void)
     assert(!m.prefs.master.muted && m.prefs.notices && mix_open(&m, "player")->level->volume == 100);
     store_open(&store, &m, 1001);
     assert(m.prefs.master.muted && !m.prefs.notices && mix_open(&m, "player")->level->volume == 40);
+    assert(!mkdir("1001.v1.new", 0700));
+    action(&m, AUDIO_VOLUME, 17, "");
+    action(&m, AUDIO_VOLUME, 21, "player");
+    action(&m, AUDIO_TEST, 0, "");
+    store.dirty = 1;
+    store_update(&store, &m, 0, 1);
+    assert(store.failed);
+    store_open(&store, &m, 1001);
+    assert(store.dirty && m.prefs.master.muted && m.prefs.master.volume == 17 && !m.prefs.notices);
+    assert(!mix_ready(&m) && !m.sources[0].level && mix_open(&m, "player")->level->volume == 21);
+    store_update(&store, &m, 0, 1);
+    store_open(&store, &m, 1002);
+    assert(!store.dirty && !m.prefs.master.muted && m.prefs.master.volume == 100);
+    assert(!rmdir("1001.v1.new"));
+    store_open(&store, &m, 1001);
+    assert(m.prefs.master.volume == 100 && m.prefs.master.muted);
     struct preferences p = m.prefs;
     p.programs[0].volume = 101;
     mix_init(&m, &p);
@@ -435,6 +659,8 @@ int main(int argc, char** argv)
     {
         mixing();
         device();
+        recovery();
+        idle();
         persistence();
         backpressure();
         protocol();

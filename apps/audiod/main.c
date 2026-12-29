@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "../lib/poll_deadline.h"
 #include "output.h"
 #include "store.h"
 
@@ -258,6 +259,33 @@ static int step_client(struct server* s, struct client* c, short events, uint64_
     return 0;
 }
 
+static int timeout_ms(const struct server* s, uint64_t now)
+{
+    int timeout = -1;
+    if (s->store.dirty || s->store.running)
+    {
+        timeout = poll_until(timeout, now, s->store.due);
+    }
+    for (unsigned i = 0; i < CLIENTS; i++)
+    {
+        const struct client* c = &s->clients[i];
+        if (c->fd < 0)
+        {
+            continue;
+        }
+        if (c->deadline)
+        {
+            timeout = poll_until(timeout, now, c->deadline);
+        }
+        /* A complete drain request needs no more input from the socket. */
+        if (!c->replying && c->used >= sizeof c->request && c->request.action == AUDIO_DRAIN)
+        {
+            timeout = poll_until(timeout, now, now + (blocked(s, c) ? 20 : 0));
+        }
+    }
+    return timeout;
+}
+
 static void serve(struct server* s, int listener)
 {
     for (unsigned i = 0; i < CLIENTS; i++)
@@ -268,7 +296,7 @@ static void serve(struct server* s, int listener)
     for (;;)
     {
         struct pollfd fds[CLIENTS + 2] = {{listener, POLLIN, 0}, {s->output.fd, POLLIN, 0}};
-        if (s->output.running && !s->output.filling)
+        if (s->output.running || s->output.filling)
         {
             fds[1].events |= POLLOUT;
         }
@@ -284,7 +312,7 @@ static void serve(struct server* s, int listener)
             owners[count] = c;
             fds[2 + count++] = (struct pollfd){c->fd, c->replying ? POLLOUT : blocked(s, c) ? 0 : POLLIN, 0};
         }
-        int result = poll(fds, count + 2, s->output.filling ? 5 : s->output.running ? 40 : 100);
+        int result = poll(fds, count + 2, timeout_ms(s, milliseconds()));
         if (result < 0 && errno == EINTR)
         {
             continue;
@@ -301,7 +329,7 @@ static void serve(struct server* s, int listener)
                 disconnect(owners[i]);
             }
         }
-        if (output_step(&s->output, &s->mix))
+        if ((fds[1].revents || s->output.running || mix_ready(&s->mix)) && output_step(&s->output, &s->mix))
         {
             break;
         }
@@ -332,6 +360,28 @@ static int granted(struct audio_grant* grant)
     return ok;
 }
 
+static int wait_grant(struct audio_grant* grant)
+{
+    int fd = open("/dev/audio0", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+    {
+        /* The node is published at boot. Device loss is permanent. */
+        poll(NULL, 0, errno == ENOENT || errno == ENXIO ? -1 : 250);
+        return -1;
+    }
+    uint64_t session;
+    int active = output_active(fd, &session);
+    if (active > 0 && granted(grant) && grant->session == session)
+    {
+        return fd;
+    }
+    /* SESSION hangs up this open before sessiond publishes the grant. */
+    struct pollfd wait = {fd, POLLIN, 0};
+    poll(&wait, 1, active == 0 ? -1 : 100);
+    close(fd);
+    return -1;
+}
+
 int main(void)
 {
     static struct server server;
@@ -341,30 +391,25 @@ int main(void)
     }
     for (;;)
     {
-        if (granted(&server.grant))
+        int fd = wait_grant(&server.grant);
+        if (fd < 0)
         {
-            int fd = open("/dev/audio0", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd >= 0)
+            continue;
+        }
+        if (!output_open(&server.output, fd, server.grant.session))
+        {
+            int listener = listen_audio();
+            if (listener >= 0)
             {
-                if (!output_open(&server.output, fd, server.grant.session))
-                {
-                    int listener = listen_audio();
-                    if (listener >= 0)
-                    {
-                        serve(&server, listener);
-                        close(listener);
-                        unlink(AUDIO_SOCKET);
-                        close(fd);
-                        fd = -1;
-                        store_update(&server.store, &server.mix, 0, 1);
-                    }
-                }
-                if (fd >= 0)
-                {
-                    close(fd);
-                }
+                serve(&server, listener);
+                close(listener);
+                unlink(AUDIO_SOCKET);
+                close(fd);
+                store_update(&server.store, &server.mix, 0, 1);
+                continue;
             }
         }
+        close(fd);
         poll(NULL, 0, 250);
     }
 }

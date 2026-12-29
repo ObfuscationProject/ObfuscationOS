@@ -40,7 +40,9 @@ class Mixer(unittest.TestCase):
     def test_session(self):
         subprocess.run([*self.cc, "-Ilib/okcrt/include", "tests/audio/session.c", "apps/login/system_users.c",
                         "-o", self.work / "session"], check=True, cwd=ROOT)
-        subprocess.run([self.work / "session"], check=True, cwd=self.work, timeout=10)
+        session = subprocess.run([self.work / "session"], check=True, cwd=self.work, timeout=10,
+                                 stderr=subprocess.PIPE)
+        self.assertEqual(session.stderr, b"")
 
     def test_rates(self):
         subprocess.run([*self.cc, "-fsanitize=undefined", "-fno-sanitize-recover=all", "tests/audio/rates.c",
