@@ -2,4 +2,4 @@ ID=help
 EXEC=/bin/wledit --guide
 NAME_KEY=help
 ICON=editor
-ORDER=80
+ORDER=90
