@@ -126,8 +126,7 @@ handoff in this build. Copying `kernel.bin` to a FAT partition will not boot it.
 
 Select the language and keyboard for the installed desktop. Choose UTC,
 Beijing, Tokyo or London for the desktop clock, then choose a background.
-The first two backgrounds, **Ink mountains** and **Light paper**, appear
-as **Night hills** and **Paper** in Settings. The live drive keeps its
+Settings offers the same three backgrounds. The live drive keeps its
 own choices separate.
 
 Enter your account name and a password twice. A name has 1–31 characters,

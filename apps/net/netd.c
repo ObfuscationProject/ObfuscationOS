@@ -1551,6 +1551,7 @@ static void report(const struct config* config, const struct outcome* result)
 static void usage(void)
 {
     net_print(2, NULL, "usage: netd [-1] [-n RENEWALS] [-c CONFIG]");
+    net_print(2, NULL, "       netd --configure auto|on|off yes|no ADDRESS4/PREFIX ROUTER4 DNS4 ADDRESS6/PREFIX ROUTER6 DNS6");
     exit(2);
 }
 

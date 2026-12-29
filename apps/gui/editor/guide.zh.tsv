@@ -83,6 +83,6 @@ Wait for power off. Closing the machine window risks data loss.	等机器关机�
 Back up elsewhere. Only run trusted apps. They can read your files. Real hardware is untested.	盘外备份。程序可读文件，只用可信程序。真机未经测试。
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.	登录、锁屏和 Wayland 上不能截图。Ctrl+Q 关闭帮助。
 14 / Disks	14 / 磁盘
-Connect USB before boot. In Disks choose Refresh. Select a volume. Tab then press Enter.	开机前接 USB。磁盘中选刷新，选择卷。Tab 选操作，按 Enter。
+Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab then press Enter.	插入 USB。在通知中选打开，或在磁盘中选择卷。Tab 选操作，按 Enter。
 Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close files and leave the folder. Unmount, select the disk and Eject. Wait for Done before unplugging.	选挂载，在文件管理器中用 Ctrl+L 输入路径，如 /media/usb0。关闭文件并退出目录。卸载后选磁盘并弹出。等已完成再拔。
 New table… replaces all partitions. Formatting erases one. Back up and check the disk before Erase data. Stay connected until done.	新建分区表…替换所有分区。格式化清空所选分区。先备份，核对磁盘再选擦除数据。完成前勿拔。

@@ -123,7 +123,7 @@ static const char* choice(struct setup* a, int i)
         {"London  ·  GMT / BST", "伦敦  ·  GMT / BST"}
     };
     static const char* const looks[][2] =
-        {{"Ink mountains", "水墨山峦"}, {"Light paper", "浅色宣纸"}, {"Plain ink", "纯墨色"}};
+        {{"Night hills", "夜山"}, {"Paper", "白日"}, {"Plain ink", "纯墨"}};
     int lang = a->prefs.language;
     return a->page == LANGUAGE   ? languages[i]
            : a->page == KEYBOARD ? keyboards[i][lang]

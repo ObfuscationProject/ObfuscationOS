@@ -453,7 +453,7 @@ No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
 
 14 / Disks
 
-Connect USB before boot. In Disks choose Refresh. Select a volume. Tab
+Plug in USB. Choose Open in the notice, or select a volume in Disks. Tab
 then press Enter.
 
 Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close

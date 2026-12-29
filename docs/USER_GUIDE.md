@@ -206,8 +206,8 @@ Its `--usb-storage` and `--usb-uas` options discard writes on exit.
 Do not use them for backups. The aarch64, arm32, rv64 and rv32 boards
 lack the PCI mapping for this USB controller.
 
-On a machine with a supported USB disk, connect it **before boot**.
-Use a spare drive. Only one removable volume can be mounted at once.
+A supported USB disk can be connected before or after start. A notice
+offers **Open** and **Eject**. Use a spare drive. Only one removable volume can be mounted at once.
 
 1. Open **Disks**. Choose **Refresh**. Check the model and size.
    Select the partition, or the disk itself for a volume without partitions.
@@ -216,8 +216,8 @@ Use a spare drive. Only one removable volume can be mounted at once.
 3. Finish copying. Close files, leave the folder in Files and in Terminal,
    then choose **Unmount** in Disks. Select the disk row and choose
    **Eject**. Wait for **Done** before unplugging it.
-4. Restart with the stick connected to use it again. For a card reader
-   that stays connected, unmount before changing cards. Then refresh.
+4. Plug the stick in again to use it again. For a card reader that
+   stays connected, unmount before changing cards. Then refresh.
 
 Only some FAT32, exFAT and non-journalled ext4 volumes work.
 ISO 9660 is read-only where supported. See [format limits](STORAGE.md#filesystem-support).

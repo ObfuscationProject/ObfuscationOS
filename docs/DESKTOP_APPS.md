@@ -439,9 +439,8 @@ no disk controls.
 
 About presents the same three lines as the console `about` command, followed
 by the lines of `/etc/os-release` in a scrollable list and a Done button.
-The first line is fixed at `ObfuscationOS / 0.1 development` in
-`apps/about/content.h`. Read the release fields below it for the image
-version. The console command prints only the three fixed lines.
+They are in `apps/about/content.h`. The release fields below them give
+the image version. The console command prints only the three fixed lines.
 The historical About screenshot in `docs/gui` is a separate fixture.
 
 ## wlcalc (apps/gui/calc)
