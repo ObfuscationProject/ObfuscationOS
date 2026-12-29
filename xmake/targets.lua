@@ -594,6 +594,8 @@ target_end()
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
 local driver_module_sources = {
+    ["nvme"] = {"drivers/storage/nvme.cpp"},
+    ["ahci"] = {"drivers/storage/ahci.cpp"},
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
@@ -887,6 +889,7 @@ end
 -- The driver modules load from the boot archive, never from a SimpleFS root.
 local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl,chcpu," ..
     "seatd,seatctl,seatclient,devd,devctl,sessiond,sessionctl,admind," ..
+    "lib_modules_nvme.okmod,lib_modules_ahci.okmod," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
     "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"

@@ -31,10 +31,38 @@ def normalize_arch(arch: str) -> str:
 def virtio_disk_args(disk: Path, mmio: bool = False) -> list[str]:
     return [
         "-drive",
-        f"file={disk},format=raw,if=none,id=fsdisk",
+        "file=" + str(disk).replace(",", ",,") + ",format=raw,if=none,id=fsdisk",
         "-device",
         "virtio-blk-device,drive=fsdisk" if mmio else "virtio-blk-pci,drive=fsdisk",
     ]
+
+
+def storage_options(parser: argparse.ArgumentParser, *, extras: bool = True) -> None:
+    parser.add_argument("--storage", choices=("virtio", "nvme", "ahci"), default="virtio",
+                        help="Controller for the root image")
+    if extras:
+        parser.add_argument("--extra-disk", action="append", default=[], metavar="TYPE=IMAGE",
+                            help="Attach an additional nvme or ahci image in snapshot mode (repeatable)")
+
+
+def disk_args(disk: Path, storage: str, mmio: bool, extras: tuple[str, ...]) -> list[str]:
+    def pci_device(kind: str, image: Path, index: int) -> list[str]:
+        drive = f"extra{index}" if index else "fsdisk"
+        filename = str(image).replace(",", ",,")
+        args = ["-drive", f"file={filename},format=raw,if=none,id={drive}" + (",snapshot=on" if index else "")]
+        if kind == "nvme":
+            return args + ["-device", f"nvme,serial=OSNVME{index},drive={drive}"]
+        if kind == "ahci":
+            return args + ["-device", f"ahci,id=sata{index}", "-device", f"ide-hd,bus=sata{index}.0,drive={drive}"]
+        raise ValueError("PCI disks require nvme or ahci")
+
+    result = virtio_disk_args(disk, mmio) if storage == "virtio" else pci_device(storage, disk, 0)
+    for index, spec in enumerate(extras, 1):
+        kind, _, filename = spec.partition("=")
+        if not filename or not Path(filename).is_file():
+            raise ValueError(f"expected TYPE=IMAGE with an existing disk: {spec}")
+        result += pci_device(kind, Path(filename).resolve(), index)
+    return result
 
 
 def sound_options(parser: argparse.ArgumentParser) -> None:
@@ -153,7 +181,8 @@ def smp_irqs_problem(line: str) -> str | None:
 
 def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
                 *, native_profile: bool = False, entropy: str = "virtio", cpus: int = 1,
-                sound: str | None = None, sound_wav: Path | None = None) -> list[str]:
+                sound: str | None = None, sound_wav: Path | None = None,
+                storage: str = "virtio", extra_disks: tuple[str, ...] = ()) -> list[str]:
     if arch not in {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"}:
         raise SystemExit(f"qemu-distro is not configured for {arch}")
     if entropy not in {"virtio", "none"}:
@@ -163,6 +192,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
     if cpus > 1 and arch == "ppc" and native_profile:
         raise ValueError("the native PPC profile is single-CPU")
 
+    disks = disk_args(rootfs, storage, arch in {"aarch64", "arm32", "rv64", "rv32"}, extra_disks)
     common = ["-serial", "stdio", "-monitor", "none", "-no-reboot", "-display", display]
     common += sound_args(arch, sound, sound_wav)
     if arch == "i386":
@@ -184,7 +214,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
             "none",
             *common,
             *ramfb_args(),
-            *virtio_disk_args(rootfs),
+            *disks,
             *entropy_args(arch, enabled=entropy == "virtio"),
         ]
     if arch in {"x86_64", "i386"}:
@@ -198,7 +228,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
             "none",
             *common,
             *ramfb_args(),
-            *virtio_disk_args(rootfs),
+            *disks,
             *entropy_args(arch, enabled=entropy == "virtio"),
         ]
     if arch in {"aarch64", "arm32"}:
@@ -219,7 +249,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
             "virtio-keyboard-device",
             "-device",
             "virtio-mouse-device",
-            *virtio_disk_args(rootfs, mmio=True),
+            *disks,
             *entropy_args(arch, enabled=entropy == "virtio"),
         ]
     if arch in {"rv64", "rv32"}:
@@ -240,7 +270,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
             "virtio-keyboard-device",
             "-device",
             "virtio-mouse-device",
-            *virtio_disk_args(rootfs, mmio=True),
+            *disks,
             *entropy_args(arch, enabled=entropy == "virtio"),
         ]
     if arch in {"mips", "mips64", "ppc"}:
@@ -252,7 +282,7 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
             cpu = ["-cpu", "e500v2_v22", "-smp", "1", "-accel", "tcg,thread=single"]
         return [str(qemu), "-M", "ppce500" if arch == "ppc" else "malta",
                 *cpu, "-m", "256M", "-kernel", str(kernel), *common,
-                *virtio_disk_args(rootfs), *entropy_args(arch, enabled=entropy == "virtio")]
+                *disks, *entropy_args(arch, enabled=entropy == "virtio")]
     return [
         str(qemu),
         "-M",
@@ -268,14 +298,15 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
         "virtio-keyboard-pci",
         "-device",
         "virtio-mouse-pci",
-        *virtio_disk_args(rootfs),
+        *disks,
         *entropy_args(arch, enabled=entropy == "virtio"),
     ]
 
 
 def run_until_marker(command: list[str], timeout: float, require_native: bool = False,
                      require_storage: bool = False, require_journalled: bool = False,
-                     release: bool = False, arch: str | None = None, cpus: int = 1) -> int:
+                     release: bool = False, arch: str | None = None, cpus: int = 1,
+                     storage: str = "virtio") -> int:
     if cpus > 1 and arch is None:
         raise ValueError("a multi-CPU run needs the architecture to judge the kernel's OK_SMP report")
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -298,7 +329,7 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
             return 1
         if require_storage and (line.startswith("OK_STORAGE source=archive") or line.startswith("OK_NATIVE startup=")):
             return 1
-        if line.startswith("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw"):
+        if line.startswith(f"OK_STORAGE scope=hardware source={storage} filesystem=ext4 mode=rw"):
             observed.add("storage")
             if line.rstrip().endswith("journal=ordered-data"):
                 observed.add("journalled-storage")
@@ -318,7 +349,7 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
                 driver_states[fields.get("name", "")] = fields["state"]
             if fields.get("unload_refusal") == "pass" and fields.get("reload") == "pass":
                 observed.add("driver-cycle")
-        if (driver_states.get("virtio-blk") == "loaded" and driver_states.get("virtio-net") == "loaded" and
+        if (driver_states.get("virtio-blk" if storage == "virtio" else storage) == "loaded" and driver_states.get("virtio-net") == "loaded" and
                 driver_states.get("virtio-rng") in ("loaded", "absent")):
             observed.add("driver-modules")
         if cpus > 1 and (fields := smp_fields(line)) is not None:
@@ -430,6 +461,7 @@ def run_interactive(command: list[str]) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    storage_options(parser)
     sound_options(parser)
     parser.add_argument(
         "--qemu",
@@ -484,7 +516,8 @@ def main() -> int:
         try:
             command = command_for(qemu, arch, kernel, runtime_rootfs, args.display,
                                   native_profile=args.native_profile, entropy=args.entropy, cpus=args.smp,
-                                  sound=args.sound, sound_wav=args.sound_wav)
+                                  sound=args.sound, sound_wav=args.sound_wav, storage=args.storage,
+                                  extra_disks=tuple(args.extra_disk))
         except ValueError as error:
             raise SystemExit(str(error)) from error
         print(f"[qemu-distro] arch={arch} fs={args.fs} qemu={qemu} kernel={kernel} rootfs={rootfs}"
@@ -494,7 +527,7 @@ def main() -> int:
             return run_interactive(command)
         code = run_until_marker(command, args.timeout, args.require_native,
                                 args.fs in ("ext4", "ext4-journalled", "release"), args.fs == "ext4-journalled",
-                                args.fs == "release", arch, args.smp)
+                                args.fs == "release", arch, args.smp, args.storage)
         if code and args.failure_dir:
             failed = args.failure_dir.resolve()
             failed.mkdir(parents=True, exist_ok=False)

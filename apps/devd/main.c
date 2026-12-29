@@ -16,7 +16,7 @@
  *
  * Records:
  *   OK_DEVD ready pid=P generation=G nodes=N cpus=C modules=M
- *   OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G [online=0|1]
+ *   OK_DEVD event=added|removed|changed kind=node|cpu|module|disk name=X generation=G [online=0|1]
  *   OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E
  *   OK_DEVD module name=X load=pass|fail errno=E
  */
@@ -337,6 +337,17 @@ static int scan(struct dd_snapshot* snapshot)
     {
         return -1;
     }
+    char disks[2049];
+    ssize_t bytes = read_small("/run/disks", disks, sizeof(disks));
+    if (bytes < 0 && errno != ENOENT)
+    {
+        return -1;
+    }
+    if (bytes >= 0 && dd_disks(snapshot, disks, (size_t)bytes))
+    {
+        errno = EIO;
+        return -1;
+    }
     dd_sort(snapshot);
     return 0;
 }
@@ -393,7 +404,7 @@ static int publish(const struct dd_snapshot* snapshot)
 
 static const char* kind_name(enum dd_kind kind)
 {
-    return kind == DD_NODE ? "node" : kind == DD_CPU ? "cpu" : "module";
+    return kind == DD_NODE ? "node" : kind == DD_CPU ? "cpu" : kind == DD_DISK ? "disk" : "module";
 }
 
 static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t gid)
@@ -695,6 +706,7 @@ int main(int argc, char** argv, char** environment)
             text_kv(&t, "nodes", count_kind(&next, DD_NODE));
             text_kv(&t, "cpus", count_kind(&next, DD_CPU));
             text_kv(&t, "modules", count_kind(&next, DD_MODULE));
+            text_kv(&t, "disks", count_kind(&next, DD_DISK));
             text_add(&t, "\n");
             text_emit(STDOUT_FILENO, &t);
         }

@@ -381,12 +381,12 @@ class DistroMarkerTests(unittest.TestCase):
 
             base = ["qemu_distro", "--arch", "x86_64", "--qemu", str(qemu), "--kernel", str(kernel),
                     "--rootfs", str(disk), "--fs", "simplefs"]
-            for extra, cpus in (([], 1), (["--smp", "3"], 3)):
+            for extra, cpus, storage in (([], 1, "virtio"), (["--smp", "3", "--storage", "nvme"], 3, "nvme")):
                 with patch.object(sys, "argv", base + extra), patch.object(distro, "run_until_marker", guest), \
                         contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(distro.main(), 0)
                 command, args = seen.pop()
-                self.assertEqual(args[-2:], ("x86_64", cpus))
+                self.assertEqual(args[-3:], ("x86_64", cpus, storage))
                 self.assertEqual("-smp" in command, cpus > 1)
                 if cpus > 1:
                     self.assertEqual(command[command.index("-smp") + 1], "3")

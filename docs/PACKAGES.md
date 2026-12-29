@@ -578,8 +578,8 @@ the copies again.
   and `notes FILE WORDS...` to replace a short file. Vim belongs to the
   regular musl image and is absent from recovery and the installer base.
 - `recovery_image` is the distribution kernel with that tree as its boot
-  archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts a
-  Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`
+  archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts the
+  [selected ext4 volume](STORAGE.md) at `/target` beneath the archive root instead of at `/`
   and reports `OK_ROOT_TIMESTAMPS policy=maintained` like the package-enabled
   distribution. It requires realtime or the provisional last-write clock
   before reporting `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
@@ -589,17 +589,21 @@ the copies again.
   with mode 0700. Shared directories must agree on mode. Follow
   bootstrap with ordinary `pkg -R /target install`. The
   ordinary distribution kernel then boots the disk as its durable root.
-- A disk without a filesystem is published instead as the regular file
-  `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
+- When no ext4 or FAT volume is selected, recovery exposes writable,
+  unpartitioned disks with no recognized filesystem as regular files
+  under `/disk/NAME` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
   block device in 512-byte sectors, edge sectors read and patched; fixed
   size; a per-device filesystem serving gate covers the complete read,
   write or flush, including the shared buffer and dirty state. It precedes
   the driver request gate and serves interrupts while waiting. Fixed timestamps so Linux `stat` answers) and reported as
-  `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
+  `OK_RECOVERY target=raw device=/disk/NAME sectors=N`. Ordinary images never
   expose a disk. Recovery refuses disks whose byte length cannot fit in
   the signed guest I/O endpoint. On i386, arm32, rv32, mips and ppc the largest
   supported raw disk is 2 GiB minus one 512-byte sector.
-- `pkg format /disk/vda` rejects `-R` and locks the actual device exclusively.
+- Verify the target from the recovery messages before formatting.
+  Examples include `/disk/vda`, `/disk/nvme32n1` and `/disk/sata40p0`.
+  The automated installer accepts `--storage virtio|nvme|ahci` and refuses
+  an ambiguous raw target. `pkg format /disk/NAME` rejects `-R` and locks the actual device exclusively.
   The formatter and checker inherit that lock so it survives a manager exit.
   The command runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
@@ -620,8 +624,8 @@ the copies again.
 - `service-ctl halt` seals the durable volume wherever it is mounted: the
   root on ordinary images, `/target` on the recovery image (both report
   `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
-  `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
-  disk it flushes dirty data after drain and before IRQ closure
+  `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on all raw
+  disks it flushes dirty data after drain and before IRQ closure
   (`OK_RECOVERY_SHUTDOWN target=raw
   state=flushed`). A missing or failed FLUSH leaves the disk dirty and
   blocks shutdown. Seal refuses any writes since that flush.

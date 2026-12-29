@@ -222,7 +222,10 @@ for maintenance image and capture checks.
 A supported clean ext4
 disk is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
-MIPS/MIPS64 PCI and ppce500 PPC PCI. A [release desktop](docs/RELEASES.md)
+MIPS/MIPS64 PCI and ppce500 PPC PCI. The [storage modules](docs/STORAGE.md)
+also support NVMe and AHCI disks on profiles with PCI bus 0 access.
+Select `--storage=nvme` or `--storage=ahci` on the distro and desktop
+QEMU tasks. A [release desktop](docs/RELEASES.md)
 embeds only drivers and stops if the disk cannot supply a usable ext4 root.
 Development images keep the archive rescue root when no supported disk is present.
 

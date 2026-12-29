@@ -64,6 +64,58 @@ struct DriverSlot
 };
 
 DriverSlot<drivers::BlockDriver> block_slot;
+constexpr std::array<std::string_view, 2> storage_modules{"nvme", "ahci"};
+DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
+
+class BlockDevices final : public drivers::BlockDriver
+{
+public:
+    ok::driver::BlockDevice& device() override
+    {
+        return *disks.root;
+    }
+
+    ok::Status shutdown_capability() const override
+    {
+        return visit([](auto& owner) { return owner.shutdown_capability(); });
+    }
+
+    ok::Status preflight_shutdown() const override
+    {
+        return visit([](auto& owner) { return owner.preflight_shutdown(); });
+    }
+
+    ok::Status stop_shutdown() override
+    {
+        return visit([](auto& owner) { return owner.stop_shutdown(); });
+    }
+
+private:
+    template <class Action>
+    static ok::Status visit(Action action)
+    {
+        if (block_slot.driver)
+        {
+            if (auto status = action(*block_slot.driver); !status)
+            {
+                return status;
+            }
+        }
+        for (auto& slot : storage_slots)
+        {
+            if (slot.driver)
+            {
+                if (auto status = action(*slot.driver); !status)
+                {
+                    return status;
+                }
+            }
+        }
+        return {};
+    }
+};
+
+constinit BlockDevices block_devices;
 DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
 DriverSlot<drivers::usb::Host> usb_host_slot;
@@ -293,6 +345,20 @@ ok::Status preload_driver_modules()
             }
         }
     }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto module = storage_modules[i];
+        const auto status = load_driver_module(module);
+        report_load(module, status);
+        if (!status)
+        {
+            storage_slots[i].remember_absence(status);
+            if (!absent(status))
+            {
+                return status;
+            }
+        }
+    }
     // The network driver is first used from a UDP or TCP call, which runs
     // without the kernel lock; the loader's device table is kernel-lock state
     // (check_bkl("module.acquire_device")). Acquire it here, at boot under
@@ -422,13 +488,60 @@ ok::Status attach_seat_devices()
 
 ok::Result<drivers::BlockDriver*> acquire_block_driver()
 {
-    return acquire(
+    if (disks.root)
+    {
+        return block_driver() ? ok::Result<drivers::BlockDriver*>(&block_devices) : ok::Status::fault();
+    }
+    DiskCatalog catalog{};
+    auto virtio = acquire(
         block_slot,
         drivers::block_module,
         ok::ModuleDeviceClass::block,
         drivers::block_device,
         drivers::block_interface
     );
+    if (virtio)
+    {
+        if (auto status = catalog.append({&virtio.value()->device(), "vda", "virtio", 512}); !status)
+        {
+            return status;
+        }
+    }
+    else if (block_slot.loaded || !absent(virtio.status()))
+    {
+        return virtio.status();
+    }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto module = storage_modules[i];
+        auto owner = acquire(storage_slots[i], module, ok::ModuleDeviceClass::block, module, drivers::disks_interface);
+        if (!owner)
+        {
+            if (storage_slots[i].loaded || !absent(owner.status()))
+            {
+                return owner.status();
+            }
+            continue;
+        }
+        if (auto status = owner.value()->activate(ok::smp::online_mask()); !status)
+        {
+            return status;
+        }
+        for (auto disk : owner.value()->disks())
+        {
+            if (auto status = catalog.append(disk); !status)
+            {
+                return status;
+            }
+        }
+    }
+    if (!catalog.count)
+    {
+        return ok::Status::not_found("no supported disk");
+    }
+    catalog.root = catalog.entries[0].device;
+    disks = catalog;
+    return static_cast<drivers::BlockDriver*>(&block_devices);
 }
 
 ok::Result<drivers::EntropyDriver*> acquire_entropy_driver()
@@ -456,9 +569,21 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
 ok::Status shutdown_driver_inventory()
 {
     auto& loader = ok::native_module_loader();
-    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), false); !status)
+    if (auto status = block_slot.check(drivers::block_module, loader.info(drivers::block_module), true); !status)
     {
         return status;
+    }
+    for (ok::usize i = 0; i < storage_modules.size(); ++i)
+    {
+        const auto name = storage_modules[i];
+        if (auto status = storage_slots[i].check(name, loader.info(name), true); !status)
+        {
+            return status;
+        }
+    }
+    if (!block_driver())
+    {
+        return ok::Status::unsupported("missing boot disk owner");
     }
     if (auto status = entropy_slot.check(drivers::entropy_module, loader.info(drivers::entropy_module), true); !status)
     {
@@ -480,7 +605,27 @@ ok::Status shutdown_driver_inventory()
 
 drivers::BlockDriver* block_driver()
 {
-    return block_slot.retained() ? block_slot.driver : nullptr;
+    if (!disks.root || disks.selected >= disks.count || (block_slot.loaded && !block_slot.retained()))
+    {
+        return nullptr;
+    }
+    const auto& selected = disks.entries[disks.selected];
+    bool found = block_slot.retained() && &block_slot.driver->device() == selected.device;
+    for (auto& slot : storage_slots)
+    {
+        if (slot.loaded && !slot.retained())
+        {
+            return nullptr;
+        }
+        if (slot.retained())
+        {
+            for (const auto& item : slot.driver->disks())
+            {
+                found |= item.device == selected.device && item.name == selected.name;
+            }
+        }
+    }
+    return found ? &block_devices : nullptr;
 }
 
 drivers::EntropyDriver* entropy_driver()

@@ -1,5 +1,5 @@
-// The recovery image's raw disk (docs/PACKAGES.md): when the Virtio disk
-// holds no filesystem, it is published as the regular file /disk/vda, sized
+// The recovery image's raw disks (docs/PACKAGES.md) appear as
+// regular files under /disk with their stable names, sized
 // to the disk, so the guest mke2fs can format it. Only the recovery image
 // (OS_RECOVERY_TARGET) includes this; ordinary images never expose a disk.
 //
@@ -30,7 +30,7 @@ public:
     static constexpr ok::usize sector = raw::sector_size;
     constexpr RawDiskFileSystem() = default;
 
-    ok::Status attach(ok::driver::BlockDevice& device)
+    ok::Status attach(ok::driver::BlockDevice& device, std::string_view name = "vda", ok::u64 inode = 2)
     {
         if (device_)
         {
@@ -43,10 +43,18 @@ public:
                 "raw recovery requires writable 512-byte sectors and a representable byte length"
             );
         }
+        if (name.empty() || name == "." || name == ".." || name.find('/') != name.npos)
+        {
+            return ok::Status::invalid_argument("raw disk name");
+        }
+        name_ = name;
+        inode_ = inode;
         device_ = &device;
         sectors_ = geometry.block_count;
         return {};
     }
+
+    RawDiskFileSystem* next{};
 
     ok::fs::Node& root()
     {
@@ -100,7 +108,7 @@ private:
 
         std::string_view name() const override
         {
-            return "vda";
+            return owner_.name_;
         }
 
         ok::fs::Metadata metadata() const override
@@ -116,7 +124,7 @@ private:
                 .block_size = 4096,
                 .blocks = owner_.sectors_
             };
-            fixed_attributes(result.attributes, 2);
+            fixed_attributes(result.attributes, owner_.inode_);
             return result;
         }
 
@@ -238,12 +246,19 @@ private:
         ok::Result<ok::fs::DirectoryListing> list(ok::fs::DirectoryReadIntent) const override
         {
             ok::Result<ok::fs::DirectoryListing> result{std::in_place};
-            auto& entry = result.value().entries[result.value().count++];
-            if (auto status = entry.name.assign(owner_.disk_.name()); !status)
+            for (auto* volume = &owner_; volume; volume = volume->next)
             {
-                return status;
+                if (result.value().count == std::size(result.value().entries))
+                {
+                    return ok::Status::no_space("raw disk directory full");
+                }
+                auto& entry = result.value().entries[result.value().count++];
+                if (auto status = entry.name.assign(volume->disk_.name()); !status)
+                {
+                    return status;
+                }
+                entry.metadata = volume->disk_.metadata();
             }
-            entry.metadata = owner_.disk_.metadata();
             return result;
         }
 
@@ -254,9 +269,12 @@ private:
 
         Node* lookup(std::string_view child) override
         {
-            if (child == owner_.disk_.name())
+            for (auto* volume = &owner_; volume; volume = volume->next)
             {
-                return &owner_.disk_;
+                if (child == volume->disk_.name())
+                {
+                    return &volume->disk_;
+                }
             }
             if (child == "." || child == "..")
             {
@@ -284,6 +302,8 @@ private:
         RawDiskFileSystem& owner_;
     };
 
+    std::string_view name_{};
+    ok::u64 inode_{};
     ok::driver::BlockDevice* device_{};
     ok::u64 sectors_{};
     using ProviderGate = ok::smp::ServingGate<ok::smp::LockRank::fs_provider>;

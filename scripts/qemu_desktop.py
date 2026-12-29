@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-from qemu_distro import SMP_PROFILES, smp_fields, smp_problem, command_for, normalize_arch, require_sound_version, sound_options
+from qemu_distro import SMP_PROFILES, smp_fields, smp_problem, command_for, normalize_arch, require_sound_version, sound_options, storage_options
 from test_display_input import MMIO, seat_devices
 
 # The sizes the virtio-gpu driver starts in (drivers/display/virtio_gpu.cpp).
@@ -38,16 +38,17 @@ def network_card(arch: str, backend: str) -> list[str]:
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
                     text_console: bool = False, restart: bool = False, memory: str | None = None,
-                    sound: str | None = None, sound_wav: Path | None = None, cpus: int = 1) -> list[str]:
+                    sound: str | None = None, sound_wav: Path | None = None, cpus: int = 1,
+                    storage: str = "virtio", extra_disks: tuple[str, ...] = ()) -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
     relative pointer beside the tablet, for which the RISC-V boards have no
     virtio-mmio slot left; `restart` lets the guest restart;
     `memory` a QEMU -m value in place of the profile's."""
-    if arch in ("rv32", "rv64") and network and (sound is not None or sound_wav is not None):
+    if storage == "virtio" and arch in ("rv32", "rv64") and network and (sound is not None or sound_wav is not None):
         raise ValueError(f"{arch} has eight virtio-mmio slots. Select --no-network for sound")
     command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc", cpus=cpus,
-                          sound=sound, sound_wav=sound_wav)
+                          sound=sound, sound_wav=sound_wav, storage=storage, extra_disks=extra_disks)
     # The x86 loader is an IDE disk. Only the root disk should persist writes.
     for index, item in enumerate(command):
         if item == f"file={kernel},format=raw,if=ide":
@@ -110,6 +111,7 @@ def main() -> int:
     parser.add_argument("--size", default="1024x768", choices=SIZES)
     parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: what the tests use)")
     parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
+    storage_options(parser)
     sound_options(parser)
     parser.add_argument("--no-network", action="store_true")
     parser.add_argument("--text-console", action="store_true",
@@ -123,7 +125,7 @@ def main() -> int:
             raise SystemExit(f"missing {name}: {path}")
         setattr(args, name, path)
     if args.sound is not None or args.sound_wav is not None:
-        if arch in ("rv32", "rv64") and not args.no_network:
+        if args.storage == "virtio" and arch in ("rv32", "rv64") and not args.no_network:
             parser.error(f"{arch} sound needs --no-network (eight virtio-mmio slots)")
         if not args.print_only:
             try:
@@ -141,7 +143,8 @@ def main() -> int:
     try:
         command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
                                   network=network, text_console=args.text_console, restart=True, memory=args.memory,
-                                  sound=args.sound, sound_wav=args.sound_wav, cpus=args.smp)
+                                  sound=args.sound, sound_wav=args.sound_wav, cpus=args.smp,
+                                  storage=args.storage, extra_disks=tuple(args.extra_disk))
     except ValueError as error:
         parser.error(str(error))
     if args.print_only:
