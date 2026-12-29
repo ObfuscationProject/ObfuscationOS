@@ -1357,7 +1357,7 @@ static void select_lease_dns(void)
 {
     static const char staging[] = NET_STATE_DIR "/policy.new";
     unlink(staging);
-    if (symlink("lease.conf", staging) || rename(staging, NET_RESOLV_DYNAMIC))
+    if ((symlink("lease.conf", staging) || rename(staging, NET_RESOLV_DYNAMIC)) && errno != ENOENT)
     {
         fail_line("cannot link " NET_RESOLV_DYNAMIC " ", net_errno_name(errno));
     }
@@ -1638,7 +1638,7 @@ int main(int argc, char** argv)
     struct outcome result;
     struct np_dhcp_client client;
     listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
-    int asked = 0;
+    int asked = 0, waited = 0;
     if (argc == 1)
     {
         // Only a freshly installed desktop can defer automatic network configuration.
@@ -1649,6 +1649,7 @@ int main(int argc, char** argv)
             {
                 return 1;
             }
+            waited = 1;
             int ready = wait_dhcp(-1, NULL, 1000);
             if (ready < 0)
             {
@@ -1668,6 +1669,10 @@ int main(int argc, char** argv)
     if (!asked && load_config(path, &config, &boot) < 0)
     {
         return 1;
+    }
+    if (waited && !asked)
+    {
+        select_lease_dns(); // A policy saved meanwhile ended the wait.
     }
     STARTUP("netd", "config");
     int reported_down = 0;
