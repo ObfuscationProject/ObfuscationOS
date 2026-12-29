@@ -488,6 +488,22 @@ struct ss_session* ss_create(
     {
         return 0;
     }
+    unsigned consoles = 0, owned = 0;
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        const struct ss_session* other = &table->sessions[i];
+        if (other->id && other->phase == SS_CONSOLE)
+        {
+            ++consoles;
+            owned += other->uid == uid;
+        }
+    }
+    /* A desktop can start even while all console places are taken. */
+    if (owned >= SS_CONSOLES_PER_USER || consoles >= SS_SESSIONS - 1)
+    {
+        errno = EBUSY;
+        return 0;
+    }
     s->id = ss_reserve(table);
     s->phase = SS_CONSOLE;
     memcpy(s->tty, tty, n);

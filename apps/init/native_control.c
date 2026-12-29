@@ -463,21 +463,21 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
             if (fd < 0)
             {
                 accepting = 0;
-                if (errno == EMFILE || errno == ENFILE)
-                {
-                    /* A queued connection would keep the listener readable. */
-                    if (ns_refresh(&now) < 0)
-                    {
-                        return -1;
-                    }
-                    control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
-                    continue;
-                }
-                if (errno == EINTR || errno == EAGAIN)
+                if (errno == EAGAIN)
                 {
                     continue;
                 }
-                return -1;
+                if (errno == EBADF || errno == ENOTSOCK || errno == EINVAL || errno == EOPNOTSUPP || errno == ENOSYS)
+                {
+                    return -1;
+                }
+                /* A queued connection would keep the listener readable. */
+                if (ns_refresh(&now) < 0)
+                {
+                    return -1;
+                }
+                control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
+                continue;
             }
             *client = (struct nc_client){.fd = fd};
             if (ns_refresh(&now) < 0)

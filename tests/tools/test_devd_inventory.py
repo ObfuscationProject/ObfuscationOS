@@ -23,6 +23,9 @@ class DevdInventoryTests(unittest.TestCase):
                            check=True)
             result = subprocess.run([binary], cwd=base, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stderr.count(b'devd: publish'), 2)
+            self.assertRegex(result.stdout, rb'OK_DEVD ready pid=\d+ generation=0 nodes=')
+            self.assertIn('generation=3 ', (base / 'published').read_text())
             self.assertIn('mode=0600 uid=71 gid=71', (base / 'published').read_text())
             events = [line for line in result.stdout.decode().splitlines() if line.startswith('OK_DEVD event=')]
             self.assertEqual(events, [

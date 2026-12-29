@@ -93,7 +93,7 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
 | `ENROLL user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `OK` |
-| `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
+| `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, while unconfigured or completing root-only setup | `CREATED id=N` after account publication and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
 | `APPEARANCE id=N look=LSW` | running graphical leader with matching uid and pid | `OK` |
 | `LOCK id=N` | the session's uid or root | `OK` |
@@ -110,9 +110,11 @@ the complete `CREATED` line. EOF alone or a late reply fails the launch, and a
 desktop that reads EOF instead of `G` exits. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
 The server must send the complete `CREATED` line before publishing the session.
-When the requester is gone, no session starts. For `ENROLL_LOGIN` the accounts
-stay in place: the administrator `root` and the ordinary user NAME, made
-with one password.
+Losing the requester cancels password work before write permission and
+prevents launch. Committed accounts remain. If setup stopped after publishing
+`root` and before staging the first ordinary user, `ENROLL_LOGIN` requires
+the current root password and creates only the ordinary account. Both
+accounts start with the same password.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error
@@ -125,9 +127,10 @@ granted nothing.
 One graphical session exists at a time. `sessiond` runs one greeter: in login
 mode while there is no session, in lock mode while one is locked. It ends the
 greeter with SIGTERM once the first surface is shown or the session is
-unlocked. After 30 s without a first surface, sessiond checks `STATUS`.
-A desktop still unmapped, or unconfirmed after the control deadline, is
-ended and the login greeter returns. If the compositor fails to confirm
+unlocked. After five minutes without a first surface, sessiond checks
+`STATUS`. A matching active session with `ready=0` gets another five minutes.
+A missing session or no reply within 30 s ends the launch and restores the
+login greeter. If the compositor fails to confirm
 removal within 30 s, sessiond kills it and PID1 restarts it. Reconnecting
 does not extend the launch, confirmation or removal deadlines.
 

@@ -126,7 +126,11 @@ greeter's own socket, with exclusive keyboard focus.
 | power | shutting down or restarting |
 
 The greeter waits for `END` before showing a form. An empty snapshot selects
-enrollment. Otherwise the list starts with the administrator. An interrupted
+enrollment. Otherwise the list starts with the administrator. When only
+`root` is listed, **Create account** opens the first-user form alongside the
+option to return to login. Enter the existing root password twice. Sessiond
+checks it and allows creation only before the first ordinary account exists
+and with no pending change. An interrupted
 reply is discarded and never enables enrollment. Escape can dismiss a
 discovery error without cancelling the next retry. Idle enrollment and login
 refresh every ten seconds, on `created` and when `WATCH` reconnects. This

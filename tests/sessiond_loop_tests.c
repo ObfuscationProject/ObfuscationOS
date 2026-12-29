@@ -954,7 +954,7 @@ static void run_model(uint32_t first, uint32_t seeds)
             {
                 event = control.count ? REPLY : ACK;
             }
-            clock_ms += event == TIMEOUT ? COMPOSITOR_MS : RECONNECT_MS;
+            clock_ms += event == TIMEOUT ? READY_MS : RECONNECT_MS;
             now = clock_ms;
             int before = hung;
             expire_control();
@@ -970,7 +970,7 @@ static void run_model(uint32_t first, uint32_t seeds)
         /* Withhold control replies and let each recovery interval expire. */
         for (int i = 0; i < 6; ++i)
         {
-            clock_ms += COMPOSITOR_MS;
+            clock_ms += READY_MS;
             now = clock_ms;
             expire_control();
             session_event(TIMEOUT, 0);

@@ -23,7 +23,7 @@
 enum gr_mode
 {
     GR_STARTING, /* waiting for sessiond */
-    GR_ENROLL,   /* no account yet: create the first one */
+    GR_ENROLL,   /* create the first ordinary account */
     GR_LOGIN,
     GR_LOCK,
     GR_OPENING, /* accepted: the session is about to show */

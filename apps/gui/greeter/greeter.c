@@ -147,7 +147,7 @@ static void failed(gr_app* app, enum gr_message message)
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
-    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
+    if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN && message != GR_DENIED)
     {
         gr_begin(app, 0, 0, NULL, NULL); /* The account may already be durable. */
         app->enrollment_error = message;
@@ -451,6 +451,13 @@ static void next_field(gui_widget* widget, int index, void* user)
     gui_focus(&app->ui, widget == app->name_entry ? app->secret_field : app->again_field);
 }
 
+static void switch_enrollment(gui_widget* widget, int index, void* user)
+{
+    (void)widget, (void)index;
+    gr_app* app = user;
+    enter(app, app->mode == GR_LOGIN ? GR_ENROLL : GR_LOGIN, GR_NOTHING);
+}
+
 static void choose_user(gui_widget* widget, int index, void* user)
 {
     (void)widget;
@@ -681,6 +688,16 @@ static int build_form(gr_app* app, int preserve)
         if (!go || !app->secret_field || (app->mode == GR_ENROLL && (!app->name_entry || !app->again_field)))
         {
             return -1;
+        }
+        if (app->mode != GR_LOCK && app->user_count == 1 && !strcmp(app->users[0], "root"))
+        {
+            go->width = (width - 12) / 2;
+            const char* other =
+                app->mode == GR_LOGIN ? gui_text("Create account", "创建账户") : gui_text("Back to login", "返回登录");
+            if (!gui_button(ui, x + width - go->width, y, go->width, FIELD, other, switch_enrollment, app))
+            {
+                return -1;
+            }
         }
         go->primary = 1;
         first = app->mode == GR_ENROLL && (!app->name[0] || app->message == GR_NAME_TAKEN) ? app->name_entry
@@ -1085,6 +1102,10 @@ static const char* subtitle_text(const gr_app* app)
     switch (app->mode)
     {
         case GR_ENROLL:
+            if (app->user_count)
+            {
+                return gui_text("Enter the current root password.", "请输入 root 当前的口令。");
+            }
             return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
         case GR_LOCK:
             return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
@@ -1344,10 +1365,11 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
                 canvas,
                 app->small,
                 last->y + FIELD + 7,
-                gui_text(
-                    "root, the administrator, starts with the same password.",
-                    "管理员账户 root 的初始口令与此相同。"
-                ),
+                app->user_count ? gui_text("The new account will share root’s password.", "新账户将使用 root 的口令。")
+                                : gui_text(
+                                      "root, the administrator, starts with the same password.",
+                                      "管理员账户 root 的初始口令与此相同。"
+                                  ),
                 OK_THEME_MUTED
             );
         }

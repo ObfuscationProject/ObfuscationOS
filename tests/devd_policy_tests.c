@@ -99,6 +99,12 @@ static ssize_t model_write(int fd, const void* bytes, size_t size)
 
 static int model_publish(void)
 {
+    if (scans == 2 || scans == 5 || scans == 8)
+    {
+        assert(access("published", F_OK) == (scans == 2 ? -1 : 0));
+        errno = ENOSPC;
+        return -1;
+    }
     ++publications;
     return rename("next", "published");
 }
@@ -112,7 +118,7 @@ static int next_scan(void)
     }
     if (scans >= 5)
     {
-        assert(publications == 3);
+        assert(publications == (scans < 9 ? 2 : 3));
     }
     if (++scans == 10)
     {
@@ -128,6 +134,7 @@ static int next_scan(void)
 #define open model_open
 #define mkdir(path, mode) 0
 #define rename(old, new) model_publish()
+#define unlink(path) unlink("next")
 #define fstatat model_stat
 #define chown model_chown
 #define chmod(path, mode) (-1)

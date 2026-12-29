@@ -228,15 +228,18 @@ static void table(void)
     struct ss_session* b = ss_create(&t, 1000, 1000, 60, 60, "pts1");
     struct ss_session* c = ss_create(&t, 0, 0, 70, 70, "console");
     assert(b && c && ss_count(&t) == 3 && ss_find_sid(&t, 60) == b && ss_find(&t, c->id) == c);
+    assert(!ss_create(&t, 1000, 1000, 61, 61, "pts2") && errno == EBUSY);
     /* The uid's runtime directory goes only with its last session. */
     assert(ss_remove(&t, b) == 0 && !ss_find(&t, 2));
     assert(ss_remove(&t, a) == 1);
     assert(ss_create(&t, 5, 5, 80, 80, "x") && ss_create(&t, 6, 6, 81, 81, "y") && ss_create(&t, 7, 7, 82, 82, "z"));
-    for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS; ++sid)
+    for (int32_t sid = 90; ss_count(&t) < SS_SESSIONS - 1; ++sid)
     {
-        assert(ss_create(&t, 9, 9, sid, sid, "f"));
+        assert(ss_create(&t, sid, sid, sid, sid, "f"));
     }
     assert(!ss_create(&t, 8, 8, 83, 83, "w") && errno == EBUSY);
+    assert(ss_create_graphical(&t, ss_reserve(&t), 1000, 1000, 120, "ada"));
+    assert(ss_count(&t) == SS_SESSIONS);
     assert(ss_find(&t, 0) == 0 && ss_find_sid(&t, 0) == 0);
 }
 

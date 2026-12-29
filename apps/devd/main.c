@@ -15,7 +15,7 @@
  * from /lib/modules at startup and records its answer.
  *
  * Records:
- *   OK_DEVD ready pid=P generation=1 nodes=N cpus=C modules=M
+ *   OK_DEVD ready pid=P generation=G nodes=N cpus=C modules=M
  *   OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G [online=0|1]
  *   OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E
  *   OK_DEVD module name=X load=pass|fail errno=E
@@ -344,10 +344,14 @@ static int scan(struct dd_snapshot* snapshot)
 static int publish(const struct dd_snapshot* snapshot)
 {
     static char text[DD_SNAPSHOT_BYTES];
-    size_t size = dd_encode(snapshot, generation, text, sizeof(text));
+    size_t size = dd_encode(snapshot, generation + 1, text, sizeof(text));
     if (!size)
     {
         errno = ENOSPC;
+        return -1;
+    }
+    if (mkdir(RUN_DIRECTORY, 0755) < 0 && errno != EEXIST)
+    {
         return -1;
     }
     int fd = open(SNAPSHOT_NEXT, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
@@ -372,7 +376,14 @@ static int publish(const struct dd_snapshot* snapshot)
         }
         sent += (size_t)count;
     }
-    if (fchmod(fd, 0644) < 0 || close(fd) < 0)
+    if (fchmod(fd, 0644) < 0)
+    {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    if (close(fd) < 0)
     {
         return -1;
     }
@@ -618,11 +629,7 @@ int main(int argc, char** argv, char** environment)
         perror("devd: " CONFIG);
         return 1;
     }
-    if (mkdir(RUN_DIRECTORY, 0755) < 0 && errno != EEXIST)
-    {
-        perror("devd: " RUN_DIRECTORY);
-        return 1;
-    }
+    int warned = 0;
     load_modules();
     dd_reset(&current);
     for (;;)
@@ -640,15 +647,28 @@ int main(int argc, char** argv, char** environment)
             nanosleep(&pause, 0);
             continue;
         }
-        if (!ready || dd_diff(&current, &next, report, 0))
+        /* Keep the published generation until its replacement is visible. */
+        if (!generation || dd_diff(&current, &next, 0, 0))
         {
-            ++generation;
             if (publish(&next) < 0)
             {
-                perror("devd: publish");
-                return 1;
+                if (!warned)
+                {
+                    perror("devd: publish");
+                    warned = 1;
+                }
+                unlink(SNAPSHOT_NEXT);
             }
-            current = next;
+            else
+            {
+                if (generation)
+                {
+                    dd_diff(&current, &next, report, 0);
+                }
+                ++generation;
+                current = next;
+                warned = 0;
+            }
         }
         if (!ready)
         {
@@ -672,9 +692,9 @@ int main(int argc, char** argv, char** environment)
             text_add(&t, "OK_DEVD ready");
             text_kv(&t, "pid", (uint64_t)getpid());
             text_kv(&t, "generation", generation);
-            text_kv(&t, "nodes", count_kind(&current, DD_NODE));
-            text_kv(&t, "cpus", count_kind(&current, DD_CPU));
-            text_kv(&t, "modules", count_kind(&current, DD_MODULE));
+            text_kv(&t, "nodes", count_kind(&next, DD_NODE));
+            text_kv(&t, "cpus", count_kind(&next, DD_CPU));
+            text_kv(&t, "modules", count_kind(&next, DD_MODULE));
             text_add(&t, "\n");
             text_emit(STDOUT_FILENO, &t);
         }

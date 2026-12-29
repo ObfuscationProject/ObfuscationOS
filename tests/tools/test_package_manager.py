@@ -188,7 +188,7 @@ class HostedPackages(unittest.TestCase):
         import build_packages
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
-                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=link,--wrap=rename",
+                        "-Wl,--wrap=clock_gettime,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=link,--wrap=rename",
                         "-Wl,--wrap=lstat,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
@@ -716,7 +716,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("upgrade", repo=self.repo2)
         state = self.root / "var/pkg"
         for path in state.rglob("*"):
-            if not path.is_symlink() and path != state / ".commit":
+            if not path.is_symlink() and path not in (state / ".commit", state / ".lock"):
                 self.assertTrue(path.stat().st_mode & 0o004, path)
 
     def test_formatter(self):
@@ -748,19 +748,47 @@ class HostedPackages(unittest.TestCase):
                     self.assertTrue(select.select([manager.stdout], [], [], 10)[0])
                     self.assertEqual(manager.stdout.read(), b"")
 
-    def test_root_lock(self):
+    def test_reader_discards_output_if_a_writer_passes(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        read, write = os.pipe()
+        command = [self.pkg, "-R", self.root, "--records", "list"]
+        env = dict(os.environ, PKG_UNPRIVILEGED="1", PKG_EVENTS=str(write))
+        with os.fdopen(read, "rb") as pipe, subprocess.Popen(
+                command, env=env, pass_fds=(write,), stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE) as reader:
+            os.close(write)
+            self.assertEqual(pipe.read(1), b"L")
+            self.run_pkg("upgrade", repo=self.repo2)
+            out, err = reader.communicate(b"+", timeout=10)
+            self.assertNotEqual(reader.returncode, 0, err)
+            self.assertFalse(out)
+        for args in (("list",), ("info", "greet"), ("search",), ("verify",)):
+            self.run_pkg(*args, repo=self.repo2, PKG_UNPRIVILEGED="1")
+
+    def test_package_lock(self):
         import fcntl
         fd = os.open(self.root, os.O_RDONLY)
         try:
-            for held in (fcntl.LOCK_SH, fcntl.LOCK_EX):
-                fcntl.flock(fd, held)
-                for cmd in (("recover",), ("install", "greet"), ("upgrade",), ("remove", "greet"),
-                            ("rollback", "greet"), ("bootstrap",)):
-                    self.assertIn("lock root", self.run_pkg(*cmd, repo=self.repo1, ok=False).stderr)
-                self.run_pkg("list", ok=held == fcntl.LOCK_SH)
-                self.assertFalse((self.root / "var").exists())
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.run_pkg("list")
+            self.run_pkg("recover")
         finally:
             os.close(fd)
+        state = self.root / "var/pkg"
+        lock = state / ".lock"
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+        with lock.open("rb") as stream:
+            for held in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+                fcntl.flock(stream, held)
+                for cmd in (("recover",), ("install", "greet"), ("upgrade",), ("remove", "greet"),
+                            ("rollback", "greet")):
+                    self.assertIn("lock package", self.run_pkg(*cmd, repo=self.repo1, ok=False).stderr)
+                self.run_pkg("list", ok=held == fcntl.LOCK_SH)
+        # A public reader cannot prevent the next change.
+        with (state / ".readers").open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            self.run_pkg("recover")
+        self.run_pkg("list", PKG_UNPRIVILEGED="1")
         self.run_pkg("--fault", "journal", "install", "greet", repo=self.repo1, ok=False)
         self.assertIn("recover", self.run_pkg("list", ok=False).stderr)
         self.run_pkg("recover")
@@ -1086,6 +1114,26 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet=1.0", repo=self.repo2, ok=False)
         self.assertEqual(os.readlink(tool), "other")
         self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
+
+    def test_download_progress_and_limits(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        for limit in (dict(HTTP_DELAY="10", HTTP_STALL="1"), dict(HTTP_DELAY="60"), dict(HTTP_DELAY="55")):
+            result = self.run_pkg("install", "greet", HTTP_PEER=str(peer), ok=False, **limit)
+            self.assertIn("transfer failed", result.stderr)
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer), HTTP_DELAY="10")
+        self.assertEqual(self.greet(), "1.0")
+        # At one KiB/s only the size allowance carries this past ten minutes.
+        large = {"files": {"bin/greet": "#!/bin/sh\necho greet 2.0\n", "share/data": "x" * 700000},
+                 "exports": ["bin/greet"]}
+        repo = build_repo(self.work / "slow", self.secret, 2, {"2.0": large})
+        for path in repo.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer), HTTP_DELAY="1", HTTP_KIB="1")
+        self.assertEqual(self.greet(), "2.0")
 
     def test_remote_update_and_offline_reuse(self):
         peer = self.work / "peer"

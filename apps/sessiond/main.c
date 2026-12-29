@@ -82,7 +82,7 @@
 #endif
 
 #ifndef SESSIOND_WORKER_MS
-#define SESSIOND_WORKER_MS 180000 /* two lock waits and a slow emulated derivation */
+#define SESSIOND_WORKER_MS 3600000 /* first enrollment under heavy emulation */
 #endif
 
 enum
@@ -99,7 +99,7 @@ enum
     ACCEPT_RETRY_MS = 250,
     COMPOSITOR_MS = SESSIOND_COMPOSITOR_MS, /* one answer; LOCK waits for a software-rendered frame */
     RECONNECT_MS = 250,
-    READY_MS = 30000, /* desktop startup, then its first surface */
+    READY_MS = 300000, /* desktop startup, then its first surface */
     BACKOFF_MS = 250,
     BACKOFF_CAP_MS = 8000,
     STABLE_MS = 10000,
@@ -1145,7 +1145,16 @@ static void compositor_line(const struct cp_message* m)
             }
             if (s && login.phase == LAUNCH_CHECKING)
             {
-                end_session(s, "first-map-timeout");
+                if (m->kind == CP_STATUS_REPLY && m->active == id && now < login.deadline)
+                {
+                    /* The desktop is still answering while it draws its first frame. */
+                    login.phase = LAUNCH_RUNNING;
+                    login.deadline = now + READY_MS;
+                }
+                else
+                {
+                    end_session(s, "first-map-timeout");
+                }
             }
             /* A session this sessiond does not know: its processes are gone with
              * the previous service; close what is left of it. */
@@ -1411,6 +1420,16 @@ static void cancel_worker(struct account_worker* job, const char* code)
     }
 }
 
+static void disconnect_client(struct client* c)
+{
+    int checking = c->state == WAIT_WORKER && worker.client == c;
+    drop(c);
+    if (checking)
+    {
+        cancel_worker(&worker, "cancelled");
+    }
+}
+
 static int expire_worker(struct account_worker* job)
 {
     if (job->fd < 0 || job->detached || now < job->deadline)
@@ -1560,7 +1579,7 @@ static void worker_readable(struct account_worker* job)
     }
     if (count == 1 && *(unsigned char*)&r == 'C' && job == &worker && !job->committing)
     {
-        if (power.operation || write(job->permit, "C", 1) != 1)
+        if (power.operation || !still_waits(job->client, WAIT_WORKER) || write(job->permit, "C", 1) != 1)
         {
             cancel_worker(job, power.operation ? "shutdown" : "failed");
         }
@@ -2217,7 +2236,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             return;
         case SS_ENROLL_LOGIN:
         case SS_AUTHENTICATE:
-            if (m->kind == SS_ENROLL_LOGIN && accounts_ready)
+            if (m->kind == SS_ENROLL_LOGIN && accounts_ready && g)
             {
                 refuse(c, "configured");
             }
@@ -2346,14 +2365,9 @@ static void client_readable(struct client* c)
     {
         return;
     }
-    if (count <= 0)
+    if (count <= 0 || c->state != READING)
     {
-        drop(c);
-        return;
-    }
-    if (c->state != READING)
-    {
-        drop(c);
+        disconnect_client(c);
         return;
     } /* one request per connection */
     refresh_time();
@@ -2979,7 +2993,7 @@ int main(int argc, char** argv, char** environment)
                 }
                 if ((fd->revents & terminal) && owner[i]->fd == fd->fd)
                 {
-                    drop(owner[i]);
+                    disconnect_client(owner[i]);
                 }
             }
             if (worker_at && wait[worker_at].revents && worker.fd == wait[worker_at].fd)

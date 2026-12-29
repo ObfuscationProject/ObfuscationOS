@@ -56,7 +56,7 @@ socket or a first published state:
 
 | Service | Program | Readiness | Document |
 | --- | --- | --- | --- |
-| `devd` | `/bin/devd` | first inventory published in `/run/devd/devices` | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
+| `devd` | `/bin/devd` | first complete scan with required device policy verified | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `sessiond` | `/bin/sessiond` | `/run/wayland` made, `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `compositor` | `/bin/compositor` (static musl) | lease acquired and first frame presented | [COMPOSITOR](COMPOSITOR.md) |

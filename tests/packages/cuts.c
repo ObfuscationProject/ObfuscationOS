@@ -76,6 +76,11 @@ int __wrap_open(const char* path, int flags, ...)
         errno = ENAMETOOLONG;
         return -1;
     }
+    if (getenv("PKG_UNPRIVILEGED") && strstr(path, "/var/pkg/.lock"))
+    {
+        errno = EACCES;
+        return -1;
+    }
     if (!(flags & O_CREAT))
     {
         const char* denied = getenv("PKG_UNREADABLE");

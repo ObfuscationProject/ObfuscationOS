@@ -268,11 +268,24 @@ int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)
     {
         goto done;
     }
-    if (!S_ISDIR(info.st_mode) || (info.st_mode & 07777) != 0700 || info.st_uid != uid || info.st_gid != gid
-        || !same_directory(&info, &named))
+    if (!S_ISDIR(info.st_mode) || info.st_uid != uid || info.st_gid != gid || !same_directory(&info, &named))
     {
         errno = EACCES;
         goto done;
+    }
+    if (info.st_mode & 0022)
+    {
+        if (fchmod(home, 0700) < 0 || fstat(home, &info) < 0
+            || fstatat(parent.homes, name, &named, AT_SYMLINK_NOFOLLOW) < 0)
+        {
+            goto done;
+        }
+        if (!S_ISDIR(info.st_mode) || (info.st_mode & 07777) != 0700 || info.st_uid != uid || info.st_gid != gid
+            || !same_directory(&info, &named))
+        {
+            errno = EACCES;
+            goto done;
+        }
     }
     if (close_parent(&parent, 0) < 0)
     {

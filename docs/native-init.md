@@ -248,9 +248,10 @@ absolute shutdown budget still uses the current clock.
 
 An interrupt returns PID1 to collection. On poll pressure (`ENOMEM` or
 `EAGAIN`), PID1 uses `nanosleep` for at most 50 ms, capped by the time
-remaining until the earliest deadline, then collects again. A descriptor
-shortage backs off control accepts for 50 ms while existing clients remain
-eligible.
+remaining until the earliest deadline, then collects again. Temporary control
+accept failures, including interrupted calls, resource shortages and aborted
+connections, delay the next accept by 50 ms. Existing clients remain eligible.
+An empty queue returns to the normal poll wait.
 
 Debug and Release both default to production supervision. Configure
 `--native_init_acceptance=y` to run the retained native acceptance before the
@@ -347,7 +348,7 @@ nonblocking and CLOEXEC. Writes suppress SIGPIPE, and no received ancillary
 descriptors are admitted. A socket error expires just that client before
 the next receive.
 Fork children explicitly close all control descriptors before exec.
-A control setup/transport failure is logged and disables control while service
+A setup failure or a permanently invalid listener disables control while service
 supervision continues. Deadline exhaustion is reported as `EAGAIN` by the CLI.
 
 `python3 -B -m unittest discover -s tests/tools -p test_native_control.py` runs

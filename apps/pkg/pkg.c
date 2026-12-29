@@ -74,12 +74,38 @@ static struct okpkg_index index_loaded;
 
 /* ---- utilities ------------------------------------------------------------- */
 
+static struct
+{
+    int check, fd, failed;
+    char path[PATH_CAPACITY];
+    char* bytes;
+    size_t used, capacity;
+} view;
+
 static void emit(int fd, const char* prefix, const char* format, va_list args)
 {
     char line[1024];
     size_t used = okpkg_format(line, sizeof(line), "%s", prefix);
     size_t length = okpkg_vformat(line + used, sizeof(line) - used, format, args);
     used = used + length >= sizeof(line) ? sizeof(line) - 1 : used + length;
+    if (fd == STDOUT_FILENO && view.check)
+    {
+        if (view.capacity - view.used < used)
+        {
+            size_t capacity = view.capacity ? view.capacity * 2 : sizeof(line);
+            char* bytes = capacity > view.capacity ? realloc(view.bytes, capacity) : NULL;
+            if (!bytes)
+            {
+                view.failed = 1;
+                return;
+            }
+            view.bytes = bytes;
+            view.capacity = capacity;
+        }
+        memcpy(view.bytes + view.used, line, used);
+        view.used += used;
+        return;
+    }
     const char* p = line;
     while (used)
     {
@@ -471,6 +497,97 @@ static int make_directories(const char* relative)
     return rpath(path, "%s", relative) || directories(path, CREATE);
 }
 
+/* Writers and privileged readers keep the private lock until exit. Other
+ * readers hold a replaceable inode and check it before releasing output. */
+static int lock_file(const char* path, int flags, mode_t mode)
+{
+    int fd = open(path, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, mode);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st))
+    {
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (st.st_mode & 07777) != mode
+        || ((flags & O_CREAT) && st.st_uid != geteuid()))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return fd;
+}
+
+static int lock_packages(int reader)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg") || directories(path, reader ? ALLOW_MISSING : CREATE) || rpath(path, "/var/pkg/.lock"))
+    {
+        return -1;
+    }
+    int fd = lock_file(path, reader ? O_RDONLY : O_RDWR | O_CREAT, 0600);
+    if (fd >= 0)
+    {
+        int result = flock(fd, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB);
+        if (result || reader)
+        {
+            return result;
+        }
+    }
+    else if (!reader || (errno != ENOENT && errno != EACCES))
+    {
+        return -1;
+    }
+    if (rpath(view.path, "/var/pkg/.readers"))
+    {
+        return -1;
+    }
+    if (reader)
+    {
+        view.check = 1;
+        view.fd = lock_file(view.path, O_RDONLY, 0644);
+        return view.fd < 0 ? (errno == ENOENT ? 0 : -1) : flock(view.fd, LOCK_SH | LOCK_NB);
+    }
+    fd = lock_file(view.path, O_RDWR | O_CREAT, 0644);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    if (!flock(fd, LOCK_EX | LOCK_NB))
+    {
+        return 0;
+    }
+    if (errno != EAGAIN && errno != EWOULDBLOCK)
+    {
+        return -1;
+    }
+    /* A public flock cannot veto a change. Lock the replacement before
+     * exposing it, so old readers discard their now stale answers. */
+    if (rpath(path, "/var/pkg/.readers.next") || (unlink(path) && errno != ENOENT))
+    {
+        return -1;
+    }
+    fd = lock_file(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+    return fd < 0 || flock(fd, LOCK_EX | LOCK_NB) || fchmod(fd, 0644) || rename(path, view.path) ? -1 : 0;
+}
+
+static int finish_read(void)
+{
+    struct stat held, named;
+    int same = view.fd < 0 ? lstat(view.path, &named) < 0 && errno == ENOENT
+                           : !fstat(view.fd, &held) && !lstat(view.path, &named) && held.st_dev == named.st_dev
+                                 && held.st_ino == named.st_ino;
+    int result = 0;
+    if (!same || view.failed)
+    {
+        result = error("cannot read a consistent package list");
+    }
+    else if (write_all(STDOUT_FILENO, view.bytes, view.used))
+    {
+        result = error("write result: %s", strerror(errno));
+    }
+    free(view.bytes);
+    return result;
+}
+
 /* Reserve the fallback flush inode before leaving any work for recovery. */
 static int prepare_state(void)
 {
@@ -728,7 +845,8 @@ static int download(const char* name, char* file, uint64_t size, const uint8_t* 
 {
     char url[PATH_CAPACITY];
     if (join(url, origin, name) || rpath(file, "/var/pkg/cache/incoming/%s", name)
-        || make_directories("/var/pkg/cache/incoming") || net_download(url, 0, 60, file, hash, size, hash != NULL))
+        || make_directories("/var/pkg/cache/incoming")
+        || net_download(url, 0, 60, 600 + size / 1024, file, hash, size, hash != NULL))
     {
         return error("download failed: %s", name);
     }
@@ -2858,11 +2976,12 @@ static int command_bootstrap(char** names, int count)
     {
         return error("bootstrap needs a local repository and bounded selection");
     }
-    if (!root[0])
+    /* Claim a fresh tree before creating the package lock inside it. */
+    if (!*root || fresh_root() || rpath(path, "/var") || mkdir(path, 0755))
     {
-        return error("bootstrap needs -R ROOT (a fresh target root)");
+        return error("bootstrap needs -R ROOT (a fresh root)");
     }
-    if (fresh_root() || load_index(0))
+    if (lock_packages(0) || load_index(0))
     {
         return -1;
     }
@@ -3176,19 +3295,28 @@ int main(int argc, char** argv)
     const char* command = argv[i++];
     int rest = argc - i;
     char** args = argv + i;
-    /* The root inode exists even before bootstrap. Keep it locked until exit. */
     int reader = !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
                  || !strcmp(command, "verify");
-    /* `format` writes to the device it is given; that one has its own permission. */
-    if (!reader && strcmp(command, "format") && !*root && geteuid())
+    if (!strcmp(command, "format"))
+    {
+        if (rest != 1)
+        {
+            return usage();
+        }
+        return (root_option ? error("format does not accept -R") : command_format(args[0])) ? 1 : 0;
+    }
+    if (!reader && !*root && geteuid())
     {
         error("this needs the administrator: put \"admin\" in front of it");
         return 1;
     }
-    int lock = open(*root ? root : "/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (lock < 0 || flock(lock, (reader ? LOCK_SH : LOCK_EX) | LOCK_NB))
+    if (!strcmp(command, "bootstrap"))
     {
-        error("cannot lock root: %s", strerror(errno));
+        return command_bootstrap(args, rest) ? 1 : 0;
+    }
+    if (lock_packages(reader))
+    {
+        error("cannot lock package state: %s", strerror(errno));
         return 1;
     }
     if (reader)
@@ -3226,13 +3354,9 @@ int main(int argc, char** argv)
     {
         status = recover(1);
     }
-    else if (!strcmp(command, "bootstrap"))
+    else if (reader)
     {
-        status = command_bootstrap(args, rest);
-    }
-    else if (!strcmp(command, "format") && rest == 1)
-    {
-        status = root_option ? error("format does not accept -R") : command_format(args[0]);
+        return usage();
     }
     else if (recover(0))
     {
@@ -3281,6 +3405,10 @@ int main(int argc, char** argv)
     else
     {
         return usage();
+    }
+    if (view.check && finish_read())
+    {
+        return 1;
     }
     if (!reader && *origin && !uncertain)
     {

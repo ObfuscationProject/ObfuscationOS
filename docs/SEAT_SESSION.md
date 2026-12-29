@@ -24,7 +24,8 @@ read it. Access is therefore decided when the node is opened.
 - `config/devd-desktop.conf`, staged as `/etc/devd.conf` in the graphical
   image, gives the thirteen seat nodes to `display` (71), mode 0600. devd
   applies it in its first scan, before it reports ready, and again to a node
-  that appears later. Without that file the nodes stay root's.
+  that appears later. Inventory publication can retry after readiness if
+  `/run` is full. Without the policy file the nodes stay root's.
 - seatd registers only seat clients that run as root or as `display`
   (`ERROR code=permission` for any other `OPEN`), so nobody else can queue
   for the seat or make the holder give it up.
@@ -221,6 +222,8 @@ takes pid and uid from the peer and requires `getsid(pid) == pid`. The console
 login does that after it dropped its credentials (`apps/login/register.c`);
 it waits at most 2 s and goes on without sessiond. `sessionctl launch TTY
 PROGRAM` does it for a program. The record goes when the leader does.
+Of eight session slots, seven can hold console sessions, at most two per UID.
+Further registrations return `busy`. One slot stays available for the desktop.
 
 **The graphical session** is started here. There is at most one.
 
@@ -288,11 +291,12 @@ access. It writes one result into a pipe. A separate child handles one
 uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
 The greeter retries failed discovery and periodically refreshes idle forms. `sessionctl state` allows six
 seconds. Password checks and enrollment, including `ENROLL_LOGIN`, have
-three minutes. Sessiond checks the deadline again when reading a request
+one hour to allow for slow emulation. Sessiond checks the deadline again when reading a request
 for permission or a result, even if the pipe was ready before expiry. Expiry or
 shutdown cancels the client and kills a worker still reading, waiting or
-deriving. Before enrollment or authenticated recovery writes anything, the
-child requests permission over its result pipe. After granting it, sessiond
+deriving. A password client disconnect also cancels work before write
+permission. Before enrollment or authenticated recovery writes anything,
+the child requests permission over its result pipe. After granting it, sessiond
 drains the transaction even on expiry or shutdown, ignores a cancelled
 verdict and includes the transaction in the shutdown drain. The normal child
 reap collects it. A check that ends without a result is
@@ -306,8 +310,13 @@ turn: the administrator, always `root`, and the ordinary user of the request
 hence the password, until one of them is changed: a second derivation would
 double the wait. If the user cannot be added, or the worker ends in between,
 the answer is `configured` or `failed`. Then `root` exists, and the user
-perhaps too: ask for `USERS` again. The login of `root` completes a staged
-addition; where the disk is too full for that, `:canceladd` on the console
+perhaps too: ask for `USERS` again. If only `root` appears, the greeter also
+offers to create the first ordinary user. In this case `ENROLL_LOGIN` verifies
+the current root password. Under the writer lock it rechecks the active root
+credentials and requires no published registry or staged change before
+requesting permission to add the user. It leaves root unchanged. A normal
+login of `root` completes a staged addition. If the disk is too full for
+that, `:canceladd` on the console
 ([native-users](native-users.md)) takes it back. With `locale=` the worker writes
 `/etc/okgui/settings.conf`, unless there is one; that failing changes no
 answer. `ENROLL_LOGIN` does the same work once and returns the user for this
@@ -401,15 +410,16 @@ and best effort. A missing or busy logger cannot hold up the desktop.
    return: once it was sent, sessiond answers `G` and the desktop opens its
    first window and starts programs. End of file instead of `G` means that the
    login was given up, and the desktop exits without having shown anything. A setup or
-   exec error, early exit or 30 s launch timeout ends the compositor session
+   exec error, early exit or five-minute launch timeout ends the compositor session
    and returns `failed`. The greeter goes
-   when the session's first surface is shown (`EVENT ready`). After 30 s
+   when the session's first surface is shown (`EVENT ready`). After five minutes
    without that event, sessiond keeps the greeter while checking `STATUS`.
-   If the active session is still unmapped, or confirmation times out,
-   sessiond ends the session and restores the login greeter. Every
+   A matching active ID with `ready=0` starts another five-minute interval.
+   A missing session or an unanswered check ends the session and restores
+   the login greeter. Every
    reconnect also restores a missed first map from the active ID and
    `ready` bit in `STATUS`. A duplicate event has no effect.
-   First-map confirmation has its own 30 s limit.
+   Each first-map status check allows 30 s for the reply.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
@@ -523,8 +533,8 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 | Compositor, native client | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
 | sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
 | sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
-| sessiond | STARTING | Desktop writes `R` within 30 s or sessiond cancels. It maps nothing before sessiond answers `G`. |
-| sessiond | RUNNING / CHECKING / SHOWING | Desktop maps in 30 s or sessiond allows 30 s for confirmation before ending it. Lock, logout or exit changes a shown session. |
+| sessiond | STARTING | Desktop writes `R` within five minutes or sessiond cancels. It maps nothing before sessiond answers `G`. |
+| sessiond | RUNNING / CHECKING / SHOWING | Until the desktop maps, sessiond checks every five minutes and allows 30 s for a reply. A matching `ready=0` keeps the session alive. Lock, logout or exit changes a shown session. |
 | sessiond | LOCKING / LOCKED / UNLOCKING | Compositor confirms each change within 30 s. A lock waits for authenticated unlock or termination. |
 | sessiond | FAILED / ENDING | Compositor answers `END` in 30 s or sessiond kills it. sessiond reaps children and repeats collection as needed (3.5 s to KILL, 5 s to recheck). |
 

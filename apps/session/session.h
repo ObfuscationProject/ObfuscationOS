@@ -22,7 +22,8 @@
  *                                  root and the first user (greeter); the language
  *                                  becomes the system's, unless it has one
  *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX [locale=en|zh]
- *                                  the same and the user's session (greeter)
+ *                                  also starts the user's session, or finishes
+ *                                  root-only setup with root's password
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 APPEARANCE id=N look=LSW   lock screen choices (graphical leader)
  *   OKSESS1 LOCK id=N              (the session's user, root)
@@ -59,6 +60,7 @@ enum
 {
     SS_QUERY_MS = 5000,
     SS_SESSIONS = 8,
+    SS_CONSOLES_PER_USER = 2,
     SS_TTY = 16,
     SS_NAME = 32,
     SS_SECRET = 128
@@ -155,7 +157,7 @@ void ss_init(struct ss_table* table);
 /* Reserve the next session number: a graphical session's socket is named by
  * it before its leader exists. */
 uint32_t ss_reserve(struct ss_table* table);
-/* Returns the new session or 0 (EBUSY full, EEXIST the kernel session is already registered). */
+/* Returns the new session or 0 (EBUSY at a console limit, EEXIST for a registered sid). */
 struct ss_session* ss_create(
     struct ss_table* table,
     uint32_t uid,

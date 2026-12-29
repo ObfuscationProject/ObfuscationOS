@@ -345,6 +345,23 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask('ENROLL user=bob secret=6869 locale=zh', 72), ['OKSESS1 OK'])
         self.assertEqual(settings.read_text(), 'names = fun\n')
 
+    def test_resume_first_user_requires_current_root_password(self):
+        self.start(administrator=False)
+        self.greeter()
+        fault = self.base / 'fail-add'
+        fault.touch()
+        request = 'ENROLL_LOGIN user=bob secret=6869'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
+        fault.unlink()
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=root', 'END'])
+        root = (self.base / 'account').read_bytes()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertFalse((self.base / 'users').exists())
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        self.assertEqual((self.base / 'account').read_bytes(), root)
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=root', 'USER uid=1000 name=bob', 'END'])
+        self.assertEqual(self.until(lambda: self.log('wldesktop'), 'session leader')[0]['uid'], 1000)
+
     def test_an_unfinished_first_user_is_the_administrators_to_complete(self):
         self.start(administrator=False)
         self.greeter()
@@ -457,8 +474,7 @@ class SessiondTests(unittest.TestCase):
         connection = self.connect('ENROLL_LOGIN user=bob secret=6869', 72)
         self.until(lambda: (self.base / 'derivations').exists(), 'worker')
         connection.close()
-        self.until(lambda: 'event=enroll-login result=ok' in self.output(), 'enrollment')
-        self.assertEqual(self.ask('ENROLL_LOGIN user=bob secret=6869', 72), ['OKSESS1 ERROR code=configured'])
+        self.until(lambda: self.ask('ENROLL user=bob secret=6869', 72) == ['OKSESS1 OK'], 'new enrollment')
         self.assertFalse(any(line.startswith('START ') for line in self.commands()))
 
     def test_first_account_then_login_logout_and_a_second_user(self):

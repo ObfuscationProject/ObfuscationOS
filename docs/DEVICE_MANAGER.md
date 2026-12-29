@@ -40,10 +40,14 @@ After a successful policy change it verifies the owner, group, mode and inode
 before publishing the updated entry. The next scan therefore sees no change
 from devd's own work. A failed verification lookup, a partial correction
 or an inode or attribute mismatch discards the scan even after readiness.
-Devd compares only the final snapshot with the last published one, so a
-successful retry and unrelated changes appear in the same generation.
+Devd compares each verified scan with the last published inventory.
+Readiness depends on device policy. If publication fails, readers keep the
+last complete list, or see no file until the first success. Devd reports
+the first failure and retries the latest inventory at each complete scan,
+even without new changes. A successful publication resets the warning.
+Generation zero at readiness means the first publication is still pending.
 
-The generation increases whenever a scan differs from the previous one, and
+The generation increases when a changed inventory is published, and
 each difference is reported on the console:
 `OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
 The kernel has no device event channel to user space, so hot changes are
