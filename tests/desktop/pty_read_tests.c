@@ -159,12 +159,18 @@ int main(int argc, char** argv)
     wide_edits();
     unsetenv("LANG");
     unsetenv("PS1");
+    unsetenv("EDITOR");
+    unsetenv("VISUAL");
     shell_defaults();
     assert(!strcmp(getenv("LANG"), "C.UTF-8"));
     assert(!strcmp(getenv("PS1"), geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]"));
+    assert(!strcmp(getenv("EDITOR"), "vim") && !strcmp(getenv("VISUAL"), "vim"));
+    setenv("EDITOR", "ed", 1);
+    setenv("VISUAL", "view", 1);
     setenv("PS1", "custom> ", 1);
     shell_defaults();
     assert(!strcmp(getenv("PS1"), "custom> "));
+    assert(!strcmp(getenv("EDITOR"), "ed") && !strcmp(getenv("VISUAL"), "view"));
     setenv("OKGUI_TRACE", "0", 1);
     int fd[2];
     assert(pipe(fd) == 0);
@@ -194,6 +200,8 @@ int main(int argc, char** argv)
     t.select.dragging = 1;
     end_drag(&t);
     assert(!t.select.dragging && redraws == 2);
+    /* Closing the simulated child must leave the test pipe for the EOF case. */
+    t.master = -1;
     t.child = 17;
     gui_key quit = {.sym = GUI_KEY_CHAR, .mods = GUI_MOD_SHIFT | GUI_MOD_CTRL, .utf8 = "Q", .pressed = 1};
     close_request(&t);
@@ -211,6 +219,8 @@ int main(int argc, char** argv)
     assert(confirm_close(&t, &quit) && !hangups);
     quit.pressed = 1;
     assert(confirm_close(&t, &quit) && hangups == 1 && !t.asking);
+    t.master = fd[0];
+    t.leaving = 0;
     int messages[2];
     assert(pipe(messages) == 0 && dup2(messages[1], 1) == 1);
     close(messages[1]);

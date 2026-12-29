@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 
+import build_vim  # noqa: E402
 import build_store as store  # noqa: E402
 import okpkg  # noqa: E402
 import ports  # noqa: E402
@@ -61,7 +62,7 @@ class StoreTests(unittest.TestCase):
         with tarfile.open(path, "w:gz") as tar:
             for member, source in members.items():
                 item = tarfile.TarInfo(path.name.split(".tar.")[0] + "/" + member)
-                item.mode = 0o755 if member == "configure" else 0o644
+                item.mode = 0o755 if Path(member).name == "configure" else 0o644
                 item.size = len(source.encode())
                 tar.addfile(item, io.BytesIO(source.encode()))
         port["sha256"] = ports.digest(path)
@@ -143,7 +144,7 @@ class StoreTests(unittest.TestCase):
         for program in ("lua", "luac"):
             subprocess.run([self.out / "tree/bin" / program], check=True)
 
-    def test_nano(self):
+    def ncurses(self, terminfo):
         self.archive("ncurses", {"configure": r"""#!/bin/sh
 set -eu
 mkdir include
@@ -151,7 +152,7 @@ printf 'all:\n\t@true\n' > include/Makefile
 case "$*" in
     *--host=*)
         mkdir ncurses lib
-        echo "$*" | grep -q -- '--with-default-terminfo-dir=/var/pkg/store/nano/cur/files/share/terminfo'
+        echo "$*" | grep -q -- '--with-default-terminfo-dir=@TERMINFO@'
         printf 'all:\n\tar rcs ../lib/libncursesw.a\n' > ncurses/Makefile ;;
     *)
         mkdir progs
@@ -168,7 +169,10 @@ done
 SH
         chmod +x compiler ;;
 esac
-""", "misc/terminfo.src": "", "COPYING": "X11"})
+""".replace("@TERMINFO@", terminfo), "misc/terminfo.src": "", "COPYING": "X11"})
+
+    def test_nano(self):
+        self.ncurses("/var/pkg/store/nano/cur/files/share/terminfo")
         self.archive("nano", {"configure": r"""#!/bin/sh
 set -eu
 mkdir src
@@ -181,6 +185,51 @@ printf 'all:\n\t$(CC) -static main.c $(CURSES_LIB) -o src/nano\n' >> Makefile
         self.assertEqual(files["share/licenses/ncurses/COPYING"]["data"], b"X11")
         for term in ("vt100", "xterm", "xterm-256color"):
             self.assertIn(f"share/terminfo/{term[0]}/{term}", files)
+
+    def test_system_vim(self):
+        self.ncurses("/usr/share/terminfo")
+        self.args.jobs = 1
+        self.ports["vim"]["build"]["patches"] = []
+        runtime = {f"runtime/{name}": name for name in build_vim.runtime_files()}
+        runtime["runtime/doc/tags"] = "intro\thelp.txt\t/*intro*\nother\tomitted.txt\t/*other*\n"
+        runtime["runtime/plugin/netrwPlugin.vim"] = "excluded"
+        self.archive("vim", {**runtime, "LICENSE": "VIM LICENSE", "src/configure": r"""#!/bin/sh
+set -eu
+for opt in --host=x86_64-linux-musl --with-tlib=ncursesw --with-features=normal --enable-multibyte \
+           --disable-gui --without-x --without-wayland --disable-channel --disable-terminal --disable-netbeans \
+           --disable-luainterp --disable-perlinterp --disable-pythoninterp --disable-python3interp; do
+    echo "$*" | grep -q -- "$opt"
+done
+echo "int main(void){return 0;}" > main.c
+echo "CC=$CC" > Makefile
+printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c -o vim\n' >> Makefile
+"""})
+        manifest = build_vim.build(self.args)
+        self.assertNotIn("package", manifest)
+        self.assertNotIn("vim", store.RECIPES)
+        pin = ports.digest(self.out / "manifest.json")
+        self.assertEqual(build_vim.admit(self.out, pin, "x86_64", "release"), manifest)
+        stage = self.out / "stage"
+        self.assertEqual(manifest["bytes"], sum(p.stat().st_size for p in stage.rglob("*") if p.is_file()))
+        self.assertEqual((stage / "usr/share/vim/doc/tags").read_text(), "intro\thelp.txt\t/*intro*\n")
+        self.assertTrue((stage / "usr/share/vim/colors/lists/default.vim").is_file())
+        self.assertTrue((stage / "usr/share/vim/syntax/dtd.vim").is_file())
+        self.assertFalse((stage / "usr/share/vim/plugin/netrwPlugin.vim").exists())
+        self.assertEqual((stage / "usr/share/licenses/vim/LICENSE").read_text(), "VIM LICENSE")
+        self.assertEqual((stage / "usr/share/licenses/ncurses/COPYING").read_text(), "X11")
+        self.assertIn("ports/vim/patches/0001-console-policy.patch", manifest["sources"])
+        self.assertEqual(manifest["archives"].keys(), {"musl", "vim", "ncurses"})
+        for language in ("c", "cpp", "python", "sh", "lua", "markdown", "json", "yaml", "toml", "cmake", "make",
+                         "diff", "git", "vim", "rust", "go", "javascript", "html", "css", "conf"):
+            for kind in ("syntax", "ftplugin", "indent"):
+                if kind != "indent" or language not in ("markdown", "toml", "diff", "git", "conf"):
+                    self.assertTrue((stage / f"usr/share/vim/{kind}/{language}.vim").is_file(), (kind, language))
+        for lang in ("en", "zh"):
+            self.assertTrue((stage / f"usr/share/vim/tutor/{lang}/vim-01-beginner.tutor").is_file())
+        (stage / "bin/vim").unlink()
+        (stage / "bin/vim").symlink_to("/bin/false")
+        with self.assertRaisesRegex(ValueError, "symlink"):
+            build_vim.admit(self.out, pin, "x86_64", "release")
 
     def test_entropy_requires_complete_trusted_read(self):
         header = self.work / "mbedtls/entropy.h"

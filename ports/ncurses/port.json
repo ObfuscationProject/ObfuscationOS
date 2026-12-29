@@ -12,5 +12,5 @@
     "system": "sources",
     "builder": "tools/build_store.py"
   },
-  "notes": "Wide-character library and terminfo for nano. Verify bytes and contents before qualification. SHA-256 from https://lists.freebsd.org/archives/dev-commits-ports-main/2026-January/175809.html."
+  "notes": "Wide-character library and terminfo for system Vim and store nano. Verify bytes and contents before qualification. SHA-256 from https://lists.freebsd.org/archives/dev-commits-ports-main/2026-January/175809.html."
 }

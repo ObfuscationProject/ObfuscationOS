@@ -2,7 +2,7 @@
 """Execute the musl userland's sh acceptance and its own test suite in QEMU.
 
 The image is the full-profile ext4 root staged with an admitted userland build
-(`xmake f --userland_build=... && xmake -b rootfs-ext4`). The console shell
+(`xmake f --userland_build=... --vim_build=... && xmake -b rootfs-ext4`). The console shell
 starts `/bin/sh` (BusyBox ash, decision 0004) on the acceptance script, then,
 with --suite, BusyBox's own `testsuite/runtest` for the selected applets. The
 result is a receipt in a new --out directory; it is evidence only for the exact
@@ -150,7 +150,7 @@ def main() -> int:
     # An image staged without the userland has the okcrt programs in /bin and no sh.
     inode = subprocess.run(["debugfs", "-R", "stat /bin/sh", str(disk)], capture_output=True, text=True)
     if "Type: symlink" not in inode.stdout:
-        raise SystemExit("rootfs has no /bin/sh link: stage it with --userland_build")
+        raise SystemExit("rootfs has no /bin/sh link: stage it with --userland_build and --vim_build")
     record = {"scope": "qemu-guest-execution", "architecture": args.arch, "status": "running",
               "inputs": {"kernel": digest(kernel), "rootfs": digest(disk), "qemu": digest(args.qemu.resolve()),
                          "acceptance_script": digest(Path(__file__).resolve().parents[1] / "tests/userland/sh-acceptance.sh"),
@@ -193,7 +193,7 @@ def main() -> int:
         record["root_timestamps"] = policy.group(1).decode() if policy else None
         record["root_clock"] = "provisional" if b"OK_STORAGE_CLOCK source=ext4-last-write" in serial else "realtime"
         if record["root_timestamps"] != "maintained":
-            raise RuntimeError("root timestamps are not maintained: build distro_image with --userland_build")
+            raise RuntimeError("root timestamps are not maintained: build distro_image with --userland_build and --vim_build")
         shell = run(b"sh /usr/share/userland-tests/sh-acceptance.sh", args.timeout)
         verdict = judge_sh(shell, sh_expected)
         record["sh_checks"] = verdict["passed"]

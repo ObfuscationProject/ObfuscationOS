@@ -1196,6 +1196,8 @@ static void shell_defaults(void)
 {
     /* Ash excludes bracketed escapes from the prompt width. */
     setenv("LANG", "C.UTF-8", 0);
+    setenv("EDITOR", "vim", 0);
+    setenv("VISUAL", "vim", 0);
     setenv("PS1", geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]", 0);
 }
 

@@ -2,8 +2,8 @@
 
 This page takes a checkout to a desktop in a QEMU window. Every architecture
 works the same way; `x86_64` is the example. The first build takes some
-minutes, most of it for BusyBox and the graphics libraries; later ones only
-rebuild what changed.
+minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
+unchanged inputs.
 
 You need xmake, Python 3, a C compiler for the host, bison, the expat headers
 (`libexpat1-dev`), `mke2fs`, `debugfs` and `e2fsck` (e2fsprogs), and two checkouts side by side: `ObfuscationKernel` and
@@ -31,13 +31,15 @@ D=$PWD/build/desktop
 A=$D/archives
 pin() { sha256sum $D/$1/manifest.json | cut -d' ' -f1; }
 mkdir -p $A
-for name in musl busybox freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
+for name in musl busybox vim ncurses freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
   python3 tools/ports.py fetch --name $name --dir $A
 done
 xmake port-build --name=musl --arch=x86_64 --mode=debug --archive=$A/musl-1.2.5.tar.gz \
   --toolchain=$TOOLCHAIN --out=$D/musl
 xmake port-build --name=busybox --arch=x86_64 --mode=debug --archive=$A/busybox-1.37.0.tar.bz2 \
   --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/busybox
+xmake port-build --name=vim --arch=x86_64 --mode=debug --archives=$A \
+  --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/vim
 xmake desktop-fonts --archives=$A --out=$D/fonts
 xmake window-compositor-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
   --kernel-sdk=$SDK --archives=$A --fonts=$D/fonts --out=$D/compositor
@@ -54,12 +56,13 @@ Rebuild the compositor and desktop when their recorded inputs change.
 A new manifest pin alone cannot admit stale inputs. The graphical image
 also checks the session protocols against the native sessiond and seatd.
 
-Last, tell the image about them. A build that is missing here is not an error:
-the image is then one without a desktop, which boots to a login on the serial
-console and says so.
+Configure the image with the build directories and manifest hashes.
+Supply BusyBox and Vim together. Omit the compositor and desktop builds
+for a serial login with the same shell tools and editor.
 
 ```sh
 xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
+  --vim_build=$D/vim --vim_manifest_sha256=$(pin vim) \
   --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
   --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
   --desktop_build=$D/desktop --desktop_manifest_sha256=$(pin desktop) \
@@ -159,6 +162,18 @@ Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The lock screen follows those choices. The login
 screen uses the system settings. Change its language with
 `admin desktop-settings locale zh` (or `en`).
+
+## Edit a file in Terminal or at the console
+
+Type `vim hello.txt` and press Enter. Press **i** to insert text, then
+type a few words. Press **Esc**, type **`:wq`** and press Enter to save
+and quit. Run `vim hello.txt` again to read it. **Esc** followed by
+`:q!` and Enter discards unsaved changes.
+
+Inside Vim, try `:help`, `:Tutor` for English or `:Tutor zh/vim-01-beginner`
+for Chinese. Use `view hello.txt` for read-only mode and `vimdiff a b`
+to compare files. The login shell and Terminal default both `EDITOR` and
+`VISUAL` to `vim`. Terminal handles copy and paste with its usual shortcuts.
 
 ## Change your password
 

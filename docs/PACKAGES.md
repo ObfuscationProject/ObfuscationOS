@@ -448,6 +448,9 @@ the copies again.
   repository (serial 1) with the system package `base 0.1.0` (the rescue
   tree plus `pkg` and the key) and the gate's store packages, signed with
   the packages build key.
+- Recovery retains the native `notes` command. Use `notes FILE` to read
+  and `notes FILE WORDS...` to replace a short file. Vim belongs to the
+  regular musl image and is absent from recovery and the installer base.
 - `recovery_image` is the distribution kernel with that tree as its boot
   archive, built with `OS_RECOVERY_TARGET`: the storage policy mounts a
   Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`

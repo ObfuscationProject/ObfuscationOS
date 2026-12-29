@@ -15,6 +15,7 @@ import build_compositor
 import build_desktop
 import build_net_services
 import build_packages
+import build_vim
 import build_window_compositor
 import ports
 import package_seed
@@ -27,15 +28,15 @@ from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "arm", "rv64": "riscv64", "rv32": "riscv32",
           "loongarch64": "loongarch64", "mips": "mips", "mips64": "mips64", "ppc": "ppc"}
-PORTS = ("musl", "busybox", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
+PORTS = ("musl", "busybox", "vim", "ncurses", "freetype", "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
 WAYLAND_PORTS = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config")
 SOFTFP = "gcc-mips64-softfp"
 GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
-BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
+BUILDERS = {"vim": build_vim.build_inputs, "busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
             "native-desktop-apps": lambda: build_desktop.build_inputs(True),
             "compositor": build_compositor.build_inputs, "window-compositor": build_window_compositor.build_inputs,
             "net-services": build_net_services.build_inputs, "packages": build_packages.build_inputs}
-SHARED_INPUTS = {"busybox", "desktop-apps", "net-services", "packages"}
+SHARED_INPUTS = {"busybox", "vim", "desktop-apps", "net-services", "packages"}
 # An image has one desktop backend, and its compositor names it.
 COMPOSITORS = {"compositor": "wayland", "window-compositor": "native"}
 EPOCH = 1767225600

@@ -111,7 +111,7 @@ TERMINALS = ("vt100", "xterm", "xterm-256color")
 TERMINFO = "/var/pkg/store/nano/cur/files/share/terminfo"
 
 
-def nano(b: Build, source: Path, ncurses: Path):
+def build_ncurses(b: Build, ncurses: Path, terminfo: str):
     host, target, info = (b.out / name for name in ("host", "target", "terminfo"))
     for directory in (host, target, info):
         directory.mkdir()
@@ -129,23 +129,29 @@ def nano(b: Build, source: Path, ncurses: Path):
     cross = ["--build=x86_64-pc-linux-gnu", f"--host={b.linux_target}", "--prefix=/usr"]
     b.log.run([*tools, ncurses / "configure", *cross, *options, "--with-build-cc=gcc", "--without-progs", "--without-dlsym",
                "--without-gpm", "--without-sysmouse", "--disable-home-terminfo",
-               f"--with-default-terminfo-dir={TERMINFO}", f"--with-terminfo-dirs={TERMINFO}"], target)
+               f"--with-default-terminfo-dir={terminfo}", f"--with-terminfo-dirs={terminfo}"], target)
     b.log.run(["make", "-C", "include"], target)
     b.log.run(["make", "-C", "ncurses"], target)
     library = target / "lib/libncursesw.a"
     if not library.is_file():
         raise ValueError("missing static ncursesw")
-    b.log.run([*tools, f"CPPFLAGS=-I{target}/include", f"LDFLAGS=-static -L{target}/lib",
-               "ac_cv_prog_NCURSESW_CONFIG=false", "ac_cv_prog_NCURSES_CONFIG=false",
-               "./configure", *cross, "--disable-nls", "--disable-libmagic"], source)
-    b.log.run(["make", f"CURSES_LIB={library}"], source)
-    files = {"bin/nano": b.strip("nano", source / "src/nano"), "share/licenses/nano/COPYING": source / "COPYING",
-             "share/licenses/nano/AUTHORS": source / "AUTHORS", "share/licenses/ncurses/COPYING": ncurses / "COPYING"}
+    files = {"share/licenses/ncurses/COPYING": ncurses / "COPYING"}
     for name in TERMINALS:
         entry = info / name[0] / name
         if entry.read_bytes()[:2] not in (b"\x1a\x01", b"\x1e\x02"):
             raise ValueError(f"invalid terminfo entry for {name}")
         files[f"share/terminfo/{name[0]}/{name}"] = entry
+    return tools, cross, target, library, files
+
+
+def nano(b: Build, source: Path, ncurses: Path):
+    tools, cross, target, library, files = build_ncurses(b, ncurses, TERMINFO)
+    b.log.run([*tools, f"CPPFLAGS=-I{target}/include", f"LDFLAGS=-static -L{target}/lib",
+               "ac_cv_prog_NCURSESW_CONFIG=false", "ac_cv_prog_NCURSES_CONFIG=false",
+               "./configure", *cross, "--disable-nls", "--disable-libmagic"], source)
+    b.log.run(["make", f"CURSES_LIB={library}"], source)
+    files.update({"bin/nano": b.strip("nano", source / "src/nano"), "share/licenses/nano/COPYING": source / "COPYING",
+                  "share/licenses/nano/AUTHORS": source / "AUTHORS"})
     return files
 
 
@@ -217,9 +223,7 @@ def package(out: Path, port: dict, arch: str, files: dict) -> dict:
             "exports": exports}
 
 
-def build(args):
-    descriptors = ports.load()
-    port = descriptors[args.name]
+def prepare(args):
     musl = args.musl_build.resolve()
     sysroot = admit_musl_build(musl, args.arch)
     tools = ports.fallback_toolchain(args.toolchain, args.arch)
@@ -243,17 +247,25 @@ def build(args):
     log = Log(out / "build.log", [], env)
     b = Build(out, profile, prefix, [sys.executable, "-B", musl_cc.__file__, driver], log)
     b.linux_target = tools["linux_target"]
+    return b, {"schema_version": 1, "architecture": args.arch, "mode": args.mode,
+               "musl_manifest_sha256": ports.digest(musl / "manifest.json"), "toolchain": tools, "frontend": frontend,
+               "softfp_manifest_sha256": args.softfp_manifest_sha256, "commands": log.commands, "elf": b.elf,
+               "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
+               "executed": False, "status": "build-failed"}
+
+
+def build(args):
+    descriptors = ports.load()
+    port = descriptors[args.name]
+    b, manifest = prepare(args)
+    out, musl = b.out, args.musl_build.resolve()
     inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "static_elf.py")]
     if args.name == "mbedtls":
         inputs += TLS_INPUTS
     names = ports.order(descriptors, [args.name])
-    manifest = {"schema_version": 1, "name": args.name + "-package", "version": port["version"],
-                "architecture": args.arch, "mode": args.mode, **ports.target_inputs(ports.source_hashes(inputs, names)),
-                "archives": {name: descriptors[name]["sha256"] for name in names},
-                "musl_manifest_sha256": ports.digest(musl / "manifest.json"), "toolchain": tools, "frontend": frontend,
-                "softfp_manifest_sha256": args.softfp_manifest_sha256, "commands": log.commands, "elf": b.elf,
-                "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
-                "executed": False, "status": "build-failed"}
+    manifest.update(name=args.name + "-package", version=port["version"],
+                    **ports.target_inputs(ports.source_hashes(inputs, names)),
+                    archives={name: descriptors[name]["sha256"] for name in names})
     try:
         sources = {name: unpack(descriptors[name], args.archives, out) for name in names if name != "musl"}
         source = sources.pop(args.name)
@@ -269,9 +281,7 @@ def build(args):
     return manifest
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--name", choices=sorted(RECIPES), required=True)
+def build_options(parser):
     parser.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     for option in ("archives", "musl-build", "toolchain", "out"):
@@ -279,6 +289,12 @@ def main():
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--name", choices=sorted(RECIPES), required=True)
+    build_options(parser)
     args = parser.parse_args()
     result = build(args)
     print(f"[{args.name}] {args.arch}/{args.mode} {result['package']['file']} {result['package']['bytes']} bytes")

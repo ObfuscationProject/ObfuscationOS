@@ -81,8 +81,8 @@ receipts in ObfuscationEvidence `receipts/ObfuscationOS@213d2e4/feat/musl-primar
   none) and the pinned clang; mips64 needs the binary128 supplement.
 - Rootfs profiles `full` (`rootfs-ext4`), `rescue` (`rootfs-simplefs` and the
   boot archive, okcrt only) and `release` (`rootfs-release`,
-  `qemu-distro --fs=release`). With `--userland_build` BusyBox is the default
-  `/bin` and the root is mounted with maintained timestamps (Linux `stat`
+  `qemu-distro --fs=release`). With `--userland_build` and `--vim_build`, BusyBox and Vim supply
+  the default `/bin` and the root is mounted with maintained timestamps (Linux `stat`
   needs them), using the provisional last-write clock where no RTC exists.
 - Guest gate (`scripts/test_musl_shell.py --suite-plan
   ports/busybox/testsuite-gate.txt`): on i386, x86_64, aarch64, arm32, rv64,
@@ -104,8 +104,8 @@ Exit gate still open: path components are limited to 31 bytes, and `mknodat`
 for a mount table. The boot module now mounts the kernel's `/proc`
 (`feat/ds-procinfo`), so `ps`, `top`, `free` and `pidof` can be selected.
 CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
-archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
-`rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
+archives by URL and SHA-256 (cached), builds musl, BusyBox and Vim with ncurses, stages
+`rootfs-ext4` with `--userland_build` and `--vim_build`, boots it with `qemu-distro --fs=ext4
 --require-native` and runs `xmake musl-shell-test` (sh acceptance and the gate
 suite with its 8 reviewed failures) on x86_64 and arm32; the x86 disk boot now
 runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user

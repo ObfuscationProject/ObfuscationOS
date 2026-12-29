@@ -67,7 +67,7 @@ static int mbedtls_x509_crt_parse_file(int* roots, const char* path)
     return getenv("BAD_CA") != NULL;
 }
 
-#define net_resolve(host, family, server, out) ((out)->count = 1, 0)
+#define net_resolve_until(host, family, server, deadline, out) ((out)->count = 1, 0)
 #define net_sockaddr(address, port, out) ((out)->ss_family = AF_INET, 0)
 #define socket(...) 42
 #define net_set_nonblocking(fd) 0

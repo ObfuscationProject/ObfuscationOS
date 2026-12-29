@@ -70,6 +70,16 @@ option("userland_manifest_sha256")
     set_description("Exact SHA-256 of the userland port build manifest")
 option_end()
 
+option("vim_build")
+    set_showmenu(true)
+    set_description("Static system Vim build for the musl userland")
+option_end()
+
+option("vim_manifest_sha256")
+    set_showmenu(true)
+    set_description("Exact SHA-256 of the Vim build manifest")
+option_end()
+
 option("native_udp_probe")
     set_default(false)
     set_showmenu(true)

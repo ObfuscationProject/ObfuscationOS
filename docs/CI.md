@@ -129,14 +129,16 @@ journal-activation image, which hosted runners do not have; it runs locally
 ([GETTY_LOGIN](qualification/GETTY_LOGIN.md)).
 The `musl-userland` job (x86_64 and arm32) covers the static musl userland
 ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)). `tools/ports.py fetch`
-downloads the musl 1.2.5 and BusyBox 1.37.0 archives from their descriptor URLs
+downloads the musl 1.2.5, BusyBox 1.37.0, Vim 9.2.1617 and ncurses 6.5
+archives from their descriptor URLs
 and keeps them only when their SHA-256 equals the descriptor pin; the archives
 are cached under a key derived from their descriptors and re-verified on every
-use. The `ports` job uses `xmake port-build` once per profile for musl and
-BusyBox with the profile's SysToolchain package. It also builds the network
-programs. The desktop jobs and `musl-userland` restore the same sysroot,
-staged programs and manifests. `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
-build manifest's exact hash), `qemu-distro --fs=ext4 --require-native` boots the
+use. The `ports` job uses `xmake port-build` for musl, BusyBox and
+Vim with the profile's SysToolchain package. It also builds the network
+programs. On x86_64 the job runs the shell and editor on hosted PTYs
+using `tests/userland/interactive.py`. The desktop jobs and `musl-userland` restore the same sysroot,
+staged programs and manifests. `rootfs-ext4` stages BusyBox and Vim under `/bin`
+(`--userland_build` and `--vim_build`, each with its manifest hash), `qemu-distro --fs=ext4 --require-native` boots the
 image with native acceptance, and `xmake musl-shell-test` runs
 `sh-acceptance.sh` and BusyBox `testsuite/runtest` against
 `ports/busybox/testsuite-gate.txt`: a failure the plan does not list, or a listed

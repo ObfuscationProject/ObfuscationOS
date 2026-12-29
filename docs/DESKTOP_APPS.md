@@ -41,7 +41,7 @@ C11, one header (`gui.h`), no global state:
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with vi and ash on musl |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with ash on musl |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
@@ -780,12 +780,14 @@ code nor scanout. Use `--sanitize` for ASan and UBSan.
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
                                                              # wayland, wayland-protocols, pixman, busybox,
-                                                             # unihan, jieba
+                                                             # unihan, jieba, vim, ncurses
+xmake port-build --name=vim --arch=A --mode=debug --archives=ARCHIVES --musl-build=MUSL --toolchain=TC --out=VIM
 xmake desktop-fonts --archives=ARCHIVES --out=FONTS
 xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
     [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
     --fonts=FONTS --fonts-manifest-sha256=$(sha256sum FONTS/manifest.json | cut -d' ' -f1) --out=DESKTOP
 xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
+    --vim_build=VIM --vim_manifest_sha256=HEX \
     --userland_build=BUSYBOX --userland_manifest_sha256=HEX \
     --compositor_build=COMPOSITOR --compositor_manifest_sha256=HEX \
     --desktop_build=DESKTOP --desktop_manifest_sha256=HEX

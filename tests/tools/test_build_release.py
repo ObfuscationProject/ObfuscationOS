@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
-from test_package_seed import approved_keys, producer, product_input  # noqa: E402
+from test_package_seed import BUILD_ROOT, approved_keys, producer, product_input  # noqa: E402
 import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402
@@ -80,6 +80,8 @@ class ReleaseTests(unittest.TestCase):
             data = io.BytesIO()
             with tarfile.open(fileobj=data, mode="w") as archive:
                 files = {"COPYING": f"licence of {name}".encode()}
+                if name == "vim":
+                    files = {"LICENSE": b"VIM LICENSE"}
                 if name == "freetype":
                     files["docs/FTL.TXT"] = b"FTL"
                 if name == release.SOFTFP:
@@ -130,7 +132,7 @@ class ReleaseTests(unittest.TestCase):
     def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None, compositor="compositor",
                      desktop="wayland", services=None):
         inputs = []
-        programs = ["busybox", "desktop-apps", compositor, "net-services"]
+        programs = ["busybox", "vim", "desktop-apps", compositor, "net-services"]
         (self.base / "rootfs-product/etc/services.conf").write_bytes(stage_rootfs.desktop_service_config(
             (ROOT / "config/services-desktop.conf").read_bytes(), True, services or desktop))
         if packages:
@@ -203,6 +205,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(BUILD_ROOT, json.loads(self.record.read_bytes())["local"]["paths"])
         self.assertNotIn(b"build_roots", files["BUILD.json"])
         self.assertNotIn(BUILD_ROOT.encode(), files["BUILD.json"])
+        self.assertIn("vim", json.loads(files["BUILD.json"])["inputs"])
+        self.assertEqual(files["LICENSES/vim/LICENSE"], b"VIM LICENSE")
+        self.assertEqual(files["LICENSES/ncurses/COPYING"], b"licence of ncurses")
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.LIB"], b"LGPL2.1")
@@ -257,6 +262,7 @@ class ReleaseTests(unittest.TestCase):
         with tarfile.open(self.base / f"out/{release.PREFIX}-sources.tar") as archive:
             members = {name.split("/")[-1] for name in archive.getnames()}
         self.assertFalse({self.records[name]["archive"] for name in unused} & members)
+        self.assertTrue({"vim-9.2.1617.tar.gz", "ncurses-6.5.tar.gz"} <= members)
 
     def test_one_backend_in_an_image(self):
         for change, message in (
@@ -312,6 +318,15 @@ class ReleaseTests(unittest.TestCase):
                 self.package()
             path.write_bytes(original)
             self.build_record()
+
+    def test_vim_examples_only_in_the_disk(self):
+        for literal in (b"/home/wiki/Configuration#%E5%8C%85%E5%90%AB\n", b"C:/bar directory,", br"g:\)\=\h\w*"):
+            release.check_paths("disk.img", b" " + literal)
+            with self.assertRaisesRegex(SystemExit, "kernel.bin"):
+                release.check_paths("kernel.bin", b" " + literal)
+        for path in (b"/home/wiki/build", b"C:/bar/build", br"g:\build"):
+            with self.assertRaisesRegex(SystemExit, "disk.img"):
+                release.check_paths("disk.img", path)
 
     def test_guest_literals_do_not_admit_host_paths(self):
         release.check_paths("kernel.bin", b"/home/user\0")
@@ -732,6 +747,7 @@ exit 37
             names = {Path(name).name for name in archive.getnames()}
         self.assertEqual(names, {f"ObfuscationKernel-{head[:12]}.tar", f"ObfuscationOS-{head[:12]}.tar",
                                  *(record["archive"] for record in self.records.values())})
+        self.assertTrue({"vim-9.2.1617.tar.gz", "ncurses-6.5.tar.gz"} <= names)
         self.assertEqual(len((out / "SHA256SUMS").read_text().splitlines()), 2)
         subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=out, check=True)
         for arch in release.ARCHES:

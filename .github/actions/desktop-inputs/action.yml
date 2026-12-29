@@ -9,7 +9,7 @@ runs:
         key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
     - shell: bash
       run: |
-        for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
+        for name in musl busybox vim ncurses wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
             freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
           python3 -B tools/ports.py fetch --name "$name" --dir "$HOME/desktop-archives"
         done

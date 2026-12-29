@@ -42,7 +42,7 @@ clean and source directories must also be free of untracked inputs,
 including ignored headers. Keep build products outside those directories.
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with release mode
-throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, font subsets, window compositor,
+throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, Vim with ncurses, font subsets, window compositor,
 desktop, network programs, pkg and the offline seed using the matching SDK,
 compiler ABI and pins. Each builder records its current inputs. Admission
 recomputes the complete inventory, including recipes, linker script, driver,
@@ -67,7 +67,9 @@ under `primary` and, if used, `rotation`. Both lists start empty. Use the
 tagged host files from `okpkg.py keygen`. Keep the secret on the signing host.
 Disposable fixture builds cannot supply product trust. All profiles in one
 release set use the same source closure and track. Include the archives for
-all package ports and their dependencies in `$A`. BUILD.json records the
+all package ports and their dependencies in `$A`. Include the pinned Vim and
+ncurses archives even when the seed has no editors. Both enter the source tar
+and both licences enter the ZIP. The disk also carries the Vim patch. BUILD.json records the
 per-package inventory, source pins, recipes, notices and minimum ABI.
 Build the private catalogue from each package builder's producer record.
 Pass the same catalogue to `okpkg.py sign` and `xmake packages-build`.

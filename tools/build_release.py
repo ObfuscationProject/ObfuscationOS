@@ -65,6 +65,10 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
             required.update(SOFTFP_SOURCES)
             headers = {}
+        if name == "vim":
+            required.add("LICENSE")
+        if name == "ncurses":
+            required.add("COPYING")
         if name == "python":
             required.update(("LICENSE", "Doc/license.rst"))
         if name == "zlib":

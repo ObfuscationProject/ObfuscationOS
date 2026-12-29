@@ -649,7 +649,16 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     if (userland ~= nil) ~= (userland_pin ~= nil) then
         raise("userland_build and userland_manifest_sha256 must be supplied together")
     end
+    local vim = get_config("vim_build")
+    local vim_pin = get_config("vim_manifest_sha256")
+    if (vim ~= nil) ~= (vim_pin ~= nil) or (vim ~= nil) ~= (userland ~= nil) then
+        raise("the musl userland requires vim_build and vim_manifest_sha256 together")
+    end
     if userland and profile ~= "rescue" then
+        table.insert(args, "--vim-build")
+        table.insert(args, path.absolute(vim))
+        table.insert(args, "--vim-manifest-sha256")
+        table.insert(args, vim_pin)
         table.insert(args, "--userland-build")
         table.insert(args, path.absolute(userland))
         table.insert(args, "--userland-manifest-sha256")
@@ -845,7 +854,7 @@ if product then
             assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "compositor", "desktop", "net_services", "packages"}
+            local inputs = {"userland", "vim", "compositor", "desktop", "net_services", "packages"}
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))

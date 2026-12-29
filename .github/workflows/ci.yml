@@ -233,16 +233,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/port-archives
-          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json') }}
+          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json', 'ports/vim/port.json', 'ports/ncurses/port.json') }}
       - name: Install host dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 \
             libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
-      - name: Fetch pinned musl and BusyBox archives
+      - name: Fetch pinned musl, BusyBox, Vim and ncurses archives
         id: archives
         run: |
-          for name in musl busybox; do
+          for name in musl busybox vim ncurses; do
             archive=$(python3 -B tools/ports.py fetch --name $name --dir "$HOME/port-archives")
             echo "$name=$archive" >> "$GITHUB_OUTPUT"
           done
@@ -259,16 +259,23 @@ jobs:
             --archive=${{ steps.archives.outputs.busybox }} \
             --musl-build=build/ports/musl-${{ matrix.arch }}-debug \
             --out=build/ports/busybox-${{ matrix.arch }}-debug --jobs=$(nproc)
-      - name: Build network programs and pack the shared outputs
+      - name: Build Vim and network programs and pack the shared outputs
         id: bundle
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           musl=build/ports/musl-$ARCH-debug
           busybox=build/ports/busybox-$ARCH-debug
+          vim=build/ports/vim-$ARCH-debug
+          xmake port-build --name=vim --arch=$ARCH --mode=debug --musl-build="$musl" \
+            --archives="$HOME/port-archives" --out="$vim" --jobs=$(nproc)
+          if [ "$ARCH" = x86_64 ]; then
+            python3 -B tests/userland/interactive.py "$busybox/stage/bin/busybox" "$vim/stage/bin/vim"
+          fi
           python3 -B tools/build_net_services.py --arch "$ARCH" --mode debug --musl-build "$musl" \
             --toolchain "$(xmake toolchain-dir | tail -1)" --out build/desktop/net
           tar -cf "$RUNNER_TEMP/bundle.tar" "$musl"/{manifest.json,sysroot,build.log} \
+            "$vim"/{manifest.json,stage,build.log} \
             "$busybox"/{manifest.json,stage,build.log,config.log} build/desktop/net/{stage,manifest.json,build.log}
           echo "$ARCH=$(sha256sum "$RUNNER_TEMP/bundle.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -325,7 +332,9 @@ jobs:
       - name: Stage the full ext4 root with the musl userland
         run: |
           build=build/ports/busybox-${{ matrix.arch }}-debug
+          vim=build/ports/vim-${{ matrix.arch }}-debug
           xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk --userland_build=$build \
+            --vim_build=$vim --vim_manifest_sha256=$(sha256sum $vim/manifest.json | cut -d' ' -f1) \
             --userland_manifest_sha256=$(sha256sum $build/manifest.json | cut -d' ' -f1)
           xmake -y -b kernel-sdk-check
           xmake -y -b distro_image
@@ -378,6 +387,7 @@ jobs:
           xmake f -y -m debug -a x86_64 --kernel_sdk=kernel-sdk \
             --packages_build=$ports/packages-x86_64-debug \
             --packages_manifest_sha256=$(pin $ports/packages-x86_64-debug) \
+            --vim_build=$ports/vim-x86_64-debug --vim_manifest_sha256=$(pin $ports/vim-x86_64-debug) \
             --userland_build=$ports/busybox-x86_64-debug \
             --userland_manifest_sha256=$(pin $ports/busybox-x86_64-debug)
           xmake -y -b distro_image
@@ -395,6 +405,8 @@ jobs:
             build/ports/musl-${{ matrix.arch }}-debug/manifest.json
             build/ports/musl-${{ matrix.arch }}-debug/build.log
             build/ports/busybox-${{ matrix.arch }}-debug/manifest.json
+            build/ports/vim-${{ matrix.arch }}-debug/manifest.json
+            build/ports/vim-${{ matrix.arch }}-debug/build.log
             build/ports/busybox-${{ matrix.arch }}-debug/config.log
             build/ports/busybox-${{ matrix.arch }}-debug/build.log
             build/${{ matrix.arch }}/debug/musl-shell/result.json
@@ -592,6 +604,8 @@ jobs:
           pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
             --desktop_backend=native --desktop_session=y \
+            --vim_build=build/ports/vim-$ARCH-debug \
+            --vim_manifest_sha256=$(sha256sum build/ports/vim-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --userland_build=build/ports/busybox-$ARCH-debug \
             --userland_manifest_sha256=$(sha256sum build/ports/busybox-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
@@ -675,6 +689,8 @@ jobs:
         run: |
           pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
+            --vim_build=build/ports/vim-$ARCH-debug \
+            --vim_manifest_sha256=$(sha256sum build/ports/vim-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --userland_build=build/ports/busybox-$ARCH-debug \
             --userland_manifest_sha256=$(sha256sum build/ports/busybox-$ARCH-debug/manifest.json | cut -d' ' -f1) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \

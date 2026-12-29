@@ -1,21 +1,21 @@
 # Interactive shell and editor
 
-Build BusyBox once per profile with the pinned port recipe in
-[ports/README.md](../../ports/README.md). The generated applet list supplies
-both `/bin/sh` and `/bin/vi` as links. Compare the byte size of
-`stage/bin/busybox` in two release builds with matching toolchains and musl.
-Do not count either applet as a second copy.
+Build BusyBox and Vim against the same pinned musl build as described in
+[ports/README.md](../../ports/README.md). On a matching Linux host run
 
-On a matching Linux host, run
-`python3 -B tests/userland/interactive.py BUILD/stage/bin/busybox`.
-The test uses real controlling PTYs, two temporary homes, a narrow window
-and both prompt styles. Seeded edits compare vi's saved bytes and ash's
-echoed arguments with a list of characters and their combining suffixes.
-Invalid file bytes survive vi edits. The shell ignores invalid input bytes.
-A host C compiler builds the key encoder for Alt+Backspace. Its output
-drives ash through the PTY. Two simultaneous shells exercise serialized
-history trimming. A blocked temporary name checks that the last append
-survives a failed trim. This covers the programs on the host kernel.
+```sh
+python3 -B tests/userland/interactive.py BUSYBOX/stage/bin/busybox VIM/stage/bin/vim
+```
+
+The test runs the target binaries on the host kernel with controlling
+PTYs and private temporary homes. It checks Vim feature selection, editor
+links, Unicode motions, filetype scripts, help, both tutors, resize and state
+file modes. It interrupts and suspends Vim under ash, resumes it and
+checks the last edit in a 10 MiB file.
+For ash it checks completion, prompt width, job control, character boundaries
+and history isolation. Two simultaneous shells exercise serialized history
+trimming. A blocked temporary name checks that the last append survives a
+failed trim.
 
 ## Guest checks still required
 
@@ -37,50 +37,49 @@ as in [the Linux personality gate](LINUX_PERSONALITY_GATE.md).
 - Interrupt a pipeline, stop a foreground sleep, inspect `jobs`, resume
   with `bg` and `fg`, then interrupt. Check echo, terminal ownership,
   logout with background jobs and a fresh login.
-- In vi open, insert, search, undo, save, quit and reopen. Check redraw
-  and SIGWINCH on a resizable PTY. Try a read-only file, a full scratch
-  volume and interruption during a save. Check the error, unsaved buffer,
-  on-disk bytes and terminal state before retrying.
+
+## Guest Vim exercise
+
+Use a full musl image with at least 32 MiB free on the writable disk.
+Repeat in **Terminal** and on the **text console** in a UTF-8 terminal.
+At the console login prompt enter your credentials, then start `sh -i`
+from oksh. Use an ordinary account and a new scratch directory each time.
+
+```sh
+check=/usr/share/userland-tests/vim-check.sh
+work=$(mktemp -d "$HOME/vim-test.XXXXXX")
+cd "$work"
+sh "$check" prepare
+vim note.txt
+```
+
+1. Expect `ready`. Press **A**, type a space and `中文`, then **Esc**.
+   In Terminal use Ctrl+Space for pinyin. On serial send UTF-8. Check
+   motion with **h** and **l**. Type `:wq` and press Enter.
+2. Reopen with `vim note.txt`. Verify both characters. Resize Terminal
+   narrower and wider. Check redraw and `:set lines? columns?`. On a
+   fixed-size serial PTY verify the reported size and Ctrl+L redraw.
+3. Type `:while 1 | endwhile` and press Enter. Interrupt with Ctrl+C.
+   Dismiss any message and press Ctrl+Z in Normal mode. At the shell run
+   `jobs`, then `sh "$check" stopped`. Check for a stopped Vim and mode
+   0600. Type `fg` to resume. Check redraw and leave with `:q`.
+4. Open `vim large.txt` (10 MiB, 163840 lines). Press **G**, **$**,
+   **r**, **X**, then save with `:wq`. Reopen with `view large.txt`,
+   check the last character and quit. Run `sh "$check" verify` to check
+   the saved bytes, size, viminfo mode and absence of adjacent state.
+5. Run `vimdiff note.txt other.txt` with an empty second file.
+   Check `:help :wq`, `:Tutor`, `:Tutor zh/vim-01-beginner`
+   and syntax colours in a Python file in Terminal. Test a failed write on a
+   disposable full volume and verify the unsaved buffer remains available.
 
 ## Cell widths
 
-wlterm, vi and the ash line editor all use musl's `wcwidth`. Check U+1F972
+wlterm and the ash line editor use musl's `wcwidth`. Check U+1F972
 (one cell on musl 1.2.5) and U+2DE0 (zero) as well as U+1F600 (two).
 The BusyBox port also passes characters above U+2FFFF to libc, including
 U+30000 and the supplementary variation selectors.
 Hosted renderers use their linked libc, whose Unicode version can differ.
 Run the desktop PTY model against musl to check the distribution tables.
-
-## vi character boundaries
-
-The port patch keeps file and undo offsets in bytes. It uses musl to decode
-a character and measure columns, groups trailing zero-width marks with
-their base for movement and deletion, and repaints multibyte rows without
-splitting a glyph at either edge. Long lines scroll horizontally as in
-BusyBox vi. Invalid bytes display as a question mark and keep their file
-bytes. A leading zero-width character also paints as a single question
-mark and occupies one cursor column. Full grapheme segmentation and
-bidirectional layout are out of scope. The PTY tests exercise multibyte
-insertion before an existing leading mark, motion, deletion, continuous
-Replace with combining suffixes, undo and horizontal scrolling at a wide margin.
-
-The `l` and Space motions count whole characters for delete, change and
-yank. For `w`, `b` and `e`, vi treats high-bit bytes like letters. Adjacent
-ideographs form one word. `E` still uses whitespace as the delimiter.
-`f`, `F`, `t` and `T` match a complete UTF-8 character. Repeat with
-`;` or `,`. On mixed lines `r` accepts Enter and Tab as on ASCII lines.
-
-## vi write errors
-
-While editing, fatal BusyBox errors restore the saved terminal mode.
-The hosted check opens a sparse file larger than the address space limit
-and compares the PTY settings before and after vi exits.
-
-A hosted file-size limit forces a short write. Check that `:wq` reports the
-failure, the old tail remains and `:q` still warns. The port checks truncate,
-file sync and close, and defers Ctrl+C until the descriptor is closed.
-This is still an in-place save. A failed write can change a prefix. There
-is no rollback or guarantee against power loss.
 
 ## ash at a margin
 

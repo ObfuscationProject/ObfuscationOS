@@ -1261,7 +1261,7 @@ restore:
 }
 
 /* Keep the console lease and shell startup hooks out of child programs. */
-static const char* const login_fields[] = {"HOME=", "USER=", "LOGNAME=", "TERM=", "LANG="};
+static const char* const login_fields[] = {"HOME=", "USER=", "LOGNAME=", "TERM=", "LANG=", "EDITOR=", "VISUAL="};
 static char* child_env[2 + sizeof(login_fields) / sizeof(login_fields[0])] = {"PATH=/bin:/usr/pkg/bin"};
 
 static void prepare_environment(char** environment)
