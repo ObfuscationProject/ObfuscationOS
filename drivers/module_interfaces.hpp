@@ -24,7 +24,7 @@ inline constexpr std::string_view entropy_device{"virtio-rng0"};
 inline constexpr std::string_view entropy_interface{"os.driver.entropy.v2"};
 inline constexpr std::string_view block_module{"virtio-blk"};
 inline constexpr std::string_view block_device{"virtio-blk0"};
-inline constexpr std::string_view block_interface{"os.driver.block.v2"};
+inline constexpr std::string_view block_interface{"os.driver.block.v3"};
 inline constexpr std::string_view ethernet_module{"virtio-net"};
 inline constexpr std::string_view ethernet_device{"virtio-net0"};
 inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v4"};
@@ -57,6 +57,12 @@ class BlockDriver
 {
 public:
     virtual ok::driver::BlockDevice& device() = 0;
+
+    virtual ok::Result<ok::driver::BlockDevice*> installation_peer()
+    {
+        return ok::Status::not_found();
+    }
+
     virtual ok::Status shutdown_capability() const = 0;
     virtual ok::Status preflight_shutdown() const = 0;
     virtual ok::Status stop_shutdown() = 0;
@@ -65,7 +71,7 @@ protected:
     ~BlockDriver() = default;
 };
 
-inline constexpr std::string_view disks_interface{"os.driver.disks.v1"};
+inline constexpr std::string_view disks_interface{"os.driver.disks.v2"};
 
 struct Disk
 {
@@ -73,6 +79,7 @@ struct Disk
     std::string_view name{};
     std::string_view source{};
     ok::u32 logical_bytes{};
+    std::string_view model{};
 };
 
 // One retained reference covers all controllers and their disks. The

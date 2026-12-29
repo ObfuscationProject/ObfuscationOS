@@ -7,7 +7,7 @@
  *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
- *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
+ *   keymap.c   evdev key codes to key symbols and UTF-8 (US and UK ASCII layouts)
  *   widget.c   label, button, text entry, list, scroll view, menu, segmented
  *              toggle; focus and pointer routing
  *   chrome.c   the window's title bar, border and status bar (theme.h)

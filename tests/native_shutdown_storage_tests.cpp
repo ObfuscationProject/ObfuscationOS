@@ -23,6 +23,7 @@ public:
 };
 } // namespace ok::user
 
+#include "../modules/boot/setup.hpp"
 #include "../modules/boot/storage.cpp"
 
 namespace
@@ -820,6 +821,20 @@ void selection(const char* file, unsigned sector)
     assert(publish_inventory(vfs, {}) && vfs.files_path == "/run/disks");
     const std::string text(reinterpret_cast<const char*>(vfs.files_data.data()), vfs.files_data.size());
     assert(text == "vda 512 2048 0 0\nnvme40n7 " + std::to_string(sector) + " 8192 1 2\n");
+    setup_disk inventory{};
+    assert(os::boot::setup::describe(disks.entries[1], false, inventory));
+    assert(inventory.count == 2 && inventory.writable && inventory.parts[1].first == 4096);
+    assert(os::boot::setup::describe(disks.entries[1], true, inventory));
+    assert(!inventory.writable && inventory.mounted && !inventory.count);
+    auto* first = other_disk.contents.data() + 2048 * 512;
+    auto* second = other_disk.contents.data() + 4096 * 512;
+    std::memcpy(first + 1080, "\x53\xef", 2);
+    std::memcpy(second, SETUP_SYSTEM, sizeof(SETUP_SYSTEM));
+    assert(select_root(super, fat) && partition_number == 2);
+    std::memcpy(second, SETUP_PENDING, sizeof(SETUP_PENDING));
+    assert(select_root(super, fat) && partition_number == 1);
+    std::memset(first + 1080, 0, 2);
+    std::memset(second, 0, sizeof(SETUP_PENDING));
     if (sector == 4096)
     {
         for (const auto offset : {sector + 16, sector * 2 + 80})
@@ -842,6 +857,14 @@ void selection(const char* file, unsigned sector)
     assert(select_root(super, fat) && disks.root == &other_disk && !partition_number);
     disk.contents = other_disk.contents;
     assert(select_root(super, fat) && disks.root == &disk);
+    std::memcpy(disk.contents.data(), SETUP_PENDING, sizeof(SETUP_PENDING));
+    assert(select_root(super, fat) && disks.root == &other_disk);
+    assert(!os::boot::setup::select(super));
+    std::memcpy(other_disk.contents.data(), SETUP_LIVE, sizeof(SETUP_LIVE));
+    other_disk.contents[1116] = 4;
+    assert(os::boot::setup::select(super) && disks.root == &other_disk);
+    std::memcpy(disk.contents.data(), SETUP_LIVE, sizeof(SETUP_LIVE));
+    assert(!os::boot::setup::select(super));
     disk.contents.clear();
     other_disk.contents.clear();
     disks = {};

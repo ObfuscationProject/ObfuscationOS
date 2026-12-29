@@ -3,7 +3,10 @@
 The boot archive carries the external Virtio, NVMe and AHCI block modules.
 Boot checks writable disks in that order. PCI devices follow bus 0 slot
 and function order, then ascending active namespace ID or port number.
-The first ext4 signature at byte 1080 selects the volume. The kernel
+An ext4 signature at byte 1080 identifies a candidate. On each disk a
+whole volume takes priority. Among Linux partitions the first marked
+installed system takes priority over the first ordinary ext4 candidate.
+The boot probe skips unfinished installations. The kernel
 `Ext4FileSystem` validates it. A mount or replay failure stops selection.
 The release desktop also requires an executable `/init`. Discovery never
 formats a disk. With no supported disk, development builds keep the archive
@@ -48,6 +51,27 @@ Use `--sector-size 4096` for a device reporting 4096-byte logical blocks.
 The default is 512. Input volumes must be nonempty and sector aligned.
 The tool prints offsets in native LBAs and refuses to replace an existing file.
 Run filesystem checkers against the corresponding volume.
+
+## Graphical installation
+
+The [live image](INSTALLING.md) uses a separate selection policy. Exactly
+one whole disk must have the `OK-LIVE-1` boot tag and a journalled ext4
+superblock. This is the only disk mounted. Boot publishes root-only RAM
+records in `/run/setup-NN` and reuses the recovery raw nodes for the other
+writable, addressable disks. A fresh `/run/setup-live` identifies the live
+session. Ordinary installations expose no raw disk nodes.
+
+The native helper reads the same partition inventory that boot uses.
+It checks the selected media and table headers again after hashing the
+payload. A partition must be empty or have the installer's unfinished
+record. The helper flushes `OK-WRITING-1` in the reserved boot sector
+before changing other sectors. It flushes the volume and compares the
+SHA-256 of the complete readback with the checked desktop image, using
+the expected commit sector for that comparison. Only then does it write,
+flush and read back `OK-SYSTEM-1`. This ordering assumes atomic sector
+replacement and working device flushes. A power cut leaves the previous
+volume, an unfinished installation or a committed system. The payload
+digest checks integrity. Trust comes from the supplied installation media.
 
 ## PCI drivers and SDK limits
 

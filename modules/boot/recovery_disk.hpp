@@ -1,7 +1,7 @@
 // The recovery image's raw disks (docs/PACKAGES.md) appear as
 // regular files under /disk with their stable names, sized
-// to the disk, so the guest mke2fs can format it. Only the recovery image
-// (OS_RECOVERY_TARGET) includes this; ordinary images never expose a disk.
+// to the disk, so the guest mke2fs can format it. Recovery and installation images
+// expose only unmounted targets. Ordinary images never expose a disk.
 //
 // Reads and writes go straight to the block device in 512-byte sectors;
 // unaligned edges are read, patched and written back. The file cannot grow

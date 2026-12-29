@@ -28,7 +28,7 @@ ok::Status attach_seat_devices();
 // Filled once under the boot lock. A partition keeps its parent disk's owner.
 struct DiskCatalog
 {
-    std::array<drivers::Disk, 33> entries{};
+    std::array<drivers::Disk, 34> entries{};
     ok::usize count{};
     ok::usize selected{};
     ok::driver::BlockDevice* root{};

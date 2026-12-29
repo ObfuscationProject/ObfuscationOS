@@ -167,6 +167,14 @@ the greeter offers **Create account** alongside root login. The current root
 password authorizes that first addition and becomes the new user's initial
 password. A published registry or a pending change prevents a new addition
 through this path. Log in as root to complete an already staged ADD.
+On a [freshly installed desktop](INSTALLING.md) the first-user form also
+resumes the original staged ADD. This requires the first-start marker,
+no prior registry, exactly one staged user with the requested name and
+the same salt and verifier as root, and authentication against the current
+root password. Sessiond checks the store again under the account lock.
+Publishing `/etc/users.db` ends first start and disables preference writes
+through the setup helper.
+
 The login interface exposes `:useradd` for administrator-authenticated creation
 and `:passwd` for the selected account's password rotation. Ordinary sessions
 remain unavailable during administrator activation/recovery or a staged ADD.

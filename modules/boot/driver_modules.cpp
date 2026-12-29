@@ -64,6 +64,9 @@ struct DriverSlot
 };
 
 DriverSlot<drivers::BlockDriver> block_slot;
+#ifdef OS_SETUP_TARGET
+ok::driver::BlockDevice* second_virtio{};
+#endif
 constexpr std::array<std::string_view, 2> storage_modules{"nvme", "ahci"};
 DriverSlot<drivers::DiskDriver> storage_slots[storage_modules.size()];
 
@@ -506,6 +509,21 @@ ok::Result<drivers::BlockDriver*> acquire_block_driver()
         {
             return status;
         }
+#ifdef OS_SETUP_TARGET
+        auto peer = virtio.value()->installation_peer();
+        if (peer)
+        {
+            second_virtio = peer.value();
+            if (auto status = catalog.append({second_virtio, "vdb", "virtio", 512}); !status)
+            {
+                return status;
+            }
+        }
+        else if (peer.status().code() != ok::StatusCode::not_found)
+        {
+            return peer.status();
+        }
+#endif
     }
     else if (block_slot.loaded || !absent(virtio.status()))
     {
@@ -611,6 +629,9 @@ drivers::BlockDriver* block_driver()
     }
     const auto& selected = disks.entries[disks.selected];
     bool found = block_slot.retained() && &block_slot.driver->device() == selected.device;
+#ifdef OS_SETUP_TARGET
+    found |= block_slot.retained() && second_virtio && second_virtio == selected.device;
+#endif
     for (auto& slot : storage_slots)
     {
         if (slot.loaded && !slot.retained())

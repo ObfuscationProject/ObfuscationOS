@@ -68,7 +68,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlviewer", "wlpkg", "admin", "passwd")
+                   "wlshot", "wlcalc", "wlviewer", "wlpkg", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -128,6 +128,10 @@ TASKS_MAIN = ROOT / "apps/gui/taskmgr/main.c"
 # The greeter and the desktop shell (docs/DESKTOP_SHELL.md).
 SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
 GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
+SETUP = ROOT / "apps/gui/installer"
+SETUP_COMMON = [SETUP / name for name in ("flow.c", "view.c", "client.c")]
+SETUP_FILES = [*SETUP_COMMON, SETUP / "main.c", SETUP / "setup.h", SETUP / "installer.desktop",
+               ROOT / "apps/setupd/protocol.h", ROOT / "apps/setupd/media.h"]
 GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
 SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c", "store.c")]
 SHELL_CORE += [ROOT / "lib/okpkg/src" / name for name in ("format.c", "text.c")]
@@ -323,7 +327,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     tasks = builder.objects("tasks", [TASKS_MAIN], app_flags)
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
     greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
-    greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
+    setup = builder.objects("setup", SETUP_COMMON, app_flags)
+    installer = builder.objects("installer", [SETUP / "main.c"], app_flags)
+    greeter = builder.objects("greeter", [GREETER_MAIN], app_flags) + setup
     store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("okpkg", "netproto")]
     shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags + store_flags) + image + probe
     desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
@@ -353,6 +359,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
+        "wlinstall": builder.link("wlinstall", installer + setup, toolkit, system),
         "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
         "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
         "admin": builder.link("admin", admin, [], []),
@@ -492,7 +499,7 @@ def source_hashes(native: bool = False) -> dict:
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
                  *CALC_CORE, CALC_MAIN,
-                 *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
+                 *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
                  NAMES, *ports.tree_files(SAMPLES), *launcher_files(), GUIDE, GUIDE_ZH, *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],
@@ -500,7 +507,7 @@ def source_hashes(native: bool = False) -> dict:
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
     files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
-             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),

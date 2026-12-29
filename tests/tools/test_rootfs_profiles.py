@@ -185,7 +185,14 @@ class RootfsProfileTests(unittest.TestCase):
                 self.run_stage("mixed", *args)
             desktop["mode"] = "debug"
             self.assertFalse((self.work / "mixed").exists())
-            self.assertTrue((self.run_stage("matched", *args) / "bin/sessiond").is_file())
+            matched = self.run_stage("matched", *args)
+            self.assertTrue((matched / "bin/sessiond").is_file())
+            self.assertFalse((matched / "bin/setupd").exists())
+            with self.assertRaisesRegex(SystemExit, "wlinstall"):
+                self.run_stage("old-desktop", *args, "--setup")
+            desktop["programs"].append("wlinstall")
+            (self.apps / "setupd.elf").write_bytes(b"native helper")
+            self.assertEqual((self.run_stage("setup", *args, "--setup") / "bin/setupd").read_bytes(), b"native helper")
 
     def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
         (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())

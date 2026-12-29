@@ -10,9 +10,9 @@ into `distro_image` or the fixture images.
 
 | Module | Sources | Device | Interface |
 | --- | --- | --- | --- |
-| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v2` |
-| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v1` |
-| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v1` |
+| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v3` |
+| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v2` |
+| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v2` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
@@ -148,6 +148,13 @@ them; the glue only attaches their devices to seat0.
 Both sides compile against the same SDK and these declarations; the kernel only
 transports the object pointer and checks the interface name. They are virtual:
 this is a runtime device boundary.
+
+The block v3 interface lets the installation kernel request a second
+unclaimed Virtio transport (`vdb`). Its queue is independent. The same
+module owns both devices through shutdown. The disks v2 inventory carries
+the model from NVMe Identify Controller or ATA IDENTIFY DEVICE. These
+interfaces are local to the distribution. Rebuild the modules and boot
+glue together with the same exported SDK.
 
 ## Boot
 

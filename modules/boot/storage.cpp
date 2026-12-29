@@ -8,9 +8,13 @@
 #include <ok/fs/fat_fs.hpp>
 #include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
+#include "../../apps/setupd/media.h"
 #include "distribution.hpp"
 #include "driver_modules.hpp"
 #include "partitions.hpp"
+#ifdef OS_SETUP_TARGET
+#include "setup.hpp"
+#endif
 
 #include <new>
 #include <optional>
@@ -47,6 +51,10 @@ void report_source()
 
 ok::Status select_root(Super& super, bool& fat)
 {
+#ifdef OS_SETUP_TARGET
+    fat = false;
+    return os::boot::setup::select(super);
+#endif
     const auto ext4 = [&] { return super[56] == std::byte{0x53} && super[57] == std::byte{0xef}; };
     ok::usize fallback = disks.count;
     fat = false;
@@ -65,6 +73,19 @@ ok::Status select_root(Super& super, bool& fat)
         {
             continue;
         }
+        std::array<std::byte, 512> boot{};
+        if (auto status = disk.device->read_blocks(0, boot); !status)
+        {
+            failure = status;
+            continue;
+        }
+        if (!__builtin_memcmp(boot.data(), SETUP_PENDING, sizeof(SETUP_PENDING)))
+        {
+            report("OK_SETUP unfinished disk=");
+            report(disk.name);
+            report("\n");
+            continue;
+        }
         if (auto status = disk.device->read_blocks(2, super); !status)
         {
             failure = status;
@@ -76,19 +97,19 @@ ok::Status select_root(Super& super, bool& fat)
             disks.root = disk.device;
             return {};
         }
-        std::array<std::byte, 512> boot{};
-        if (auto status = disk.device->read_blocks(0, boot); !status)
-        {
-            failure = status;
-            continue;
-        }
         os::boot::Partitions table;
         if (auto status = table.read(disk, boot); status)
         {
+            os::boot::Extent selected{};
             for (ok::usize j = 0; j < table.count; ++j)
             {
                 const auto& extent = table.entries[j];
                 if (!extent.linux_data || extent.sectors < 4)
+                {
+                    continue;
+                }
+                if (!disk.device->read_blocks(extent.first, boot)
+                    || !__builtin_memcmp(boot.data(), SETUP_PENDING, sizeof(SETUP_PENDING)))
                 {
                     continue;
                 }
@@ -99,13 +120,29 @@ ok::Status select_root(Super& super, bool& fat)
                 }
                 if (ext4())
                 {
-                    auto* partition = new (partition_storage) os::boot::Partition{};
-                    partition->bind(*disk.device, extent);
-                    disks.selected = i;
-                    disks.root = partition;
-                    partition_number = extent.number;
-                    return {};
+                    if (!__builtin_memcmp(boot.data(), SETUP_SYSTEM, sizeof(SETUP_SYSTEM)))
+                    {
+                        selected = extent;
+                        break;
+                    }
+                    if (!selected.number)
+                    {
+                        selected = extent;
+                    }
                 }
+            }
+            if (selected.number)
+            {
+                auto* partition = new (partition_storage) os::boot::Partition{};
+                partition->bind(*disk.device, selected);
+                disks.selected = i;
+                disks.root = partition;
+                partition_number = selected.number;
+                return partition->read_blocks(2, super);
+            }
+            if (table.count && !disk.device->read_blocks(0, boot))
+            {
+                continue;
             }
         }
         else
@@ -281,6 +318,15 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
     {
         return ok::Status::unsupported("durable root block device is not the published module device");
     }
+#ifdef OS_SETUP_TARGET
+    if (final)
+    {
+        if (auto status = os::boot::setup::drain(storage_shutdown_phase != StorageShutdownPhase::idle); !status)
+        {
+            return status;
+        }
+    }
+#endif
     return final ? driver->preflight_shutdown() : driver->shutdown_capability();
 }
 
@@ -523,6 +569,12 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         return attached.status();
     }
     run_attachment = attached.value();
+#ifdef OS_SETUP_TARGET
+    if (auto status = os::boot::setup::publish(vfs, context); !status)
+    {
+        return status;
+    }
+#endif
     if (auto status = publish_inventory(vfs, context); !status)
     {
         return status;
@@ -763,7 +815,7 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
         {
             return driver.status();
         }
-#ifdef OS_PRODUCT_ROOT
+#if defined(OS_PRODUCT_ROOT) || defined(OS_SETUP_TARGET)
         return driver.status();
 #endif
         report("OK_STORAGE source=archive reason=no-supported-device\n");

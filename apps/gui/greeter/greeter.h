@@ -89,13 +89,14 @@ typedef struct gr_app
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
     gui_widget** last_field; /* The language button takes focus on press. */
-    int allow_repeat, layout_failed;
+    int allow_repeat, layout_failed, first_start, large;
     int card_y, card_height, compact;
 } gr_app;
 
 /* 0, or -1 when memory or a font fails. */
 int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int wallpaper);
 void gr_free(gr_app* app);
+int gr_size(gr_app* app, int large);
 int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
  * USERS decides between the first account and login. */

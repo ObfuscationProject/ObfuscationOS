@@ -23,7 +23,8 @@ that produces store packages and private producer records.
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |
 | Recovery image | `xmake recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
-| Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery image |
+| Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery and live installation images |
+| [Desktop installation](INSTALLING.md) | `xmake setup_image` (`OS_SETUP_TARGET`) | live desktop and native helper |
 | Guest mke2fs and e2fsck | `ports/e2fsprogs` (`tools/ports.py` configure recipe) | recovery image |
 
 `pkg` is built like the network programs: through `tools/musl_cc.py` against
@@ -557,6 +558,11 @@ of these steps, which is exactly what recovery handles; `--fault STEP`
 the hosted tests and the guest gate.
 
 ## Recovery image and installer
+
+For a desktop, see [Installing ObfuscationOS](INSTALLING.md). The graphical
+installer writes a checked desktop image. It uses the same rootfs staging,
+package admission, seed and journalled image tools as the distribution.
+The recovery procedure below installs individual packages from the console.
 
 Recovery staging requires the configured mode and architecture for both
 pkg and guest e2fsprogs. Package admission rechecks the actual manager's

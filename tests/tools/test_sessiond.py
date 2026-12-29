@@ -171,7 +171,7 @@ class SessiondTests(unittest.TestCase):
             (self.base / directory).mkdir(parents=True)
         for directory in (root, root / 'run'):
             directory.chmod(0o755)
-        for name in ('wlgreeter', 'wldesktop'):
+        for name in ('wlgreeter', 'wldesktop', 'wlinstall'):
             (root / 'bin' / name).write_text(PROGRAM)
             (root / 'bin' / name).chmod(0o755)
         (self.base / 'compositor.py').write_text(COMPOSITOR)
@@ -202,7 +202,7 @@ class SessiondTests(unittest.TestCase):
 
     def started(self):
         pids = []
-        for name in ('wlgreeter', 'wldesktop'):
+        for name in ('wlgreeter', 'wldesktop', 'wlinstall'):
             for entry in self.log(name):
                 pids += [pid for pid in (entry['pid'], entry['stubborn']) if pid]
         return pids
@@ -315,6 +315,80 @@ class SessiondTests(unittest.TestCase):
         (self.base / 'account').unlink()
         (self.base / 'account').mkdir()
         self.assertEqual(self.ask('USERS', 72), ['OKSESS1 ERROR code=account-store'])
+
+    def test_setup_mapped_live_desktop(self):
+        (self.base / 'root/home/live').mkdir()
+        (self.base / 'root/etc/okgui').mkdir()
+        (self.base / 'root/etc/okgui/settings.conf').write_text('# setup 411120\nlocale = zh\n')
+        (self.base / 'root/run/setup-live').touch()
+        for name in ('wlgreeter', 'wlinstall'):
+            (self.base / (name + '-exits')).touch()
+        subprocess.run([self.program, 'setup'], check=True, timeout=10,
+                       env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+        [installer] = self.log('wlinstall')
+        self.assertEqual((installer['uid'], installer['env']['WAYLAND_DISPLAY']), (1000, '/run/wayland/session-1'))
+        self.assertEqual((installer['env']['TZ'], installer['env']['OK_KEYBOARD']), ('CST-8', 'gb'))
+
+    def test_setup_workers_under_interruption(self):
+        self.worker(name="live", expected=2)
+        (self.base / "root/run/setup-live").touch()
+        self.worker(name="live")
+        self.assertFalse((self.base / "account").exists())
+        (self.base / "root/run/setup-live").unlink()
+        fault = self.base / "fail-add"
+        fault.touch()
+        self.worker("first", "bob", expected=2)
+        fault.unlink()
+        self.worker("first", "bob", "wrong", expected=2)
+        fault = self.base / "fail-stage-publish"
+        fault.touch()
+        self.worker("first", "bob", expected=2)
+        fault.unlink()
+        self.worker("first", "bob", expected=2)
+        self.assertTrue((self.base / "staged-add").exists())
+        (self.base / "root/etc/okgui").mkdir()
+        (self.base / "root/etc/okgui/first").touch()
+        self.worker("first", "eve", expected=2)
+        self.worker("first", "bob", "wrong", expected=2)
+        self.worker("first", "bob")
+        self.assertFalse((self.base / "staged-add").exists())
+        self.worker("first", "eve", expected=2)
+
+    def test_setup_live_identity_and_desktop_preferences(self):
+        (self.base / 'root/home/live').mkdir()
+        settings = self.base / 'root/etc/okgui/settings.conf'
+        settings.parent.mkdir()
+        settings.write_text('# setup 411120\nlocale = zh\n')
+        self.start(administrator=False)
+        self.greeter()
+        request = 'AUTHENTICATE user=live secret=31'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=unconfigured'])
+        (self.base / 'root/run/setup-live').touch()
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        leader = self.until(lambda: self.log('wldesktop'), 'live desktop')[0]
+        self.assertEqual((leader['uid'], leader['env']['USER']), (1000, 'live'))
+        (self.base / 'wlinstall-exits').touch()
+        (self.base / 'event').write_text('OKCOMP1 EVENT ready id=1\n')
+        installer = self.until(lambda: self.log('wlinstall'), 'automatic installer')[0]
+        self.assertEqual((installer['uid'], installer['env']['WAYLAND_DISPLAY']), (1000, '/run/wayland/session-1'))
+        self.assertEqual((leader['env']['TZ'], leader['env']['OK_KEYBOARD']), ('CST-8', 'gb'))
+        self.assertFalse((self.base / 'account').exists())
+
+    def test_setup_resumes_only_the_authenticated_first_add(self):
+        marker = self.base / 'root/etc/okgui/first'
+        marker.parent.mkdir()
+        marker.touch()
+        self.start(administrator=False)
+        self.greeter()
+        fault = self.base / 'fail-stage-publish'
+        fault.touch()
+        request = 'ENROLL_LOGIN user=bob secret=6869'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
+        fault.unlink()
+        self.assertEqual(self.ask(request.replace('bob', 'eve'), 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask(request.replace('6869', '796f'), 72), ['OKSESS1 ERROR code=denied'])
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        self.assertFalse((self.base / 'staged-add').exists())
 
     def test_first_login_derives_once(self):
         self.start(administrator=False)

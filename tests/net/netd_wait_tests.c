@@ -96,9 +96,21 @@ static ssize_t test_recv(int fd, void* bytes, size_t size, int flags)
 #define bind(fd, address, size) 0
 #define sendto(fd, data, size, flags, address, length) ((ssize_t)(size))
 #define recv test_recv
+#include <sys/stat.h>
+static int first, enrolled, offline;
+
+static int test_lstat(const char* path, struct stat* info)
+{
+    (void)info;
+    errno = ENOENT;
+    return (!strcmp(path, "/etc/okgui/first") ? first : !strcmp(path, "/etc/users.db") ? enrolled : offline) ? 0 : -1;
+}
+
+#define lstat test_lstat
 #define main netd_main
 #include "../../apps/net/netd.c"
 #undef main
+#undef lstat
 #undef recv
 #undef sendto
 #undef bind
@@ -111,6 +123,13 @@ static ssize_t test_recv(int fd, void* bytes, size_t size, int flags)
 
 int main(void)
 {
+    assert(!setup_wait());
+    first = 1;
+    assert(setup_wait() == 1);
+    enrolled = offline = 1;
+    assert(setup_wait() == 1);
+    offline = 0;
+    assert(!setup_wait());
     expected_fd = expected_timeout = -1;
     assert(!wait_dhcp(-1, NULL));
     poll_error = EAGAIN;

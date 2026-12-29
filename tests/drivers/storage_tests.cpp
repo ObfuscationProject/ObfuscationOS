@@ -312,6 +312,7 @@ struct Express : Machine<Express>
             std::memset(p, 0, page);
             if (spec == 1)
             {
+                std::memcpy(p + 24, "Test NVMe", 9);
                 put(p + 516, 11, 4);
                 p[77] = mdts;
             }
@@ -445,6 +446,7 @@ void nvme_tests()
     Volume<Device> first, second;
     assert(first.attach(device, device.media[0]).name == "nvme32n1");
     const auto disk = second.attach(device, device.media[1]);
+    assert(disk.model.starts_with("Test NVMe"));
     assert(disk.name == "nvme32n7" && disk.logical_bytes == 4096 && second.geometry().block_count == 1ull << 37);
     std::array<std::byte, 65536> data{}, out{};
     for (usize i = 0; i < data.size(); ++i)
@@ -634,6 +636,7 @@ struct Sata : Machine<Sata>
                 ++identifies;
                 assert(length == 512);
                 std::memset(data, 0, 512);
+                std::memcpy(data + 54, "eTtsASAT", 8);
                 put(data + 20, 123 + wrong_serial, 2);
                 put(data + 98, 0x300, 2);
                 put(data + 166, 0x4000 | (lba28 ? 0 : 0x400) | (no_flush ? 0 : 0x3000), 2);
@@ -685,7 +688,8 @@ void sata_tests()
     assert(io.handoffs == 1 && io.width == 32 && io.identifies == 2);
     Volume<Device> first, second;
     assert(first.attach(device, device.media[0]).name == "sata32p0");
-    assert(second.attach(device, device.media[1]).name == "sata32p2");
+    const auto sata = second.attach(device, device.media[1]);
+    assert(sata.name == "sata32p2" && sata.model.starts_with("TestSATA"));
     std::array<std::byte, 16384> bytes{}, out{};
     for (usize i = 0; i < bytes.size(); ++i)
     {
@@ -769,7 +773,7 @@ ok::Status ok::native_module_publish_device(
     void* object
 )
 {
-    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v1");
+    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v2");
     if (reject)
     {
         return Status::fault();

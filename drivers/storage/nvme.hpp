@@ -320,6 +320,8 @@ private:
         return complete(0, &id, 1, false);
     }
 
+    char model_[40]{};
+
     Status discover(bool recovering)
     {
         u32 previous = 0;
@@ -358,7 +360,8 @@ private:
             {
                 continue;
             }
-            const Media item{id, 1u << descriptor[2], blocks, !(ns[99] & 1)};
+            Media item{id, 1u << descriptor[2], blocks, !(ns[99] & 1)};
+            __builtin_memcpy(item.model, model_, sizeof(model_));
             if (recovering
                 && (found >= count || media[found] != item || __builtin_memcmp(identity_[found], ns + 104, 24)))
             {
@@ -409,6 +412,7 @@ private:
             return Status::io_error("NVMe identify controller");
         }
         const auto* ctrl = dma_.data(identify);
+        __builtin_memcpy(model_, ctrl + 24, sizeof(model_));
         namespaces_ = dword(ctrl + 516);
         const auto mdts = ctrl[77];
         chunk_ = mdts == 1 ? 2 * page : payload;
