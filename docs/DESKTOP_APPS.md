@@ -376,10 +376,12 @@ Disks shows each disk above its numbered partitions. The bar uses physical
 offsets, with gaps for unused space. Select a row with the arrow keys and use
 Tab and Enter for the actions. The disk row offers Eject and New table.
 Partition rows offer formatting. Mount and Unmount follow the volume.
-A dash means that a fact was unavailable. Refresh checks the boot disks
-and follows the same disk name and partition number if still present.
-Connect USB storage before boot. Reconnecting a disk does not restore
-access. A card reader stays usable: unmount, change the card and refresh. Changes require an unused removable disk outside the system drive.
+A dash means that a fact was unavailable. Refresh follows the same disk name and partition number if still present.
+Disks checks for USB changes while idle. A new drive notice offers Open
+and Eject. Open mounts the first supported volume and starts Files.
+Eject flushes an idle, unmounted drive. Use Disks to unmount first if needed.
+After a pull the desktop reports whether writes were pending at the bridge.
+Files releases its watch and returns home when the folder disappears. Changes require an unused removable disk outside the system drive.
 
 A destructive action opens a separate review with the disk name, model,
 total bytes, scope of erasure and the requested format. Cancel has focus.

@@ -114,6 +114,10 @@ inline void publish(fs::VirtualFileSystem& vfs, const fs::ResolveContext& contex
 {
     for (unsigned i = 0; i < disks.count; i++)
     {
+        if (!snapshots[i].sectors)
+        {
+            continue;
+        }
         char path[] = "/run/disk-info00";
         media_path(path, i);
         if (vfs.create(context, path, fs::NodeType::regular, 0600, 0, 0))

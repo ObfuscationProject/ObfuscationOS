@@ -17,6 +17,7 @@
  *   OK_FILES exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../media.h"
 #include "filejob.h"
 #include "files.h"
 #include "filewatch.h"
@@ -50,7 +51,8 @@ struct app
     files_app files;
     gui_file_job job, thumbnail;
     files_thumb thumb;
-    int ticking;
+    int ticking, media_watch;
+    uint64_t arrival;
     gui_file_watch watch;
     int delay, rescan;
     gui_window* window;
@@ -153,13 +155,23 @@ static int real_open(void* context, const char* path)
     return error ? error : log_reader ? FILES_LOGS : result;
 }
 
+static int media_interval(const struct app* app)
+{
+    return app->media_watch ? 500 : 0;
+}
+
 static void after_event(struct app* app)
 {
     int ticking = app->files.pending && app->files.request.operation != FILES_LIST;
     if (ticking != app->ticking)
     {
         app->ticking = ticking;
-        gui_window_set_timer(app->window, ticking || gui_exit_pipe[0] < 0 ? 100 : app->delay ? 300 : 0);
+        gui_window_set_timer(
+            app->window,
+            ticking || gui_exit_pipe[0] < 0 ? 100
+            : app->delay                    ? 300
+                                            : media_interval(app)
+        );
     }
     if (app->files.quit)
     {
@@ -181,13 +193,13 @@ static void report_files(const files_request* r)
     {
         if (r->archived && gui_reporting())
         {
-            gui_report("OK_FILES preview=%zu\n", r->preview.count);
+            gui_report("OK_FILES preview=%lu\n", (unsigned long)r->preview.count);
             for (size_t i = 0; i < r->preview.count; ++i)
             {
                 const arc_entry* e = r->preview.entries + i;
                 char name[2 * ARC_PATH + 1];
                 gui_hex(name, e->name, strlen(e->name));
-                gui_report("OK_FILES member=%d size=%zu name=%s\n", e->directory, e->size, name);
+                gui_report("OK_FILES member=%d size=%lu name=%s\n", e->directory, (unsigned long)e->size, name);
             }
         }
         return;
@@ -214,11 +226,11 @@ static void report_files(const files_request* r)
             char name[2 * FILES_NAME_MAX + 1];
             gui_hex(name, r->name, strlen(r->name));
             gui_report(
-                "OK_FILES batch=%zu done=%zu kept=%zu gone=%zu left=%llu name=%s\n",
-                r->next,
-                r->completed,
-                r->kept,
-                r->gone,
+                "OK_FILES batch=%lu done=%lu kept=%lu gone=%lu left=%llu name=%s\n",
+                (unsigned long)r->next,
+                (unsigned long)r->completed,
+                (unsigned long)r->kept,
+                (unsigned long)r->gone,
                 (unsigned long long)r->left,
                 *name ? name : "-"
             );
@@ -322,7 +334,12 @@ static void watch_directory(void* user, const char* path)
     }
 #endif
     app->delay = app->rescan = 0;
-    gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 0);
+    app->media_watch = !strncmp(path, "/media/", 7);
+    if (strcmp(path, app->files.cwd))
+    {
+        app->arrival = 0;
+    }
+    gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : media_interval(app));
     char bin[FILES_PATH_MAX];
     if (!strcmp(path, FILES_TRASH) && !files_trash_path(bin))
     {
@@ -382,11 +399,21 @@ static void timer(void* user)
             gui_window_redraw(app->window);
         }
     }
+    if (app->media_watch && !app->files.pending && !app->files.quit)
+    {
+        struct media_snapshot snapshot;
+        if (media_read(&snapshot) && !media_directory(&snapshot, app->files.cwd, &app->arrival))
+        {
+            files_removed(&app->files);
+            after_event(app);
+            return;
+        }
+    }
     if (app->delay && !--app->delay)
     {
         if (gui_exit_pipe[0] >= 0 && !app->ticking)
         {
-            gui_window_set_timer(app->window, 0);
+            gui_window_set_timer(app->window, media_interval(app));
         }
         app->rescan = 1;
         gui_window_redraw(app->window);

@@ -219,6 +219,7 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
         {
             return -1;
         }
+        notice.review = strstr(state, " media=1") != NULL;
         dk_notice_draw(&notice, &fonts, canvas);
     }
     else

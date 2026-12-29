@@ -6,7 +6,7 @@
 #define SETUP_SYSTEM "OK-SYSTEM-1"
 #define SETUP_ORDER "OK-ORDER"
 #define SETUP_SESSION "/run/setup-live"
-#define SETUP_DISKS 38
+#define SETUP_DISKS 50
 #define SETUP_PARTS 128
 
 /* Same-machine records in root-owned RAM, never supplied by a client. */

@@ -37,9 +37,14 @@ device usable.
 | `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v9`, `os.driver.block.v4`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v9`; `ok.input.device.v2` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v10`, `os.driver.block.v4`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v10`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
+
+The v10 USB host interface pins logical units under the host gate.
+The boot storage adapter uses the retained host reference for all 16 slots.
+The first four also have block aliases when the SDK device table has room.
+Rebuild xHCI, USB HID and the boot extension together.
 
 The v4 interfaces add the medium of a card reader and the model of a USB disk.
 The disk inventory has carried an explicit removable flag since v3.
@@ -529,7 +534,7 @@ The probe retries both with the bounded delays used by
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION and downstream hub discovery. It publishes
-  `os.usb.host.v9` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v10` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper, also used by the wired drivers. Virtio PCI, wired Ethernet and xHCI access configuration space
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update

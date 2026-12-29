@@ -20,6 +20,8 @@
 #include <span>
 #include <string_view>
 
+extern "C" void ok_platform_console_write_char(char);
+
 namespace os::boot
 {
 // Constant-initialized (constexpr constructors): the boot image runs no
@@ -81,6 +83,36 @@ public:
     {
         // Without FLUSH the disk cannot promise anything: the error stays.
         return transfer_.flush([this] { return device_->flush(); }, only_dirty);
+    }
+
+    bool lost{};
+
+    // Only at drained preflight. A vanished raw target has no filesystem
+    // seal, and a flush refusal from a present device is still an error.
+    ok::Status drain()
+    {
+        if (lost)
+        {
+            return {};
+        }
+        auto st = flush();
+        if (st.code() != ok::StatusCode::no_device)
+        {
+            return st;
+        }
+        for (auto part :
+             {std::string_view("OK_MEDIA_LOST disk="),
+              name_,
+              dirty() ? std::string_view(" unwritten=1\n") : std::string_view(" unwritten=0\n")})
+        {
+            for (char c : part)
+            {
+                ok_platform_console_write_char(c);
+            }
+        }
+        transfer_.forget();
+        lost = true;
+        return {};
     }
 
 private:

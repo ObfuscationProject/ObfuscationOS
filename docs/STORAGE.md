@@ -27,7 +27,7 @@ the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
 | Virtio | `vda` | Original single Virtio device |
 | NVMe | `nvme32n7` | PCI slot × 8 + function, then namespace ID |
 | AHCI | `sata40p2` | PCI slot × 8 + function, then zero-based port |
-| USB | `usb0` | Order in which the host set the disks up at boot |
+| USB | `usb0` | Host slot, allocated in ascending LUN address order within each device |
 
 A hole in the namespace list, an ATAPI port or removal of another disk
 does not renumber a device. Moving hardware to another PCI address or
@@ -69,7 +69,7 @@ from `diskctl list`. Zero identifies a filesystem on the whole disk.
 | `diskctl list` | Disk and partition rows, capacities in bytes, model, filesystem, mount path, free bytes and I/O errors when known |
 | `diskctl mount DISK PART` | Attach the volume at `/media/DISK` for the current user |
 | `diskctl unmount DISK PART` | Close open files and leave the directory first. The owner can then sync and release the volume. |
-| `diskctl eject DISK` | Flush the unmounted device and retire its access for this boot |
+| `diskctl eject DISK` | Flush the unmounted device and retire its access until removal (until restart for SATA) |
 | `diskctl table DISK` | Replace the partition table with one MiB-aligned GPT basic data partition |
 | `diskctl fat32 DISK PART`, `diskctl exfat DISK PART`, `diskctl ext4 DISK PART` | Format a numbered partition, erasing its contents |
 
@@ -90,11 +90,12 @@ from a full disk. A missing record leaves a display-only inventory.
 
 On an installed durable root, boot publishes `/run/removableNN` only for
 an explicitly removable, addressable secondary device. AHCI uses the ATA
-removable indication. The boot inventory also admits USB mass storage
-with 512-byte sectors as usb0 through usb3. Only the boot generation is
-eligible. Reconnecting a disk or plugging one in later does not grant
-access. A card reader is the exception, because the reader stays connected
-(see [below](#cards-and-pulled-disks)). NVMe and Virtio stay fixed. Being an extra disk
+removable indication. The installed system reserves USB slots `usb0` through `usb15` when
+xHCI is present. Each accepts a 512-byte-sector device at boot or later.
+An empty slot has zero sectors in the boot list. The live bridge supplies
+the model and capacity for the current generation. A name stays with its
+logical unit until disconnect. A reconnect can get another slot.
+Recovery and installation targets remain bound to their boot devices. NVMe and Virtio stay fixed. Being an extra disk
 grants no authority. The bridge uses one permanent VFS attachment at
 `/media`. Its hidden `.infoNN` control and `.rawNN` data files are root-only.
 The raw view checks device identity, geometry, removal, mount state and
@@ -109,8 +110,10 @@ The bridge checks the generation on control operations, re-reads the
 partition at mount and increments the generation on mounts, unmounts and
 raw writes. One removable volume can be mounted at a time. The view
 exposes regular files and directories with owner-only access. Retained
-paths prevent unmount. Eject is logical. The boot inventory stays fixed
-even if the USB host detects a new device.
+paths prevent normal unmount. Eject is logical and lasts until removal.
+The boot list stays fixed. The root-only `/media/.scan` refreshes the slots
+for devd. The desktop reads the passive `/media/.changes` snapshot, which
+distinguishes a new medium from a change to a mount or a review generation.
 
 ### Cards and pulled disks
 
@@ -120,13 +123,25 @@ fails every later request for the old card, queued writes included, so none
 reaches the new one. The bridge opens the new card when `.infoNN` is read
 or a command comes, and only when no volume is mounted from the reader and
 nobody holds its raw file. The generation then changes, so an open review is refused.
-Unmount the old card first, even though it is gone. A reset or a power-on report
+On a pull, the scan hides the mount and prevents further reads and writes
+through retained files, even when their data is cached. The old provider
+stays pinned until the last handle closes. The next scan can then retire it. A reset or a power-on report
 with the same capacity is not an exchange, and the request is repeated.
 A disk that becomes ready is waited for, up to 30 seconds after boot.
 
 Unmounting a disk that is gone frees the mount and reports that the changes
 not yet written are lost. The console prints `OK_MEDIA_LOST disk=NAME`. If
 the disk is still there and its flush fails, the volume stays mounted.
+
+The USB host has 16 logical unit slots in total. Bulk-Only uses GET MAX LUN
+and UAS uses REPORT LUNS with eight-byte addresses, up to the first 16
+entries. Each unit has separate capacity, write protection and medium state.
+The transport serializes commands. Units beyond the host limit are omitted.
+
+Raw recovery preflight reports a vanished target with `OK_MEDIA_LOST disk=NAME
+unwritten=1` for writes since the last good flush, or `unwritten=0` otherwise.
+It drains the remaining targets and reports `state=lost` at shutdown.
+An ordinary flush failure on a present target still fails preflight.
 
 The model of a USB disk joins vendor, product and serial number in 40 printable ASCII
 characters. A long serial number keeps its end, which tells two equal disks apart.

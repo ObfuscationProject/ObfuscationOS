@@ -23,8 +23,10 @@
  */
 #define _GNU_SOURCE
 #include "../../../lib/audio/protocol.h"
+#include "../../disks/client.h"
 #include "../../lib/startup.h"
 #include "../../time/zone.h"
+#include "../media.h"
 #include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
@@ -147,7 +149,11 @@ struct desktop
     int listed, overflow, waiting, operation;
     uint64_t close_deadline;
     int leaving; /* sessiond granted a log out, restart or shut down */
-    uint64_t notice_due;
+    uint64_t notice_due, media_due;
+    struct media_snapshot media;
+    int media_seen;
+    struct disk_client disk;
+    struct disk_request mount;
     int sliding, volume_focus;
     int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
@@ -351,11 +357,12 @@ static void describe(struct surface* s, char* out, size_t capacity)
             snprintf(
                 out,
                 capacity,
-                "title=%s body=%s fault=%d pressed=%d",
+                "title=%s body=%s fault=%d pressed=%d%s",
                 title,
                 body[0] ? body : "-",
                 d->notice.fault,
-                d->notice.pressed
+                d->notice.pressed,
+                d->notice.review ? " media=1" : ""
             );
             break;
         }
@@ -788,9 +795,8 @@ static void remember(struct desktop* d, const dk_notice* item, const char* reope
     }
 }
 
-static void post(struct desktop* d, const char* title, const char* body, const char* reopen)
+static void post_item(struct desktop* d, dk_notice item, const char* title, const char* body, const char* reopen)
 {
-    dk_notice item = {0};
     snprintf(item.title, sizeof(item.title), "%s", title);
     snprintf(item.body, sizeof(item.body), "%s", body);
     remember(d, &item, reopen);
@@ -803,6 +809,11 @@ static void post(struct desktop* d, const char* title, const char* body, const c
     d->notice_due = gui_now_ms() + NOTICE_SECONDS * 1000;
     open_notice(d);
     schedule(d);
+}
+
+static void post(struct desktop* d, const char* title, const char* body, const char* reopen)
+{
+    post_item(d, (dk_notice){0}, title, body, reopen);
 }
 
 static void notify(struct desktop* d, const char* title, const char* body)
@@ -960,7 +971,7 @@ static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
 }
 #endif
 
-static void start_program(struct desktop* d, int entry)
+static void start_at(struct desktop* d, int entry, const char* path)
 {
     if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
     {
@@ -982,7 +993,11 @@ static void start_program(struct desktop* d, int entry)
         }
     }
 #ifdef OK_GUI_NATIVE
-    int error = submit(d, NATIVE_RUN, entry, 0);
+    if (path)
+    {
+        snprintf(d->document, sizeof(d->document), "%s", path);
+    }
+    int error = submit(d, path ? NATIVE_DOCUMENT : NATIVE_RUN, entry, 0);
     if (error)
     {
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -993,6 +1008,11 @@ static void start_program(struct desktop* d, int entry)
     errno = EINVAL;
     if (entry == INPUT_METHOD_ENTRY || dk_entry_argv(&d->entries[entry], buffer, sizeof(buffer), argv, 16) > 0)
     {
+        if (path)
+        {
+            argv[1] = (char*)path;
+            argv[2] = NULL;
+        }
         child = pg_start(&d->programs, entry, argv, getenv("HOME"));
     }
     if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN))
@@ -1006,6 +1026,13 @@ static void start_program(struct desktop* d, int entry)
     }
 #endif
 }
+
+static void start_program(struct desktop* d, int entry)
+{
+    start_at(d, entry, NULL);
+}
+
+#include "media_actions.h"
 
 #ifndef OK_GUI_NATIVE
 /* The exec pipe of a program: 1 when it runs. */
@@ -1808,7 +1835,7 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             break;
         case SURFACE_NOTICE:
         {
-            if (!d->notice.fault)
+            if (!d->notice.fault && !d->notice.review)
             {
                 if (pressed)
                 {
@@ -1834,6 +1861,13 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             if (!pressed && hit && hit == previous
                 && !(hit == DK_REOPEN && (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)))
             {
+                if (d->notice.review)
+                {
+                    close_surface(d, SURFACE_NOTICE);
+                    media_action(d, hit == DK_REOPEN);
+                    show_fault(d);
+                    break;
+                }
                 int entry = d->faults[0];
                 --d->fault_count;
                 memmove(d->faults, d->faults + 1, (size_t)d->fault_count * sizeof(d->faults[0]));
@@ -2433,6 +2467,10 @@ static void schedule(struct desktop* d)
 {
     uint64_t now = gui_now_ms();
     uint64_t due = d->refresh_due < d->minute_due ? d->refresh_due : d->minute_due;
+    if (d->media_due && d->media_due < due)
+    {
+        due = d->media_due;
+    }
     if (d->waiting && d->close_deadline < due)
     {
         due = d->close_deadline;
@@ -2470,6 +2508,18 @@ static void tick(void* user)
     if (d->note_fd >= 0 && d->note_deadline && ms >= d->note_deadline)
     {
         note_close(d);
+    }
+    if (d->media_due && ms >= d->media_due)
+    {
+        if (d->disk.fd >= 0)
+        {
+            media_reply(d);
+        }
+        else
+        {
+            media_check(d);
+        }
+        d->media_due = ms + (d->disk.fd >= 0 ? 40 : 1000);
     }
     if (d->space_due && ms >= d->space_due)
     {
@@ -2832,6 +2882,8 @@ int main(int argc, char** argv)
     }
 #endif
     note_listen(&d);
+    d.disk.fd = -1;
+    d.media_due = 1;
     d.space_due = gui_now_ms() + 1000;
 #ifdef OK_GUI_NATIVE
     listen_keys(&d);
@@ -2865,6 +2917,7 @@ int main(int argc, char** argv)
     }
     STARTUP_WAIT("shell", "compositor");
     int status = gui_shell_run(d.shell);
+    disk_close(&d.disk);
     sc_stop(&d.appearance);
 #ifndef OK_GUI_NATIVE
     /* sessiond has the compositor close the session before it signals the

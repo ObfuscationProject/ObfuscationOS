@@ -76,18 +76,14 @@ an external recorder to check channel order and long-running clock drift.
 
 ## Boundaries to join
 
-- Boot acquires `ModuleDeviceClass::block` names `usb-block0` through
-  `usb-block3` using `os.driver.block.v4` and lists them as `usb0` to
-  `usb3` behind the other disks (`modules/boot/driver_modules.cpp`). A disk
-  with sectors over 512 bytes is left out, and one plugged in later has no
-  name in this boot. On installed systems the [Disks bridge](../STORAGE.md#removable-media)
-  can use idle secondary disks in that initial inventory. The boot references last, so a pulled disk keeps its publication
-  and fails, and its replacement gets another one. Hotplug still needs node
-  notifications, mounts and a drain of the filesystem before the eject
-  (flush, `stop_shutdown()`, then release the reference).
-  A withdrawn generation cannot be reused while held. Verify old handles
-  fail after a pull and cannot write a replacement. LUN zero is used,
-  one command at a time. A ready disk gets 30 seconds per transfer, discovery
+- The retained host supplies up to 16 logical units. Test a multi-slot
+  reader with empty slots, card exchange during I/O, and a USB disk
+  connected after login. Confirm the model in Disks and diskctl, and
+  verify that old handles fail after a pull and cannot write a replacement.
+  Check both notice actions and raw recovery power-off after pulling the target.
+  The hosted `luns` and `report-luns` scenarios exercise discovery, address
+  selection and hotplug on simulated rings. Commands remain serialized.
+  A ready disk gets 30 seconds per transfer, discovery
   one. A root on a USB disk keeps the controller running after the producers
   stopped, until the filesystem seal has ended the disk. UAS uses stream 1 at SuperSpeed. Transfers
   use 512 to 4096 byte power-of-two sectors and 4096 byte chunks.

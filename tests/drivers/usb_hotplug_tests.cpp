@@ -68,7 +68,7 @@ void check(bool passed, int line)
     ++checks;
     if (!passed)
     {
-        std::fprintf(stderr, "USB_HOTPLUG_FAIL line=%d check=%zu\n", line, checks);
+        std::fprintf(stderr, "USB_HOTPLUG_FAIL line=%d check=%lu\n", line, static_cast<unsigned long>(checks));
         std::abort();
     }
 }
@@ -131,7 +131,7 @@ struct Slot
     bool active{};
     u8 port{};
     Consumer control{}, interrupt{}, bulk[9]{};
-    u8 tag[4]{}, opcode{};
+    u8 tag[4]{}, opcode{}, lun{};
     u16 wanted{}, moved{};
     // By endpoint: halted in the controller, halted in the device, stopped.
     u32 halted{}, stalled{}, stopped{};
@@ -158,6 +158,7 @@ struct Controller
     static constexpr u32 power = 1u << 9;
     static inline bool ignore_halt{}, pull_read{}, fail_sync{}, refuse_serial{};
     static inline Trouble trouble{};
+    static inline bool multiple{}, empty_card{}, refuse_max{};
     static inline unsigned recoveries{}, cleared{}, rebuilt{};
     static inline u16 child[3]{0, 257, 257}, changed[3]{0, 1, 1};
     static inline unsigned powered{}, resets{};
@@ -332,11 +333,21 @@ struct Controller
         std::memset(bytes, 0, n);
         switch (s.opcode)
         {
+            case 0xa0:
+                CHECK(!s.lun && n == 136);
+                bytes[3] = multiple ? 24 : 8;
+                if (multiple)
+                {
+                    // Unsorted and sparse, with a duplicate flat address.
+                    bytes[8] = bytes[24] = 0x40;
+                    bytes[9] = bytes[25] = 9;
+                }
+                return 8 + bytes[3];
             case 0x12:
                 std::memcpy(bytes + 8, "Acme    Stick           ", 24);
                 return 36;
             case 0x25:
-                bytes[3] = 63;
+                bytes[3] = 63 + s.lun;
                 bytes[6] = 2;
                 return 8;
             case 0x1a:
@@ -345,6 +356,12 @@ struct Controller
                 bytes[0] = 0x70;
                 bytes[2] = 3;
                 bytes[12] = 0x11;
+                if (empty_card)
+                {
+                    CHECK(s.lun == 1);
+                    bytes[2] = 2;
+                    bytes[12] = 0x3a;
+                }
                 return 18;
             default:
                 CHECK(n == 512 && s.opcode == 0x28);
@@ -372,10 +389,11 @@ struct Controller
         {
             CHECK(n == 31 && !std::memcmp(bytes, "USBC", 4));
             std::memcpy(s.tag, bytes + 4, 4);
+            s.lun = bytes[13];
             s.opcode = bytes[15];
             s.wanted = usb::le16(bytes + 8);
             s.moved = 0;
-            s.refused = s.opcode == 0x35 && fail_sync;
+            s.refused = (s.opcode == 0x35 && fail_sync) || (empty_card && s.lun == 1 && !s.opcode);
             if (trouble == Trouble::command)
             {
                 trouble = Trouble::none;
@@ -427,8 +445,11 @@ struct Controller
             auto* trb = s.bulk[2].take(trb_normal);
             const auto* bytes = reinterpret_cast<const u8*>(little(trb->parameter));
             CHECK(little(trb->status) == 32 && bytes[0] == 1 && bytes[3] == 1);
+            s.lun = bytes[9];
+            CHECK(bytes[8] == (s.lun ? 0x40 : 0));
             s.opcode = bytes[16];
-            s.wanted = s.opcode == 0x12   ? 36
+            s.wanted = s.opcode == 0xa0   ? bytes[25]
+                       : s.opcode == 0x12 ? 36
                        : s.opcode == 0x25 ? 8
                        : s.opcode == 0x1a ? 192
                        : s.opcode == 0x28 ? 512
@@ -645,7 +666,13 @@ struct Controller
         const auto* request = slot.control.take(trb_setup);
         const auto setup = little(request->parameter);
         const auto length = setup >> 48;
-        if (device == hub && (setup & 32))
+        if (device == storage && (setup & 65535) == 0xfea1)
+        {
+            CHECK(length == 1 && !(setup >> 16 & 0xffffffff));
+            auto* bytes = reinterpret_cast<u8*>(little(slot.control.take(trb_data)->parameter));
+            *bytes = multiple ? 15 : 0;
+        }
+        else if (device == hub && (setup & 32))
         {
             const auto p = (setup >> 32) & 65535;
             CHECK(p <= 2);
@@ -794,7 +821,7 @@ struct Controller
         }
         auto* status = slot.control.take(trb_status);
         const bool serial = (setup & 0xff00ffff) == 0x03000680;
-        if (serial && refuse_serial)
+        if ((serial && refuse_serial) || ((setup & 65535) == 0xfea1 && refuse_max))
         {
             slot.halted |= 2;
             event(
@@ -2025,6 +2052,47 @@ void reserved_nodes()
 
 void boot(std::string_view scenario)
 {
+    if (scenario == "luns" || scenario == "report-luns")
+    {
+        controller.publish_ =
+            [](const NativeModuleContext&, ModuleDeviceClass, std::string_view, std::string_view, void*)
+        { return Status{}; };
+        controller.withdraw_ = [](const NativeModuleContext&, std::string_view) { return Status{}; };
+        CHECK(controller.initialize({}) && !controller.storage(0));
+        Model::multiple = true;
+        const bool uas = scenario == "report-luns";
+        Model::change(1, uas ? attached_scsi : storage, true, usb::Speed::high);
+        for (unsigned i = 0; i < 40; ++i)
+        {
+            controller.service();
+        }
+        auto* first = controller.storage(0);
+        auto* second = controller.storage(1);
+        CHECK(
+            first && second && first != second && first->model() == "Acme Stick SN41"
+            && second->model() == first->model()
+        );
+        CHECK(first->device().geometry().block_count == 64);
+        CHECK(second->device().geometry().block_count == (uas ? 73 : 65));
+        if (uas)
+        {
+            CHECK(!controller.storage(2));
+        }
+        else
+        {
+            CHECK(controller.storage(15) && controller.storage(15)->device().geometry().block_count == 79);
+            Model::empty_card = true;
+            CHECK(!second->medium()->check() && !second->device().flush());
+            CHECK(first->medium()->check() && first->device().flush());
+            Model::empty_card = false;
+            CHECK(second->medium()->reopen() && second->device().flush());
+        }
+        Model::change(1, empty);
+        controller.service();
+        CHECK(!first->device().flush() && !second->device().flush());
+        CHECK(!controller.storage(0) && !controller.storage(1));
+        return;
+    }
     if (scenario == "disk" || scenario == "disk-root")
     {
         static os::drivers::BlockDriver* objects[2]{};
@@ -2086,9 +2154,9 @@ void boot(std::string_view scenario)
             disk = static_cast<os::drivers::BlockDriver*>(object);
             return Status{};
         };
-        Model::refuse_serial = true;
+        Model::refuse_serial = Model::refuse_max = true;
         Model::change(1, storage);
-        CHECK(controller.initialize({}) && disk && disk->model() == "Acme Stick" && Model::recoveries == 1);
+        CHECK(controller.initialize({}) && disk && disk->model() == "Acme Stick" && Model::recoveries == 2);
         auto& block = disk->device();
         const auto generation = controller.generation();
         std::byte sector[512]{};
@@ -2570,7 +2638,11 @@ int main(int argc, char** argv)
     if (argc > 1 && std::string_view(argv[1]) != "limited")
     {
         boot(argv[1]);
-        std::printf("USB_HOTPLUG_PASS scope=boot scenario=%s checks=%zu\n", argv[1], checks);
+        std::printf(
+            "USB_HOTPLUG_PASS scope=boot scenario=%s checks=%lu\n",
+            argv[1],
+            static_cast<unsigned long>(checks)
+        );
         return 0;
     }
     if (argc > 1)
@@ -2643,5 +2715,5 @@ int main(int argc, char** argv)
     CHECK(!controller.halt_reset() && Model::running);
     Model::ignore_halt = false;
     CHECK(controller.halt_reset() && !Model::running);
-    std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
+    std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%lu\n", static_cast<unsigned long>(checks));
 }

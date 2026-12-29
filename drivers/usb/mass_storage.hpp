@@ -138,6 +138,60 @@ struct Label
     }
 };
 
+// UAS uses the entire eight-byte SCSI address. Sort the addresses so
+// device order does not depend on the order of a REPORT LUNS reply.
+struct Units
+{
+    u64 addresses[disk_slots]{};
+    usize count{1};
+
+    void bulk(u8 maximum)
+    {
+        count = maximum < disk_slots ? maximum + 1 : 1;
+        for (usize i = 0; i < count; ++i)
+        {
+            addresses[i] = i;
+        }
+    }
+
+    void report(const u8* data, usize size)
+    {
+        if (size < 16)
+        {
+            return;
+        }
+        const u32 bytes = (u32{data[0]} << 24) | (u32{data[1]} << 16) | (u32{data[2]} << 8) | data[3];
+        // A list longer than the allocation is legal. Never parse a short entry.
+        if (!bytes || bytes % 8 || (bytes > size - 8 && size != 8 + 8 * disk_slots))
+        {
+            return;
+        }
+        count = 0;
+        for (usize i = 0; i < bytes && i < disk_slots * 8; i += 8)
+        {
+            u64 address = 0;
+            for (usize j = 0; j < 8; ++j)
+            {
+                address = (address << 8) | data[8 + i + j];
+            }
+            usize pos = 0;
+            while (pos < count && addresses[pos] < address)
+            {
+                ++pos;
+            }
+            if (pos < count && addresses[pos] == address)
+            {
+                continue;
+            }
+            for (usize j = count++; j > pos; --j)
+            {
+                addresses[j] = addresses[j - 1];
+            }
+            addresses[pos] = address;
+        }
+    }
+};
+
 template <class Bus>
 class Disk final
     : public BlockDriver
@@ -223,13 +277,30 @@ public:
         return sealed_;
     }
 
-    bool probe(Bus& bus, usize index, u64 generation, Pipes pipes, std::string_view serial = {})
+    void discover(Bus& bus, usize index, u64 generation, Pipes pipes, Units& units)
     {
         bus_ = &bus;
         index_ = index;
         generation_ = generation;
         pipes_ = pipes;
         online_ = true;
+        u8 data[8 + 8 * disk_slots]{};
+        const u8 cdb[16]{0xa0, 0, 0, 0, 0, 0, 0, 0, 0, sizeof(data)};
+        usize got = 0;
+        if (command(cdb, 12, data, sizeof(data), true, &got))
+        {
+            units.report(data, got);
+        }
+    }
+
+    bool probe(Bus& bus, usize index, u64 generation, Pipes pipes, std::string_view serial = {}, u64 lun = 0)
+    {
+        bus_ = &bus;
+        index_ = index;
+        generation_ = generation;
+        pipes_ = pipes;
+        online_ = true;
+        lun_ = lun;
         identify(serial);
         auto status = open();
         for (unsigned n = 0; status.code() == ok::StatusCode::busy && n < 100 && bus_->pause(); ++n)
@@ -301,7 +372,8 @@ private:
         }
         if (uncached_)
         {
-            return {};
+            const u8 ready[16]{};
+            return command(ready, 6, nullptr, 0, false);
         }
         // A write-protected medium has nothing to flush, but it can be gone.
         const bool writable = geometry_.writable;
@@ -388,6 +460,7 @@ private:
     Status open()
     {
         opened_ = doubt_ = false;
+        uncached_ = false;
         geometry_ = {0, 512, false};
         const u8 cdb[16]{};
         const auto status = command(cdb, 6, nullptr, 0, false);
@@ -644,6 +717,10 @@ private:
     {
         const auto& p = pipes_;
         u8 header[32]{1, 0, 0, 1}, response[112]{};
+        for (usize i = 0; i < 8; ++i)
+        {
+            header[8 + i] = static_cast<u8>(lun_ >> (56 - i * 8));
+        }
         for (usize i = 0; i < length; ++i)
         {
             header[16 + i] = cdb[i];
@@ -714,6 +791,7 @@ private:
             s >>= 8;
         }
         header[12] = read ? 128 : 0;
+        header[13] = static_cast<u8>(lun_);
         header[14] = length;
         for (usize i = 0; i < length; ++i)
         {
@@ -754,7 +832,7 @@ private:
 
     Bus* bus_{};
     usize index_{};
-    u64 generation_{};
+    u64 generation_{}, lun_{};
     // Attached, with the medium that its users know, and still to be compared.
     bool online_{}, opened_{}, doubt_{};
     bool verifying_{}, proven_{}, uncached_{};

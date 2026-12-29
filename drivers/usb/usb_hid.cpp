@@ -1,4 +1,4 @@
-// Native module "usb-hid". The boot glue binds os.usb.class-driver.v9 to
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v10 to
 // the xHCI host. Seat nodes persist so polling can find the next device
 // even when the last one is gone. Use report protocol when a layout is available.
 

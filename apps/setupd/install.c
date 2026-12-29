@@ -208,13 +208,17 @@ int setup_write(
         return CHANGED;
     }
     error = setup_begin(target, disk, index);
-    if (error)
+    if (!error)
     {
-        return error;
+        error = setup_volume(image, target, e.first * 512, disk, index ? disk->order + 1 : 1, progress);
     }
-    error = setup_volume(image, target, e.first * 512, disk, index ? disk->order + 1 : 1, progress);
     if (error)
     {
+        // Probe the reviewed handle, never reopen a name after a failed write.
+        if (pread(target, block, 512, 0) < 0 && (errno == ENODEV || errno == ENXIO))
+        {
+            return CHANGED;
+        }
         return error;
     }
     return setup_capacity(target, disk) ? COMPLETE : CHANGED;

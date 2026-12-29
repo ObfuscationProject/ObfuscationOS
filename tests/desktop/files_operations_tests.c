@@ -16,6 +16,7 @@
 #include <string.h>
 
 static int cross, full, deny, foreign, fail_sync, published, synced, fail_write, removed;
+static int unplug;
 static const char* moving;
 static uint8_t bytes[90000];
 
@@ -114,6 +115,11 @@ ssize_t __real_write(int, const void*, size_t);
 
 ssize_t __wrap_write(int fd, const void* data, size_t size)
 {
+    if (unplug && !--unplug)
+    {
+        errno = ENODEV;
+        return -1;
+    }
     if (fail_write)
     {
         errno = ENOSPC;
@@ -176,6 +182,11 @@ static void transfers(void)
     fail_write = 1;
     assert(files_transfer(&task, &src, "target", 0) == ENOSPC && access("target", F_OK));
     fail_write = 0;
+    cross = 1;
+    unplug = 2;
+    assert(files_transfer(&task, &src, "target", 1) == ENODEV && !published && access("target", F_OK));
+    intact(src.path);
+    cross = 0;
     task.progress = interrupt;
     assert(files_transfer(&task, &src, "target", 0) == ECANCELED && access("target", F_OK));
     task.user = &task;

@@ -112,7 +112,7 @@ typedef struct files_app
     gui_chrome* chrome;
     files_io io;
     files_request request;
-    int pending, write_requested, write_error;
+    int pending, write_requested, write_error, returning_home;
     char name_before[GUI_ENTRY_LIMIT + 1], path_before[GUI_ENTRY_LIMIT + 1], chosen[FILES_NAME_MAX];
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;
@@ -146,6 +146,7 @@ int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const fil
 void files_free(files_app* app);
 void files_reveal(files_app* app, const char* path, const char* name);
 void files_refresh(files_app* app);
+void files_removed(files_app* app);
 void files_chdir(files_app* app, const char* path);
 int files_writing(const files_app* app);
 void files_request_quit(files_app* app);

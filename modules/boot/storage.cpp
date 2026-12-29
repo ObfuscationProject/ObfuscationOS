@@ -404,18 +404,19 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
         ok::Status flushed{};
         for (auto* volume = &raw_disk; volume; volume = volume->next)
         {
-            const auto geometry = volume->device()->geometry();
-            if (!qualified_geometry(geometry) || geometry.block_count != volume->sectors())
-            {
-                return ok::Status::unsupported("raw recovery disk geometry changed");
-            }
             // Only the drained preflight can wait for a flush.
             if (storage_shutdown_phase == StorageShutdownPhase::idle)
             {
-                if (auto status = volume->flush(true); !status && flushed)
+                if (auto status = volume->drain(); !status && flushed)
                 {
                     flushed = status;
                 }
+            }
+            const auto geometry = volume->device()->geometry();
+            if (!volume->lost && (!qualified_geometry(geometry) || geometry.block_count != volume->sectors())
+                && flushed)
+            {
+                flushed = ok::Status::unsupported("raw recovery disk geometry changed");
             }
         }
         return flushed ? driver->preflight_shutdown() : flushed;
@@ -1222,8 +1223,10 @@ static ok::Status storage_seal(ok::fs::VirtualFileSystem& vfs, const ok::Shutdow
         // flushed by fsync or the preflight; then stop the driver. /disk
         // stays mounted; its writes now fail.
         storage_shutdown_phase = StorageShutdownPhase::freezing;
+        bool lost = false;
         for (auto* volume = &raw_disk; volume; volume = volume->next)
         {
+            lost |= volume->lost;
             if (volume->dirty())
             {
                 return storage_shutdown_fail(
@@ -1244,7 +1247,9 @@ static ok::Status storage_seal(ok::fs::VirtualFileSystem& vfs, const ok::Shutdow
             return storage_shutdown_fail(status);
         }
         storage_shutdown_phase = StorageShutdownPhase::sealed;
-        report("OK_RECOVERY_SHUTDOWN target=raw state=flushed\n");
+        report(
+            lost ? "OK_RECOVERY_SHUTDOWN target=raw state=lost\n" : "OK_RECOVERY_SHUTDOWN target=raw state=flushed\n"
+        );
         return {};
     }
 #endif

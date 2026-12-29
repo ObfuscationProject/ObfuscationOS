@@ -11,15 +11,20 @@
 #include <span>
 #include <string_view>
 
+namespace os::drivers
+{
+class BlockDriver;
+} // namespace os::drivers
+
 namespace os::drivers::usb
 {
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v9"};
+inline constexpr std::string_view host_interface{"os.usb.host.v10"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v9"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v10"};
 // A class driver calls the host it is bound to, and the boot glue compares
 // only names: both change their version together.
 static_assert(class_interface.ends_with(host_interface.substr(host_interface.rfind('.'))));
@@ -62,6 +67,8 @@ struct Setup
     ok::u16 index{0};
 };
 
+inline constexpr ok::usize disk_slots = 16;
+
 class Host
 {
 public:
@@ -72,6 +79,13 @@ public:
 
     virtual void leave()
     {
+    }
+
+    // Called under the host gate by the single storage consumer. Pin the
+    // publication until that consumer polls again after all old users drain.
+    virtual BlockDriver* storage(ok::usize)
+    {
+        return nullptr;
     }
 
     virtual bool bind_sound(ok::audio::PlaybackDevice*)

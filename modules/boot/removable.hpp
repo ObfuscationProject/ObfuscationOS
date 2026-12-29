@@ -38,6 +38,28 @@ inline bool retained()
     return references != 0;
 }
 
+// Retained nodes keep the old provider alive, but must not serve cached
+// data after removal. Track writes until a successful volume barrier.
+inline std::atomic<bool> detached{};
+inline std::atomic<unsigned> pending{}, mutations{};
+
+inline void finish_change(Status status)
+{
+    if (status || status.code() == StatusCode::io_error || status.code() == StatusCode::no_device)
+    {
+        ++pending;
+    }
+    --mutations;
+}
+
+inline Status change(auto action)
+{
+    ++mutations;
+    auto status = action();
+    finish_change(status);
+    return status;
+}
+
 inline Node* volume{};
 inline u32 owner{};
 inline bool readonly{};
@@ -115,6 +137,10 @@ public:
 
     Result<Metadata> query_metadata() const override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         auto result = node->query_metadata();
         if (!result)
         {
@@ -144,6 +170,10 @@ public:
 
     Result<Node*> lookup_child_retained(std::string_view child) override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         if (child == ".." && node == volume)
         {
             return directory;
@@ -153,6 +183,10 @@ public:
 
     Result<PathString> directory_path(const Node& root) const override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         if (&root != directory)
         {
             return Status::not_found();
@@ -172,6 +206,10 @@ public:
 
     Result<DirectoryListing> list_from(usize start, DirectoryReadIntent intent) const override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         auto result = node->list_from(start, intent);
         if (result)
         {
@@ -191,31 +229,68 @@ public:
 
     Result<FileBuffer> read(usize at, usize size) const override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         return node->read(at, size);
     }
 
     Status write(usize at, std::span<const std::byte> data) override
     {
-        return readonly ? Status::denied() : node->write(at, data);
+        if (detached || readonly)
+        {
+            return detached ? Status::no_device() : Status::denied();
+        }
+        return change([&] { return node->write(at, data); });
     }
 
     Status truncate(usize size) override
     {
-        return readonly ? Status::denied() : node->truncate(size);
+        if (detached || readonly)
+        {
+            return detached ? Status::no_device() : Status::denied();
+        }
+        return change([&] { return node->truncate(size); });
     }
 
     Status sync() override
     {
-        return node->sync();
+        if (detached)
+        {
+            return Status::no_device();
+        }
+        auto before = pending.load();
+        auto st = node->sync();
+        if (st && before)
+        {
+            if (node != volume)
+            {
+                st = volume->sync();
+            }
+            if (st)
+            {
+                pending.compare_exchange_strong(before, 0);
+            }
+        }
+        return st;
     }
 
     Result<FilesystemStatistics> filesystem_statistics() const override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         return node->filesystem_statistics();
     }
 
     Result<Node*> create_child_retained(std::string_view name, const InitialNodeAttributes& a) override
     {
+        if (detached)
+        {
+            return Status::no_device();
+        }
         if (readonly || (a.type != NodeType::regular && a.type != NodeType::directory))
         {
             return Status::denied();
@@ -228,7 +303,10 @@ public:
             attributes.gid = parent.gid;
             attributes.mode = parent.mode & (a.type == NodeType::directory ? 0777u : 0666u);
         }
-        return wrap(node->create_child_retained(name, attributes));
+        ++mutations;
+        auto result = node->create_child_retained(name, attributes);
+        finish_change(result.status());
+        return wrap(result);
     }
 
     static inline bool fat{};
@@ -322,7 +400,7 @@ public:
             return Status::busy();
         }
         Result<DirectoryListing> result{std::in_place};
-        if (mounted >= 0)
+        if (mounted >= 0 && !detached)
         {
             auto& entry = result.value().entries[0];
             if (auto st = entry.name.assign(disks.entries[mounted].name); !st)
@@ -364,7 +442,8 @@ public:
 struct Drive
 {
     unsigned slot{};
-    bool present{};
+    bool present{}, ejected{}, unwritten{};
+    u64 arrival{}, safe{};
     std::atomic<unsigned> writers{}; // Users of the raw file.
     media_info info{};
     Endpoint status{}, bytes{};
@@ -396,6 +475,10 @@ struct Drive
         info.flags |= DISK_LEGACY;
 #endif
         info.generation = generation + 1;
+        if (info.sectors)
+        {
+            ++arrival;
+        }
     }
 
     // A reader keeps its name while cards change. The card that is there now is
@@ -404,9 +487,14 @@ struct Drive
     void refresh()
     {
         auto* medium = disks.entries[slot].medium;
-        if (!medium || !allowed() || mounted == (int)slot || writers.load() || medium->check())
+        if (!medium || !allowed() || mounted == (int)slot || writers.load()
+            || (info.sectors && medium->check().code() != StatusCode::no_device))
         {
             return;
+        }
+        if (info.sectors)
+        {
+            unwritten = io.dirty();
         }
         if (io.dirty())
         {
@@ -449,11 +537,52 @@ struct Drive
         {
             view.node = nullptr;
         }
+        detached = false;
+        pending = 0;
         mounted = -1;
         volume = nullptr;
         info.owner = info.mounted = 0;
         info.flags &= ~DISK_IN_USE;
         ++info.generation;
+    }
+
+    void poll()
+    {
+        auto* medium = disks.entries[slot].medium;
+        if (!medium)
+        {
+            return;
+        }
+        if (ejected)
+        {
+            if (medium->check().code() != StatusCode::no_device)
+            {
+                return;
+            }
+            ejected = false;
+            present = true;
+            info.sectors = 0;
+            ++info.generation;
+        }
+        if (mounted == (int)slot)
+        {
+            if (!detached && medium->check().code() == StatusCode::no_device)
+            {
+                detached = true;
+                unwritten = mutations || pending;
+                if (unwritten)
+                {
+                    lose();
+                }
+            }
+            if (!detached || retained())
+            {
+                return;
+            }
+            release_volume();
+            info.sectors = 0;
+        }
+        refresh();
     }
 
     Status command(const media_command& cmd)
@@ -474,14 +603,16 @@ struct Drive
             {
                 return st;
             }
-            release_volume();
             if (lost)
             {
+                unwritten = pending;
+                info.sectors = 0;
                 lose();
             }
+            release_volume();
             return lost ? Status::no_device("disk gone before its unmount") : Status{};
         }
-        if (mounted == (int)slot)
+        if (mounted == (int)slot || writers.load())
         {
             return Status::busy();
         }
@@ -505,6 +636,9 @@ struct Drive
                 }
             }
             present = false;
+            ejected = true;
+            safe = arrival;
+            unwritten = false;
             return {};
         }
         if (cmd.action != DISK_MOUNT || mounted >= 0)
@@ -542,6 +676,76 @@ struct Drive
 
 inline constinit Drive drives[DISK_MAX]{};
 
+class Changes final : public Fixed
+{
+public:
+    constexpr explicit Changes(bool scan)
+        : scan_(scan)
+    {
+    }
+
+    std::string_view name() const override
+    {
+        return scan_ ? ".scan" : ".changes";
+    }
+
+    Metadata metadata() const override
+    {
+        return fixed(NodeType::regular, scan_ ? 0400 : 0444, sizeof(media_snapshot), 128 + scan_);
+    }
+
+    Status write(usize, std::span<const std::byte>) override
+    {
+        return Status::denied();
+    }
+
+    Result<FileBuffer> read(usize at, usize size) const override
+    {
+        Hold lock;
+        if (!lock.held)
+        {
+            return Status::busy();
+        }
+        Result<FileBuffer> result{std::in_place};
+        if (at >= sizeof(media_snapshot))
+        {
+            return result;
+        }
+        auto& bytes = result.value();
+        static_assert(sizeof(media_snapshot) <= 4096);
+        media_snapshot snapshot{};
+        for (auto& drive : drives)
+        {
+            if (!drive.status.drive || !disks.entries[drive.slot].medium)
+            {
+                continue;
+            }
+            if (scan_ && !at)
+            {
+                drive.poll();
+            }
+            auto& state = snapshot.slots[drive.slot];
+            const bool active = mounted == (int)drive.slot;
+            state.arrival = drive.arrival;
+            state.safe = drive.safe;
+            state.review = drive.info.generation;
+            state.sectors = drive.present && !(active && detached) ? drive.info.sectors : 0;
+            state.mounted = active && !detached;
+            state.ejected = drive.ejected;
+            state.unwritten = drive.unwritten;
+            __builtin_memcpy(state.name, drive.info.name, sizeof(state.name));
+        }
+        bytes.size = size < sizeof(snapshot) - at ? size : sizeof(snapshot) - at;
+        __builtin_memcpy(bytes.data.data(), reinterpret_cast<const char*>(&snapshot) + at, bytes.size);
+        return result;
+    }
+
+private:
+    bool scan_;
+};
+
+inline constinit Changes scan{true}, changes{false};
+
 inline Metadata Endpoint::metadata() const
 {
     return fixed(
@@ -563,7 +767,7 @@ inline Result<FileBuffer> Endpoint::read(usize at, usize size) const
     {
         drive->refresh();
     }
-    if (raw ? !drive->valid() : !drive->allowed())
+    if ((mounted == (int)drive->slot && detached) || (raw ? !drive->valid() : !drive->allowed()))
     {
         return Status::no_device();
     }
@@ -663,6 +867,10 @@ inline Status Endpoint::sync()
 
 inline Result<Node*> Directory::lookup_child_retained(std::string_view child)
 {
+    if (child == scan.name() || child == changes.name())
+    {
+        return child == scan.name() ? &scan : &changes;
+    }
     Hold lock;
     if (!lock.held)
     {
@@ -672,7 +880,7 @@ inline Result<Node*> Directory::lookup_child_retained(std::string_view child)
     {
         return this;
     }
-    if (mounted >= 0 && child == disks.entries[mounted].name)
+    if (mounted >= 0 && !detached && child == disks.entries[mounted].name)
     {
         if (auto st = volume->retain(); !st)
         {
@@ -713,6 +921,7 @@ inline void attach(VirtualFileSystem& vfs)
     {
         return;
     }
+    (void)vfs.create({}, "/run/removable", NodeType::regular, 0600, 0, 0);
     for (unsigned i = 0; i < disks.count; i++)
     {
         const auto& disk = disks.entries[i];

@@ -1,5 +1,7 @@
 #include "inventory.h"
 
+#include "../disks/device.h"
+
 #include <string.h>
 
 void dd_reset(struct dd_snapshot* snapshot)
@@ -45,6 +47,31 @@ static int compare(const struct dd_entry* a, const struct dd_entry* b)
         }
     }
     return strcmp(a->name, b->name);
+}
+
+// Before sorting, the disk suffix is in the same order as /run/disks.
+void dd_media(struct dd_snapshot* snapshot, const struct media_snapshot* media)
+{
+    unsigned slot = 0, keep = 0;
+    for (unsigned i = 0; i < snapshot->count; ++i)
+    {
+        struct dd_entry* entry = &snapshot->entries[i];
+        if (entry->kind == DD_DISK && slot < DISK_MAX)
+        {
+            const struct media_state* state = &media->slots[slot++];
+            if (entry->type == '0' && !strncmp(entry->name, state->name, sizeof(state->name)))
+            {
+                if (!state->sectors)
+                {
+                    continue;
+                }
+                entry->sectors = state->sectors;
+                entry->inode = state->arrival;
+            }
+        }
+        snapshot->entries[keep++] = *entry;
+    }
+    snapshot->count = keep;
 }
 
 void dd_sort(struct dd_snapshot* snapshot)

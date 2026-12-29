@@ -405,7 +405,7 @@ public:
         for (usize i = 0; i < std::size(disks_); ++i)
         {
             auto& e = disks_[i];
-            if (e.disk && !attached(e.index, e.generation) && withdraw_ && withdraw_(context_, disk_names[i]))
+            if (e.disk && !e.pinned && !attached(e.index, e.generation) && withdraw_disk(i))
             {
                 e.disk = nullptr;
             }
@@ -1755,16 +1755,15 @@ private:
         return request(d, {2, 1, 0, endpoint});
     }
 
-    // A string that a disk may refuse or cut short without losing its slot.
-    std::string_view serial(Device& d)
+    // A single-LUN BOT device can stall GET MAX LUN. The same recovery
+    // applies when an optional string descriptor is refused.
+    bool optional_control(Device& d, usb::Setup setup, usize length)
     {
-        serial_used_ = 0;
-        // A second attempt leaves out what may have broken the first.
-        if (!d.serial || attempts_[d.info.port] || !d.live || !present(d) || step_ != Step::idle || late_)
+        if (!d.live || !present(d) || step_ != Step::idle || late_)
         {
-            return {};
+            return false;
         }
-        transfer(d, Step::control, {0x80, 6, static_cast<u16>(0x300 | d.serial), 0x409}, 255);
+        transfer(d, Step::control, setup, length);
         wait(
             [&]
             {
@@ -1777,10 +1776,18 @@ private:
             step_ = Step::idle;
             wanted_ = 0;
             rewind(d, d.control, 1, trb_reset_endpoint);
-            return {};
+            return false;
         }
+        const bool short_reply = short_data_;
         short_data_ = false;
-        if (!complete(d) || d.descriptor[1] != 3)
+        return complete(d) && (!short_reply || length > 1);
+    }
+
+    std::string_view serial(Device& d)
+    {
+        serial_used_ = 0;
+        if (!d.serial || attempts_[d.info.port]
+            || !optional_control(d, {0x80, 6, static_cast<u16>(0x300 | d.serial), 0x409}, 255) || d.descriptor[1] != 3)
         {
             return {};
         }
@@ -1980,85 +1987,99 @@ private:
         e[4] = little(iso ? u32{ep.packet} * 65537 : 1024u);
     }
 
+    // Keep the original four block aliases. Extra units use the retained
+    // host interface directly, without consuming the SDK's global device table.
+    bool withdraw_disk(usize i)
+    {
+        return !disks_[i].published || (withdraw_ && withdraw_(context_, disk_names[i]));
+    }
+
     bool setup_disk(Device& d, usb::Pipes pipes)
     {
-        for (usize i = 0; i < std::size(disks_); ++i)
+        if (pipes.alternate && !request(d, {1, 11, pipes.alternate, pipes.number}))
+        {
+            return false;
+        }
+        const auto name = serial(d);
+        if (!d.live)
+        {
+            return false;
+        }
+        clear(d.input);
+        copy_slot(d, d);
+        usize n = 0;
+        for (auto ep : {pipes.command, pipes.status, pipes.input, pipes.output})
+        {
+            if (d.used & (1u << ep.dci()))
+            {
+                return false;
+            }
+            auto& pipe = d.pipes[n++];
+            pipe.dci = ep.dci();
+            init_ring(pipe.ring);
+            auto address = dma(pipe.ring.trbs) | 1;
+            if (pipes.streams && ep.pipe != 1)
+            {
+                for (auto& item : pipe.streams)
+                {
+                    item = 0;
+                }
+                pipe.streams[2] = little(address | 2);
+                address = dma(pipe.streams);
+            }
+            add_endpoint(d, ep, address, pipes.streams && ep.pipe != 1);
+            if (!pipes.uas && n == 2)
+            {
+                break;
+            }
+        }
+        if (!configure(d))
+        {
+            return false;
+        }
+        const usize index = &d - memory_->devices;
+        usb::Units units;
+        if (!pipes.uas && optional_control(d, {0xa1, 0xfe, 0, pipes.number}, 1))
+        {
+            units.bulk(d.descriptor[0]);
+        }
+        usize unit = 0;
+        bool ready = false;
+        for (usize i = 0; i < std::size(disks_) && unit < units.count && d.live; ++i)
         {
             auto& entry = disks_[i];
-            if (entry.disk
-                && (attached(entry.index, entry.generation) || !withdraw_ || !withdraw_(context_, disk_names[i])))
+            if (entry.disk && (entry.pinned || attached(entry.index, entry.generation) || !withdraw_disk(i)))
             {
                 continue;
             }
             entry.disk = nullptr;
-            if (pipes.alternate && !request(d, {1, 11, pipes.alternate, pipes.number}))
-            {
-                return false;
-            }
-            const auto name = serial(d);
-            if (!d.live)
-            {
-                return false;
-            }
-            clear(d.input);
-            copy_slot(d, d);
-            usize n = 0;
-            for (auto ep : {pipes.command, pipes.status, pipes.input, pipes.output})
-            {
-                if (d.used & (1u << ep.dci()))
-                {
-                    return false;
-                }
-                auto& pipe = d.pipes[n++];
-                pipe.dci = ep.dci();
-                init_ring(pipe.ring);
-                auto address = dma(pipe.ring.trbs) | 1;
-                if (pipes.streams && ep.pipe != 1)
-                {
-                    for (auto& item : pipe.streams)
-                    {
-                        item = 0;
-                    }
-                    pipe.streams[2] = little(address | 2);
-                    address = dma(pipe.streams);
-                }
-                add_endpoint(d, ep, address, pipes.streams && ep.pipe != 1);
-                if (!pipes.uas && n == 2)
-                {
-                    break;
-                }
-            }
-            if (!configure(d))
-            {
-                return false;
-            }
-            entry.index = &d - memory_->devices;
+            entry.index = index;
             entry.generation = d.info.generation;
-            entry.disk = nullptr;
             auto* disk = new (entry.storage) Disk{};
-            if (!disk->probe(*this, entry.index, entry.generation, pipes, name))
+            if (pipes.uas && !unit)
             {
-                return false;
+                disk->discover(*this, index, entry.generation, pipes, units);
             }
-            if (!publish_
-                || !publish_(
-                    context_,
-                    ModuleDeviceClass::block,
-                    disk_names[i],
-                    os::drivers::block_interface,
-                    static_cast<os::drivers::BlockDriver*>(disk)
-                ))
+            if (!disk->probe(*this, index, entry.generation, pipes, name, units.addresses[unit++]))
             {
-                return false;
+                continue;
             }
+            entry.published = i < std::size(disk_names) && publish_
+                              && publish_(
+                                  context_,
+                                  ModuleDeviceClass::block,
+                                  disk_names[i],
+                                  os::drivers::block_interface,
+                                  static_cast<os::drivers::BlockDriver*>(disk)
+                              );
             entry.disk = disk;
+            ready = true;
             if (log_)
             {
                 log_(context_, pipes.uas ? "disk=uas ready" : "disk=bot ready");
             }
-            return true;
         }
-        return false;
+        return ready;
     }
 
     void bind_interfaces(Device& d)
@@ -2152,6 +2173,17 @@ private:
     }
 
 public:
+    os::drivers::BlockDriver* storage(usize slot) override
+    {
+        if (slot >= std::size(disks_))
+        {
+            return nullptr;
+        }
+        auto& entry = disks_[slot];
+        entry.pinned = entry.disk && attached(entry.index, entry.generation);
+        return entry.pinned ? entry.disk : nullptr;
+    }
+
     bool attached(usize index, u64 generation) const
     {
         auto* info = device(index);
@@ -2323,13 +2355,14 @@ private:
     struct Publication
     {
         Disk* disk{};
+        bool pinned{}, published{};
         usize index{};
         u64 generation{};
         alignas(Disk) u8 storage[sizeof(Disk)]{};
     };
 
     static constexpr std::string_view disk_names[]{"usb-block0", "usb-block1", "usb-block2", "usb-block3"};
-    Publication disks_[std::size(disk_names)]{};
+    Publication disks_[usb::disk_slots]{};
 
     struct Child
     {
@@ -2375,9 +2408,9 @@ public:
         {
             if (disks_[i].disk)
             {
-                if (auto s = withdraw_(context_, disk_names[i]); !s)
+                if (disks_[i].pinned || !withdraw_disk(i))
                 {
-                    return s;
+                    return Status::busy();
                 }
                 disks_[i].disk = nullptr;
             }

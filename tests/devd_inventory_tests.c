@@ -1,6 +1,7 @@
 /* Hosted actual-code checks of devd's inventory model and configuration
  * parser. No device is scanned; this is not guest evidence. */
 #include "../apps/devd/inventory.h"
+#include "../apps/disks/device.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -199,8 +200,29 @@ static void configuration(void)
     }
 }
 
+static void hot_disks(void)
+{
+    struct dd_snapshot base = {0};
+    const char text[] = "vda 512 1024 1 0\nusb0 512 0 0 0\nusb1 512 0 0 0\n";
+    assert(!dd_disks(&base, text, sizeof(text) - 1));
+    struct media_snapshot media = {
+        .slots = {[1] = {.name = "usb0"}, [2] = {.name = "usb1", .arrival = 1, .sectors = 64}}
+    };
+    struct dd_snapshot first = base;
+    dd_media(&first, &media);
+    assert(first.count == 2 && first.entries[1].sectors == 64 && !strcmp(first.entries[1].name, "usb1"));
+    media.slots[2].arrival++;
+    struct dd_snapshot next = base;
+    dd_media(&next, &media);
+    assert(dd_diff(&first, &next, NULL, NULL) == 1);
+    media.slots[2].sectors = 0;
+    dd_media(&base, &media);
+    assert(base.count == 1 && !strcmp(base.entries[0].name, "vda"));
+}
+
 int main(void)
 {
+    hot_disks();
     inventory();
     policy();
     cpulists();

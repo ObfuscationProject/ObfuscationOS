@@ -86,35 +86,70 @@ class UsbDisk final
 {
 public:
     drivers::BlockDriver* driver{};
+    drivers::usb::Host* host{};
+    ok::usize slot{};
+    char model[40]{};
+
+    // Only boot and a drained removable slot may change the pin. The host
+    // reference outlives this adapter, including while the slot is empty.
+    void connect()
+    {
+        drivers::usb::Guard guard(*host);
+        if (!guard)
+        {
+            return;
+        }
+        driver = host->storage(slot);
+        __builtin_memset(model, 0, sizeof(model));
+        if (driver)
+        {
+            const auto label = driver->model();
+            if (!label.empty())
+            {
+                __builtin_memcpy(model, label.data(), label.size() < sizeof(model) ? label.size() : sizeof(model));
+            }
+        }
+    }
 
     ok::driver::BlockGeometry geometry() const override
     {
-        return driver->device().geometry();
+        // Keep the slot pollable even when the first card uses a sector
+        // size that this bridge cannot expose.
+        if (driver)
+        {
+            const auto g = driver->device().geometry();
+            if (g.block_size == 512)
+            {
+                return g;
+            }
+        }
+        return {0, 512, false};
     }
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
     {
-        return admitted([&] { return driver->device().read_blocks(first, out); });
+        return driver ? admitted([&] { return driver->device().read_blocks(first, out); }) : ok::Status::no_device();
     }
 
     ok::Status write_blocks(ok::u64 first, std::span<const std::byte> in) override
     {
-        return admitted([&] { return driver->device().write_blocks(first, in); });
+        return driver ? admitted([&] { return driver->device().write_blocks(first, in); }) : ok::Status::no_device();
     }
 
     ok::Status flush() override
     {
-        return admitted([&] { return driver->device().flush(); });
+        return driver ? admitted([&] { return driver->device().flush(); }) : ok::Status::no_device();
     }
 
     ok::Status check() override
     {
-        return admitted([&] { return driver->medium()->check(); });
+        return driver ? admitted([&] { return driver->medium()->check(); }) : ok::Status::no_device();
     }
 
     ok::Status reopen() override
     {
-        return admitted([&] { return driver->medium()->reopen(); });
+        connect();
+        return driver ? admitted([&] { return driver->medium()->reopen(); }) : ok::Status::no_device();
     }
 
     template <class Request>
@@ -142,36 +177,62 @@ public:
     }
 };
 
-constexpr std::array<std::string_view, 4> usb_publications{"usb-block0", "usb-block1", "usb-block2", "usb-block3"};
-constexpr std::array<std::string_view, 4> usb_names{"usb0", "usb1", "usb2", "usb3"};
-constinit std::array<UsbDisk, 4> usb_disks{};
+DriverSlot<drivers::usb::Host> usb_host_slot;
+constexpr std::string_view usb_names[]{
+    "usb0",
+    "usb1",
+    "usb2",
+    "usb3",
+    "usb4",
+    "usb5",
+    "usb6",
+    "usb7",
+    "usb8",
+    "usb9",
+    "usb10",
+    "usb11",
+    "usb12",
+    "usb13",
+    "usb14",
+    "usb15"
+};
+static_assert(std::size(usb_names) == drivers::usb::disk_slots);
+constinit std::array<UsbDisk, drivers::usb::disk_slots> usb_disks{};
 
-// The disks the host enumerated at boot. A later disk has no name here.
 void append_usb_disks(DiskCatalog& catalog)
 {
-    for (ok::usize i = 0; i < usb_disks.size() && catalog.count < catalog.entries.size(); ++i)
+    if (!usb_host_slot.retained())
     {
-        auto reference = ok::native_module_loader().acquire_device(
-            ok::ModuleDeviceClass::block,
-            usb_publications[i],
-            drivers::block_interface
-        );
-        if (!reference)
-        {
-            continue;
-        }
-        auto* driver = static_cast<drivers::BlockDriver*>(reference.value().object);
-        // The filesystems and partition tables here count 512-byte sectors.
-        if (driver->device().geometry().block_size != 512)
-        {
-            static_cast<void>(ok::native_module_loader().release_device(reference.value()));
-            continue;
-        }
-        usb_disks[i].driver = driver;
-        static_cast<void>(catalog.append(
-            {&usb_disks[i], usb_names[i], "usb", 512, driver->model(), true, driver->medium() ? &usb_disks[i] : nullptr}
-        ));
+        return;
     }
+    const auto append = [&](UsbDisk& disk)
+    {
+        static_cast<void>(
+            catalog.append({&disk, usb_names[disk.slot], "usb", 512, {disk.model, sizeof(disk.model)}, true, &disk})
+        );
+    };
+    for (ok::usize i = 0; i < usb_disks.size(); ++i)
+    {
+        auto& disk = usb_disks[i];
+        disk.host = usb_host_slot.driver;
+        disk.slot = i;
+        disk.connect();
+        if (disk.geometry().block_count)
+        {
+            append(disk);
+        }
+    }
+#if !defined(OS_SETUP_TARGET) && !defined(OS_RECOVERY_TARGET)
+    // Reserve empty slots only after a possible root, including earlier
+    // empty LUNs when booting from a reader.
+    for (auto& disk : usb_disks)
+    {
+        if (catalog.count && !disk.geometry().block_count)
+        {
+            append(disk);
+        }
+    }
+#endif
 }
 
 class BlockDevices final : public drivers::BlockDriver
@@ -249,11 +310,12 @@ private:
         }
         for (auto& disk : usb_disks)
         {
-            if (!disk.driver)
+            const bool selected = disks.entries[disks.selected].device == &disk;
+            if ((!all && !selected) || !disk.driver)
             {
                 continue;
             }
-            if (disks.entries[disks.selected].device == &disk)
+            if (selected)
             {
                 keep(UsbDisk::admitted([&] { return action(*disk.driver); }));
             }
@@ -276,7 +338,6 @@ constinit auto network = fallback;
 #else
 constexpr auto network = fallback;
 #endif
-DriverSlot<drivers::usb::Host> usb_host_slot;
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
 // A sound output the kernel's playback service refused. Nobody uses it, but
@@ -855,7 +916,7 @@ drivers::BlockDriver* block_driver()
     }
     for (const auto& disk : usb_disks)
     {
-        found |= disk.driver && &disk == selected.device;
+        found |= &disk == selected.device && disk.driver;
     }
     return found ? &block_devices : nullptr;
 }

@@ -46,6 +46,7 @@ ssize_t __wrap_pread(int fd, void* data, size_t bytes, off_t offset)
     }
     if (gone)
     {
+        errno = ENODEV;
         return -1;
     }
     ssize_t n = __real_pread(fd, data, bytes, offset);
@@ -169,7 +170,7 @@ static void progress(unsigned stage, unsigned percent)
         assert(__real_pwrite(drive, "!", 1, real_size - disk.logical) == 1);
     }
     phase = stage;
-    if (unplug && stage == WRITING && percent >= 50)
+    if (unplug == stage && percent >= 50)
     {
         gone = 1;
     }
@@ -384,9 +385,14 @@ static void failures(int image)
     short_write = 0;
     row = inspect(1);
     assert(row.content == CONTENT_PENDING && row.state == AVAILABLE);
-    unplug = 1;
-    assert(write_disk(image, 1, &row) == WRITE_FAILED && gone);
-    unplug = gone = 0;
+    for (unsigned stage = WRITING; stage <= VERIFYING; ++stage)
+    {
+        unplug = stage;
+        assert(write_disk(image, 1, &row) == CHANGED && gone);
+        struct setup_reply absent;
+        assert(setup_inspect(drive, &disk, 1, &absent) && absent.state == UNAVAILABLE);
+        unplug = gone = 0;
+    }
     damaged = 1;
     assert(write_disk(image, 1, &row) == VERIFY_FAILED);
     damaged = 0;

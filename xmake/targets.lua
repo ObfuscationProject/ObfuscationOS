@@ -541,7 +541,7 @@ target("usb-hotplug-test")
             "-I" .. path.join(sdk, "include"), "-I" .. project,
             "-fno-access-control", path.join(project, "tests/drivers/usb_hotplug_tests.cpp"), probe, "-o", out})
         batchcmds:vrunv(out, {})
-        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late", "duplicate", "hub", "disk", "bounded", "pull", "reports"}) do
+        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late", "duplicate", "hub", "disk", "luns", "report-luns", "bounded", "pull", "reports"}) do
             batchcmds:vrunv(out, {scenario})
         end
     end)

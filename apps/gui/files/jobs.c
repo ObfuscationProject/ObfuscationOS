@@ -194,8 +194,8 @@ void files_execute(files_request* r)
             }
         }
         else if (
-            error == ENOENT && r->pasting && r->operation == FILES_MOVE && lstat(step->source.path, &st)
-            && errno == ENOENT
+            error == ENOENT && r->pasting && r->operation == FILES_MOVE && strncmp(step->source.path, "/media/", 7)
+            && lstat(step->source.path, &st) && errno == ENOENT
         )
         {
             r->gone++;
