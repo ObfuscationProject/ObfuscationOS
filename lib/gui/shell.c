@@ -8,6 +8,7 @@
 #include "shell.h"
 
 #include "ok-shell-v1-client-protocol.h"
+#include "seat_options.h"
 #include "wayland.h"
 
 #include <errno.h>
@@ -356,6 +357,7 @@ static void keyboard_enter(
 {
     (void)keyboard, (void)serial, (void)keys;
     gui_shell* shell = data;
+    gui_seat_refresh(&shell->repeat);
     shell->key_focus = layer_of(surface);
     if (shell->key_focus && shell->key_focus->handlers.focus)
     {
@@ -409,7 +411,12 @@ static void keyboard_key(
     (void)keyboard, (void)serial, (void)time;
     gui_shell* shell = data;
     gui_key translated;
-    gui_key_translate(key, shell->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    gui_key_translate(
+        gui_seat_code(&shell->repeat, key),
+        shell->mods,
+        state == WL_KEYBOARD_KEY_STATE_PRESSED,
+        &translated
+    );
     gui_repeat_input(
         &shell->repeat,
         shell->key_focus ? shell->key_focus->handlers.widgets : NULL,
@@ -534,7 +541,12 @@ static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, 
     gui_layer* layer = shell->pointer_focus;
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && layer && layer->handlers.wheel)
     {
-        layer->handlers.wheel(layer->user, shell->pointer_x, shell->pointer_y, value > 0 ? 1 : -1);
+        layer->handlers.wheel(
+            layer->user,
+            shell->pointer_x,
+            shell->pointer_y,
+            gui_seat_scroll(&shell->repeat, value > 0 ? 1 : -1)
+        );
     }
 }
 

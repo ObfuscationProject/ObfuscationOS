@@ -578,6 +578,17 @@ static void test_session(void)
     close(child.far);
     step(&launch);
     CHECK(heard(channel) == '+');
+    /* The launch record decides the sender, even for a forged name. */
+    struct native_command who = {.action = NATIVE_IDENTIFY, .shot = (uint32_t)child.pid, .id = "forged"};
+    struct native_fault identity;
+    for (int i = 0; i < 2; ++i)
+    {
+        CHECK(write(channel, &who, sizeof(who)) == sizeof(who));
+        step(&launch);
+        CHECK(read(channel, &identity, sizeof(identity)) == sizeof(identity));
+        CHECK(identity.tag == '?' && !strcmp(identity.id, i ? "" : "editor"));
+        who.shot = 0;
+    }
     CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
     logged();
     step(&launch);

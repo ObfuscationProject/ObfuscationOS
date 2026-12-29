@@ -22,6 +22,8 @@ static void lines(void)
 {
     static const char* const good[] = {
         "OKADMIN1 AUTH secret=6869\n",
+        "OKADMIN1 CONTROL secret=6869 OKT1 ZONE -300\n",
+        "OKADMIN1 CONTROL secret=- OKN1 DHCP\n",
         "OKADMIN1 PASSWD current=00 new=207e\n",
         "OKADMIN1 RESET name=ann new=61\n",
         "OKADMIN1 RUN tty=0 bytes=1\n",
@@ -36,6 +38,9 @@ static void lines(void)
         "\n",
         "OKADMIN1 \n",
         "OKADMIN1 OK",
+        "OKADMIN1 CONTROL secret=1 OKT1 SYNC\n",
+        "OKADMIN1 CONTROL secret=- \n",
+        "OKADMIN1 CONTROL secret=78 OKT1 SYNC\nOKN1 DHCP\n",
         "OKADMIN1 OK \n",
         "OKADMIN2 OK\n",
         "OKADMIN1 NOPE\n",

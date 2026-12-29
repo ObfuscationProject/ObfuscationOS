@@ -27,6 +27,8 @@ static void card(gui_canvas* canvas, uint32_t fill, uint32_t border)
     gui_box(canvas, 0, 0, width, height, OK_THEME_RADIUS_WINDOW, fill, border, OK_THEME_BORDER_WINDOW);
 }
 
+#include "inbox.h"
+
 /* ---- launcher -------------------------------------------------------------------- */
 
 static int menu_rows(const dk_menu* menu)

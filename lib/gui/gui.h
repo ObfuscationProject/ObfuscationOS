@@ -407,6 +407,7 @@ extern "C"
 
     typedef struct gui_repeat
     {
+        int qwertz, wheel;
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;

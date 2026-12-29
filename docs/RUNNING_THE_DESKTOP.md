@@ -210,6 +210,18 @@ Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept 
 
 Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
 
+In Task Manager, use Ctrl+T for the tree and Ctrl+G to change processor. Select a row for details. Delete asks to end it. Ctrl+P asks to stop or continue it.
+
+Ctrl+S opens Services. Select a service, then Tab to Start or Stop. Enter the administrator password if asked. Esc goes back.
+
+In Settings, choose System and use the arrows and Enter to open a page. Tab moves between controls. Use Left and Right to choose, then Apply. Changes here last until restart.
+
+Network offers DHCP, a fixed IPv4 address with prefix and optional gateway, or DNS. Clear DNS for automatic selection. Date and time uses minutes east of UTC. Sync now requests one time check.
+
+Set keyboard layout and repeat, wheel direction and speed, or the default readers for text and logs. Storage shows disk and home usage. About lists hardware and licences. Sound and Display are on the first page.
+
+Click the clock or press Ctrl+Alt+N for notifications. Use Up and Down to select, Enter to reopen the sender when offered, Delete to dismiss and Esc to close. D switches Do not disturb on or off. The last 16 messages are kept until logout.
+
 Press Ctrl+Q to close this guide.
 <!-- /guide -->
 

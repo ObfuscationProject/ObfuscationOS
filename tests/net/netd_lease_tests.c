@@ -131,6 +131,7 @@ static int configure(const uint8_t* address, unsigned prefix)
 #define netcfg_route(add, dst, prefix, address, metric, name) ((void)(dst), route(add, address))
 #define net_write_file save_file
 #define mkdir(path, mode) 0
+#define symlink(target, path) 0
 #define socket(domain, type, protocol) 99
 #define net_set_nonblocking(fd) 0
 #define setsockopt(fd, level, option, value, size) ((void)(value), 0)

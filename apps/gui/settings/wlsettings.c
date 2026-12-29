@@ -27,6 +27,7 @@
 #include "display_client.h"
 #include "gui.h"
 #include "prefs.h"
+#include "system.h"
 
 #include <errno.h>
 #include <poll.h>
@@ -97,8 +98,19 @@ static void password_done(struct app* app, enum pw_result result)
     gui_window_unwatch(app->window, app->password.fd);
     close(app->password.fd);
     app->password.fd = -1;
-    prefs_password_result(&app->prefs, result);
-    gui_report("OK_PREFS password=%s\n", result == PW_CHANGED ? "changed" : "failed");
+    if (app->prefs.page)
+    {
+        prefs_system_result(&app->prefs, result);
+    }
+    else
+    {
+        prefs_password_result(&app->prefs, result);
+    }
+    gui_report(
+        "OK_PREFS %s=%s\n",
+        app->prefs.page ? "control" : "password",
+        result == PW_CHANGED ? "changed" : "failed"
+    );
     gui_window_redraw(app->window);
 }
 
@@ -120,10 +132,8 @@ static void timeout(void* user)
     }
 }
 
-static enum pw_result change_password(void* context, const gui_secret fields[3])
+static enum pw_result watch_password(struct app* app, enum pw_result result)
 {
-    struct app* app = context;
-    enum pw_result result = pw_start(&app->password, NULL, fields);
     if (result == PW_WAITING)
     {
         if (gui_window_watch(app->window, app->password.fd, POLLIN))
@@ -135,6 +145,30 @@ static enum pw_result change_password(void* context, const gui_secret fields[3])
         gui_window_set_timer(app->window, PW_TIMEOUT_MS);
     }
     return result;
+}
+
+static enum pw_result change_password(void* context, const gui_secret fields[3])
+{
+    struct app* app = context;
+    return watch_password(app, pw_start(&app->password, NULL, fields));
+}
+
+static enum pw_result system_control(void* context, const char* command, const gui_secret* secret)
+{
+    struct app* app = context;
+    if (!strncmp(command, "OKSEAT1 ", 8))
+    {
+        char request[100], reply[64];
+        snprintf(request, sizeof(request), "%s\n", command);
+        int n = gui_control("/run/seatd.sock", 0, request, reply, sizeof(reply));
+        return n == 11 && !memcmp(reply, "OKSEAT1 OK\n", 11) ? PW_CHANGED : PW_FAILED;
+    }
+    return watch_password(app, pw_control(&app->password, command, secret));
+}
+
+static int sensitive(const prefs_app* app)
+{
+    return app->password_page || (app->admin && app->admin->visible);
 }
 
 static void after_event(struct app* app)
@@ -166,7 +200,7 @@ static void after_event(struct app* app)
     {
         gui_window_redraw(app->window);
     }
-    else if (!app->prefs.password_page)
+    else if (!sensitive(&app->prefs))
     {
         gui_report("OK_PREFS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
     }
@@ -191,11 +225,11 @@ static void key(void* user, const gui_key* key_event)
     struct app* app = user;
     unsigned code = key_event->code % (8 * sizeof(app->secret_keys));
     unsigned char *held = &app->secret_keys[code / 8], bit = (unsigned char)(1u << code % 8);
-    if (app->prefs.password_page && key_event->pressed)
+    if (sensitive(&app->prefs) && key_event->pressed)
     {
         *held |= bit;
     }
-    int secret = app->prefs.password_page || (*held & bit);
+    int secret = sensitive(&app->prefs) || (*held & bit);
     if (!key_event->pressed)
     {
         *held &= (unsigned char)~bit;
@@ -273,7 +307,7 @@ static void ready(void* user, int fd, short events)
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
-    if (app->prefs.display_page || app->prefs.sound_page)
+    if (app->prefs.display_page || app->prefs.sound_page || app->prefs.page)
     {
         gui_ui_wheel(&app->prefs.ui, x, y, steps);
     }
@@ -288,7 +322,7 @@ static void focus(void* user, int focused)
     {
         return;
     }
-    if (!focused && app->prefs.password_page)
+    if (!focused && sensitive(&app->prefs))
     {
         prefs_clear_password(&app->prefs);
     }
@@ -300,7 +334,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     prefs_draw(&app->prefs, canvas);
-    app->drawn_password = app->prefs.password_page;
+    app->drawn_password = sensitive(&app->prefs);
     app->drawn_events = app->events;
     app->drawn_plain = app->prefs.plain;
     app->drawn_locale = app->prefs.locale_mode;
@@ -373,7 +407,15 @@ int main(int argc, char** argv)
         return fail("fonts");
     }
     app.password.fd = -1;
-    prefs_io io = {.save = real_save, .change = change_password, .sound = audio_control, .context = &app};
+    prefs_io io = {
+        .save = real_save,
+        .change = change_password,
+        .sound = audio_control,
+        .context = &app,
+        .inspect = inspect_system,
+        .control = system_control,
+        .administrator = !geteuid()
+    };
     if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;

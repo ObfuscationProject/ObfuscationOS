@@ -1,6 +1,7 @@
 /* wlshot receives at most one frame from a sessiond-launched channel. */
 #define _GNU_SOURCE
 #include "filejob.h"
+#include "notify.h"
 #include "shot.h"
 #ifdef OK_GUI_NATIVE
 #include "native/window.h"
@@ -148,6 +149,7 @@ static void finished(void* user, int error)
     {
         v->closing = 0;
         shot_page(v, FAILED);
+        gui_notify(gui_text("Could not save screenshot.", "截图保存失败。"), 1);
         gui_operation_error("OK_SHOT", "save", v->image.error);
     }
     else
@@ -160,6 +162,7 @@ static void finished(void* user, int error)
             v->image.area.height,
             v->copied
         );
+        gui_notify(gui_text("Screenshot saved.", "截图已保存。"), 0);
         shot_page(v, SAVED);
         if (v->closing)
         {

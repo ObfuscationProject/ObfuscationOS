@@ -745,9 +745,8 @@ the timer until Follow is enabled again.
 
 `wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--proc DIR]`,
 600x452: the processes with name, PID, user, state, CPU and memory, a search
-field, an End task button, CPU and memory meters, and the totals (tasks, CPU,
-memory, uptime) in the status bar. It samples the kernel's `/proc` every two
-seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
+field, task controls, four history plots and totals in the status bar.
+The foreground sampling interval starts at two seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
 docs/modules/procfs.md): shares are of all CPUs since the previous sample, so
 the first shows none, and memory is the resident size (what is shared with
 another process counts in both).
@@ -756,6 +755,22 @@ another process counts in both).
   PID. A paste into Search stops at the last complete cluster within 4 KiB,
   including in the replay report. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
   the order round. Up, Down, Page and Home/End select.
+- Ctrl+G cycles through online processors. Each has its own 48-sample
+  history. Memory shows used space. Network and disk show combined traffic
+  in bytes per second. An absent or reset counter leaves a gap. The sampler
+  reads net/dev and diskstats when available, with [Virtio counters](DRIVER_MODULES.md#traffic-counters)
+  as the fallback for the live system.
+- Ctrl+T toggles tree order. Search still finds children of filtered parents.
+  The selection shows the parent PID, threads, open descriptor count and start
+  time since boot. Only the selected PID incurs directory and I/O reads on
+  the next sample. Per-process disk bytes require the read_bytes and
+  write_bytes fields of PID/io. SDK 107 lacks these fields.
+- Ctrl+P asks to stop or continue the selected process. The safe answer
+  has focus. Root processes have an additional warning.
+- Ctrl+S switches to [services](native-init.md). Choose a service with the
+  arrows and Tab to Start or Stop. Confirm the named operation, giving the
+  administrator password when asked. Esc backs out. The service list polls
+  only while visible and freezes during confirmation.
 - Ending asks first: Delete or End task, then "End task" in the question.
   The question's focus is on Cancel, so Enter alone, or a held key, ends
   nothing. The task gets SIGTERM. One that is still there after three
@@ -763,18 +778,23 @@ another process counts in both).
   once. Neither action raises a [program fault notice](DESKTOP_SHELL.md#program-faults).
 - PID 1, an ended process, the kernel's own records and a process this user may not signal
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
-  decides in the end. Before a signal the start time is read again, so a
-  reused PID is never hit.
+  decides in the end. A changed start time cancels a pending operation.
+  The client rechecks immediately before signalling. PID lookup and signal
+  delivery remain separate system calls.
 
 The window speaks the configured language, English or Chinese.
 
+Each sample budgets 125 ms of delay per millisecond spent sampling or
+charged to the process between samples, whichever is greater. Loss of
+focus multiplies the delay by four. This targets 0.8% of one CPU. Guest
+CPU accounting is needed to check the actual share.
 The sampler stops once the needed records are complete, avoiding a second
 procfs generation just to read EOF. Partial lines still require another read.
 A PID stat record needs a newline after a parseable suffix through RSS,
 since names can contain both closing parentheses and newlines.
 It passes typed rows directly to the core. The signal check and the PID and
-start-time check still run. On a stable list only changed visible rows and
-the bottom totals need painting. List size or control changes can redraw
+start-time check still run. On a stable list only the graphs, changed visible rows,
+details and totals need painting. List size or control changes can redraw
 the window. An unchanged event still waits for the latest event that
 requested a redraw, even when the window has no free buffer.
 
@@ -819,6 +839,22 @@ The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
+
+**System** opens Network, Date and time, Keyboard, Mouse, Storage, About
+and Defaults. Use arrows and Enter to open a page, Tab between controls
+and Esc to go back. Apply sends one request. Network and clock controls use
+[admind](ADMIN.md#desktop-controls). The connection summary comes from netd
+and the active resolver configuration. Reopen to see the outcome of DHCP or
+clock synchronisation. These settings are runtime changes.
+
+[Seat preferences](SEAT_SESSION.md#seat-preferences) select US QWERTY or
+QWERTZ (the Y and Z keys), repeat off, normal or fast, and wheel direction
+and steps. Files opens text and .log files independently in Text Editor or
+Logs. Pictures continue to use Viewer. Storage shows filesystem capacity,
+disks reported by devd and logical file sizes by kind under Home. A scan
+stops at 1,024 entries or five subdirectory levels, skips links and marks
+partial results. About reads the release, hardware inventory and installed
+licence directory.
 
 **Sound** shows the native mixer's output format and active programs.
 Select Master or a program and use the five-point buttons or mute.

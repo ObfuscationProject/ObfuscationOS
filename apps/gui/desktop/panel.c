@@ -383,6 +383,18 @@ void dk_panel_draw(
     struct dk_layout p = dk_panel_layout(panel, fonts);
     char text[64];
     gui_fill(canvas, 0, 0, panel->width, HEIGHT, OK_THEME_DAI);
+    if (panel->quiet || panel->unread)
+    {
+        gui_fill_round(
+            canvas,
+            p.clock_x + 1,
+            HEIGHT / 2 - 3,
+            6,
+            6,
+            3,
+            panel->quiet ? OK_THEME_SMOKE : OK_THEME_GAMBOGE
+        );
+    }
     if (canvas->clip_x0 >= p.clock_x && canvas->clip_x1 <= p.power_x)
     {
         gui_fill(canvas, 0, HEIGHT - 1, panel->width, 1, OK_THEME_SHADOW);
@@ -529,6 +541,10 @@ void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity)
         panel->first,
         panel->task_count
     );
+    if (used < capacity && (panel->unread || panel->quiet))
+    {
+        used += (size_t)snprintf(out + used, capacity - used, " inbox=%d,%d", panel->unread, panel->quiet);
+    }
     for (int index = 0; index < panel->task_count && used < capacity; ++index)
     {
         const dk_task* task = &panel->tasks[index];
@@ -599,6 +615,15 @@ int dk_panel_restore(dk_panel* panel, const char* line)
         return -1;
     }
     line += consumed;
+    panel->unread = panel->quiet = 0;
+    if (!strncmp(line, " inbox=", 7))
+    {
+        if (sscanf(line, " inbox=%d,%d%n", &panel->unread, &panel->quiet, &consumed) != 2)
+        {
+            return -1;
+        }
+        line += consumed;
+    }
     panel->task_count = 0;
     for (int index = 0; index < count; ++index)
     {

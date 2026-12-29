@@ -23,9 +23,13 @@
  */
 #define _GNU_SOURCE
 #include "../../../lib/audio/protocol.h"
+#include "../../time/zone.h"
 #include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
+#include "notify.h"
+
+#include <sys/statvfs.h>
 #ifdef OK_GUI_NATIVE
 #include "../screenshot/shortcut.h"
 #include "../session/native.h"
@@ -70,11 +74,12 @@ enum
     SURFACE_CONFIRM,
     SURFACE_NOTICE,
     SURFACE_VOLUME,
+    SURFACE_INBOX,
     SURFACES
 };
 
 static const char* const surface_names[SURFACES] =
-    {"background", "panel", "menu", "power", "confirm", "notice", "volume"};
+    {"background", "panel", "menu", "power", "confirm", "notice", "volume", "inbox"};
 
 struct desktop;
 
@@ -124,6 +129,13 @@ struct desktop
     dk_powermenu power;
     dk_confirm confirm;
     dk_notice notice;
+    dk_inbox inbox;
+    struct sockaddr_un notify_address;
+    int note_listener, note_fd, note_action, low, lookup;
+    pid_t note_pid;
+    char note_line[176], note_body[160];
+    size_t note_used;
+    uint64_t note_deadline, space_due;
     int listed, overflow, waiting, operation;
     uint64_t close_deadline;
     int leaving; /* sessiond granted a log out, restart or shut down */
@@ -213,6 +225,7 @@ static void close_popups(struct desktop* d)
     close_surface(d, SURFACE_POWER);
     close_surface(d, SURFACE_CONFIRM);
     close_surface(d, SURFACE_VOLUME);
+    close_surface(d, SURFACE_INBOX);
     d->sliding = 0;
     set_open(d, DK_HIT_NONE);
 }
@@ -255,6 +268,22 @@ static void describe(struct surface* s, char* out, size_t capacity)
         case SURFACE_BACKGROUND:
             snprintf(out, capacity, "wallpaper=%d", d->wallpaper);
             break;
+        case SURFACE_INBOX:
+        {
+            dk_inbox* box = &d->inbox;
+            size_t used =
+                (size_t)snprintf(out, capacity, "quiet=%d selected=%d count=%d", box->quiet, box->selected, box->count);
+            for (int i = 0; i < box->count && used < capacity; i++)
+            {
+                dk_item* item = &box->items[i];
+                char title[192], body[320];
+                gui_hex(title, item->notice.title, strlen(item->notice.title));
+                gui_hex(body, item->notice.body, strlen(item->notice.body));
+                used += (size_t)
+                    snprintf(out + used, capacity - used, " %d %s %s", !!item->reopen[0], title, body[0] ? body : "-");
+            }
+            break;
+        }
         case SURFACE_VOLUME:
             snprintf(out, capacity, "volume=%d muted=%d", d->panel.volume, d->panel.muted);
             break;
@@ -310,6 +339,9 @@ static void draw(void* user, gui_canvas* canvas)
     {
         case SURFACE_BACKGROUND:
             gui_wallpaper_draw(canvas, d->wallpaper, d->fonts.data);
+            break;
+        case SURFACE_INBOX:
+            dk_inbox_draw(&d->inbox, &d->fonts, canvas);
             break;
         case SURFACE_VOLUME:
             dk_volume_draw(d->panel.volume, d->panel.muted, &d->fonts, canvas);
@@ -587,6 +619,18 @@ static void open_popup(struct desktop* d, int kind)
         dk_menu_size(&d->menu, &options.width, &options.height);
         set_open(d, DK_HIT_MENU);
     }
+    else if (kind == SURFACE_INBOX)
+    {
+        options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT;
+        options.width = 374;
+        options.height = 346;
+        d->inbox.selected = 0;
+        d->fault_count = 0;
+        d->panel.unread = 0;
+        panel_changed(d);
+        close_surface(d, SURFACE_NOTICE);
+        set_open(d, DK_HIT_CLOCK);
+    }
     else if (kind == SURFACE_VOLUME)
     {
         options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT;
@@ -634,21 +678,60 @@ static void open_notice(struct desktop* d)
     }
 }
 
-static void notify(struct desktop* d, const char* title, const char* body)
+static void remember(struct desktop* d, const dk_notice* item, const char* reopen)
 {
+    dk_remember(&d->inbox, item, reopen);
+    if (d->surfaces[SURFACE_INBOX].layer)
+    {
+        gui_layer_redraw(d->surfaces[SURFACE_INBOX].layer);
+    }
+    else
+    {
+        d->panel.unread = 1;
+        panel_changed(d);
+    }
+}
+
+static void post(struct desktop* d, const char* title, const char* body, const char* reopen)
+{
+    dk_notice item = {0};
+    snprintf(item.title, sizeof(item.title), "%s", title);
+    snprintf(item.body, sizeof(item.body), "%s", body);
+    remember(d, &item, reopen);
+    if (d->inbox.quiet || d->surfaces[SURFACE_INBOX].layer || (d->notice.fault && d->surfaces[SURFACE_NOTICE].layer))
+    {
+        return;
+    }
     close_surface(d, SURFACE_NOTICE);
-    d->notice = (dk_notice){0};
-    snprintf(d->notice.title, sizeof(d->notice.title), "%s", title);
-    snprintf(d->notice.body, sizeof(d->notice.body), "%s", body);
+    d->notice = item;
     d->notice_due = gui_now_ms() + NOTICE_SECONDS * 1000;
     open_notice(d);
     schedule(d);
 }
 
+static void notify(struct desktop* d, const char* title, const char* body)
+{
+    post(d, title, body, NULL);
+}
+
+static void post_program(struct desktop* d, int entry)
+{
+    if (entry < 0 || entry >= d->entry_count)
+    {
+        return;
+    }
+    dk_entry* program = &d->entries[entry];
+    if (dk_post_allowed(&d->inbox, program->id, gui_now_ms()))
+    {
+        post(d, dk_entry_name(program), d->note_body, d->note_action ? program->id : NULL);
+    }
+}
+
 /* Keep faults on the user's non-focusing layer, including across a lock. */
 static void show_fault(struct desktop* d)
 {
-    if (d->fault_count && !d->surfaces[SURFACE_NOTICE].layer && !d->waiting && !d->leaving)
+    if (!d->inbox.quiet && !d->surfaces[SURFACE_INBOX].layer && d->fault_count && !d->surfaces[SURFACE_NOTICE].layer
+        && !d->waiting && !d->leaving)
     {
         d->notice = (dk_notice){.fault = 1};
         d->notice_due = 0;
@@ -668,6 +751,14 @@ static void queue_fault(struct desktop* d, int entry)
         {
             return;
         }
+    }
+    dk_notice item = {0};
+    snprintf(item.title, sizeof(item.title), "%s", dk_entry_name(&d->entries[entry]));
+    strcpy(item.body, gui_text("It closed unexpectedly.", "程序意外退出了。"));
+    remember(d, &item, d->entries[entry].id);
+    if (d->inbox.quiet || d->surfaces[SURFACE_INBOX].layer)
+    {
+        return;
     }
     d->faults[d->fault_count++] = entry;
     show_fault(d);
@@ -889,12 +980,29 @@ static void session_reply(struct desktop* d)
         return;
     }
     char reply = d->event.tag;
-    if (reply == '!')
+    if (reply == '!' || reply == '?')
     {
         d->received += (size_t)n;
         if (d->received == sizeof(d->event))
         {
             d->received = 0;
+            if (reply == '?')
+            {
+                if (!d->lookup)
+                {
+                    return;
+                }
+                d->lookup = 0;
+                for (int i = 0; i < d->entry_count; i++)
+                {
+                    if (!strncmp(d->entries[i].id, d->event.id, sizeof(d->event.id)))
+                    {
+                        post_program(d, i);
+                        break;
+                    }
+                }
+                return;
+            }
             for (int i = 0; i < d->entry_count; ++i)
             {
                 if (!strncmp(d->entries[i].id, d->event.id, sizeof(d->entries[i].id)))
@@ -1087,12 +1195,69 @@ static void menu_open_entry(struct desktop* d, int entry)
     start_program(d, entry);
 }
 
+static void inbox_action(struct desktop* d, int action)
+{
+    dk_inbox* box = &d->inbox;
+    if (action == GUI_KEY_ESCAPE)
+    {
+        close_popups(d);
+        return;
+    }
+    if (action == GUI_KEY_CHAR)
+    {
+        d->panel.quiet = box->quiet = !box->quiet;
+        panel_changed(d);
+    }
+    if (box->count)
+    {
+        if (action == GUI_KEY_UP && box->selected)
+        {
+            --box->selected;
+        }
+        if (action == GUI_KEY_DOWN && box->selected + 1 < box->count)
+        {
+            ++box->selected;
+        }
+        if (action == GUI_KEY_DELETE)
+        {
+            dk_remove(box);
+        }
+        if (action == GUI_KEY_ENTER)
+        {
+            const char* id = box->items[box->selected].reopen;
+            for (int i = 0; i < d->entry_count; i++)
+            {
+                if (!strcmp(id, d->entries[i].id))
+                {
+                    menu_open_entry(d, i);
+                    return;
+                }
+            }
+        }
+    }
+    gui_layer_redraw(d->surfaces[SURFACE_INBOX].layer);
+}
+
 static void surface_key(void* user, const gui_key* key)
 {
     struct surface* s = user;
     struct desktop* d = s->desktop;
     if (!s->layer)
     {
+        return;
+    }
+    if (s->kind == SURFACE_INBOX)
+    {
+        if (key->pressed && (key->pressed == 1 || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN)
+            && (key->sym != GUI_KEY_CHAR || key->utf8[0] == 'd' || key->utf8[0] == 'D'))
+        {
+            inbox_action(d, key->sym);
+        }
+        return;
+    }
+    if (key->pressed == 1 && key->sym == GUI_KEY_F8 && s->kind != SURFACE_CONFIRM)
+    {
+        open_popup(d, SURFACE_INBOX);
         return;
     }
 #ifdef OK_GUI_NATIVE
@@ -1284,6 +1449,12 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
                 open_popup(d, SURFACE_VOLUME);
             }
             break;
+        case DK_HIT_CLOCK:
+            if (open != DK_HIT_CLOCK)
+            {
+                open_popup(d, SURFACE_INBOX);
+            }
+            break;
         case DK_HIT_NET:
             net_notice(d);
             break;
@@ -1305,6 +1476,24 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
     }
     switch (s->kind)
     {
+        case SURFACE_INBOX:
+            if (button == 0x110u && pressed)
+            {
+                if (x >= 192 && x < 354 && y >= 9 && y < 39)
+                {
+                    inbox_action(d, GUI_KEY_CHAR);
+                }
+                else if (y >= 48 && y < 308 && x >= 12 && x < 356)
+                {
+                    int at = d->inbox.selected / DK_VISIBLE * DK_VISIBLE + (y - 48) / 52;
+                    if (at < d->inbox.count)
+                    {
+                        d->inbox.selected = at;
+                        inbox_action(d, x >= 270 ? GUI_KEY_ENTER : 0);
+                    }
+                }
+            }
+            break;
         case SURFACE_VOLUME:
             if (button == 0x110u)
             {
@@ -1430,6 +1619,11 @@ static void surface_wheel(void* user, int x, int y, int steps)
     struct surface* s = user;
     struct desktop* d = s->desktop;
     int task;
+    if (s->kind == SURFACE_INBOX && steps)
+    {
+        inbox_action(d, steps > 0 ? GUI_KEY_DOWN : GUI_KEY_UP);
+        return;
+    }
     if (s->kind == SURFACE_MENU && steps)
     {
         if (dk_menu_page(&d->menu, steps > 0 ? 1 : -1))
@@ -1511,6 +1705,8 @@ static void toplevel_removed(void* user, uint32_t id)
 }
 
 /* ---- the input method's slot: OKPANEL1 ------------------------------------------------------- */
+
+#include "notification_service.h"
 
 static void im_listen(struct desktop* d)
 {
@@ -1859,6 +2055,10 @@ static void schedule(struct desktop* d)
     {
         due = d->notice_due;
     }
+    if (d->note_fd >= 0 && d->note_deadline && d->note_deadline < due)
+    {
+        due = d->note_deadline;
+    }
     gui_shell_set_timer(d->shell, due > now ? (int)(due - now) : 1);
 }
 
@@ -1867,9 +2067,41 @@ static void tick(void* user)
     struct desktop* d = user;
     check_leave(d);
     uint64_t ms = gui_now_ms();
+    if (d->note_fd >= 0 && d->note_deadline && ms >= d->note_deadline)
+    {
+        note_close(d);
+    }
+    if (d->space_due && ms >= d->space_due)
+    {
+        d->space_due = ms + 60000;
+        struct statvfs fs;
+        if (!statvfs("/", &fs))
+        {
+            int low = dk_low_space(d->low, fs.f_bavail, fs.f_blocks);
+            if (low && !d->low)
+            {
+                post(
+                    d,
+                    gui_text("Storage", "存储"),
+                    gui_text("5% or less of disk space remains.", "可用磁盘空间不超过 5%。"),
+                    "settings"
+                );
+            }
+            d->low = low;
+        }
+    }
     time_t now = time(NULL);
     struct tm local;
-    localtime_r(&now, &local);
+    int minutes;
+    if (!ts_zone_read(&minutes))
+    {
+        now += minutes * 60;
+        gmtime_r(&now, &local);
+    }
+    else
+    {
+        localtime_r(&now, &local);
+    }
     d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
@@ -1964,6 +2196,14 @@ static void ready(void* user, int fd, short revents)
 #endif
     {
         session_reply(d);
+    }
+    else if (fd == d->note_listener)
+    {
+        note_accept(d);
+    }
+    else if (fd == d->note_fd)
+    {
+        note_read(d);
     }
     else if (fd == d->im_listen)
     {
@@ -2130,6 +2370,8 @@ int main(int argc, char** argv)
         im_listen(&d);
     }
 #endif
+    note_listen(&d);
+    d.space_due = gui_now_ms() + 1000;
     tick(&d); /* the clock, the settings and the network before the first frame */
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
     const gui_layer_options panel = {
@@ -2184,6 +2426,12 @@ int main(int argc, char** argv)
         status = 0;
     }
     im_drop(&d);
+    note_close(&d);
+    if (d.note_listener >= 0)
+    {
+        close(d.note_listener);
+        unlink(d.notify_address.sun_path);
+    }
     if (d.im_listen >= 0)
     {
         close(d.im_listen);

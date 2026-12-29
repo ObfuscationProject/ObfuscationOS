@@ -90,9 +90,23 @@ for at most 50 ms before checking again. If poll returns `ENOMEM` or
 the next DHCP action. It then tries a nonblocking receive so queued offers
 and acknowledgements can advance acquisition and renewal. An interrupt
 returns to the state machine. A permanent wait failure ends acquisition
-or retires the current lease and starts transport recovery. With DHCP
-disabled the static configuration needs no further work and the process
-sleeps until termination.
+or retires the current lease and starts transport recovery.
+
+The default long-running netd also waits for controls on /run/netd.sock,
+including in static mode. A root peer can send OKN1 DHCP or OKN1 FIXED
+ADDRESS/PREFIX GATEWAY with LF. A dash omits the gateway. The prefix is
+1–30 and the addresses must be distinct usable hosts on the same subnet.
+OKN1 OK acknowledges admission. Check /run/netd/state for the applied
+address. DHCP retries use the boot configuration for fallback. Restarting
+netd restores the boot address policy.
+
+Lease information goes to /run/netd/lease.conf. The active resolv.conf
+in that directory initially points there. A root peer can send resolved
+OKR1 DNS followed by one unicast IPv4 address or auto and LF. The service
+switches the link atomically between manual.conf and lease.conf and
+answers OKR1 OK or OKR1 ERROR. Renewal leaves manual DNS in effect.
+The image's /etc/resolv.conf follows the active link. The hosts lookup
+protocol remains local.
 
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness

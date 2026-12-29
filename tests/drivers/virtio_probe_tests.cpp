@@ -1,6 +1,7 @@
 // Run both module entry points against a failing publication and probe.
 #include <ok/core/module_services.hpp>
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cassert>
 #undef OK_NATIVE_MODULE

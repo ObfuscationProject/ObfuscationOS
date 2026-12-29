@@ -1,3 +1,4 @@
+#include "notify.h"
 #include "packages.h"
 
 #include <errno.h>
@@ -56,7 +57,16 @@ static void finish(struct app* app, int failed)
     }
     else
     {
+        int changing = p->page == CHANGING;
         packages_finish(p, failed);
+        if (changing)
+        {
+            gui_notify(
+                failed || p->failed || p->error ? gui_text("Package change failed.", "软件包更改失败。")
+                                                : gui_text("Package change complete.", "软件包更改完成。"),
+                1
+            );
+        }
     }
 }
 

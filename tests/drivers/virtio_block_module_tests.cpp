@@ -1,5 +1,6 @@
 #include "drivers/virtio/block_module.cpp"
 #include "module_shutdown_model.hpp"
+#include "traffic_model.hpp"
 
 #include <cstdlib>
 
@@ -86,6 +87,16 @@ ok::Status ok::native_module_publish_device(
 
 int main()
 {
+    ModuleFile file{};
+    u64 bytes{}, pos{};
+    auto dest = reinterpret_cast<uptr>(&bytes);
+    os::drivers::disk_bytes.add(0xffffffffU);
+    os::drivers::disk_bytes.add(513);
+    if (traffic.read(file, {}, dest, 4, pos) != -22 || pos || traffic.read(file, {}, dest, 8, pos) != 8
+        || bytes != 0x100000200ULL || traffic.read(file, {}, dest, 8, pos) != 0)
+    {
+        return 1;
+    }
     NativeModuleContext context{};
     refuse_registration = true;
     assert(!init(context) && !probes);

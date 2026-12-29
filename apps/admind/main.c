@@ -10,6 +10,7 @@
  * nothing that ran as root outlives the window it was started in.
  */
 #include <ok/syscall.h>
+#include "../init/native_control_client.h"
 #include "../lib/child_events.h"
 #include "../login/lock.h"
 #include "../login/store.h"
@@ -339,6 +340,44 @@ static void run(int fd, uint32_t uid, const struct ad_message* m, char* const* s
     }
 }
 
+/* A control is one request to a fixed local service. No command interpreter. */
+static int forward_control(const char* control)
+{
+    char line[SP_LINE], buffer[2 * SP_LINE];
+    size_t size = strlen(control), used = 0;
+    if (size >= sizeof(line))
+    {
+        return -1;
+    }
+    memcpy(line, control, size);
+    line[size++] = '\n';
+    struct nc_request request = nc_parse(line, size);
+    if (request.operation == NC_START || request.operation == NC_STOP)
+    {
+        struct nc_buffer reply;
+        return nc_exchange(line, size, &reply);
+    }
+    const char* path = !strncmp(control, "OKN1 ", 5)                                          ? "/run/netd.sock"
+                       : !strncmp(control, "OKT1 ZONE ", 10) || !strcmp(control, "OKT1 SYNC") ? "/run/timed.sock"
+                       : !strncmp(control, "OKR1 DNS ", 9)                                    ? "/run/resolved.sock"
+                                                                                              : 0;
+    if (!path)
+    {
+        return -1;
+    }
+    int fd = st_connect_to(path);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    uint64_t now;
+    int ok = !st_clock(&now) && !st_send_all(fd, line, size, now + 1500)
+             && st_read_line(fd, buffer, &used, line, now + 1500) == 8 && !memcmp(line, control, 5)
+             && !memcmp(line + 5, "OK\n", 3);
+    close(fd);
+    return ok ? 0 : -1;
+}
+
 static void serve(int fd, uint32_t uid)
 {
     static char bytes[AD_BYTES];
@@ -353,13 +392,16 @@ static void serve(int fd, uint32_t uid)
         answer(fd, error ? AD_ERROR : AD_OK, 0, error);
         return;
     }
-    if (parsed < 0 || m.kind != AD_AUTH || !uid)
+    int control = !parsed && m.kind == AD_CONTROL;
+    if (parsed < 0 || (!control && (m.kind != AD_AUTH || !uid)) || (control && !!uid != !!m.secret_size))
     {
         ok_password_clear(&m, sizeof(m));
         answer(fd, AD_ERROR, 0, "invalid");
         return;
     }
-    const int granted = check(m.secret, m.secret_size);
+    char command[sizeof(m.control)];
+    memcpy(command, m.control, sizeof(command));
+    const int granted = !uid ? 1 : check(m.secret, m.secret_size);
     ok_password_clear(&m, sizeof(m));
     event("authenticate", uid, "result", granted < 0 ? "failed" : granted ? "ok" : "denied");
     if (granted != 1)
@@ -369,6 +411,12 @@ static void serve(int fd, uint32_t uid)
             pause_ms(DENIAL_MS);
         }
         answer(fd, AD_ERROR, 0, granted ? "accounts" : "denied");
+        return;
+    }
+    if (control)
+    {
+        int error = forward_control(command);
+        answer(fd, error ? AD_ERROR : AD_OK, 0, error ? "failed" : 0);
         return;
     }
     answer(fd, AD_OK, 0, 0);

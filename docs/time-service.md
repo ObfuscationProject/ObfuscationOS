@@ -25,7 +25,7 @@ and root server credentials, and bind every non-error reply PID to that peer.
 A stale socket is reclaimed only after ECONNREFUSED and unchanged checked
 metadata. Live, full-backlog, unsafe or replaced endpoints are refused.
 
-The versioned protocol accepts exactly `OKT1 STATUS\n` or
+The original clock operations accept `OKT1 STATUS\n` or
 `OKT1 SET <seconds> <nanoseconds>\n`. LF is mandatory. Embedded controls,
 noncanonical numbers, extra frames, and buffered suffixes visible before
 dispatch are refused. One connection carries one request. Replies end in
@@ -37,14 +37,26 @@ never renews it. Later arriving bytes cannot revoke an already completed setter.
 It increments before preparing the response, so a lost response can leave a
 successful clock change. Retrying is another request. Restart resets the count;
 direct clock setters bypass it. The value is not a kernel generation, UTC
-provenance, RTC state or persistent history. The service provides no NTP,
-accuracy guarantee, RTC writes, time persistence or power-loss guarantee.
+provenance, RTC state or persistent history. The service makes no accuracy, RTC write, persistence or power-loss guarantee.
 Counter exhaustion is rejected before calling the setter. A transport failure
 does not prove that SET failed; clients should query current status before
 deciding to retry. Successful replies do not wait for logd or persistent I/O.
 Manual epochs are not saved and reapplied on the next boot, when they would be
 stale. A boot without an admitted hardware source may again report realtime
 unavailable. This bounded manual service does not close M7.
+
+Settings also uses two root-only, LF-terminated requests through admind.
+OKT1 ZONE MINUTES takes a signed decimal offset east of UTC from -720
+through 840. The daemon atomically replaces /run/timed.zone with a fixed
+offset TZif record. The desktop image links /etc/localtime there for new programs.
+The panel reloads the record to follow changes without a restart. This
+setting has no seasonal transitions and lasts until reboot.
+
+OKT1 SYNC asks for a single /bin/sntp -a 1 run with the configured server.
+Only one can run at a time. While it runs, timed checks for exit every
+200 ms when otherwise idle. The two controls answer OKT1 OK or OKT1 ERROR
+on a single line. For SYNC, OK means started. /run/timed.sync records
+pending, ok or failed. Direct SNTP setting leaves manual_updates unchanged.
 
 Hosted actual-source tests in `tests/time_service_tests.c` inject syscall faults,
 check descriptor cleanup, strict framing, peer authorization, raw clock errors,

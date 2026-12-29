@@ -141,7 +141,11 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "apps/time/zone.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
+           ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
+           ROOT / "apps/gui/settings/pages.h", ROOT / "apps/gui/settings/system.h",
+           ROOT / "apps/gui/taskmgr/history.h", ROOT / "apps/gui/taskmgr/services.h",
+           ROOT / "apps/init/native_control_protocol.h", ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
@@ -320,7 +324,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     pkg = builder.objects("pkg", [PKG_MAIN], app_flags) + pkg_client + pkg_core
     calc = builder.objects("calc", [CALC_MAIN], app_flags)
     tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
-    tasks = builder.objects("tasks", [TASKS_MAIN], app_flags)
+    tasks = builder.objects("tasks", [TASKS_MAIN], app_flags) + password_client
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
     greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
@@ -412,7 +416,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         image_test = builder.objects("image-tests", [ROOT / "tests/desktop/image_tests.c"], app_flags)
         programs["image_tests"] = builder.link("image_tests", image_test + image + probe, [], system)
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
-        programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core, toolkit, system)
+        programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core + password_client, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)
         programs["logs_client_tests"] = builder.link("logs_client_tests", log_test + logs_core, toolkit, system)
         shell_test = builder.objects("desktop-client", [ROOT / "tests/desktop/desktop_client_tests.c"], app_flags)

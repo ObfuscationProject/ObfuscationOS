@@ -1,3 +1,4 @@
+#include "../lib/publish.h"
 #include "../lib/server_wait.h"
 #include "../resolver/resolver.h"
 
@@ -9,6 +10,26 @@
 static struct rs_hosts hosts;
 static struct rs_workspace workspace;
 static struct rs_server server;
+
+static int configure(const struct rs_request* request)
+{
+    const char* target = "lease.conf";
+    if (strcmp(request->name, "auto"))
+    {
+        char record[32] = "nameserver ";
+        strcpy(record + 11, request->name);
+        strcpy(record + strlen(record), "\n");
+        if (publish_value("/run/netd/manual.conf", record))
+        {
+            return -1;
+        }
+        target = "manual.conf";
+    }
+    /* Renewals replace lease.conf without disturbing a manual choice. */
+    const char* staging = "/run/netd/resolver.new";
+    unlink(staging);
+    return symlink(target, staging) || rename(staging, "/run/netd/resolv.conf");
+}
 
 int main(int argc, char** argv, char** environment)
 {
@@ -24,6 +45,7 @@ int main(int argc, char** argv, char** environment)
     {
         goto done;
     }
+    server.configure = configure;
     for (;;)
     {
         uint64_t now;

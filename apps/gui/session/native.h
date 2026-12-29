@@ -1,6 +1,6 @@
 /* Private stream from one shell generation to the session service. Each
- * command is answered with '+' or '-'. An unsolicited '!' and the fixed
- * launcher ID form one fault event, independent of the reply. */
+ * action gets '+' or '-'. A fixed launcher ID follows '!' for a fault
+ * and '?' for the answer to an identity query. */
 #ifndef OK_SESSION_NATIVE_H
 #define OK_SESSION_NATIVE_H
 
@@ -12,7 +12,8 @@ enum
     NATIVE_LOCK,
     NATIVE_LOGOUT,
     NATIVE_REBOOT,
-    NATIVE_SHUTDOWN
+    NATIVE_SHUTDOWN,
+    NATIVE_IDENTIFY
 };
 
 struct native_fault
@@ -22,7 +23,7 @@ struct native_fault
 
 struct native_command
 {
-    uint32_t action, shot; /* nonzero only for a shell Print press */
+    uint32_t action, shot; /* Print mode for RUN, kernel peer PID for IDENTIFY */
     char exec[256], id[32];
 };
 

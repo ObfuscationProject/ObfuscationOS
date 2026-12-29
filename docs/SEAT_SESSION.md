@@ -155,6 +155,17 @@ still succeeds. After 3 s seatd hands the seat on anyway and logs
 `exit-unconfirmed`; the kernel already ended the lease at exit, so the next
 ACQUIRE succeeds (and would report EBUSY if it had not).
 
+### Seat preferences
+
+The first message on an ordinary connection can be OKSEAT1 KEYBOARD,
+MOUSE or DEFAULTS followed by first=A second=B. Both fields are required.
+A is 0 or 1. B is 0 through 2 for keyboard repeat or wheel speed, and
+0 or 1 for log files. The two defaults independently choose Editor or
+Logs for text and log files. seatd takes the UID from SO_PEERCRED and
+publishes the two digits under /run/seat-UID.keyboard, .mouse or .defaults.
+One OK or ERROR ends the connection. Registration and switch authority
+are unchanged. Clients reload input on focus and Files checks on open.
+
 ## sessiond
 
 Before anything else starts, sessiond opens a native child event descriptor

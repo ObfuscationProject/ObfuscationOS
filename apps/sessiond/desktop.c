@@ -665,6 +665,25 @@ static void listen_to_shell(const struct pr_launch* like, uint64_t now)
     }
     switch (ask.message.action)
     {
+        case NATIVE_IDENTIFY:
+        {
+            struct native_fault identity = {.tag = '?'};
+            for (unsigned i = 0; like && i < APPLICATIONS; i++)
+            {
+                if (session.apps[i].pid > 0 && (uint32_t)session.apps[i].pid == ask.message.shot)
+                {
+                    strcpy(identity.id, session.apps[i].id);
+                    break;
+                }
+            }
+            ask.used = 0;
+            memset(&ask.message, 0, sizeof(ask.message));
+            if (st_send(shell.fd, &identity, sizeof(identity)) != sizeof(identity))
+            {
+                stop(&shell, "channel");
+            }
+            break;
+        }
         case NATIVE_RUN:
             if (run(like, now) < 0)
             {

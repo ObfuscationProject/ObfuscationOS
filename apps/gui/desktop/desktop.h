@@ -132,6 +132,7 @@ typedef struct dk_panel
     struct tm now;
     int net;
     int sound, volume, muted;
+    int unread, quiet;
     char im[16]; /* the input method's label, "": none */
     int open;    /* The panel hit whose popup is shown */
 } dk_panel;
@@ -229,6 +230,40 @@ typedef struct dk_notice
     char title[96], body[160];
     int fault, pressed;
 } dk_notice;
+
+enum
+{
+    DK_NOTICES = 16,
+    DK_VISIBLE = 5
+};
+
+typedef struct dk_item
+{
+    dk_notice notice;
+    char reopen[32];
+} dk_item;
+
+typedef struct dk_inbox
+{
+    dk_item items[DK_NOTICES];
+    int count, selected, quiet;
+    uint64_t since;
+    unsigned posted;
+
+    struct
+    {
+        char id[32];
+        uint64_t since;
+        unsigned count;
+    } senders[DK_NOTICES];
+} dk_inbox;
+
+int dk_post_allowed(dk_inbox* box, const char* id, uint64_t now);
+int dk_post_parse(const char* line, size_t length, char body[160], int* reopen);
+void dk_remember(dk_inbox* box, const dk_notice* notice, const char* reopen);
+void dk_remove(dk_inbox* box);
+void dk_inbox_draw(const dk_inbox* box, const dk_fonts* fonts, gui_canvas* canvas);
+int dk_low_space(int low, uint64_t available, uint64_t total);
 
 enum dk_action
 {

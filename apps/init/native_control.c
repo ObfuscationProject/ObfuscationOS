@@ -188,8 +188,9 @@ void nc_dispatch(
         }
     }
     /* Authenticate mutation before revealing its target or changing graph state. */
-    if ((request.operation == NC_RESTART || request.operation == NC_QUIESCE || request.operation == NC_HALT
-         || request.operation == NC_REBOOT || request.operation == NC_POWEROFF)
+    if ((request.operation == NC_START || request.operation == NC_STOP || request.operation == NC_RESTART
+         || request.operation == NC_QUIESCE || request.operation == NC_HALT || request.operation == NC_REBOOT
+         || request.operation == NC_POWEROFF)
         && uid != 0)
     {
         nc_error(reply, "denied");
@@ -269,6 +270,33 @@ void nc_dispatch(
         nc_text(reply, " deadline_ms=");
         nc_number(reply, lifecycle->deadline_ms);
         nc_text(reply, "\nEND\n");
+    }
+    else if (request.operation == NC_START || request.operation == NC_STOP)
+    {
+        struct sg_service* service = &graph->services[index];
+        int start = request.operation == NC_START;
+        if (graph->failed || graph->stopping || lifecycle->failed
+            || (start ? service->phase != SG_STOPPED
+                      : service->phase != SG_READY && service->phase != SG_STARTING && service->phase != SG_WAIT))
+        {
+            nc_error(reply, "busy");
+            return;
+        }
+        nc_text(reply, NC_PREFIX "ACCEPTED ");
+        nc_identity(reply, graph, index);
+        nc_text(reply, "\nEND\n");
+        if (start)
+        {
+            service->phase = SG_WAIT;
+            service->next_ms = now;
+            service->failures = 0;
+        }
+        else
+        {
+            /* Only this service stays down. Dependents wait for its next generation. */
+            sg_retire(service, SG_SHUTDOWN, now);
+        }
+        sg_settle(graph, now);
     }
     else if (request.operation == NC_RESTART)
     {

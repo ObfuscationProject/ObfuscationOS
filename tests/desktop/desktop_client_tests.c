@@ -510,6 +510,66 @@ static void faults(struct desktop* d)
     d->entry_count = 0;
 }
 
+static void notification_channel(struct desktop* d)
+{
+    d->inbox = (dk_inbox){.quiet = 1};
+    d->entry_count = 1;
+    d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit"};
+    const char request[] = "OKNOTE1 O finished\n";
+#ifdef OK_GUI_NATIVE
+    int channel[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+    d->control = channel[0];
+#else
+    d->programs.count = 1;
+    d->programs.children[0] = (pg_child){.pid = 77, .entry = 0};
+#endif
+    for (int i = 0; i < 2; i++)
+    {
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+        d->note_fd = pair[0];
+        d->note_pid = i ? 77 : 78;
+        d->note_deadline = ms + 100;
+        assert(write(pair[1], request, 5) == 5);
+        note_read(d);
+        assert(d->note_used == 5 && !d->inbox.count);
+        assert(write(pair[1], request + 5, sizeof(request) - 6) == sizeof(request) - 6);
+        note_read(d);
+        close(pair[1]);
+#ifdef OK_GUI_NATIVE
+        struct native_command query;
+        assert(read(channel[1], &query, sizeof(query)) == sizeof(query));
+        assert(query.action == NATIVE_IDENTIFY && query.shot == (unsigned)d->note_pid);
+        struct native_fault reply = {.tag = '?'};
+        if (i)
+        {
+            strcpy(reply.id, "editor");
+        }
+        assert(write(channel[1], &reply, sizeof(reply)) == sizeof(reply));
+        session_reply(d);
+        session_reply(d);
+#endif
+        assert(d->inbox.count == i && !d->surfaces[SURFACE_NOTICE].layer);
+    }
+    assert(!strcmp(d->inbox.items[0].reopen, "editor") && !strcmp(d->inbox.items[0].notice.body, "finished"));
+    open_popup(d, SURFACE_INBOX);
+    struct surface* inbox = &d->surfaces[SURFACE_INBOX];
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_CHAR, .utf8 = {'d'}});
+    assert(!d->inbox.quiet && !d->panel.unread);
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_DELETE});
+    surface_key(inbox, &(gui_key){.pressed = 1, .sym = GUI_KEY_ESCAPE});
+    assert(!inbox->layer && !d->inbox.count);
+#ifdef OK_GUI_NATIVE
+    close(channel[0]);
+    close(channel[1]);
+    d->control = -1;
+#else
+    d->programs.count = 0;
+#endif
+    d->entry_count = 0;
+}
+
 static void fixture_file(FILE* info, const char* path, unsigned mode, const void* data, size_t size)
 {
     char name[160], hex[65];
@@ -831,6 +891,7 @@ int main(int argc, char** argv)
     deny_watch = 0;
     idle(d);
     faults(d);
+    notification_channel(d);
     store_menu(d);
     panel_click(d);
     leave(d);

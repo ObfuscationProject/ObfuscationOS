@@ -57,6 +57,7 @@ static int test_clock(clockid_t id, struct timespec* now)
     assert(id == CLOCK_MONOTONIC);
     if (clock_error)
     {
+        *now = (struct timespec){0};
         errno = EIO;
         return -1;
     }
@@ -111,6 +112,22 @@ static ssize_t test_recv(int fd, void* bytes, size_t size, int flags)
 
 int main(void)
 {
+    struct config boot = {0}, changed = {0};
+    const char* fixed = "OKN1 FIXED 192.0.2.5/24 192.0.2.1\n";
+    assert(control_parse(fixed, strlen(fixed), 1000, &boot, &changed) < 0);
+    assert(!control_parse(fixed, strlen(fixed), 0, &boot, &changed));
+    assert(!changed.dhcp && changed.prefix == 24 && changed.address[3] == 5 && changed.have_gateway);
+    const char* bad[] = {
+        "OKN1 FIXED 192.0.2.5/24 192.0.3.1\n",
+        "OKN1 FIXED 192.0.2.0/24 -\n",
+        "OKN1 FIXED 192.0.2.1/33 -\n",
+        "OKN1 DHCP\nOKN1 DHCP\n"
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); ++i)
+    {
+        assert(control_parse(bad[i], strlen(bad[i]), 0, &boot, &changed) < 0 && !changed.dhcp);
+    }
+    assert(!control_parse("OKN1 DHCP\n", 10, 0, &boot, &changed) && changed.dhcp);
     expected_fd = expected_timeout = -1;
     assert(!wait_dhcp(-1, NULL));
     poll_error = EAGAIN;

@@ -62,6 +62,24 @@ long ok_syscall_ret(long n)
     abort();
 }
 
+int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
+{
+    assert(!strcmp(scenario, "service") && (caller ? checks == 1 && locks == 2 : !checks));
+    static const char expected[] = NC_PREFIX "STOP timed\n";
+    assert(size == sizeof(expected) - 1 && !memcmp(request, expected, size));
+    return 0;
+}
+
+int ok_socket(int domain, int type, int protocol)
+{
+    abort();
+}
+
+int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t length)
+{
+    abort();
+}
+
 int ad_execute(char* const* argv, const char* term)
 {
     abort();

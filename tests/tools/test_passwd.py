@@ -45,7 +45,7 @@ class PasswordWorker(unittest.TestCase):
                         "-ffunction-sections", "-Wl,--gc-sections,--wrap=fork,--wrap=clock_nanosleep",
                         "-Wl,--wrap=ok_password_verify,--wrap=getrandom", "tests/tools/passwd_worker.c",
                         "tests/tools/account_store_host.c", "apps/admind/protocol.c", "apps/admind/change.c",
-                        "apps/seat/seat_transport.c", "apps/login/users.c", "apps/login/accounts.c",
+                        "apps/seat/seat_transport.c", "apps/seat/seat_protocol.c", "apps/login/users.c", "apps/login/accounts.c",
                         "apps/login/system_users.c", "apps/login/password.c", *objects, "-o", cls.worker],
                        check=True, cwd=ROOT)
         cls.original = registry(record(verifier=verifier(b"before")), BOB)
@@ -71,8 +71,22 @@ class PasswordWorker(unittest.TestCase):
         result = subprocess.run([self.worker, str(uid), scenario], cwd=self.root, capture_output=True,
                                 input=b"OKADMIN1 " + line + b"\n", check=True, timeout=30)
         reply = "ERROR code=" + error if error else "OK"
-        self.assertEqual(result.stdout, ("OKADMIN1 " + reply + "\n").encode())
+        audit = ""
+        if line.startswith(b"CONTROL ") and error != "invalid":
+            outcome = "denied" if error == "denied" else "ok"
+            audit = f"OK_ADMIN event=authenticate uid={uid} result={outcome}\n"
+        self.assertEqual(result.stdout, (audit + "OKADMIN1 " + reply + "\n").encode())
         self.assertFalse(result.stderr)
+
+    def test_service_authority(self):
+        command = b" OK_INIT_CONTROL 1 STOP timed"
+        self.request(1000, b"CONTROL secret=-" + command, "invalid")
+        self.request(0, b"CONTROL secret=61" + command, "invalid")
+        self.request(0, b"CONTROL secret=- OK_INIT_CONTROL 1 POWEROFF", "failed")
+        self.request(0, b"CONTROL secret=-" + command, scenario="service")
+        self.put(self.admin, self.administrator.replace(bytes(range(32)).hex().encode(), verifier(b"abc").hex().encode()))
+        self.request(1000, b"CONTROL secret=61" + command, "denied")
+        self.request(1000, b"CONTROL secret=616263" + command, scenario="service")
 
     def test_self_and_denials(self):
         for uid, current in ((1000, b"wrong"), (1001, b"before")):

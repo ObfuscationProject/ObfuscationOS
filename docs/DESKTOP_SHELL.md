@@ -263,6 +263,30 @@ It reads a changed network report even if the size stayed the same.
 The next clock minute, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
 
+### Notifications
+
+Click the panel clock or press Ctrl+Alt+N in an okgui window. F8 works
+from a shell menu. Up and Down browse the 16 most recent messages.
+Enter reopens the sender when offered, Delete dismisses one and Esc closes
+the list. D toggles Do not disturb. It suppresses popups while retaining
+history. Gold beside the clock marks unread messages and grey marks quiet
+mode. Both history and quiet mode belong to the current session.
+
+Programs call GUI helper gui_notify in lib/gui/notify.h. The per-user
+stream socket at $XDG_RUNTIME_DIR/notify.sock accepts one line per connection.
+Send OKNOTE1, a space, O to offer reopening or - for no action, a space,
+1–159 bytes of UTF-8 message and LF. The shell drops controls, invalid
+UTF-8, unmatched peers and incomplete requests after 500 ms. It takes the
+UID and PID from SO_PEERCRED and resolves the launcher from its child table
+on Wayland or the private sessiond channel on native windows. The client
+supplies neither a display name nor a command. Each launcher gets four
+messages per ten-second window and the desktop admits sixteen overall.
+Delivery is best effort. OKNOTE1 PANEL opens the history from the toolkit.
+
+Package changes and screenshot saves post results. Program faults use
+the same history. The shell checks free space on / once a minute. It warns
+at 5% available or below and rearms above 10%.
+
 ### Program faults
 
 A launcher child that dies from SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE

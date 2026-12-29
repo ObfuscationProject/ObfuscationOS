@@ -727,7 +727,13 @@ static void parser_tests(void)
     assert(rs_name_normalize(maximum, 64, name) < 0);
     assert(rs_query_normalize("127.1", 5, name) < 0 && rs_query_normalize("001.2.3.4", 9, name) < 0);
 
-    const char* valid[] = {"OKR1 STATUS\n", "OKR1 LOOKUP localhost\n", "OKR1 LOOKUP 255.0.1.2\n"};
+    const char* valid[] = {
+        "OKR1 DNS auto\n",
+        "OKR1 DNS 192.0.2.53\n",
+        "OKR1 STATUS\n",
+        "OKR1 LOOKUP localhost\n",
+        "OKR1 LOOKUP 255.0.1.2\n"
+    };
     struct rs_request request;
     for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
     {
@@ -744,6 +750,9 @@ static void parser_tests(void)
     const char* folded = "OKR1 LOOKUP LOCALHOST.\n";
     assert(rs_request_parse(folded, strlen(folded), &request) == 1 && !strcmp(request.name, "localhost"));
     const char* bad[] = {
+        "OKR1 DNS 300.1.2.3\n",
+        "OKR1 DNS auto 1\n",
+        "OKR1 DNS 0.0.0.0\n",
         "OKR1 STATUS\r\n",
         "OKR1 STATUS\nx",
         "OKR1 STATUS\nOKR1 STATUS\n",
@@ -1647,8 +1656,33 @@ static void cli_entry_tests(void)
     assert(resolver_cli_main(2, status) == 1 && !cli_output_size);
 }
 
+static int configured;
+
+static int apply_change(const struct rs_request* request)
+{
+    assert(request);
+    ++configured;
+    return 0;
+}
+
+static void configuration_tests(void)
+{
+    for (int user = 1; user >= 0; --user)
+    {
+        struct rs_server server;
+        start(&server, "OKR1 DNS auto\n");
+        peer_uid = user;
+        server.configure = apply_change;
+        assert(!step(&server, 101) && !step(&server, 102));
+        const char* expected = user ? "OKR1 ERROR\n" : "OKR1 OK\n";
+        assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
+        finish(&server);
+    }
+}
+
 int main(void)
 {
+    configuration_tests();
     parser_tests();
     hosts_parser_tests();
     file_admission_tests();

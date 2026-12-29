@@ -645,7 +645,14 @@ static struct ts_reply response(void)
 static void parser_tests(void)
 {
     struct ts_request request;
-    const char* valid[] = {"OKT1 STATUS\n", "OKT1 SET 0 0\n", "OKT1 SET 8277292035 999999999\n"};
+    const char* valid[] = {
+        "OKT1 ZONE -720\n",
+        "OKT1 ZONE 840\n",
+        "OKT1 SYNC\n",
+        "OKT1 STATUS\n",
+        "OKT1 SET 0 0\n",
+        "OKT1 SET 8277292035 999999999\n"
+    };
     for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); ++i)
     {
         size_t size = strlen(valid[i]);
@@ -659,6 +666,10 @@ static void parser_tests(void)
         assert(frame.size == size && !memcmp(frame.bytes, valid[i], size));
     }
     const char* bad[] = {
+        "OKT1 ZONE -721\n",
+        "OKT1 ZONE 841\n",
+        "OKT1 ZONE 20x\n",
+        "OKT1 SYNC 1\n",
         "OKT1 STATUS\r\n",
         "OKT1 STATUS\nx",
         "OKT1 STATUS\nOKT1 STATUS\n",
@@ -1256,8 +1267,37 @@ static void client_tests(void)
     }
 }
 
+static int configured;
+
+static int apply_change(const struct ts_request* request)
+{
+    assert(request);
+    ++configured;
+    return 0;
+}
+
+static void configuration_tests(void)
+{
+    for (int user = 1; user >= 0; --user)
+    {
+        struct ts_server server;
+        start(&server, "OKT1 ZONE -720\n");
+        peer_uid = user;
+        server.configure = apply_change;
+        assert(!step(&server, 101) && !step(&server, 102));
+        const char* expected = user ? "OKT1 ERROR\n" : "OKT1 OK\n";
+        assert(configured == !user && output_size == strlen(expected) && !memcmp(output, expected, output_size));
+        finish(&server);
+    }
+}
+
 int main(void)
 {
+    unsigned char zone[TS_ZONE_SIZE];
+    assert(!ts_zone_encode(-210, zone) && !memcmp(zone, "TZif", 4) && !strcmp((char*)zone + 50, "-0330"));
+    assert(!memcmp(zone + 44, "\xff\xff\xce\xc8", 4));
+    assert(!ts_zone_encode(840, zone) && !strcmp((char*)zone + 50, "+1400") && ts_zone_encode(841, zone) < 0);
+    configuration_tests();
     parser_tests();
     dispatch_tests();
     server_tests();

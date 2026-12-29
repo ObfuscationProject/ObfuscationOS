@@ -5,4 +5,10 @@ In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S t
 Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.	按 Ctrl+C 复制，按 Ctrl+V 粘贴。在终端中使用这两个快捷键时还要按住 Shift。
 Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.	按 Ctrl+空格键切换拼音输入法。输入拼音后按空格键选择第一个候选字。
 Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.	打开设置更改语言、壁纸或密码。使用电源菜单锁屏、注销或关机。
+In Task Manager, use Ctrl+T for the tree and Ctrl+G to change processor. Select a row for details. Delete asks to end it. Ctrl+P asks to stop or continue it.	在任务管理器中按 Ctrl+T 切换树形视图，按 Ctrl+G 切换处理器。选中进程查看详情。按 Delete 请求结束，按 Ctrl+P 请求停止或继续。
+Ctrl+S opens Services. Select a service, then Tab to Start or Stop. Enter the administrator password if asked. Esc goes back.	按 Ctrl+S 打开服务。选中服务后按 Tab 移到启动或停止。如有提示，请输入管理员口令。按 Esc 返回。
+In Settings, choose System and use the arrows and Enter to open a page. Tab moves between controls. Use Left and Right to choose, then Apply. Changes here last until restart.	在设置中选择系统，用方向键选择页面并按回车打开。按 Tab 切换控件，按左右键选择，然后点应用。这里的更改在重启前有效。
+Network offers DHCP, a fixed IPv4 address with prefix and optional gateway, or DNS. Clear DNS for automatic selection. Date and time uses minutes east of UTC. Sync now requests one time check.	网络支持 DHCP、带前缀的固定 IPv4 地址及可选网关，也可指定 DNS。清空 DNS 以自动选择。日期和时间使用相对 UTC 的分钟偏移量，向东为正。立即同步会校时一次。
+Set keyboard layout and repeat, wheel direction and speed, or the default readers for text and logs. Storage shows disk and home usage. About lists hardware and licences. Sound and Display are on the first page.	可以设置键盘布局和重复、滚轮方向和速度，以及文本和日志的默认阅读程序。存储显示磁盘和主目录用量，关于列出硬件和许可证。声音和显示器在首页。
+Click the clock or press Ctrl+Alt+N for notifications. Use Up and Down to select, Enter to reopen the sender when offered, Delete to dismiss and Esc to close. D switches Do not disturb on or off. The last 16 messages are kept until logout.	点击时钟或按 Ctrl+Alt+N 查看通知。上下键选择，有打开操作时按回车重新启动发送程序。按 Delete 删除，按 Esc 关闭。按 D 切换免打扰，保留最近 16 条通知，注销时清除。
 Press Ctrl+Q to close this guide.	按 Ctrl+Q 关闭本指南。

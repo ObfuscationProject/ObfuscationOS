@@ -1,5 +1,7 @@
 /* The service routes physical keys. The program owns translation and repeat. */
 #include "../../audio/audio.h"
+#include "notify.h"
+#include "seat_options.h"
 #include "window.h"
 
 #include <stdlib.h>
@@ -25,6 +27,10 @@ static void cancel_buttons(gui_window* window)
 static void focus(gui_window* window, int focused, uint32_t mods)
 {
     int changed = focused != window->focused;
+    if (focused)
+    {
+        gui_seat_refresh(&window->repeat);
+    }
     window->focused = focused;
     window->mods = focused ? mods : 0;
     window->press = 0;
@@ -157,7 +163,8 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             break;
         case OK_WINDOW_EVENT_KEY:
         {
-            if (!value[1] && window->repeat.held && window->repeat.code == (uint32_t)value[0]
+            if (!value[1] && window->repeat.held
+                && window->repeat.code == gui_seat_code(&window->repeat, (uint32_t)value[0])
                 && window->repeat_serial != event->serial)
             {
                 break;
@@ -172,13 +179,16 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             }
             gui_key key;
             window->mods = window->focused ? modifiers(event->modifiers) : 0;
-            gui_key_translate(value[0], window->mods, value[1], &key);
+            gui_key_translate(gui_seat_code(&window->repeat, (uint32_t)value[0]), window->mods, value[1], &key);
             gui_repeat_input(&window->repeat, window->handlers.widgets, &key, gui_now_ms());
             if (window->repeat.held && window->repeat.code == key.code)
             {
                 window->repeat_serial = event->serial;
             }
-            native_key(window, &key);
+            if (!gui_notify_key(&key))
+            {
+                native_key(window, &key);
+            }
             gui_wipe(&key, sizeof(key));
             break;
         }
@@ -213,7 +223,7 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             {
                 /* The service counts up; widgets count down. */
                 int steps = value[0] < -32767 ? -32767 : value[0] > 32767 ? 32767 : value[0];
-                window->handlers.wheel(window->user, value[2], value[3], -steps);
+                window->handlers.wheel(window->user, value[2], value[3], gui_seat_scroll(&window->repeat, -steps));
             }
             break;
     }

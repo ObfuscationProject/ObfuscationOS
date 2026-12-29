@@ -2,6 +2,7 @@
 #include "prefs.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define SECTION_NAMES (GUI_CONTENT_Y + 16)
@@ -13,6 +14,8 @@ static const char* text(const prefs_app* app, const char* en, const char* zh)
 {
     return app->chinese ? zh : en;
 }
+
+#include "pages.h"
 
 static int save(prefs_app* app, const char* key, const char* value)
 {
@@ -103,7 +106,7 @@ static void show_page(prefs_app* app, int display)
     gui_ui_pointer_cancel(&app->ui);
     app->display_page = display;
     app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
-        app->display->visible = app->password->visible = !display;
+        app->display->visible = app->system->visible = app->password->visible = !display;
     app->sizes->visible = app->apply->visible = app->back->visible = display;
     gui_focus(&app->ui, display ? (app->apply->disabled ? app->back : app->sizes) : app->display);
     app->ui.dirty = 1;
@@ -143,7 +146,7 @@ static void password_action(gui_widget* widget, int index, void* user)
         prefs_clear_password(app);
         app->password_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
-            app->sound->visible = app->display->visible = app->password->visible = !open;
+            app->sound->visible = app->display->visible = app->system->visible = app->password->visible = !open;
         app->change->visible = app->cancel->visible = open;
         for (int i = 0; i < 3; ++i)
         {
@@ -242,7 +245,7 @@ static void sound_action(gui_widget* widget, int index, void* user)
         gui_ui_pointer_cancel(&app->ui);
         app->sound_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
-            app->sound->visible = app->display->visible = app->password->visible = !open;
+            app->sound->visible = app->display->visible = app->system->visible = app->password->visible = !open;
         app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
             app->notices->visible = app->sound_back->visible = open;
         if (open)
@@ -420,6 +423,8 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     int y = app->done->y;
     app->display = gui_button(ui, left, y, 92, 30, text(app, "Display", "显示器"), page_action, app);
     app->sound = gui_button(ui, left + 100, y, 84, 30, text(app, "Sound", "声音"), sound_action, app);
+    app->system =
+        gui_button(ui, right - 88, SECTION_WALLPAPER + 44, 88, 32, text(app, "System", "系统"), system_action, app);
     app->password = gui_button(ui, left + 192, y, 108, 30, text(app, "Password", "口令"), password_action, app);
     for (int i = 0; i < 3; ++i)
     {
@@ -471,6 +476,10 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     }
     app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
         app->notices->visible = app->sound_back->visible = 0;
+    if (system_init(app, left, right, y))
+    {
+        return -1;
+    }
     app->apply->primary = 1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
@@ -522,6 +531,11 @@ void prefs_key(prefs_app* app, const gui_key* key)
     {
         prefs_clear_password(app);
         app->quit = 1;
+        return;
+    }
+    if (app->page && key->sym == GUI_KEY_ESCAPE)
+    {
+        system_action(app->return_button, 0, app);
         return;
     }
     if (app->sound_page && key->sym == GUI_KEY_ESCAPE)
@@ -583,7 +597,42 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
     app->drawn_trial = app->trial - 1;
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    if (app->sound_page)
+    if (app->page)
+    {
+        heading(app, canvas, SECTION_NAMES, page_title(app, app->page), app->info.summary);
+        if (app->second->visible || app->value->visible)
+        {
+            gui_widget* w = app->second->visible ? app->first : app->value;
+            gui_draw_text(
+                canvas,
+                app->fonts,
+                w->x,
+                w->y - 6,
+                app->first_label,
+                strlen(app->first_label),
+                OK_THEME_TEXT
+            );
+        }
+        if (app->second->visible || app->router->visible)
+        {
+            gui_widget* w = app->second->visible ? app->second : app->router;
+            gui_draw_text(
+                canvas,
+                app->fonts,
+                w->x,
+                w->y - 6,
+                app->second_label,
+                strlen(app->second_label),
+                OK_THEME_TEXT
+            );
+        }
+        if (app->admin->visible)
+        {
+            const char* label = text(app, "Administrator password", "管理员口令");
+            gui_draw_text(canvas, app->fonts, app->admin->x, app->admin->y - 6, label, strlen(label), OK_THEME_TEXT);
+        }
+    }
+    else if (app->sound_page)
     {
         heading(
             app,

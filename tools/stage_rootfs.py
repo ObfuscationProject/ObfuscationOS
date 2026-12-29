@@ -217,6 +217,8 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
 def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
     """The graphical service graph's device policy, and with a stand-in the
     programs scripts/test_desktop_services.py runs in the session's place."""
+    if not stand_in:
+        (out / "etc/localtime").symlink_to("../run/timed.zone")
     policy = out / "etc/devd.conf"
     policy.write_bytes((project / "config/devd-desktop.conf").read_bytes())
     policy.chmod(0o644)

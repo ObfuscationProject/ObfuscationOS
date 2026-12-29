@@ -62,6 +62,9 @@ class FontSetTests(unittest.TestCase):
         pages = build_desktop.guide_pages()
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        for page in pages.values():
+            for shortcut in ("Ctrl+Alt+N", "Ctrl+T", "Ctrl+G", "Ctrl+P"):
+                self.assertIn(shortcut, page)
         self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
         for native in (True, False):
             sources = build_desktop.source_hashes(native)
@@ -188,7 +191,7 @@ class BackendTests(unittest.TestCase):
             links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
             self.assertIn("passwd", build_desktop.NATIVE_PROGRAMS if sdk else build_desktop.PROGRAMS)
             self.assertIn(ROOT / "apps/passwd/main.c", links["passwd"])
-            for name in ("wlsettings", "passwd"):
+            for name in ("wlsettings", "wltasks", "passwd"):
                 self.assertIn(ROOT / "apps/passwd/client.c", links[name])
                 self.assertIn(ROOT / "apps/admind/protocol.c", links[name])
 
@@ -880,7 +883,7 @@ class RegistryTests(unittest.TestCase):
             self.assertRegex(theme, rf"#define OK_THEME_{token} 0x{value}u\b")
         self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
         import re
-        for source in sorted((ROOT / "apps/gui").rglob("*.c")):
+        for source in sorted((ROOT / "apps/gui").rglob("*.[ch]")):
             self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
                               f"{source} has a colour literal; use theme.h")
 

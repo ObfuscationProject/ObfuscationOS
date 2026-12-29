@@ -17,6 +17,7 @@
  *   OK_SEATD acquired id=N grant=G generation=L | acquire_failed id=N grant=G errno=E
  *   OK_SEATD control=STATUS|SWITCH|REVOKE pid=P uid=U result=ok|CODE
  */
+#include "../lib/publish.h"
 #include "../lib/server_wait.h"
 #include "../login/system_users.h"
 #include "../seat/seat_broker.h"
@@ -306,6 +307,19 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 struct sp_message opened = {.kind = SP_OPENED, .id = c->client};
                 queue(c, &opened);
                 log_client("open", c->client, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
+                return;
+            }
+            case SP_KEYBOARD:
+            case SP_MOUSE:
+            case SP_DEFAULTS:
+            {
+                /* A peer can change only its own applications. */
+                struct text_line path = {0};
+                text_u64(text_add(&path, "/run/seat-"), c->peer.uid);
+                text_add(&path, m->kind == SP_KEYBOARD ? ".keyboard" : m->kind == SP_MOUSE ? ".mouse" : ".defaults");
+                char options[] = {(char)('0' + m->first), (char)('0' + m->second), 0};
+                control_result(c, "OPTIONS", publish_value(path.bytes, options) ? EIO : 0);
+                c->closing = 1;
                 return;
             }
             case SP_STATUS:

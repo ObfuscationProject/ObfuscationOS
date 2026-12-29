@@ -59,6 +59,15 @@ static int test_close(int fd)
 
 static int test_poll(struct pollfd* fds, nfds_t count, int timeout);
 
+#include "../apps/lib/publish.h"
+
+static int test_options(const char* path, const char* value)
+{
+    assert(!strcmp(path, "/run/seat-1001.keyboard") && !strcmp(value, "12"));
+    return 0;
+}
+
+#define publish_value test_options
 #define kill test_kill
 #define close test_close
 #define geteuid() 0
@@ -311,6 +320,10 @@ static int test_poll(struct pollfd* fds, nfds_t count, int timeout)
 
 int main(void)
 {
+    struct connection options = {.fd = 25, .peer = {.uid = 1001}};
+    struct sp_message message = {.kind = SP_KEYBOARD, .first = 1, .second = 2};
+    handle(&options, &message, 0);
+    assert(options.closing && options.queued == 11 && !memcmp(options.output, "OKSEAT1 OK\n", 11));
     for (scenario = BAD_FIRST; scenario <= POLL_EXPIRY; ++scenario)
     {
         polls = closes = received = writable = killed = elapsed = sleeps = 0;

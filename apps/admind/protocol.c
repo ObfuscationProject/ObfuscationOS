@@ -12,6 +12,7 @@ static const struct form
     {"PASSWD current=", AD_PASSWD},
     {"RESET name=", AD_RESET},
     {"AUTH secret=", AD_AUTH},
+    {"CONTROL secret=", AD_CONTROL},
     {"RUN tty=", AD_RUN},
     {"OK", AD_OK},
     {"ERROR code=", AD_ERROR},
@@ -58,6 +59,29 @@ static int secret(const char* text, size_t size, unsigned char* bytes, size_t* l
         bytes[i / 2] = (unsigned char)(high << 4 | low);
     }
     *length = size / 2;
+    return 0;
+}
+
+static int control(const char* text, size_t size, struct ad_message* m)
+{
+    size_t n = 0;
+    while (n < size && text[n] != ' ')
+    {
+        ++n;
+    }
+    if (n == size || n + 1 == size || size - n - 1 >= sizeof(m->control)
+        || (!(n == 1 && *text == '-') && secret(text, n, m->secret, &m->secret_size)))
+    {
+        return -1;
+    }
+    for (size_t i = n + 1; i < size; i++)
+    {
+        if (text[i] < ' ' || text[i] > '~')
+        {
+            return -1;
+        }
+        m->control[i - n - 1] = text[i];
+    }
     return 0;
 }
 
@@ -148,7 +172,8 @@ int ad_parse(const char* line, size_t size, struct ad_message* m)
         const char* rest = text + word;
         const size_t left = length - word;
         const enum ad_kind kind = forms[f].kind;
-        const int bad = kind == AD_AUTH                         ? secret(rest, left, m->secret, &m->secret_size)
+        const int bad = kind == AD_CONTROL                      ? control(rest, left, m)
+                        : kind == AD_AUTH                       ? secret(rest, left, m->secret, &m->secret_size)
                         : kind == AD_PASSWD || kind == AD_RESET ? change(rest, left, m, kind)
                         : kind == AD_RUN                        ? run(rest, left, m)
                         : kind == AD_ERROR                      ? code(rest, left, m)
@@ -213,7 +238,17 @@ size_t ad_encode(const struct ad_message* m, char* out)
     {
         return 0;
     }
-    if (m->kind == AD_AUTH || m->kind == AD_PASSWD || m->kind == AD_RESET)
+    if (m->kind == AD_CONTROL)
+    {
+        if (m->secret_size > AD_SECRET || !m->control[0] || m->control[sizeof(m->control) - 1])
+        {
+            return 0;
+        }
+        at = m->secret_size ? put_secret(out, at, m->secret, m->secret_size) : put(out, at, "-");
+        at = put(out, at, " ");
+        at = put(out, at, m->control);
+    }
+    else if (m->kind == AD_AUTH || m->kind == AD_PASSWD || m->kind == AD_RESET)
     {
         if (!m->secret_size || m->secret_size > AD_SECRET)
         {

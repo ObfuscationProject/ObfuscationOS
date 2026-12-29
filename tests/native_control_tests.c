@@ -477,6 +477,18 @@ static void protocol_policy(void)
         !nc_snapshot(&reply, "provider", &row) && row.pid == 10 && row.generation == 1 && !strcmp(row.phase, "ready")
     );
     assert(!memcmp(&graph, &before, sizeof(graph)));
+    dispatch(&graph, 1000, NC_PREFIX "STOP provider\n", &reply);
+    assert(nc_response(reply.bytes, reply.size) == 1 && !memcmp(&graph, &before, sizeof(graph)));
+    dispatch(&graph, 0, NC_PREFIX "STOP provider\n", &reply);
+    assert(!nc_response(reply.bytes, reply.size) && sg_next(&graph, 1000).token.pid == 11);
+    assert(sg_reaped(&graph, 11, 0, 1001) == 1 && sg_reaped(&graph, 10, 0, 1002) == 0);
+    assert(graph.services[0].phase == SG_STOPPED && graph.services[1].phase == SG_WAIT);
+    assert(sg_next(&graph, 9000).kind == SG_NONE);
+    dispatch(&graph, 1000, NC_PREFIX "START provider\n", &reply);
+    assert(nc_response(reply.bytes, reply.size) == 1 && graph.services[0].phase == SG_STOPPED);
+    dispatch(&graph, 0, NC_PREFIX "START provider\n", &reply);
+    assert(!nc_response(reply.bytes, reply.size) && sg_next(&graph, 10000).token.generation == 2);
+    graph = before;
     dispatch(&graph, 1000, NC_PREFIX "RESTART provider\n", &reply);
     assert(nc_response(reply.bytes, reply.size) == 1);
     assert(!memcmp(&graph, &before, sizeof(graph)));

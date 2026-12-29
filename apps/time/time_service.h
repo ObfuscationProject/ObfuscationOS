@@ -18,6 +18,8 @@
 enum ts_operation
 {
     TS_INVALID,
+    TS_ZONE,
+    TS_SYNC,
     TS_STATUS,
     TS_SET,
     TS_ERROR
@@ -74,6 +76,7 @@ struct ts_client
 
 struct ts_server
 {
+    int (*configure)(const struct ts_request* request);
     int listener, run;
     struct stat socket_identity;
     struct ts_client client;

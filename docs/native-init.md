@@ -307,7 +307,7 @@ mechanisms and admission. This native increment does not complete M7 or M0-M12.
 
 Bounded native control is enabled by default; `--native_init_control=n` disables
 the endpoint. The ordinary application set
-includes `service-ctl status [SERVICE]` and `service-ctl restart SERVICE`.
+includes `service-ctl status [SERVICE]`, plus start, stop and restart with a service name.
 Without an enabled PID1 endpoint the CLI reports a connection error.
 
 The endpoint is `/run/init.sock`, in the root-owned RAM `/run` mounted by the
@@ -320,7 +320,7 @@ status queries; mutation requires the effective UID captured by server-side
 an authentication input.
 
 Each connection carries one ASCII line: `OK_INIT_CONTROL 1 STATUS`, optionally
-followed by a service name, or `OK_INIT_CONTROL 1 RESTART NAME`, terminated by
+followed by a service name, or START, STOP or RESTART followed by a name under the same prefix, terminated by
 LF. Names contain 1–31 letters, digits, underscores or hyphens. Requests are
 smaller than 96 bytes. Full status can list sixteen services, and all
 responses are at most 4,096 bytes. Replies start with
@@ -330,6 +330,12 @@ syntax before printing it. An error response gives the CLI a nonzero exit code.
 The server dispatches at the first buffered LF frame and closes after replying.
 Extra bytes in that same received buffer are rejected. Later bytes cannot cancel
 an already dispatched request, and no second request is processed.
+
+STOP accepts a waiting, starting or ready service. It retires dependents
+and keeps the named service stopped after reap. START accepts only a
+stopped service and returns it to dependency checks with a fresh failure
+budget. Both require UID zero, reject shutdown and return the old identity
+in ACCEPTED. Use STATUS to check the transition.
 
 An accepted restart reports the old PID and generation. It withdraws readiness
 transitively, retires dependents before their provider, and reuses the graph's

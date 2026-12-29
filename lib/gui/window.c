@@ -9,7 +9,9 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
 #include "gui.h"
+#include "notify.h"
 #include "ok-shell-v1-client-protocol.h"
+#include "seat_options.h"
 #include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
@@ -232,6 +234,7 @@ static void keyboard_enter(
     {
         return;
     }
+    gui_seat_refresh(&window->repeat);
     gui_clip_serial(window->clip, serial);
     if (window->handlers.focus)
     {
@@ -286,9 +289,14 @@ static void keyboard_key(
     }
     gui_clip_serial(window->clip, serial);
     gui_key translated;
-    gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    gui_key_translate(
+        gui_seat_code(&window->repeat, key),
+        window->mods,
+        state == WL_KEYBOARD_KEY_STATE_PRESSED,
+        &translated
+    );
     gui_repeat_input(&window->repeat, window->handlers.widgets, &translated, gui_now_ms());
-    if (window->handlers.key)
+    if (!gui_notify_key(&translated) && window->handlers.key)
     {
         window->handlers.key(window->user, &translated);
         gui_repeat_sync(&window->repeat, window->handlers.widgets);
@@ -436,7 +444,12 @@ static void pointer_axis(void* data, struct wl_pointer* pointer, uint32_t time, 
     }
     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && window->handlers.wheel)
     {
-        window->handlers.wheel(window->user, window->pointer_x, window->pointer_y, value > 0 ? 1 : -1);
+        window->handlers.wheel(
+            window->user,
+            window->pointer_x,
+            window->pointer_y,
+            gui_seat_scroll(&window->repeat, value > 0 ? 1 : -1)
+        );
     }
 }
 

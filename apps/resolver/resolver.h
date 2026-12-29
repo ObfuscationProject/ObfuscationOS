@@ -20,6 +20,7 @@
 enum rs_operation
 {
     RS_INVALID,
+    RS_DNS,
     RS_STATUS,
     RS_LOOKUP,
     RS_ERROR
@@ -100,6 +101,7 @@ struct rs_client
 
 struct rs_server
 {
+    int (*configure)(const struct rs_request* request);
     int listener, run;
     struct stat socket_identity;
     struct rs_client client;
