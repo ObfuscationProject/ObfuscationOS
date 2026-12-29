@@ -420,8 +420,14 @@ jobs:
           pkg=build/ports/packages-$ARCH-debug
           python3 -B tools/build_packages.py --arch "$ARCH" --mode debug --musl-build "build/ports/musl-$ARCH-debug" \
             --toolchain "$TOOLCHAIN" --out "$pkg"
+          # Editors start jobs and terminals with /bin/sh, which BusyBox supplies.
+          userland=build/ports/busybox-$ARCH-debug
+          vim=build/ports/vim-$ARCH-debug
           xmake f -y -m debug -a "$ARCH" --kernel_sdk=kernel-sdk --packages_build="$pkg" \
-            --packages_manifest_sha256="$(sha256sum "$pkg/manifest.json" | cut -d' ' -f1)"
+            --packages_manifest_sha256="$(sha256sum "$pkg/manifest.json" | cut -d' ' -f1)" \
+            --userland_build="$userland" \
+            --userland_manifest_sha256="$(sha256sum "$userland/manifest.json" | cut -d' ' -f1)" \
+            --vim_build="$vim" --vim_manifest_sha256="$(sha256sum "$vim/manifest.json" | cut -d' ' -f1)"
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
           out=build/$ARCH/debug
