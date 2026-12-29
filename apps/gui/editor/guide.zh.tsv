@@ -52,3 +52,8 @@ Wait for power off. Closing the machine window cuts power and can lose data.	等
 13 / Alpha limits	13 / 测试版限制
 Keep copies of important files outside this disk. Run only programs you trust. They can read your files. Only one desktop is visible at a time. Network and sound depend on the devices provided.	请在此磁盘以外备份重要文件。 只运行可信的程序。 它们可以读取你的文件。 一次只能显示一个桌面。 网络和声音取决于提供的设备。
 Screenshots are unavailable at login, while locked and on the Wayland desktop. Press Ctrl+Q to close this guide.	登录界面、锁屏时和在 Wayland 桌面上无法截图。 按 Ctrl+Q 关闭本指南。
+14 / Disks	14 / 磁盘
+Open Disks and choose Refresh. Use the arrow keys to select a disk or a numbered partition. Tab moves between actions. Press Enter to choose one.	打开“磁盘”并选择“刷新”。用方向键选择磁盘或带编号的分区。用 Tab 切换操作，用 Enter 确认。
+Choose Mount, then enter the displayed path in Files. Close files and leave that folder before you choose Unmount. Select the disk and choose Eject. Wait for Done before you unplug it.	选择“挂载”，在文件管理器中输入显示的路径。关闭文件并离开该目录，然后选择“卸载”。选中磁盘并选择“弹出”。等到显示“已完成”再拔出磁盘。
+New table replaces all partitions with one empty partition. Formatting erases the selected partition. Back up first. Check the disk name, model and size before you choose Erase data.	“新建分区表”会用一个空分区替换全部分区。格式化会清除选中分区的内容。请先备份。在选择“擦除数据”前核对磁盘名、型号和容量。
+You can cancel before writing starts. Keep the disk connected during writing and flushing. If the disk disappears, refresh and check it before use.	写入前可以取消。写入和同步期间请勿拔出磁盘。如果磁盘消失，请刷新并检查磁盘后再使用。

@@ -315,6 +315,7 @@ private:
         __builtin_memcpy(p.serial, id + 20, 20);
         p.flush = p.extended && (w(83) & (1 << 13)) ? 0xea : w(83) & (1 << 12) ? 0xe7 : 0;
         disk.writable = p.flush != 0;
+        disk.removable = (w(0) & 0xc0) == 0x80;
         for (usize i = 0; i < sizeof(disk.model); ++i)
         {
             disk.model[i] = static_cast<char>(id[54 + (i ^ 1)]);

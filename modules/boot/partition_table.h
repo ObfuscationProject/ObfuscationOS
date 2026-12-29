@@ -11,6 +11,7 @@ struct table_reader
     uint32_t scale, count, partitioned;
     uint8_t header[92];
     uint8_t* entries;
+    uint8_t* readonly;
 };
 
 static const uint8_t linux_partition[16] =
@@ -117,6 +118,10 @@ static inline int table_gpt(struct table_reader* t, int backup)
             ))
         {
             return 0;
+        }
+        if (t->readonly)
+        {
+            t->readonly[t->count - 1] = (disk_le64(e + 48) >> 60) & 1;
         }
     }
     return ~sum == expected;

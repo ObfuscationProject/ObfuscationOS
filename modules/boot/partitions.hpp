@@ -61,7 +61,12 @@ public:
     ok::usize count{};
     bool partitioned{};
 
-    ok::Status read(const drivers::Disk& disk, std::span<const std::byte, 512> boot, uint8_t* header = nullptr)
+    ok::Status read(
+        const drivers::Disk& disk,
+        std::span<const std::byte, 512> boot,
+        uint8_t* header = nullptr,
+        uint8_t* readonly = nullptr
+    )
     {
         table_reader t{};
         t.context = disk.device;
@@ -74,6 +79,7 @@ public:
         t.scale = disk.logical_bytes == 4096 ? 8 : 1;
         t.capacity = disk.device->geometry().block_count / t.scale;
         t.parts = entries.data();
+        t.readonly = readonly;
         int result = table_read(&t, reinterpret_cast<const uint8_t*>(boot.data()));
         count = result == 1 ? t.count : 0;
         partitioned = t.partitioned;

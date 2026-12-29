@@ -17,10 +17,21 @@ struct BlockGeometry
     bool writable{};
 };
 
+struct BlockIoStats
+{
+    u64 errors{};
+};
+
 class BlockDevice
 {
 public:
     virtual ~BlockDevice() = default;
+
+    virtual BlockIoStats io_stats() const
+    {
+        return {};
+    }
+
     virtual Status flush() = 0;
     virtual BlockGeometry geometry() const = 0;
     virtual Status read_blocks(u64, std::span<std::byte>) = 0;

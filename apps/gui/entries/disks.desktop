@@ -1,0 +1,5 @@
+ID=disks
+EXEC=/bin/wldisks
+NAME_KEY=disks
+ICON=app
+ORDER=100

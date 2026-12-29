@@ -11,8 +11,8 @@ into `distro_image` or the fixture images.
 | Module | Sources | Device | Interface |
 | --- | --- | --- | --- |
 | `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v3` |
-| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v2` |
-| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v2` |
+| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v3` |
+| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v3` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
@@ -23,6 +23,12 @@ into `distro_image` or the fixture images.
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
 | `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v8`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
+
+The v3 disk inventory adds an explicit removable flag to each disk.
+AHCI sets it when ATA IDENTIFY word 0 reports removable media with the
+fixed-device bit clear. Other disks default to fixed. Both the inventory
+modules and their boot consumer use the same OS interface declaration.
+This change leaves the Kernel SDK module ABI unchanged.
 
 `module-<name>` object targets compile the sources with the SDK manifest's
 `cxxflags`, `module_cxxflags` and `defines` (and `OS_VIRTIO_POLLING` when

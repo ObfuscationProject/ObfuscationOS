@@ -63,8 +63,10 @@ class FontSetTests(unittest.TestCase):
         self.assertEqual(pages["guide-en.txt"].splitlines()[0], "Desktop quick guide")
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("Disks", pages["guide-en.txt"])
+        self.assertIn("磁盘", pages["guide-zh.txt"])
         for page in pages.values():
-            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 14)])
+            self.assertEqual(re.findall(r"^(\d+) / ", page, re.M), [str(n) for n in range(1, 15)])
             self.assertIn("admin pkg -r http://HOST/PATH update", page)
         shortcuts = r"Ctrl\+(?:Shift\+)?[A-Za-z]+|Page (?:Up|Down)|Backspace|Space|\bF[257]\b"
         for row in build_desktop.GUIDE_ZH.read_text(encoding="utf-8").splitlines():
@@ -245,11 +247,18 @@ class BackendTests(unittest.TestCase):
         self.assertIn("greeter", objects)
         self.assertIn("tasks", objects)
         for call in builder.link.call_args_list:
-            if call.args[0] in ("admin", "audiod", "audioctl", "wavplay"):  # has no window
-                self.assertEqual(call.args[2], [] if call.args[0] in ("admin", "audiod") else ["libokaudio.a"])
+            if call.args[0] in ("admin", "diskctl", "disk-worker", "audiod", "audioctl", "wavplay"):  # has no window
+                self.assertEqual(call.args[2], [] if call.args[0] in ("admin", "diskctl", "disk-worker", "audiod") else ["libokaudio.a"])
                 continue
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
+
+    def test_disks_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertTrue({"wldisks", "diskctl", "disk-worker"} <= set(programs))
+            sources = build_desktop.source_hashes(native)
+            for path in (*build_desktop.DISKS_FILES, build_desktop.ENTRIES / "disks.desktop"):
+                self.assertEqual(sources[path.relative_to(ROOT).as_posix()], build_desktop.wl.digest(path))
 
     def test_package_manager_inputs(self):
         for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
@@ -505,6 +514,9 @@ class AdmissionTests(unittest.TestCase):
             del manifest["files"]["stage/share/applications/calc.desktop"]
             with self.assertRaisesRegex(SystemExit, "calc.desktop"):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            for name in ("wldisks", "diskctl", "disk-worker"):
+                self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wldisks", (out / "usr/share/applications/disks.desktop").read_text())
             self.assertEqual((out / "bin/wlabout").stat().st_mode & 0o777, 0o755)
             self.assertIn("EXEC=/bin/wlabout", (out / "usr/share/applications/about.desktop").read_text())
             self.assertEqual((out / "bin/wlcalc").stat().st_mode & 0o777, 0o755)
@@ -811,11 +823,11 @@ class RegistryTests(unittest.TestCase):
                          {"kernel", "okgui", "toolchain", "native", "linux"})
         self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
         # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
-        # ones); the desktop is the one plain-only entry.
+        # ones); the desktop and Disks are plain-only.
         apps = [entry for entry in entries if entry[1] == "app"]
         for entry in apps:
             self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
-        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop"})
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop", "disks"})
         self.assertEqual(kinds.get("desktop"), "app")
         self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
@@ -829,8 +841,8 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
-            if entry[0] == "desktop":
-                self.assertIn("| desktop | app | 桌面 / Desktop | none (plain only) |", naming)
+            if entry[0] in ("desktop", "disks"):
+                self.assertIn(f"| {entry[0]} | app | {entry[4]} / {entry[5]} | none (plain only) |", naming)
                 continue
             if entry[1] == "app":
                 row = f"| {entry[0]} | app | {entry[4]} / {entry[5]} | {entry[2]} / {entry[3]} |"

@@ -352,6 +352,22 @@ sound depend on the devices provided.
 
 Screenshots are unavailable at login, while locked and on the Wayland desktop.
 Press Ctrl+Q to close this guide.
+
+14 / Disks
+
+Open Disks and choose Refresh. Use the arrow keys to select a disk or a
+numbered partition. Tab moves between actions. Press Enter to choose one.
+
+Choose Mount, then enter the displayed path in Files. Close files and leave
+that folder before you choose Unmount. Select the disk and choose Eject.
+Wait for Done before you unplug it.
+
+New table replaces all partitions with one empty partition. Formatting
+erases the selected partition. Back up first. Check the disk name, model and
+size before you choose Erase data.
+
+You can cancel before writing starts. Keep the disk connected during writing
+and flushing. If the disk disappears, refresh and check it before use.
 <!-- /guide -->
 
 ## Change your password

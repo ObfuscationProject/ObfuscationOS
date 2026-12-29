@@ -71,7 +71,7 @@ protected:
     ~BlockDriver() = default;
 };
 
-inline constexpr std::string_view disks_interface{"os.driver.disks.v2"};
+inline constexpr std::string_view disks_interface{"os.driver.disks.v3"};
 
 struct Disk
 {
@@ -80,6 +80,7 @@ struct Disk
     std::string_view source{};
     ok::u32 logical_bytes{};
     std::string_view model{};
+    bool removable{};
 };
 
 // One retained reference covers all controllers and their disks. The

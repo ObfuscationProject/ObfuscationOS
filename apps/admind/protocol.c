@@ -16,6 +16,7 @@ static const struct form
     {"OK", AD_OK},
     {"ERROR code=", AD_ERROR},
     {"EXIT status=", AD_EXIT},
+    {"DISKS", AD_DISKS},
 };
 
 /* A canonical decimal up to limit; its length, or 0. */

@@ -5,7 +5,9 @@ FAT32 or exFAT whole-volume Virtio disk at `/media`. A release desktop
 requires an [ext4 root](STORAGE.md). The embedded archive remains the system root. Supported ext4
 media continues to replace the system root. Unknown media keeps the archive;
 recognized but invalid FAT media fails boot storage admission without formatting.
-Partition discovery and mounting a second disk are not part of this profile.
+This archive profile handles the whole volume. The installed desktop
+has a separate [removable media path](STORAGE.md#removable-media) for
+additional disks and mounts their volumes under the active user's UID.
 
 `distro_image` requires freshly exported architecture/mode-specific Kernel SDK
 artifacts containing `ok/fs/fat_fs.hpp` and `ok/fs/fat.hpp`. The SDK validator

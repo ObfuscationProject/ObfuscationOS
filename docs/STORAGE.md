@@ -55,6 +55,74 @@ The default is 512. Input volumes must be nonempty and sector aligned.
 The tool prints offsets in native LBAs and refuses to replace an existing file.
 Run filesystem checkers against the corresponding volume.
 
+## Removable media
+
+Use [Disks](DESKTOP_APPS.md#wldisks-appsguidisks) or run these commands as
+the ordinary user on the active seat. Use the name and partition number
+from `diskctl list`. Zero identifies a filesystem on the whole disk.
+
+| Command | Target and effect |
+| --- | --- |
+| `diskctl list` | Disk and partition rows, capacities in bytes, model, filesystem, mount path, free bytes and I/O errors when known |
+| `diskctl mount DISK PART` | Attach the volume at `/media/DISK` for the current user |
+| `diskctl unmount DISK PART` | Close open files and leave the directory first. The owner can then sync and release the volume. |
+| `diskctl eject DISK` | Flush the unmounted device and retire its access for this boot |
+| `diskctl table DISK` | Replace the partition table with one MiB-aligned GPT basic data partition |
+| `diskctl fat32 DISK PART`, `diskctl exfat DISK PART`, `diskctl ext4 DISK PART` | Format a numbered partition, erasing its contents |
+
+Back up first. For table creation or formatting, the CLI prints the disk
+name, model, byte capacity and target, then asks you to type the disk name.
+Keep the device connected until completion. Neither action securely wipes
+old data. An interruption can leave the table or filesystem unusable.
+
+### Inventory and authority
+
+Boot keeps the existing `/run/disks` text format. Optional root-owned
+`/run/disk-infoNN` records add the model, logical sector size, partition
+layout, signatures and the driver's I/O error count at boot. These facts
+can be stale. Mounted free space comes from filesystem statistics when
+available. For unmounted media the worker checks ext4 counters, FAT32
+FSInfo or a bounded exFAT bitmap walk. Unknown free space is distinct
+from a full disk. A missing record leaves a display-only inventory.
+
+On an installed durable root, boot publishes `/run/removableNN` only for
+an explicitly removable, addressable secondary device. AHCI uses the ATA
+removable indication. NVMe and Virtio stay fixed. Being an extra disk
+grants no authority. The bridge uses one permanent VFS attachment at
+`/media`. Its hidden `.infoNN` control and `.rawNN` data files are root-only.
+The raw view checks device identity, geometry, removal, mount state and
+write access on each transfer. It excludes the boot selection and its
+parent device. Its byte range must fit a signed guest word.
+
+[The worker](ADMIN.md#disk-requests) serializes changes under
+`/run/disks.lock`, rescans after confirmation and verifies the extent on
+the open device before writing. A mounted sibling blocks changes to the
+disk. Read-only devices and GPT read-only partitions reject formatting.
+The bridge checks the generation on control operations, re-reads the
+partition at mount and increments the generation on mounts, unmounts and
+raw writes. One removable volume can be mounted at a time. The view
+exposes regular files and directories with owner-only access. Retained
+paths prevent unmount. Eject is logical. The driver does not rescan for
+new hardware after a disconnect.
+
+### Filesystem support
+
+The SDK with `ok/fs/volume.hpp` supplies `mount_volume` for FAT32, exFAT,
+read-only ISO 9660 and ext4. SDK 107 uses the existing FAT and ext4
+providers directly. Its FAT formats use 512-byte sectors on the partition
+view and at most 262144 data clusters. FAT32 needs at least 65525 data
+clusters. The worker requires the exFAT capability for exFAT operations.
+Media ext4 uses the bounded non-journalled profile with 4 KiB blocks,
+extents and up to 32 groups, from 4 MiB through 4 GiB. The installed
+system retains its own journal and shutdown policy.
+
+Formatting checks the partition bounds and verifies writes by reading them
+back. It flushes metadata before publishing the primary boot record or
+superblock. Table creation writes the backup GPT before the primary and
+publishes the protective MBR last. The data GUID keeps the new partition
+out of Linux system-root selection. Use `tests/tools/test_disks.py` for the
+private image cases and the hosted SDK bridge model.
+
 ## Graphical installation
 
 The [live image](INSTALLING.md) uses a separate selection policy. Exactly
@@ -62,7 +130,8 @@ one whole disk must have the `OK-LIVE-1` boot tag and a journalled ext4
 superblock. This is the only disk mounted. Boot publishes root-only RAM
 records in `/run/setup-NN` and reuses the recovery raw nodes for the other
 writable, addressable disks. A fresh `/run/setup-live` identifies the live
-session. Ordinary installations expose no raw disk nodes.
+session. Ordinary installations omit the installer targets and use the separate
+removable bridge above.
 
 Boot and the native helper share `modules/boot/partition_table.h`. The helper
 checks device size, reads the last sector, checks for EOF and rescans after

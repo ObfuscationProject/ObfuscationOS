@@ -637,6 +637,7 @@ struct Sata : Machine<Sata>
                 assert(length == 512);
                 std::memset(data, 0, 512);
                 std::memcpy(data + 54, "eTtsASAT", 8);
+                put(data, busy == 0x100 ? 0x40 : 0x80, 2);
                 put(data + 20, 123 + wrong_serial, 2);
                 put(data + 98, 0x300, 2);
                 put(data + 166, 0x4000 | (lba28 ? 0 : 0x400) | (no_flush ? 0 : 0x3000), 2);
@@ -690,6 +691,7 @@ void sata_tests()
     assert(first.attach(device, device.media[0]).name == "sata32p0");
     const auto sata = second.attach(device, device.media[1]);
     assert(sata.name == "sata32p2" && sata.model.starts_with("TestSATA"));
+    assert(sata.removable && !device.media[0].removable);
     std::array<std::byte, 16384> bytes{}, out{};
     for (usize i = 0; i < bytes.size(); ++i)
     {
@@ -773,7 +775,7 @@ ok::Status ok::native_module_publish_device(
     void* object
 )
 {
-    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v2");
+    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v3");
     if (reject)
     {
         return Status::fault();

@@ -55,7 +55,9 @@ class EntryTests(unittest.TestCase):
     def test_every_program_has_an_entry(self):
         # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
+        installer = (build_desktop.SETUP / "installer.desktop").read_text()
+        launched.update(re.findall(r"^EXEC=(\S+)", installer, re.M))
+        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "diskctl", "disk-worker", "wlime"}
         built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
         self.assertLessEqual(built, launched)
 

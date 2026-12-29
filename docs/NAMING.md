@@ -28,6 +28,7 @@ get no names at all. This project follows the same rule:
   fun name, a pun on the plain name in each language, shows only when the
   user chooses 整活名 in Settings. An app may be plain only: the desktop is
   桌面 / Desktop in both modes, because HarmonyOS's desktop has no name.
+  Disks also keeps its plain name in both modes.
 - **Promoted platform technology** (`platform`): a proper name, shown as-is
   whether fun names are on or not, in the way 方舟 is not called "the
   compiler". Where a reader needs to know what it is, show the plain
@@ -70,7 +71,7 @@ per component, six tab-separated fields: id, kind, name zh, name en, plain
 zh, plain en. For an `app` the name fields are its fun name and the plain
 fields its plain name; for a `platform` or `reserved` entry the name fields
 are the proper name and the plain fields its description. A plain-only
-`app` (the desktop) repeats its plain name in the name fields, so it reads
+`app` (the desktop or Disks) repeats its plain name in the name fields, so it reads
 the same in both modes; the parser needs no special case. okgui reads it
 (`gui_display_name`, `gui_display_name_as`, `gui_display_description`,
 `gui_name_kind_of`; lib/gui/names.c); the compositor's window titles, a
@@ -134,6 +135,7 @@ current settings resolve it, with its kind.
 
 | id | Kind | Plain, the default (zh / en) | Fun, opt-in (zh / en) | Origin of the fun name |
 | --- | --- | --- | --- | --- |
+| disks | app | 磁盘 / Disks | none (plain only) | Use the same name in Help and in the launcher. |
 | desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0010). |
 | installer | app | 安装器 / Installer | 装机 / Setup | 装机 ("install a machine") also reads 装, "put on an act"; "Setup" is both the installer and a set-up (a frame job). |
 | recovery | app | 恢复模式 / Recovery | 回魂模式 / Reincarnation | 回魂 ("the soul returns") shares 回 with 恢复; "Reincarnation": recovery brings a broken system back in a new body. |
@@ -161,15 +163,15 @@ through the joke.
 
 ## In this branch
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg, wldisks and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:
 
 - `test_names` in tests/desktop/unit_tests.c: plain without a settings
-  file, platform names the same in both styles, the desktop plain only,
+  file, platform names the same in both styles, the desktop and Disks plain only,
   every entry in zh and en;
-- the registry's kinds and fields, the plain-only desktop, the 葫芦 / LArk
+- the registry's kinds and fields, the plain-only desktop and Disks, the 葫芦 / LArk
   entries and their capitalization, and the absence of the removed desktop
   name in tests/tools/test_desktop_tools.py;
 - `scenario_names` and `scenario_settings` in tests/desktop/run_host_tests.py;

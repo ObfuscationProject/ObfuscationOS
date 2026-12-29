@@ -222,6 +222,7 @@ struct Media
     u64 blocks{};
     bool writable{};
     char model[40]{};
+    bool removable{};
 
     bool operator==(const Media&) const = default;
 };
@@ -257,7 +258,14 @@ public:
         decimal(controller.io.pci.devfn());
         name_[used++] = Controller::separator;
         decimal(media.id);
-        return {this, {name_, used}, Controller::name, media.bytes, {media_.model, sizeof(media_.model)}};
+        return {
+            this,
+            {name_, used},
+            Controller::name,
+            media.bytes,
+            {media_.model, sizeof(media_.model)},
+            media.removable
+        };
     }
 
     driver::BlockGeometry geometry() const override

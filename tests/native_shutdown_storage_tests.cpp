@@ -818,6 +818,11 @@ void selection(const char* file, unsigned sector)
     assert(disks.root->write_blocks(6, super) && other_disk.last_write == 4096 + 6);
     assert(!disks.root->write_blocks(7, super) && !disks.root->read_blocks(~ok::u64{}, super));
     assert(other_disk.last_write == 4096 + 6 && disks.root->flush());
+    os::boot::media::collect();
+    os::boot::media::publish(vfs, {});
+    const auto& facts = os::boot::media::snapshots[1];
+    assert(vfs.files_data.size() == sizeof(media_info) && facts.count == 2 && facts.number[1] == 2);
+    assert(facts.start[1] == 4096 && facts.fs[1] == FS_EXT4 && (facts.flags & DISK_SYSTEM));
     assert(publish_inventory(vfs, {}) && vfs.files_path == "/run/disks");
     const std::string text(reinterpret_cast<const char*>(vfs.files_data.data()), vfs.files_data.size());
     assert(text == "vda 512 2048 0 0\nnvme40n7 " + std::to_string(sector) + " 8192 1 2\n");

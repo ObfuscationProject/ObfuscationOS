@@ -6,6 +6,7 @@
  * functions over caller memory.
  *
  * client to admind:
+ *   OKADMIN1 DISKS                  one OKD1 media request
  *   OKADMIN1 PASSWD current=HEX new=HEX   the peer's own account
  *   OKADMIN1 RESET name=NAME new=HEX      UID 0 only
  *   OKADMIN1 AUTH secret=HEX         the administrator's password
@@ -49,7 +50,8 @@ enum ad_kind
     AD_RUN,
     AD_OK,
     AD_ERROR,
-    AD_EXIT
+    AD_EXIT,
+    AD_DISKS
 };
 
 struct ad_message
