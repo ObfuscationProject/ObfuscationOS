@@ -49,7 +49,7 @@ class NativeSessionsSdkTests(unittest.TestCase):
         self.assertEqual(consumer.NATIVE_SESSIONS_DEFINES, producer.NATIVE_SESSIONS_DEFINES)
         self.assertEqual(consumer.NATIVE_SESSIONS_HEADERS, producer.NATIVE_SESSIONS_HEADERS)
         self.assertEqual(consumer.NATIVE_SESSIONS_PROFILE, 'bootcpu-serialized-process-group-session-console-pty-jobctl-lifecycle-v4')
-        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 106)
+        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 107)
         self.fixture.test_all_ten_profile_contracts()
 
     def test_manifest_capability_is_required(self):
@@ -79,9 +79,9 @@ class NativeSessionsSdkTests(unittest.TestCase):
         good = self.good_profile
         attacks = [good + good, '#if 0\n' + good + '#endif\n', '/*\n' + good + '*/\n',
                    'const char *decoy = R"(\n' + good + ')";\n',
-                   '#define native_sessions_module_abi 106\n' + good,
-                   good.replace('module_abi = 106', 'module_abi = 72'),
-                   good.replace('module_abi = 106', 'module_abi = 107'),
+                   '#define native_sessions_module_abi 107\n' + good,
+                   good.replace('module_abi = 107', 'module_abi = 72'),
+                   good.replace('module_abi = 107', 'module_abi = 108'),
                    good.replace('pid_bits = 32', 'pid_bits = 64'),
                    good.replace(f'process_capacity = {fixtures.PROCESS_CAPACITY}', 'process_capacity = 0'),
                    good.replace('lifecycle-v4', 'lifecycle-v3'), good.replace('lifecycle-v4', 'lifecycle-v5'),
@@ -113,7 +113,7 @@ class NativeSessionsSdkTests(unittest.TestCase):
                 with self.subTest(macro=name, replacement=replacement):
                     self.refused()
         for minor in (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 23', f'MINOR {minor}'))
+            self.uapi.write_text(self.good_uapi.replace('MINOR 24', f'MINOR {minor}'))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()
@@ -127,7 +127,7 @@ class NativeSessionsSdkTests(unittest.TestCase):
         retained.write_bytes(b'preserved SDK')
         args = argparse.Namespace(headers=self.sdk / 'include', output=output, mode='debug',
                                   arch='x86_64', define=['OK_NATIVE_SIGNAL_RUNTIME'], asflag=[], cxxflag=[])
-        for value in (self.good_profile.replace('module_abi = 106', 'module_abi = 70'),
+        for value in (self.good_profile.replace('module_abi = 107', 'module_abi = 70'),
                       self.good_profile.replace('pty = 1', 'pty = 0')):
             self.profile.write_text(value)
             with self.subTest(profile=value), self.assertRaisesRegex(ValueError, 'native sessions profile'):
