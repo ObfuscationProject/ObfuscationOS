@@ -24,6 +24,21 @@ one operation. Everything below builds on that. Results per profile are in
 `pkg` is built like the network programs: through `tools/musl_cc.py` against
 an admitted musl build, one build per profile, admitted by manifest hash.
 
+### Optional Wayland bridge
+
+The [bridge build](../apps/wayland-bridge/README.md#package) produces
+`wayland-bridge-1.0.okpkg` and a `catalogue` mapping in its manifest.
+Merge that mapping into the product catalogue's `packages` and include the
+archive in the signed seed. Install with `admin pkg install wayland-bridge`
+and log in again. The bridge exports one executable and keeps its keymap
+and licences in the store.
+
+For a disposable full image, `xmake packages-build` accepts
+`--bridge-build=DIR --bridge-manifest-sha256=HEX` together. The builder
+checks the profile, sources, inventory and static executable and signs a
+separate `/srv/bridge` repository with the fixture key. These arguments
+cannot be combined with product keys. Neither route preinstalls the bridge.
+
 ## Package format
 
 ```text

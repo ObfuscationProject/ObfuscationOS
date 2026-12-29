@@ -63,6 +63,8 @@ struct pr_launch
     /* Native windows: `display` is the number of a desktop. */
     char* const* arguments; /* 0: the program alone */
     const char* channel;    /* the variable that names the inherited channel; 0: it closes at exec */
+    const char* wayland;    /* optional socket name on a native desktop */
+    int listen_fd;          /* only the bridge inherits the listener */
 };
 
 /* Sessiond owns these independently of the program it starts in each. */

@@ -399,7 +399,13 @@ BRIDGE += [BRIDGE_DIR / "text.c", ROOT / "lib/gui/canvas.c"]
 BRIDGE_HEADERS = [BRIDGE_DIR / name for name in ("bridge.h", "bridge_protocol.h", "picture.h")]
 BRIDGE_HEADERS += [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/native.h"]
 BRIDGE_PROTOCOLS = ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")
-BRIDGE_FLAGS = ["-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
+BRIDGE_FLAGS = ["-D_POSIX_C_SOURCE=200809L", "-DOK_WAYLAND_BRIDGE", "-I" + str(BRIDGE_DIR), "-ffunction-sections"]
+BRIDGE_LICENCES = {"wayland": "COPYING", "wayland-protocols": "COPYING", "pixman": "COPYING",
+                   "libxkbcommon": "LICENSE", "xkeyboard-config": "COPYING"}
+BRIDGE_NOTICES = {"ObfuscationOS/LICENSE": ROOT / "LICENSE",
+                  **{name + "/NOTICES": ROOT / "ports" / name / "NOTICES"
+                     for name in ("musl", "wayland", "pixman", "libxkbcommon", "xkeyboard-config")}}
+SOFTFP_LICENCES = ("COPYING", "COPYING3", "COPYING.LIB", "COPYING3.LIB", "COPYING.RUNTIME")
 
 
 def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
@@ -412,16 +418,53 @@ def bridge_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None) -> dict:
 
 
 def bridge_inputs() -> dict:
-    files = [*BRIDGE, *BRIDGE_HEADERS, *APP_HEADERS, OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
+    files = [*BRIDGE, *BRIDGE_HEADERS, *BRIDGE_NOTICES.values(), *APP_HEADERS,
+             OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py"]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
+def bridge_licences(stage: Path, trees: dict, musl: Path, softfp: Path | None) -> dict:
+    import xml.etree.ElementTree as ET
+    files = {**BRIDGE_NOTICES, "musl/COPYRIGHT": musl / "sysroot/usr/share/licenses/musl/COPYRIGHT",
+             **{f"{port}/{name}": trees[port] / name for port, name in BRIDGE_LICENCES.items()}}
+    if softfp:
+        files.update({f"gcc-soft-fp/{name}": softfp / "sysroot/usr/share/licenses/gcc-soft-fp" / name
+                      for name in SOFTFP_LICENCES})
+    data = {name: path.read_bytes() for name, path in files.items()}
+    protocols = trees["wayland-protocols"]
+    notices = []
+    for xml in (trees["wayland"] / "protocol/wayland.xml", protocols / "stable/xdg-shell/xdg-shell.xml",
+                protocols / "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+                protocols / "unstable/text-input/text-input-unstable-v3.xml"):
+        blocks = ET.parse(xml).findall("copyright")
+        if not blocks or any(not block.text for block in blocks):
+            raise ValueError(f"missing protocol copyright: {xml}")
+        notices.extend([xml.name, *(block.text.strip() for block in blocks)])
+    data["wayland-protocols/NOTICES"] = ("\n".join(notices) + "\n").encode()
+    hashes = {}
+    for name, content in data.items():
+        path = stage / "share/licenses" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        hashes["stage/share/licenses/" + name] = digest(path)
+    return hashes
+
+
+def bridge_files(arch: str) -> set[str]:
+    licences = {*BRIDGE_NOTICES, "musl/COPYRIGHT", "wayland-protocols/NOTICES",
+                *(f"{port}/{name}" for port, name in BRIDGE_LICENCES.items())}
+    if arch == "mips64":
+        licences.update("gcc-soft-fp/" + name for name in SOFTFP_LICENCES)
+    return {"bin/wayland-bridge", *("share/X11/xkb/" + name for name in STAGED_XKB),
+            *("share/licenses/" + name for name in licences)}
+
+
 def bridge_package(out: Path, arch: str) -> Path:
     import okpkg
     root = out / "stage"
-    expected = {"bin/wayland-bridge", *("share/X11/xkb/" + name for name in STAGED_XKB)}
+    expected = bridge_files(arch)
     for entry in root.rglob("*"):
         if entry.is_symlink() or (not entry.is_dir() and entry.relative_to(root).as_posix() not in expected):
             raise ValueError(f"unexpected bridge package entry: {entry}")
@@ -429,11 +472,16 @@ def bridge_package(out: Path, arch: str) -> Path:
     blob = okpkg.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
                       "Wayland support for native window sessions")
     info = okpkg.parse(blob)
-    if {e["path"] for e in info["entries"] if e["kind"] == "file"} != expected:
+    if {e["path"] for e in info["entries"] if e["kind"] == "file" and e["data"].strip()} != expected:
         raise ValueError("incomplete bridge package")
     package = out / okpkg.package_filename("wayland-bridge", "1.0")
     package.write_bytes(blob)
     return package
+
+
+def bridge_catalogue(package: Path) -> dict:
+    return {package.name: {"sha256": digest(package), "license": "GPL-3.0-only", "notice": "LICENSE",
+                           "recipe": "tools/build_compositor.py", "ports": sorted(BRIDGE_LICENCES)}}
 
 
 def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | None, backend_flags: list[str]) -> dict:
@@ -662,8 +710,10 @@ def command_build(args) -> int:
                 manifest["files"][f"stage/bin/{name}"] = digest(path)
             manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
             if args.bridge:
+                manifest["files"].update(bridge_licences(out / "stage", prepared["trees"], musl, args.softfp_build))
                 package = bridge_package(out, args.arch)
-                manifest["package"] = {"name": package.name, "sha256": digest(package)}
+                manifest["catalogue"] = bridge_catalogue(package)
+                manifest["package"] = {"name": package.name, "sha256": manifest["catalogue"][package.name]["sha256"]}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"

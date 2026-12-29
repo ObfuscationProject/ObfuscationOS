@@ -8,6 +8,12 @@ malformed input is always an error, never ignored.
 
 ## Processes and identities
 
+This contract describes the Wayland desktop. On the default
+[native desktop](../SEAT_SESSION.md#native-windows), sessiond starts
+applications in the user's job. It supplies `OK_DESKTOP` and, only with
+the optional bridge listening, a relative `WAYLAND_DISPLAY` under
+`XDG_RUNTIME_DIR`. Native programs keep using the window service.
+
 | Process | Personality | User | Started by |
 | --- | --- | --- | --- |
 | `seatd`, `sessiond` | native | root | PID1 |

@@ -1,9 +1,11 @@
 #include "desktop.h"
 
+#include <ok/syscall.h>
 #include "../gui/session/native.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "launch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +18,7 @@
 #include <string.h>
 
 #define INPUT_METHOD_PROGRAM "/bin/pinyin"
+#define BRIDGE_PROGRAM "/usr/pkg/bin/wayland-bridge"
 /* The compositor asks here whose the shown desktop is, for the settings'
  * screen size. It serves one manager (apps/window-compositor/controls.hpp). */
 #define USERS_PATH CP_DIRECTORY "/display-users"
@@ -63,7 +66,16 @@ static struct
 } session;
 
 static struct program shell = {.name = "shell", .fd = -1}, engine = {.name = "input-method", .fd = -1},
-                      greeter = {.name = "greeter", .fd = -1};
+                      bridge = {.name = "wayland-bridge", .fd = -1}, greeter = {.name = "greeter", .fd = -1};
+
+static struct
+{
+    int fd;
+    char name[sizeof("wayland-4294967295")];
+    struct ok_sockaddr_un address;
+    uint64_t inode;
+} listener = {.fd = -1};
+
 static int changed; /* GET_DESKTOPS has something new */
 static int no_engine;
 static int served; /* dt_step() may start what the session lacks */
@@ -287,13 +299,17 @@ void dt_greeter_started(pid_t pid, int channel, uint64_t now)
 
 int dt_exited(pid_t pid, uint64_t now)
 {
-    struct program* p = pid == shell.pid ? &shell : pid == engine.pid ? &engine : pid == greeter.pid ? &greeter : 0;
+    struct program* p = pid == shell.pid     ? &shell
+                        : pid == engine.pid  ? &engine
+                        : pid == greeter.pid ? &greeter
+                        : pid == bridge.pid  ? &bridge
+                                             : 0;
     if (!p)
     {
         return 0;
     }
     uint32_t desktop = p == &greeter ? greeter_desktop : session.desktop;
-    if (desktop)
+    if (desktop && p != &bridge)
     {
         /* A grant it did not use must not wait for whoever gets its number. */
         struct ok_window_designate none = {.size = sizeof(none), .desktop = desktop};
@@ -576,8 +592,6 @@ static void users_step(uint64_t now)
     users.desktop = session.desktop;
 }
 
-/* ---- Requests and events of the session machine ---- */
-
 static void number(char* out, uint32_t value)
 {
     char digits[10];
@@ -593,6 +607,107 @@ static void number(char* out, uint32_t value)
     }
     *out = 0;
 }
+
+/* ---- Optional Wayland socket ---- */
+
+const char* dt_wayland(void)
+{
+    return listener.fd >= 0 ? listener.name : 0;
+}
+
+static void unlisten(void)
+{
+    if (listener.fd >= 0)
+    {
+        struct stat node;
+        if (!lstat(listener.address.path, &node) && (node.st_mode & 0170000) == 0140000
+            && node.st_ino == listener.inode)
+        {
+            unlink(listener.address.path);
+        }
+        close(listener.fd);
+        listener.fd = -1;
+    }
+}
+
+void dt_listen(void)
+{
+    struct stat node;
+    if (listener.fd >= 0 || !session.uid || stat(BRIDGE_PROGRAM, &node) < 0 || !S_ISREG(node.st_mode)
+        || !(node.st_mode & 0001))
+    {
+        return;
+    }
+    static const char prefix[] = "wayland-";
+    memcpy(listener.name, prefix, sizeof(prefix) - 1);
+    number(listener.name + sizeof(prefix) - 1, session.desktop);
+    struct ok_sockaddr_un* address = &listener.address;
+    address->family = OK_AF_UNIX;
+    pr_runtime_path(address->path, session.uid);
+    size_t n = strlen(address->path);
+    address->path[n++] = '/';
+    memcpy(address->path + n, listener.name, strlen(listener.name) + 1);
+    int fd = st_socket();
+    if (fd < 0)
+    {
+        return;
+    }
+    /* The private directory controls access. Do not follow a user link with chmod or chown. */
+    long mask = ok_syscall_ret(ok_syscall1(OK_SYS_UMASK, 0111));
+    if (mask < 0)
+    {
+        close(fd);
+        return;
+    }
+    int bound = ok_bind(fd, address, (ok_socklen_t)(2 + strlen(address->path) + 1));
+    long restored = ok_syscall_ret(ok_syscall1(OK_SYS_UMASK, mask));
+    if (bound < 0 || lstat(address->path, &node) < 0 || (node.st_mode & 0170000) != 0140000 || node.st_uid)
+    {
+        close(fd);
+        return;
+    }
+    listener.fd = fd;
+    listener.inode = node.st_ino;
+    if (restored < 0 || ok_listen(fd, 16) < 0)
+    {
+        unlisten();
+    }
+}
+
+static void activate(const struct pr_launch* like, uint64_t now)
+{
+    if (listener.fd < 0 || bridge.pid || now < bridge.next)
+    {
+        return;
+    }
+    bridge.next = 0;
+    /* Leave the queue intact, including a connect racing an idle exit. */
+    struct pollfd ready = {.fd = listener.fd, .events = POLLIN};
+    if (poll(&ready, 1, 0) <= 0 || !(ready.revents & POLLIN))
+    {
+        return;
+    }
+    char digits[11];
+    number(digits, (uint32_t)listener.fd);
+    char* arguments[] = {BRIDGE_PROGRAM, "--listen-fd", digits, 0};
+    struct pr_launch launch = *like;
+    launch.program = BRIDGE_PROGRAM;
+    launch.arguments = arguments;
+    launch.listen_fd = listener.fd;
+    pid_t pid = pr_add(PR_DESKTOP, &launch, 0);
+    if (pid < 0)
+    {
+        bridge.next = now + BACKOFF_CAP_MS;
+        report("program-failed", bridge.name, "errno", (uint64_t)errno);
+        return;
+    }
+    bridge.pid = pid;
+    bridge.phase = SERVING;
+    bridge.started = now;
+    report("program-start", bridge.name, "pid", (uint64_t)pid);
+}
+
+/* ---- Requests and events of the session machine ---- */
 
 static uint32_t create(uint32_t uid, uint32_t flags)
 {
@@ -644,8 +759,8 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             session.id = id;
             session.uid = uid;
             session.desktop = desktop;
-            shell.backoff = engine.backoff = 0;
-            shell.next = engine.next = 0;
+            shell.backoff = engine.backoff = bridge.backoff = 0;
+            shell.next = engine.next = bridge.next = 0;
             number(m->display, desktop);
             return 1;
         }
@@ -671,6 +786,7 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             session.idle_check = 0;
             return 1;
         case CP_END:
+            unlisten();
             if (by_number(OK_WINDOW_IOC_END_DESKTOP, session.desktop) < 0 && errno != ENXIO)
             {
                 return errno == EBUSY ? 0 : failed(m, "end");
@@ -797,6 +913,7 @@ int dt_step(uint64_t now, const struct pr_launch* like)
     }
     if (like && session.desktop)
     {
+        activate(like, now);
         if (shell.pid && shell.phase == GONE)
         {
             kill(shell.pid, SIGKILL); /* it hung up while the session was locked */
@@ -823,6 +940,10 @@ unsigned dt_poll(struct pollfd out[DT_POLLS])
 {
     unsigned used = 0;
     out[used++] = (struct pollfd){.fd = manager, .events = POLLIN};
+    if (served && listener.fd >= 0 && !bridge.pid && !bridge.next)
+    {
+        out[used++] = (struct pollfd){.fd = listener.fd, .events = POLLIN};
+    }
     if (shell.fd >= 0 && ask.start_fd < 0 && !ask.action)
     {
         out[used++] = (struct pollfd){.fd = shell.fd, .events = POLLIN};
@@ -866,6 +987,10 @@ int dt_timeout(int timeout, uint64_t now)
     }
     if (served && session.desktop)
     {
+        if (listener.fd >= 0 && bridge.next && !bridge.pid)
+        {
+            timeout = sooner(timeout, now, bridge.next);
+        }
         if (!shell.pid)
         {
             timeout = sooner(timeout, now, shell.next);

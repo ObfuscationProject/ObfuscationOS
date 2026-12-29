@@ -1,7 +1,7 @@
 # Native windows
 
-Accepted by the project owner on 2026-12-22. Steps 1–3 are implemented. Step 4
-targets window interface version 3. See decision [0011](../decisions/0011-native-window-protocol.md).
+Accepted by the project owner on 2026-12-22. The native desktop is the default.
+Step 6 awaits guest qualification. See decision [0011](../decisions/0011-native-window-protocol.md).
 
 ## Goal
 
@@ -260,11 +260,13 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    down, second boot) reads the records of either backend. It passes on ten
    profiles, and this is the default. `--desktop_backend=wayland` still builds
    the other image.
-6. **Wayland bridge** as a package. `xmake wayland-bridge-build` selects
-   the program backend for the shared Wayland protocol handlers. Hosted
-   checks include unmodified wlgrow. sessiond has yet to supply
-   the listening socket for on-demand startup. Guest qualification and
-   testing an external toolkit application remain open.
+6. **Wayland bridge** as an [optional pkg package](../../apps/wayland-bridge/README.md).
+   At login sessiond listens for the installed bridge and publishes
+   `WAYLAND_DISPLAY`. The first connection starts it in the user's job.
+   After an idle exit or crash the listener serves the next connection
+   through a new bridge. Hosted tests cover activation, idle exit and
+   unmodified wlgrow. Run `scripts/test_wayland_bridge.py` on all ten
+   profiles. Guest qualification and an external toolkit test remain open.
 7. **X11** through XWayland.
 
 Steps 1 to 3 raise the module ABI and the public UAPI version.
@@ -281,7 +283,7 @@ the consumers to qualify against the final shell SDK export.
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
 | Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |
-| Session policy | `apps/sessiond/desktop.c` manages the desktops for the login screen and the sessions and starts the shell, the engine and the user's programs. The bridge's listener is step 6. |
+| Session policy | `apps/sessiond/desktop.c` manages desktops, starts the shell, engine and programs and owns the optional Wayland listener. |
 
 See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
 for program, engine and bridge coverage before that switch.
