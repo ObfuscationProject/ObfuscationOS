@@ -215,7 +215,8 @@ sessiond replaces the shell and retains the programs it launched.
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
-The shell checks settings and network file metadata every five seconds.
+The shell checks settings and network file metadata every five seconds,
+and every second while a Settings window is open.
 It reads a changed network report even if the size stayed the same.
 The next clock minute, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
