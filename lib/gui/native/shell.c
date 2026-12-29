@@ -1,6 +1,7 @@
 /* The shell connection owns watches and the clock. Layers own their pictures. */
 #include "shell.h"
 
+#include "../../../apps/lib/startup.h"
 #include "textinput_start.h"
 #include "window.h"
 
@@ -135,6 +136,14 @@ gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user)
     {
         goto failed;
     }
+#if OK_STARTUP_TRACE
+    if (!shell->width || !shell->height)
+    {
+        const char* task = getenv("OK_GREETER_MODE") ? "greeter" : "shell";
+        STARTUP(task, "granted");
+        STARTUP_WAIT(task, "compositor");
+    }
+#endif
     /* The greeter needs a real extent before it lays out the form. */
     while (!shell->width || !shell->height)
     {

@@ -8,6 +8,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "../../lib/gui/reports.h"
+#include "../lib/startup.h"
 #include "../seat/display_size.h"
 #include "../seat/present.h"
 #include "../seat/scanout.h"
@@ -122,11 +123,13 @@ public:
         else
         {
             lease.size = sizeof(lease);
+            STARTUP_WAIT("compositor", "seatd");
             if (!broker_.take(seat_, lease))
             {
                 fail("seatd");
             }
         }
+        STARTUP("compositor", "lease");
         if (!open_display())
         {
             return false;
@@ -160,18 +163,18 @@ public:
                 retry_return();
             }
         }
+        STARTUP("compositor", "config");
         if (!controls_.start())
         {
             printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
             controls_.stop();
         }
-        const int fonts = titles_.open_fonts(options_.fonts);
+
         printf(
-            "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d fonts=%d\n",
+            "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d\n",
             display_name_,
             canvas_.clip.width,
-            canvas_.clip.height,
-            fonts
+            canvas_.clip.height
         );
         return true;
     }
@@ -185,6 +188,7 @@ public:
     // Until the lease is taken away.
     void run()
     {
+        STARTUP("compositor", "ready");
         if (!show_scene())
         {
             return;
@@ -322,6 +326,7 @@ public:
 
     void release_views()
     {
+        reset_capacity();
         pictures_.drop_unused({});
         titles_.drop_others({});
         if (frame_.pixels)
@@ -332,6 +337,13 @@ public:
     }
 
 private:
+    void reset_capacity()
+    {
+        free(overflow_);
+        overflow_ = nullptr;
+        capacity_ = initial_capacity;
+    }
+
     // False when the rescue chord took the lease meanwhile.
     bool open_display()
     {
@@ -696,10 +708,11 @@ private:
             }
             repaint_ = false;
         }
-        static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
+        ok_window_scene_window* entries;
         ok_window_scene record{};
         for (;;)
         {
+            entries = overflow_ ? overflow_ : small_;
             record.capacity = capacity_;
             record.windows = reinterpret_cast<std::uintptr_t>(entries);
             if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
@@ -726,12 +739,18 @@ private:
             }
             if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
             {
-                capacity_ *= 2;
-                if (capacity_ > OK_WINDOW_MAX_DESKTOP_WINDOWS)
+                // GET_SCENE fills a fresh snapshot on every attempt.
+                const auto next = std::min<std::uint32_t>(2 * capacity_, OK_WINDOW_MAX_DESKTOP_WINDOWS);
+                auto* larger = static_cast<ok_window_scene_window*>(realloc(overflow_, next * sizeof(*entries)));
+                if (larger)
                 {
-                    capacity_ = OK_WINDOW_MAX_DESKTOP_WINDOWS;
+                    overflow_ = larger;
+                    capacity_ = next;
+                    continue;
                 }
-                continue;
+                reset_capacity();
+                scene_retry_.schedule(milliseconds());
+                return true;
             }
             if (errno == EFAULT)
             {
@@ -742,7 +761,7 @@ private:
             if (errno == ENOMEM)
             {
                 // The desktop may have shrunk by the next attempt.
-                capacity_ = initial_capacity;
+                reset_capacity();
                 scene_retry_.schedule(milliseconds());
                 return true;
             }
@@ -848,6 +867,13 @@ private:
         item.pitch = static_cast<int>(window.pitch / 4);
         if (item.framed)
         {
+            if (!fonts_checked_ && title_room(item) > 0)
+            {
+                fonts_checked_ = true;
+                STARTUP("compositor", "title-fonts-start");
+                printf("OK_WINDOW_COMPOSITOR fonts=%d\n", titles_.open_fonts(options_.fonts));
+                STARTUP("compositor", "title-fonts");
+            }
             item.title_serial = window.title;
             item.title = titles_.get(windows_, window.window, window.title, title_room(item));
         }
@@ -892,6 +918,7 @@ private:
                 continue;
             }
             presenting_ = false;
+            STARTUP_ONCE("compositor", "first-frame");
             broker_.shown();
             ok_window_frame frame{};
             frame.serial = serial_;
@@ -960,7 +987,10 @@ private:
     Canvas canvas_{};
     Pictures pictures_{};
     Titles titles_{};
+    bool fonts_checked_{};
     static constexpr std::uint32_t initial_capacity = 8;
+    ok_window_scene_window small_[initial_capacity];
+    ok_window_scene_window* overflow_{};
     std::uint32_t capacity_{initial_capacity};
     activation activation_{};
     Retry scene_retry_{}, title_retry_{};
@@ -1023,5 +1053,6 @@ int run(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
+    STARTUP("compositor", "start");
     return ok::screen::run(argc, argv);
 }

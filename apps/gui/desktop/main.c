@@ -23,6 +23,7 @@
  */
 #define _GNU_SOURCE
 #include "../../../lib/audio/protocol.h"
+#include "../../lib/startup.h"
 #include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
@@ -113,7 +114,8 @@ struct desktop
 {
     gui_shell* shell;
     dk_fonts fonts;
-    dk_entry entries[DK_MAX_ENTRIES];
+    dk_entry* entries;
+    int store_loaded;
     int entry_count;
     const char* store_root;
     struct surface surfaces[SURFACES];
@@ -370,8 +372,15 @@ static void presented(void* user, unsigned frame, uint32_t digest)
     s->shown = 1;
     if (s->kind == SURFACE_PANEL)
     {
+        STARTUP_ONCE("shell", "ready");
         s->desktop->visible = s->desktop->drawn;
     }
+#if OK_STARTUP_TRACE
+    if (s->kind == SURFACE_MENU)
+    {
+        STARTUP_ONCE("shell", "menu-ready");
+    }
+#endif
     if (s->kind == SURFACE_CONFIRM)
     {
         s->desktop->confirm.presented = 1;
@@ -500,7 +509,7 @@ static int refresh_entries(struct desktop* d)
     {
         return 0;
     }
-    dk_entry* entries = malloc(sizeof(d->entries));
+    dk_entry* entries = malloc(DK_MAX_ENTRIES * sizeof(*entries));
     if (!entries)
     {
         return 0;
@@ -514,7 +523,8 @@ static int refresh_entries(struct desktop* d)
         }
     }
     count = dk_store_load(d->store_root, entries, count, DK_MAX_ENTRIES, d->entries, d->entry_count);
-    if (count == d->entry_count && !memcmp(d->entries, entries, (size_t)count * sizeof(*entries)))
+    d->store_loaded = 1;
+    if (count == d->entry_count && (!count || !memcmp(d->entries, entries, (size_t)count * sizeof(*entries))))
     {
         free(entries);
         return 0;
@@ -559,8 +569,9 @@ static int refresh_entries(struct desktop* d)
         }
     }
     dk_entries_free(d->entries, d->entry_count);
-    memcpy(d->entries, entries, (size_t)count * sizeof(*entries));
-    free(entries);
+    free(d->entries);
+    dk_entry* kept_entries = realloc(entries, (size_t)(count ? count : 1) * sizeof(*entries));
+    d->entries = kept_entries ? kept_entries : entries;
     d->entry_count = count;
     d->menu =
         (dk_menu){.entries = d->entries, .count = count, .selected = selected >= 0 && selected < count ? selected : 0};
@@ -581,7 +592,9 @@ static void open_popup(struct desktop* d, int kind)
     close_popups(d);
     if (kind == SURFACE_MENU)
     {
+        STARTUP_ONCE("shell", "menu-start");
         refresh_entries(d);
+        STARTUP_ONCE("shell", "menu-entries");
         d->menu = (dk_menu){.entries = d->entries, .count = d->entry_count};
         options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT;
         dk_menu_size(&d->menu, &options.width, &options.height);
@@ -894,6 +907,10 @@ static void session_reply(struct desktop* d)
         d->received += (size_t)n;
         if (d->received == sizeof(d->event))
         {
+            if (!d->store_loaded)
+            {
+                refresh_entries(d);
+            }
             d->received = 0;
             for (int i = 0; i < d->entry_count; ++i)
             {
@@ -1475,6 +1492,11 @@ static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, cons
     (void)pid;
     struct desktop* d = user;
     d->listed = 0;
+    /* A surviving window can need its package icon before the first menu. */
+    if (!d->store_loaded)
+    {
+        refresh_entries(d);
+    }
     int opened = !settings_open(d);
     int changed = dk_panel_task(&d->panel, id, state, app_id, title);
     if (opened && settings_open(d))
@@ -1685,12 +1707,7 @@ static void read_net(struct desktop* d)
     {
         return;
     }
-    char* text = NULL;
-    size_t length;
-    int error = gui_read_file(d->net_path, 4096, &text, &length);
-    dk_net_parse(error ? NULL : text, &d->net);
-    free(text);
-    if (error)
+    if (dk_net_read(d->net_path, &d->net))
     {
         d->net_stamp.size = -1;
         if (interface_up())
@@ -1727,8 +1744,7 @@ static int stamp_changed(struct file_stamp* stamp, const char* path)
 static void apply_settings(struct desktop* d)
 {
     char name[32] = "";
-    gui_names_load(NULL, NULL);
-    gui_settings_get("wallpaper", name, sizeof(name));
+    gui_appearance_load(name, sizeof(name));
     int wallpaper = gui_wallpaper_find(name);
     wallpaper = wallpaper < 0 ? GUI_WALLPAPER_MOUNTAINS : wallpaper;
     if (d->wallpaper != wallpaper)
@@ -1933,7 +1949,10 @@ static void ready(void* user, int fd, short revents)
         }
         if (changes && i == STORE)
         {
-            refresh_menu(d);
+            if (d->store_loaded)
+            {
+                refresh_menu(d);
+            }
         }
         else if (changes)
         {
@@ -2039,6 +2058,7 @@ static int start_allowed(void)
 
 int main(int argc, char** argv)
 {
+    STARTUP("shell", "start");
     static struct desktop d;
     const char *font_dir = NULL, *entries = DK_ENTRIES_DIR, *session = getenv("OK_SESSION_ID");
     for (int i = 0; i < WATCH_COUNT; ++i)
@@ -2080,15 +2100,20 @@ int main(int argc, char** argv)
     sigaction(SIGCHLD, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+#ifndef OK_GUI_NATIVE
+    STARTUP_WAIT("shell", "sessiond");
+#endif
     if (start_allowed() < 0)
     {
         return fail("start");
     }
+    STARTUP("shell", "fonts-start");
     gui_font_data* fonts = gui_font_data_load(font_dir);
     if (!fonts || dk_fonts_open(&d.fonts, fonts))
     {
         return fail("fonts");
     }
+    STARTUP("shell", "fonts");
     const gui_shell_handlers handlers = {
         .ready = ready,
         .timer = tick,
@@ -2096,6 +2121,11 @@ int main(int argc, char** argv)
         .toplevel_removed = toplevel_removed,
         .toplevel_done = toplevel_done
     };
+#ifdef OK_GUI_NATIVE
+    STARTUP_WAIT("shell", "sessiond");
+#else
+    STARTUP_WAIT("shell", "compositor");
+#endif
     d.shell = gui_shell_open(&handlers, &d);
     if (!d.shell)
     {
@@ -2111,15 +2141,19 @@ int main(int argc, char** argv)
         return fail("session");
     }
 #endif
+    STARTUP("shell", "connected");
     int width, height, skipped;
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;
-    d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
+    d.entry_count = dk_entries_read(entries, &d.entries, &skipped, report_skip);
+    if (d.entry_count < 0)
+    {
+        return fail("entries");
+    }
     if (!strcmp(entries, DK_ENTRIES_DIR))
     {
         d.store_root = "";
         watch_store(&d);
-        refresh_entries(&d);
     }
 #ifdef OK_GUI_SERVER_FRAME
     d.input_method = NULL; /* sessiond starts it */
@@ -2131,6 +2165,7 @@ int main(int argc, char** argv)
     }
 #endif
     tick(&d); /* the clock, the settings and the network before the first frame */
+    STARTUP("shell", "config");
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
     const gui_layer_options panel = {
         .layer = GUI_LAYER_PANEL,
@@ -2156,6 +2191,7 @@ int main(int argc, char** argv)
     {
         start_program(&d, INPUT_METHOD_ENTRY);
     }
+    STARTUP_WAIT("shell", "compositor");
     int status = gui_shell_run(d.shell);
     sc_stop(&d.appearance);
 #ifndef OK_GUI_NATIVE
@@ -2203,6 +2239,7 @@ int main(int argc, char** argv)
         free(d.surfaces[index].state);
     }
     dk_entries_free(d.entries, d.entry_count);
+    free(d.entries);
     dk_fonts_close(&d.fonts);
     gui_font_data_free(fonts);
     if (status || gui_reporting())

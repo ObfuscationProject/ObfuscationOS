@@ -28,6 +28,7 @@ local login_product = login_everywhere or (get_config("native_console_login") ==
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 
 local function add_sdk_identity(target)
+    if os.getenv("OK_STARTUP_TRACE") == "1" then target:add("defines", "OK_STARTUP_TRACE=1") end
     -- A downloaded/relocated SDK may preserve timestamps older than existing
     -- objects. Bind the compile signature to content, not file modification time.
     target:add("defines", "OK_KERNEL_SDK_FINGERPRINT_" .. hash.sha256(path.join(sdk, "manifest.json")))

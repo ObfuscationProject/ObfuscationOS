@@ -23,7 +23,7 @@
 #include <hb.h>
 
 #define GUI_MAX_FONTS 4
-#define CACHE_BUCKETS 1024u
+#define CACHE_BUCKETS 256u
 #define CACHE_LIMIT 4096u
 
 struct glyph_entry
@@ -498,7 +498,14 @@ static FT_Face raster_face(gui_fontset* fonts, int index)
     return font->face;
 }
 
-static const struct glyph_entry* glyph(gui_fontset* fonts, int font_index, uint32_t id)
+static const struct glyph_entry* glyph(
+    gui_fontset* fonts,
+    int font_index,
+    uint32_t id,
+    const gui_canvas* canvas,
+    int64_t x,
+    int64_t baseline
+)
 {
     unsigned bucket = (id * 2654435761u + (unsigned)font_index * 40503u) % CACHE_BUCKETS;
     for (struct glyph_entry* entry = fonts->buckets[bucket]; entry; entry = entry->next)
@@ -522,6 +529,17 @@ static const struct glyph_entry* glyph(gui_fontset* fonts, int font_index, uint3
         && FT_Outline_Embolden(&face->glyph->outline, fonts->embolden))
     {
         return NULL;
+    }
+    /* The hinted outline includes overhangs and synthetic bold. */
+    if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE)
+    {
+        FT_BBox box;
+        FT_Outline_Get_CBox(&face->glyph->outline, &box);
+        if (box.xMax <= (canvas->clip_x0 - x) * 64 || box.xMin >= (canvas->clip_x1 - x) * 64
+            || box.yMax <= (baseline - canvas->clip_y1) * 64 || box.yMin >= (baseline - canvas->clip_y0) * 64)
+        {
+            return NULL;
+        }
     }
     if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL))
     {
@@ -572,7 +590,11 @@ static void draw_glyph(
     uint32_t rgb
 )
 {
-    const struct glyph_entry* entry = glyph(fonts, font_index, id);
+    if (canvas->clip_x0 >= canvas->clip_x1 || canvas->clip_y0 >= canvas->clip_y1)
+    {
+        return;
+    }
+    const struct glyph_entry* entry = glyph(fonts, font_index, id, canvas, x, baseline);
     if (entry && entry->bitmap)
     {
         x += entry->left;

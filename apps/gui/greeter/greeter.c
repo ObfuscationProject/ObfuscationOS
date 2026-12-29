@@ -838,9 +838,6 @@ int gr_resize(gr_app* app, int width, int height)
     close_fonts(&app->date);
     app->clock = clock;
     app->date = date;
-    free(app->backdrop);
-    app->backdrop = NULL;
-    app->backdrop_wallpaper = -1;
     return 0;
 }
 
@@ -875,7 +872,6 @@ void gr_free(gr_app* app)
     {
         close_fonts(sets[index]);
     }
-    free(app->backdrop);
     memset(app, 0, sizeof(*app));
 }
 
@@ -1189,46 +1185,6 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
     }
 }
 
-static void draw_backdrop(gr_app* app, gui_canvas* canvas)
-{
-    /* The first canvas has the fitted layer size and already owns its picture. */
-    if (!app->backdrop && app->backdrop_wallpaper == -1)
-    {
-        app->backdrop_wallpaper = -2;
-        if ((size_t)app->width <= SIZE_MAX / 4 / (size_t)app->height)
-        {
-            app->backdrop = malloc((size_t)app->width * (size_t)app->height * 4);
-        }
-    }
-    if (!app->backdrop)
-    {
-        gui_fill(
-            canvas,
-            0,
-            0,
-            app->width,
-            app->height,
-            gui_wallpaper_light(app->wallpaper) ? OK_THEME_PAPER : OK_THEME_INK
-        );
-        return;
-    }
-    if (app->backdrop_wallpaper != app->wallpaper)
-    {
-        gui_canvas cached;
-        gui_canvas_init(&cached, app->backdrop, app->width, app->height, app->width);
-        gui_wallpaper_draw(&cached, app->wallpaper, NULL);
-        app->backdrop_wallpaper = app->wallpaper;
-    }
-    for (int row = canvas->clip_y0; row < canvas->clip_y1; ++row)
-    {
-        memcpy(
-            canvas->pixels + (size_t)row * (size_t)canvas->stride + canvas->clip_x0,
-            app->backdrop + (size_t)row * (size_t)app->width + canvas->clip_x0,
-            (size_t)(canvas->clip_x1 - canvas->clip_x0) * 4
-        );
-    }
-}
-
 static void draw_labels(gr_app* app, gui_canvas* canvas)
 {
     const struct
@@ -1304,7 +1260,7 @@ void gr_draw(gr_app* app, gui_canvas* canvas)
         return;
     }
     const int light = gui_wallpaper_light(app->wallpaper);
-    draw_backdrop(app, canvas);
+    gui_wallpaper_draw(canvas, app->wallpaper, NULL);
     char text[160];
     snprintf(text, sizeof(text), "%02d:%02d", app->now.tm_hour, app->now.tm_min);
     int y = app->compact ? 12 : 40;

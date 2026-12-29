@@ -9,6 +9,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+static size_t largest;
+void* __real_realloc(void*, size_t);
+
+void* __wrap_realloc(void* old, size_t bytes)
+{
+    if (bytes > largest)
+    {
+        largest = bytes;
+    }
+    return __real_realloc(old, bytes);
+}
+
 static void linked_document(void)
 {
     assert(!mkdir("sub", 0700));
@@ -62,6 +74,11 @@ int main(void)
     size_t length;
     char* data;
     assert(!gui_read_file(name, 0, &data, &length) && !length && !data[0]);
+    free(data);
+    largest = 0;
+    assert(!ftruncate(fd, 8192));
+    assert(!gui_read_file(name, limit, &data, &length) && length == 8192);
+    assert(largest >= length && largest <= length + 2);
     free(data);
     assert(!ftruncate(fd, limit));
     assert(!gui_read_file(name, limit, &data, &length) && length == limit && !data[length]);

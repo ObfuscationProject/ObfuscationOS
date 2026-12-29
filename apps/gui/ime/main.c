@@ -24,6 +24,7 @@
  *   OK_IME frame=F events=N size=WxH candidates=C selected=S digest=0x...
  */
 #define _GNU_SOURCE
+#include "../../lib/startup.h"
 #include "engine.h"
 #include "gui.h"
 #include "indicator.h"
@@ -875,6 +876,7 @@ static void disconnect(struct ime* ime)
 
 int main(int argc, char** argv)
 {
+    STARTUP("wlime", "start");
     static struct ime ime;
     const char *dictionary = DICTIONARY, *font_dir = NULL, *learned = NULL;
     ime.store.lock = -1;
@@ -929,6 +931,7 @@ int main(int argc, char** argv)
         return fail("memory");
     }
     learned_open(&ime, learned);
+    STARTUP("wlime", "config");
     gui_font_data* fonts = gui_font_data_load(font_dir);
     if (fonts)
     {
@@ -940,9 +943,11 @@ int main(int argc, char** argv)
         return fail("fonts");
     }
     ime_indicator_open(&ime.indicator, getenv("XDG_RUNTIME_DIR"));
+    STARTUP_WAIT("wlime", "compositor");
     int status = connect_session(&ime);
     if (!status)
     {
+        STARTUP("wlime", "ready");
         gui_report(
             "OK_IME ready syllables=%u characters=%u bytes=%lu learned=%d\n",
             (unsigned)ime.dict.syllables,

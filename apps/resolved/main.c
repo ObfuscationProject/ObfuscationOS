@@ -1,4 +1,5 @@
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../resolver/resolver.h"
 
 #include <errno.h>
@@ -12,6 +13,7 @@ static struct rs_server server;
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("resolved", "start");
     int ready = rs_ready_descriptor(environment);
     (void)argv;
     rs_server_reset(&server);
@@ -24,6 +26,7 @@ int main(int argc, char** argv, char** environment)
     {
         goto done;
     }
+    STARTUP("resolved", "ready");
     for (;;)
     {
         uint64_t now;

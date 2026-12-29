@@ -571,7 +571,7 @@ class ReadTests(unittest.TestCase):
         self.run_model("tests/desktop/filewatch_tests.c")
 
     def test_whole_file(self):
-        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
+        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=realloc")
 
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")

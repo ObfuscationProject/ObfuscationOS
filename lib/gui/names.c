@@ -192,8 +192,18 @@ void gui_names_configure(gui_name_style style, gui_locale locale)
     names.loaded = 1;
 }
 
+static int setting(const char* text, const char* key, char* value, size_t capacity);
+static int read_layers(gui_name_style* style, gui_locale* locale, int* locale_set, char* wallpaper, size_t capacity);
+
 /* One settings file over the values so far; a malformed file changes nothing. */
-static int read_settings(const char* path, gui_name_style* style, gui_locale* locale, int* locale_set)
+static int read_settings(
+    const char* path,
+    gui_name_style* style,
+    gui_locale* locale,
+    int* locale_set,
+    char* wallpaper,
+    size_t capacity
+)
 {
     char* data = NULL;
     size_t length = 0;
@@ -201,6 +211,10 @@ static int read_settings(const char* path, gui_name_style* style, gui_locale* lo
     if (error)
     {
         return error;
+    }
+    if (wallpaper)
+    {
+        setting(data, "wallpaper", wallpaper, capacity);
     }
     gui_name_style next_style = *style;
     gui_locale next_locale = *locale;
@@ -218,7 +232,7 @@ static int read_settings(const char* path, gui_name_style* style, gui_locale* lo
     return 0;
 }
 
-int gui_names_load(const char* registry, const char* settings)
+static int load_names(const char* registry, const char* settings, char* wallpaper, size_t capacity)
 {
     const char* registry_path = registry ? registry : getenv("OKGUI_NAMES");
     char* data = NULL;
@@ -229,11 +243,11 @@ int gui_names_load(const char* registry, const char* settings)
     int locale_set = 0, error = 0;
     if (settings)
     {
-        read_settings(settings, &style, &locale, &locale_set);
+        read_settings(settings, &style, &locale, &locale_set, NULL, 0);
     }
     else
     {
-        gui_settings_read(&style, &locale, &locale_set);
+        read_layers(&style, &locale, &locale_set, wallpaper, capacity);
     }
     if (!locale_set)
     {
@@ -251,6 +265,16 @@ int gui_names_load(const char* registry, const char* settings)
     }
     free(data);
     return error;
+}
+
+int gui_names_load(const char* registry, const char* settings)
+{
+    return load_names(registry, settings, NULL, 0);
+}
+
+int gui_appearance_load(char* wallpaper, size_t capacity)
+{
+    return load_names(NULL, NULL, wallpaper, capacity);
 }
 
 static const struct entry* find(const char* id)
@@ -349,13 +373,18 @@ const char* gui_settings_path(void)
 
 int gui_settings_read(gui_name_style* style, gui_locale* locale, int* locale_set)
 {
+    return read_layers(style, locale, locale_set, NULL, 0);
+}
+
+static int read_layers(gui_name_style* style, gui_locale* locale, int* locale_set, char* wallpaper, size_t capacity)
+{
     *style = GUI_NAMES_PLAIN;
     *locale = GUI_LOCALE_EN;
     *locale_set = 0;
     const char* path = gui_settings_path();
     int layered = strcmp(path, GUI_SETTINGS) != 0 && !getenv("OKGUI_SETTINGS");
-    int system = layered ? read_settings(GUI_SETTINGS, style, locale, locale_set) : ENOENT;
-    int error = read_settings(path, style, locale, locale_set);
+    int system = layered ? read_settings(GUI_SETTINGS, style, locale, locale_set, wallpaper, capacity) : ENOENT;
+    int error = read_settings(path, style, locale, locale_set, wallpaper, capacity);
     return error && system ? error : 0;
 }
 

@@ -214,9 +214,13 @@ int test_execve(const char *path, char *const argv[], char *const envp[])
 _Noreturn void test_exit(int status) { event('E'); longjmp(jump, 2000 + status); }
 
 /* The parent side. */
+int child_events_open(void) { return options & 131072 ? -1 : 31; }
 int test_poll(struct pollfd *fds, nfds_t count, int timeout)
 {
- event('p'); check(count == 2 && timeout > 0 && timeout <= 1000 && master_open);
+ event('p'); check(master_open);
+ if (options & 131072) check(count == 2 && timeout == 100);
+ else check(count == 3 && timeout == -1);
+ if (count == 3) check(fds[2].fd == 31 && fds[2].events == POLLIN);
  check(fds[0].fd == 0 && fds[1].fd == MASTER);
  if (poll_count + 3 < sizeof(polls)) {
   polls[poll_count++] = fds[0].events & POLLIN ? 'c' : '-';
@@ -233,6 +237,7 @@ int test_poll(struct pollfd *fds, nfds_t count, int timeout)
  else if (!slave_open) fds[1].revents |= options & HUP_AS_IN ? POLLIN : POLLHUP;
  if ((fds[1].events & POLLOUT) && (size_t)tick >= master_full_until) fds[1].revents |= POLLOUT;
  ready = !!fds[0].revents + !!fds[1].revents;
+ if (count == 3) { fds[2].revents = child_alive ? 0 : POLLIN; ready += !child_alive; }
  return ready;
 }
 ssize_t test_read(int fd, void *buffer, size_t size)
@@ -278,6 +283,7 @@ ssize_t test_write(int fd, const void *data, size_t size)
 }
 int test_close(int fd)
 {
+ if (fd == 31) return 0;
  if (fd == ISSUE_FILE) { event('I'); return 0; }
  if (options & CHILD) { event(fd == MASTER ? 'm' : 'x'); check(fd == MASTER || fd == SLAVE); return 0; }
  event('c'); check(fd == MASTER && master_open); master_open = 0;
@@ -332,6 +338,7 @@ class NativeGettyTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix='native-getty-host-')
         temporary = Path(cls.directory.name)
+        (temporary / 'events.h').write_text('#define OK_CHILD_EVENTS_H\nint child_events_open(void);\n')
         (temporary / 'backend.c').write_text(BACKEND)
         common = ['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
                   '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0', '-D_GNU_SOURCE',
@@ -342,7 +349,7 @@ class NativeGettyTests(unittest.TestCase):
         substitutions = [f'-D{name}=test_{name}' for name in names]
         substitutions += ['-Dmain=getty_application_main', '-D_Exit=test_exit']
         application = temporary / 'getty.o'
-        subprocess.run(common + substitutions + ['-c', str(ROOT / 'apps/getty/main.c'), '-o', str(application)],
+        subprocess.run(common + substitutions + ['-include', str(temporary / 'events.h'), '-c', str(ROOT / 'apps/getty/main.c'), '-o', str(application)],
                        check=True)
         output = temporary / 'getty.so'
         subprocess.run(common + ['-shared', str(application), str(temporary / 'backend.c'), '-o', str(output)],
@@ -418,6 +425,11 @@ class NativeGettyTests(unittest.TestCase):
             self.assertTrue(self.lib.getty_write_start(start) and self.lib.getty_write_start(end))
             self.assertFalse(any(self.lib.getty_write_start(i) for i in range(start + 1, end)))
         self.assertLess(events.rindex(b'h'), events.index(b'c'))
+
+    def test_timed_reap_when_no_child_descriptor_is_available(self):
+        result, _ = self.run_getty(self.session(), flags=131072)
+        self.assertEqual(result, 0)
+        self.assertIn(b'status=0 reason=exit', self.console())
 
     def test_issue_text_comes_first_on_the_console_and_never_reaches_the_login(self):
         result, events = self.run_getty(self.session(), flags=self.ISSUE)

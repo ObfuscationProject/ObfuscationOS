@@ -634,9 +634,11 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## The graphical image
 
-`config/services-desktop.conf` is the service graph: console (getty and
-login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. On native windows,
+In [the startup graph](STARTUP.md), the console (getty and login), devd,
+seatd, logd, timed, resolved, optional netd and admind start independently.
+Sessiond waits for both the device policy and the seat listener. Restarting
+devd retires sessiond and its dependents while seatd keeps listening.
+The compositor (71) follows sessiond. On native windows,
 PID1 also starts [audiod](qualification/DESKTOP_AUDIO.md) as audio (73)
 after sessiond. Sessiond grants playback only after showing a user desktop,
 revokes it at the start of locking and on logout, and keeps the inherited

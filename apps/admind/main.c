@@ -11,6 +11,7 @@
  */
 #include <ok/syscall.h>
 #include "../lib/child_events.h"
+#include "../lib/startup.h"
 #include "../login/lock.h"
 #include "../login/store.h"
 #include "../login/system_users.h"
@@ -499,6 +500,7 @@ static int ready_descriptor(char** environment)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("admind", "start");
     (void)argv;
     const int ready = ready_descriptor(environment);
     if (argc != 1 || geteuid() || getegid() || ready == -2)
@@ -523,6 +525,7 @@ int main(int argc, char** argv, char** environment)
             return 1;
         }
     }
+    STARTUP("admind", "ready");
     for (;;)
     {
         struct pollfd wait[2] = {{.fd = listener, .events = POLLIN}, {.fd = children, .events = POLLIN}};

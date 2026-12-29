@@ -1,6 +1,7 @@
 #include "native_supervisor.h"
 
 #include "../lib/poll_deadline.h"
+#include "../lib/startup.h"
 #include "native_control.h"
 #include "native_manifest_load.h"
 #include "native_supervisor_protocol.h"
@@ -1449,6 +1450,7 @@ int native_supervisor_run(int console_only)
     {
         ns_hold(&runtime, EINVAL);
     }
+    STARTUP("pid1", "config");
     if (ns_init(&runtime, &manifest) < 0)
     {
         ns_hold(&runtime, errno);
@@ -1467,6 +1469,19 @@ int native_supervisor_run(int console_only)
         ns_hold(&runtime, EIO);
     }
 #endif
+#if OK_STARTUP_TRACE
+    for (unsigned i = 0; i < runtime.graph.count; ++i)
+    {
+        for (unsigned j = 0; j < runtime.graph.count; ++j)
+        {
+            if (runtime.graph.specs[i].dependencies & (1u << j))
+            {
+                startup_mark(runtime.graph.specs[i].name, "needs", runtime.graph.specs[j].name);
+            }
+        }
+    }
+#endif
+    STARTUP("pid1", "ready");
     if (ns_event(
             &runtime,
             sg_token(&runtime.graph, 0),

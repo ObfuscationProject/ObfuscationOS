@@ -3,7 +3,8 @@
 This page takes a checkout to a desktop in a QEMU window. Every architecture
 works the same way; `x86_64` is the example. The first build takes some
 minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
-unchanged inputs.
+unchanged inputs. For first-frame timings, memory accounting and a
+128 MiB release run, see [Measuring startup](STARTUP.md).
 
 You need xmake, Python 3, a C compiler for the host, bison, the expat headers
 (`libexpat1-dev`), `mke2fs`, `debugfs` and `e2fsck` (e2fsprogs), and two checkouts side by side: `ObfuscationKernel` and

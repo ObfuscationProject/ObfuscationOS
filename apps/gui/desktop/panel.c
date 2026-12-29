@@ -421,15 +421,13 @@ void dk_panel_draw(
     );
     for (int index = 0; index < p.shown; ++index)
     {
+        int x = p.tasks_x + index * (p.task_width + TASK_GAP);
+        if (x >= canvas->clip_x1 || x + p.task_width <= canvas->clip_x0)
+        {
+            continue;
+        }
         const dk_task* task = &panel->tasks[p.first + index];
-        draw_task(
-            task,
-            fonts,
-            entry_icon(entries, entry_count, task->app_id),
-            p.tasks_x + index * (p.task_width + TASK_GAP),
-            p.task_width,
-            canvas
-        );
+        draw_task(task, fonts, entry_icon(entries, entry_count, task->app_id), x, p.task_width, canvas);
     }
     if (p.more_x >= 0)
     {

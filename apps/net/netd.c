@@ -20,6 +20,7 @@
  * datagrams leave from 0.0.0.0, and the client asks for broadcast replies
  * (the BROADCAST flag). netd reports the exact errors when the kernel refuses
  * any of it (kernels before module ABI 84 did). */
+#include "../lib/startup.h"
 #include "net.h"
 #include "netcfg.h"
 
@@ -730,6 +731,7 @@ static void settle(const struct config* config, struct outcome* result, const st
 
 int main(int argc, char** argv)
 {
+    STARTUP("netd", "start");
     const char* path = NET_CONFIG_PATH;
     int once = 0;
     uint64_t renewals_left = 0;
@@ -761,13 +763,21 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+    STARTUP("netd", "config");
     probe_kernel(&config);
     find_hwaddr(&config);
     struct outcome result;
     struct np_dhcp_client client;
     struct transport transport = {-1, 0, 0, 0};
     memset(&result, 0, sizeof(result));
+#if OK_STARTUP_TRACE
+    if (config.dhcp)
+    {
+        STARTUP_WAIT("netd", "dhcp");
+    }
+#endif
     int bound = config.dhcp && run_dhcp(&config, &client, &transport, &result) == 0;
+    STARTUP("netd", "configured");
     const int fallback = config.fallback_static && config.have_address;
     unsigned retry_s = RETRY_FIRST_S;
     if (!bound && !fallback)
@@ -792,6 +802,7 @@ int main(int argc, char** argv)
     {
         settle(&config, &result, NULL);
     }
+    STARTUP("netd", bound || fallback ? "ready" : "no-address");
     if (once)
     {
         if (transport.fd >= 0)

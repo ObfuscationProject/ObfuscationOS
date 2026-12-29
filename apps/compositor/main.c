@@ -70,6 +70,7 @@
  */
 #define _GNU_SOURCE
 #include "../../lib/gui/reports.h"
+#include "../lib/startup.h"
 #include "../seat/seat_protocol.h"
 #include "compositor.h"
 #include "text_input.h"
@@ -337,6 +338,7 @@ static int start_local(struct comp_server* server, const struct options* options
 
 int main(int argc, char** argv)
 {
+    STARTUP("compositor", "start");
     struct options options;
     if (parse(argc, argv, &options) != 0)
     {
@@ -469,6 +471,8 @@ int main(int argc, char** argv)
         return fail("control-socket", errno);
     }
     /* The seat; the first frame is the background, before any client maps. */
+    STARTUP("compositor", "config");
+    STARTUP_WAIT("compositor", "seatd");
     if (comp_seat_client_init(&server) != 0)
     {
         return 1;
@@ -489,6 +493,7 @@ int main(int argc, char** argv)
             {
                 return fail("ready-notify", errno);
             }
+            STARTUP("compositor", "ready");
             server.ready_fd = -1;
             announced = 1;
             comp_log(

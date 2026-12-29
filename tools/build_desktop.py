@@ -59,6 +59,7 @@ import build_native_ime as native_ime  # noqa: E402
 import freetype_sources  # noqa: E402
 import kernel_sdk  # noqa: E402
 import pinyin_dict  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -141,7 +142,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
@@ -393,7 +394,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         shell_models = core + greeter_core + shell_core
         # The other Wayland client files each stand in for the display server.
         leave = [] if sdk else builder.objects("leave-tests", LEAVE_TESTS, app_flags)
-        programs["shell_tests"] = builder.link("shell_tests", shell_tests[:1] + leave + shell_models, toolkit, system)
+        programs["shell_tests"] = builder.link("shell_tests", shell_tests[:1] + leave + shell_models, toolkit, system + ["-Wl,--wrap=malloc,--wrap=gui_icon_find"])
         programs["shell_reference"] = builder.link("shell_reference", shell_tests[1:] + shell_models, headless, system)
         if sdk is None:
             ime_tests = builder.objects("ime-tests", IME_TESTS, app_flags)
@@ -512,7 +513,7 @@ def source_hashes(native: bool = False) -> dict:
 
 
 def build_inputs(native: bool = False) -> dict:
-    return {**ports.target_inputs(source_hashes(native)),
+    return {**ports.target_inputs(source_hashes(native)), "startup_trace": startup_flags.enabled(),
             "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
 
 
@@ -729,6 +730,8 @@ def command_build(args) -> int:
             if sdk and args.arch == "arm32":
                 builder.common = ["-fno-short-enums"]
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
+            builder.common += startup_flags.compile_flags(args.mode == "release")
+            builder.link_common += startup_flags.link_flags(args.mode == "release")
             generate(scanner, prepared["trees"], out / "generated", builder.run)
             result = build_all(builder, prepared["trees"], out / "generated",
                                cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch, sdk=sdk)

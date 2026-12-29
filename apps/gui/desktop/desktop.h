@@ -40,6 +40,7 @@ typedef struct dk_entry
 int dk_entry_parse(const char* stem, const char* text, dk_entry* out);
 /* Every *.desktop of a directory, by ORDER, then ID; bad files are counted in
  * *skipped and named by `report`. The number of entries. */
+int dk_entries_read(const char* directory, dk_entry** entries, int* skipped, void (*report)(const char*));
 int dk_entries_load(
     const char* directory,
     dk_entry* entries,
@@ -79,6 +80,7 @@ typedef struct dk_net
 } dk_net;
 
 /* The text of /run/netd/state; NULL: no such file. */
+int dk_net_read(const char* path, dk_net* net);
 void dk_net_parse(const char* text, dk_net* out);
 
 /* ---- fonts ----------------------------------------------------------------------- */

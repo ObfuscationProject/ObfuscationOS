@@ -909,6 +909,7 @@ int gui_chrome_hit(int width, int x, int y);
     /* Loads the settings and registry (NULL: the default paths or environment);
      * 0 or an errno value of the registry (names fall back then). */
     int gui_names_load(const char* registry, const char* settings);
+    int gui_appearance_load(char* wallpaper, size_t capacity);
     /* The display name of `id` in the configured style and locale, else
      * `fallback`. Loads on first use. */
     const char* gui_display_name(const char* id, const char* fallback);

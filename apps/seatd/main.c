@@ -18,6 +18,7 @@
  *   OK_SEATD control=STATUS|SWITCH|REVOKE pid=P uid=U result=ok|CODE
  */
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../login/system_users.h"
 #include "../seat/seat_broker.h"
 #include "../seat/seat_text.h"
@@ -543,6 +544,7 @@ static int wait_timeout(uint64_t now)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("seatd", "start");
     (void)argv;
     int ready = ready_descriptor(environment);
     if (argc != 1 || geteuid() || getegid() || ready == -2)
@@ -576,6 +578,7 @@ int main(int argc, char** argv, char** environment)
             return 1;
         }
     }
+    STARTUP("seatd", "ready");
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OK_SEATD ready");

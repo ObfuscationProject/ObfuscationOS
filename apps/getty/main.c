@@ -9,6 +9,9 @@
  * and turns keys into signals. Native programs have no signal handlers, so no
  * call here returns EINTR. One `GETTY event=...` line per session event is
  * written to the console (docs/native-init.md). */
+#include "../lib/child_events.h"
+#include "../lib/startup.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -299,11 +302,11 @@ static int getty_input(struct getty* getty)
     return 0;
 }
 
-static enum getty_end getty_relay(struct getty* getty)
+static enum getty_end getty_relay(struct getty* getty, int children)
 {
     for (;;)
     {
-        struct pollfd fds[2];
+        struct pollfd fds[3];
         int pending = getty->pending_used != 0;
         getty_reap(getty, WNOHANG);
         if (getty->reaped)
@@ -313,7 +316,13 @@ static enum getty_end getty_relay(struct getty* getty)
         /* Console input waits while earlier input still fills the master. */
         fds[0] = (struct pollfd){.fd = STDIN_FILENO, .events = pending ? 0 : POLLIN};
         fds[1] = (struct pollfd){.fd = getty->master, .events = POLLIN | (pending ? POLLOUT : 0)};
-        int ready = poll(fds, 2, GETTY_TICK_MS);
+        /* Keep the timed reap if descriptor pressure prevents subscribing. */
+        fds[2] = (struct pollfd){.fd = children, .events = POLLIN};
+        int ready = poll(fds, children < 0 ? 2 : 3, children < 0 ? GETTY_TICK_MS : -1);
+        if (children >= 0 && ready > 0 && (fds[2].revents & (POLLHUP | POLLERR | POLLNVAL)))
+        {
+            children = -1;
+        }
         if (ready < 0)
         {
             return GETTY_REVOKED;
@@ -432,6 +441,7 @@ static void getty_issue(struct getty* getty)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("console", "start");
     struct getty getty = {.master = -1};
     char path[32];
     (void)argv;
@@ -440,6 +450,7 @@ int main(int argc, char** argv, char** environment)
         return getty_failed(&getty, "arguments", EINVAL);
     }
     getty_issue(&getty);
+    STARTUP("console", "issue");
     if (getty_open(&getty, path, sizeof(path)) < 0)
     {
         int error = errno;
@@ -465,6 +476,13 @@ int main(int argc, char** argv, char** environment)
     getty_number(&line, " pts=", getty.pts);
     getty_number(&line, " pid=", getty.child);
     getty_emit(&getty, &line);
-    getty_finish(&getty, getty_relay(&getty));
+    STARTUP("console", "ready");
+    int children = child_events_open();
+    enum getty_end end = getty_relay(&getty, children);
+    if (children >= 0)
+    {
+        close(children);
+    }
+    getty_finish(&getty, end);
     return 0;
 }

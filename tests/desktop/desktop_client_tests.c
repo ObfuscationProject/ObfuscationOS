@@ -30,10 +30,10 @@ static uint64_t model_now(void)
     return ms;
 }
 
-static int model_read(const char* path, size_t limit, char** data, size_t* length)
+static int model_read(const char* path, dk_net* net)
 {
     ++reads;
-    return gui_read_file(path, limit, data, length);
+    return dk_net_read(path, net);
 }
 
 static void model_damage(gui_layer* layer, int x, int y, int width, int height)
@@ -43,7 +43,7 @@ static void model_damage(gui_layer* layer, int x, int y, int width, int height)
 }
 
 #define gui_layer_damage model_damage
-#define gui_read_file model_read
+#define dk_net_read model_read
 #define gui_now_ms model_now
 #define time model_time
 #ifndef OK_GUI_NATIVE
@@ -606,18 +606,22 @@ static void store_menu(struct desktop* d)
     assert(d->watches[STORE].fd >= 0);
     d->entry_count = 1;
     d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit", .order = 50, .icon = "editor"};
-    assert(!refresh_entries(d));
     assert(!symlink("1", cur) && !symlink(target, link));
+    assert(!mkdir("var/pkg/txn", 0755));
+    ready(d, d->watches[STORE].fd, POLLIN);
+    assert(!d->store_loaded && d->entry_count == 1);
+    assert(!rmdir("var/pkg/txn"));
     open_popup(d, SURFACE_MENU);
+    assert(d->store_loaded);
     assert(d->entry_count == 2 && d->menu.count == 2 && !refresh_entries(d));
-    dk_entry* app = &d->entries[1];
-    assert(!strcmp(app->id, "paint") && !strcmp(app->exec, "/usr/pkg/bin/draw -v1"));
-    assert(app->pixels && app->width == 1 && app->height == 1);
+
+    assert(!strcmp(d->entries[1].id, "paint") && !strcmp(d->entries[1].exec, "/usr/pkg/bin/draw -v1"));
+    assert(d->entries[1].pixels && d->entries[1].width == 1 && d->entries[1].height == 1);
     assert(!gui_names_parse("paint\tapp\t墨\tInk\t编辑器\tText Editor\n"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
-    assert(!strcmp(dk_entry_name(app), "Canvas 1"));
+    assert(!strcmp(dk_entry_name(&d->entries[1]), "Canvas 1"));
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
-    assert(!strcmp(dk_entry_name(app), "画布"));
+    assert(!strcmp(dk_entry_name(&d->entries[1]), "画布"));
     int width, height;
     dk_menu_size(&d->menu, &width, &height);
     static uint32_t pixels[640 * 480];
@@ -643,7 +647,7 @@ static void store_menu(struct desktop* d)
     d->menu.selected = 1;
     d->faults[0] = 1;
     d->fault_count = 1;
-    assert(!unlink(cur) && !symlink("2", cur) && !dk_entry_active(".", app));
+    assert(!unlink(cur) && !symlink("2", cur) && !dk_entry_active(".", &d->entries[1]));
     d->surfaces[SURFACE_MENU].height = height;
     ms += REFRESH_MS;
     tick(d);
@@ -655,29 +659,29 @@ static void store_menu(struct desktop* d)
     assert(d->entry_count == 2 && d->faults[0] == 0 && d->menu.selected == 0);
     assert(!strcmp(d->entries[0].en, "Canvas 2") && !strcmp(d->entries[0].icon, "editor"));
     assert(!unlink(cur) && !symlink("1", cur) && refresh_entries(d));
-    assert(d->menu.selected == 1 && d->faults[0] == 1 && app->pixels);
+    assert(d->menu.selected == 1 && d->faults[0] == 1 && d->entries[1].pixels);
     assert(!unlink(link) && !symlink("../../../var/pkg/store/paint/1/files/bin/draw", link));
-    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1 && !d->fault_count);
+    assert(!dk_entry_active(".", &d->entries[1]) && refresh_entries(d) && d->entry_count == 1 && !d->fault_count);
     assert(!unlink(link) && !symlink(target, link) && refresh_entries(d));
     const char* program = "var/pkg/store/paint/1/files/bin/draw";
     assert(!rename(program, "saved") && !symlink("../../../2/files/bin/real", program));
-    assert(!access(link, X_OK) && !dk_entry_active(".", app));
+    assert(!access(link, X_OK) && !dk_entry_active(".", &d->entries[1]));
     assert(refresh_entries(d) && d->entry_count == 1);
     assert(!unlink(program) && !rename("saved", program) && refresh_entries(d));
-    uint32_t* picture = app->pixels;
+    uint32_t* picture = d->entries[1].pixels;
     const char* icon = "var/pkg/store/paint/1/files/share/icons/paint.png";
     assert(!rename(icon, "icon"));
-    assert(!refresh_entries(d) && app->pixels == picture);
+    assert(!refresh_entries(d) && d->entries[1].pixels == picture);
     close_popups(d);
     open_popup(d, SURFACE_MENU);
-    assert(d->entry_count == 2 && app->pixels == picture && (picture[0] & 0xffffff) == 0x123456);
+    assert(d->entry_count == 2 && d->entries[1].pixels == picture && (picture[0] & 0xffffff) == 0x123456);
     const char* info = "var/pkg/store/paint/1/info";
     assert(!rename(info, "saved-info"));
     FILE* damaged = fopen(info, "w");
     assert(damaged && !fclose(damaged));
-    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1);
+    assert(!dk_entry_active(".", &d->entries[1]) && refresh_entries(d) && d->entry_count == 1);
     assert(!rename("saved-info", info) && !refresh_entries(d));
-    assert(!rename("icon", icon) && refresh_entries(d) && app->pixels);
+    assert(!rename("icon", icon) && refresh_entries(d) && d->entries[1].pixels);
     close_popups(d);
 
     struct surface* notice = &d->surfaces[SURFACE_NOTICE];
@@ -768,6 +772,9 @@ int main(int argc, char** argv)
     {
         d->watches[i].fd = -1;
     }
+    assert(sizeof(*d) < 128 * 1024);
+    d->entries = calloc(3, sizeof(*d->entries));
+    assert(d->entries);
     d->entry_count = 1;
     strcpy(d->entries[0].id, "private");
     assert(!strcmp(program_id(d, 0), "-"));
@@ -835,6 +842,7 @@ int main(int argc, char** argv)
     panel_click(d);
     leave(d);
     dk_fonts_close(&d->fonts);
+    free(d->entries);
     gui_font_data_free(data);
     unlink("settings.conf");
     return 0;

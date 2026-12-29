@@ -22,6 +22,7 @@
  */
 #include <ok/dirent.h>
 #include <ok/syscall.h>
+#include "../lib/startup.h"
 #include "../seat/seat_text.h"
 #include "inventory.h"
 
@@ -43,7 +44,7 @@
 #define SNAPSHOT_NEXT "/run/devd/devices.next"
 #define CONFIG "/etc/devd.conf"
 
-static struct dd_config config = {.interval_ms = 500};
+static struct dd_config config;
 static uint64_t generation;
 
 static int ready_descriptor(char** environment)
@@ -616,6 +617,7 @@ static unsigned count_kind(const struct dd_snapshot* s, enum dd_kind kind)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("devd", "start");
     (void)argv;
     static struct dd_snapshot current, next;
     int ready_fd = ready_descriptor(environment), ready = 0;
@@ -624,12 +626,14 @@ int main(int argc, char** argv, char** environment)
         fputs("devd: invalid service launch\n", stderr);
         return 1;
     }
+    config.interval_ms = 500;
     if (load_config() < 0)
     {
         perror("devd: " CONFIG);
         return 1;
     }
     int warned = 0;
+    STARTUP("devd", "config");
     load_modules();
     dd_reset(&current);
     for (;;)
@@ -672,6 +676,7 @@ int main(int argc, char** argv, char** environment)
         }
         if (!ready)
         {
+            STARTUP("devd", "policy");
             ready = 1;
             if (ready_fd >= 0)
             {
@@ -687,6 +692,7 @@ int main(int argc, char** argv, char** environment)
                     return 1;
                 }
             }
+            STARTUP("devd", "ready");
             struct text_line t;
             text_reset(&t);
             text_add(&t, "OK_DEVD ready");

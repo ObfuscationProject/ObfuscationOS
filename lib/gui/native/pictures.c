@@ -118,8 +118,10 @@ int native_trim(gui_window* window, int pressure)
     for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
     {
         struct picture* old = &window->pictures[i];
+        /* Wallpaper is repainted in full and changes rarely. */
         if (old->number && !client->busy[i]
-            && ((pressure && (!client->retry_ms || client->retry_slot != (int)i))
+            && (((pressure || (window->whole && !window->reserved))
+                 && (!client->retry_ms || client->retry_slot != (int)i))
                 || (window->state & OK_WINDOW_STATE_MINIMIZED) || old->canvas.width != client->width
                 || old->canvas.height != client->height))
         {

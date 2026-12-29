@@ -91,7 +91,9 @@ void gui_wallpaper_draw(gui_canvas* canvas, int wallpaper, const gui_font_data* 
         int cx = width * GUI_UNIT - 84 * scale / 16, cy = 236 * scale / 16, radius = 50 * scale / 16;
         gui_mask mask;
         int side = 2 * radius / GUI_UNIT + 4;
-        if (!gui_mask_init(&mask, (cx - radius) / GUI_UNIT - 1, (cy - radius) / GUI_UNIT - 1, side, side))
+        int left = (cx - radius) / GUI_UNIT - 1, top = (cy - radius) / GUI_UNIT - 1;
+        if (left < canvas->clip_x1 && top < canvas->clip_y1 && left + side > canvas->clip_x0
+            && top + side > canvas->clip_y0 && !gui_mask_init(&mask, left, top, side, side))
         {
             gui_mask_disc(&mask, cx, cy, radius, 1);
             if (!light)

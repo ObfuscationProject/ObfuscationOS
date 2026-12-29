@@ -69,7 +69,9 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    executes `/bin/login` with only `TERM` and `OK_CONSOLE_EPOCH` in its
    environment.
 3. getty relays console input to the master and master output to the console,
-   with `poll` (100 ms ticks) and `waitpid(WNOHANG)`. While the master is
+   with `poll` on the console, master and child events, and
+   `waitpid(WNOHANG)`. A missing or broken child descriptor falls back to
+   100 ms ticks. While the master is
    full it stops reading the console. The child check also catches a shell
    exit when a descendant keeps the slave open. The pts line discipline
    echoes, edits lines and turns ^C, ^\ and ^Z into signals for the

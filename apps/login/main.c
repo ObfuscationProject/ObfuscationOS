@@ -1,4 +1,5 @@
 #include <ok/syscall.h>
+#include "../lib/startup.h"
 #include "accounts.h"
 #include "home.h"
 #include "input.h"
@@ -685,8 +686,9 @@ static void login_epoch_environment(char output[32], uint32_t epoch)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("login", "start");
     struct ok_account_store store = {.directory = -1};
-    static struct ok_users_store users = {.directory = -1};
+    static struct ok_users_store users;
     struct login_selection selection = {0};
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     uint32_t epoch;
@@ -708,6 +710,7 @@ int main(int argc, char** argv, char** environment)
         console,
         0
     };
+    users.directory = -1;
     (void)argv;
     /* Keyboard and job-control signals from the pts never cut an account
      * transaction short; the shell keeps ignoring them at its prompt and gives
@@ -722,14 +725,17 @@ int main(int argc, char** argv, char** environment)
     {
         goto fail;
     }
+    STARTUP_WAIT("login", "accounts");
     if (login_load(&store, &users) < 0)
     {
         goto fail;
     }
+    STARTUP("login", "config");
     if (ok_login_write(STDOUT_FILENO, "ObfuscationOS\n") < 0)
     {
         goto fail;
     }
+    STARTUP("login", "ready");
     if (store.account.state == OK_ACCOUNT_UNCONFIGURED)
     {
         int enrolled = login_enroll(&store, epoch);

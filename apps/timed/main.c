@@ -1,4 +1,5 @@
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../time/time_service.h"
 
 #include <errno.h>
@@ -8,6 +9,7 @@
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("timed", "start");
     struct ts_server server;
     int ready = ts_ready_descriptor(environment);
     (void)argv;
@@ -21,6 +23,7 @@ int main(int argc, char** argv, char** environment)
     {
         goto done;
     }
+    STARTUP("timed", "ready");
     for (;;)
     {
         uint64_t now;
