@@ -22,9 +22,9 @@ device usable.
 
 | Module | Sources | Device | Interface |
 | --- | --- | --- | --- |
-| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v3` |
-| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v3` |
-| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v3` |
+| `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v4` |
+| `nvme` | `drivers/storage/nvme.cpp` | `nvme` (block inventory) | `os.driver.disks.v4` |
+| `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v4` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `e1000` | `drivers/net/wired/e1000.cpp` | `e1000-0` (network) | `os.driver.ethernet.v4` |
@@ -37,11 +37,12 @@ device usable.
 | `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v9`, `os.driver.block.v3`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v9`, `os.driver.block.v4`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
 | `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v9`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
-The v3 disk inventory adds an explicit removable flag to each disk.
+The v4 interfaces add the medium of a card reader and the model of a USB disk.
+The disk inventory has carried an explicit removable flag since v3.
 AHCI sets it when ATA IDENTIFY word 0 reports removable media with the
 fixed-device bit clear. Boot also marks the retained 512-byte USB disks
 as removable. Disks excludes the root and its parent from changes.

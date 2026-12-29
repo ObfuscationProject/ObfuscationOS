@@ -379,7 +379,7 @@ Partition rows offer formatting. Mount and Unmount follow the volume.
 A dash means that a fact was unavailable. Refresh checks the boot disks
 and follows the same disk name and partition number if still present.
 Connect USB storage before boot. Reconnecting a disk does not restore
-access. Changes require an unused removable disk outside the system drive.
+access. A card reader stays usable: unmount, change the card and refresh. Changes require an unused removable disk outside the system drive.
 
 A destructive action opens a separate review with the disk name, model,
 total bytes, scope of erasure and the requested format. Cancel has focus.

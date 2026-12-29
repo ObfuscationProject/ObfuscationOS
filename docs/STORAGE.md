@@ -37,7 +37,9 @@ physical target before formatting or moving a disk.
 For each disk, probe the whole device first, then Linux data partitions in
 table order. `modules/boot/partitions.hpp` checks primary MBR entries (type
 0x83) and GPT (revision 1, 92-byte header, up to 128 entries of
-128 bytes, Linux filesystem GUID). It checks bounds and overlaps, verifies
+128 bytes, Linux filesystem GUID). When the MBR entries make no sense, a
+sound FAT32 or exFAT boot sector in the same place makes the disk one volume
+without a table. Windows formats sticks like this. It checks bounds and overlaps, verifies
 the header and entry array CRCs and skips read-only GPT partitions.
 On a failed primary validation it checks the secondary copy at the last
 native LBA. Boot never rewrites a table. There is no extended MBR traversal. A partition view
@@ -91,7 +93,8 @@ an explicitly removable, addressable secondary device. AHCI uses the ATA
 removable indication. The boot inventory also admits USB mass storage
 with 512-byte sectors as usb0 through usb3. Only the boot generation is
 eligible. Reconnecting a disk or plugging one in later does not grant
-access. NVMe and Virtio stay fixed. Being an extra disk
+access. A card reader is the exception, because the reader stays connected
+(see [below](#cards-and-pulled-disks)). NVMe and Virtio stay fixed. Being an extra disk
 grants no authority. The bridge uses one permanent VFS attachment at
 `/media`. Its hidden `.infoNN` control and `.rawNN` data files are root-only.
 The raw view checks device identity, geometry, removal, mount state and
@@ -108,6 +111,32 @@ raw writes. One removable volume can be mounted at a time. The view
 exposes regular files and directories with owner-only access. Retained
 paths prevent unmount. Eject is logical. The boot inventory stays fixed
 even if the USB host detects a new device.
+
+### Cards and pulled disks
+
+A card reader is listed even when it is empty at boot, with no sectors in
+`/run/disks` and no row in Disks. When the card leaves or another one comes, the driver
+fails every later request for the old card, queued writes included, so none
+reaches the new one. The bridge opens the new card when `.infoNN` is read
+or a command comes, and only when no volume is mounted from the reader and
+nobody holds its raw file. The generation then changes, so an open review is refused.
+Unmount the old card first, even though it is gone. A reset or a power-on report
+with the same capacity is not an exchange, and the request is repeated.
+A disk that becomes ready is waited for, up to 30 seconds after boot.
+
+Unmounting a disk that is gone frees the mount and reports that the changes
+not yet written are lost. The console prints `OK_MEDIA_LOST disk=NAME`. If
+the disk is still there and its flush fails, the volume stays mounted.
+
+The model of a USB disk joins vendor, product and serial number in 40 printable ASCII
+characters. A long serial number keeps its end, which tells two equal disks apart.
+Other bytes appear as `?`. A write-protected medium mounts read-only and cannot be formatted.
+
+A bad sector fails its own request only. After a stalled endpoint the driver clears the halt
+and reads the status, and an invalid status leads to the reset recovery
+of the Bulk-Only Transport. A disk that answers SYNCHRONIZE CACHE with
+ILLEGAL REQUEST, invalid command (05/20/00), has no cache to flush. Any other
+refusal is a failed flush.
 
 ### Filesystem support
 
@@ -218,6 +247,12 @@ for the last barriers. Preflight syncs removable volumes before xHCI
 ejects secondary disks. At the seal a later raw write fails shutdown
 without issuing I/O to a retired device. A USB root keeps the host until
 its clean seal.
+
+Only the driver of the root can refuse a shutdown. Another disk that fails,
+on any controller, does not keep the root from its last commit and seal. A
+failed flush on a disk that is still present is reported after the seal, as the result of
+the shutdown. A disk that is gone prints `OK_MEDIA_LOST` when it held
+unwritten data and does not count as a failure.
 
 ## PCI drivers and SDK limits
 
