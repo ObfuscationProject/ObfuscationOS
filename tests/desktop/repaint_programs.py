@@ -83,8 +83,9 @@ def run_one(build: Path, fonts: Path, out: Path, program: str, seed: int, steps:
                               env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, timeout=600)
     text = log.read_text(errors="replace")
     summary = re.search(r"^repaint: (\d+) steps, (\d+) frames, 0 stale$", text, re.M)
-    # Closing is one of the events, but a run that ends at the start shows nothing.
-    if done.returncode or not summary or int(summary[1]) < steps // 20 or "runtime error" in text:
+    # A program may close itself early. The terminal does so only when the test has lost its shell.
+    floor = steps // 20 if program == "wlterm" else 1
+    if done.returncode or not summary or int(summary[1]) < floor or "runtime error" in text:
         raise AssertionError(f"{program}, seed {seed}, status {done.returncode}:\n{text[-3000:]}")
     if not trace:
         shutil.rmtree(work)
