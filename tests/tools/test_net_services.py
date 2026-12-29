@@ -99,12 +99,21 @@ class NetprotoHosted(unittest.TestCase):
         offline = subprocess.run([binary, "--disconnected", "-c", config], check=True, timeout=8,
                                  text=True, capture_output=True)
         self.assertEqual(offline.stderr.count("no lease and no static fallback"), 1)
+        fallback = Path(self.temp.name) / "fallback.conf"
+        fallback.write_text("dhcp yes\nfallback static\naddress 192.0.2.9/24\n")
+        static = Path(self.temp.name) / "static.conf"
+        static.write_text("dhcp no\naddress 192.0.2.9/24\n")
+        for scene, chosen in (("bad-router", config), ("bad-route", config), ("host", config), ("refused", fallback),
+                              ("ignored", fallback), ("static", static), ("boot", config), ("replug", config)):
+            with self.subTest(scene=scene):
+                subprocess.run([binary, "--scene", scene, "-c", chosen], check=True, timeout=8, capture_output=True)
 
     def test_netd_controls(self):
         binary = Path(self.temp.name) / "netd-controls"
         subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / "tests/net/netd_control_tests.c"),
                         "-o", str(binary)], check=True)
-        for case in ("boot", "retry", "dhcp", "disconnected", "short", "expired", "probe", "probe-short"):
+        for case in ("boot", "retry", "dhcp", "disconnected", "short", "expired", "probe", "probe-short", "offline",
+                     "policy", "broken", "online"):
             with self.subTest(case=case):
                 subprocess.run([binary, case], check=True, timeout=8)
 
@@ -219,7 +228,8 @@ class NetprotoHosted(unittest.TestCase):
             process.stdin.write(f"RECV {nak.hex()}\n")
             lines = self.read_until_wait(process)
             self.assertIn("NAK", lines)
-            # Unanswered: two DISCOVERs, then FAILED.
+            # A pause, then two unanswered DISCOVERs and FAILED.
+            self.assertFalse(any(line.startswith("SEND ") for line in lines))
             seen = []
             for _ in range(6):
                 wait = int(lines[-1].split()[1])
@@ -229,7 +239,7 @@ class NetprotoHosted(unittest.TestCase):
                 if "FAILED" in lines:
                     break
             self.assertIn("FAILED", seen)
-            self.assertEqual(sum(line.startswith("SEND ") for line in seen), 1)
+            self.assertEqual(sum(line.startswith("SEND ") for line in seen), 2)
         finally:
             process.stdin.write("QUIT\n")
             process.stdin.close()

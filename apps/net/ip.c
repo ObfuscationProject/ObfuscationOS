@@ -119,9 +119,14 @@ static void link_lines(const struct view* v)
         net_line_end(&line, 1);
         return;
     }
-    np_text_str(&line.text, v->kernel.up ? ": <BROADCAST,MULTICAST,UP,LOWER_UP> mtu " : ": <BROADCAST,MULTICAST> mtu ");
+    np_text_str(
+        &line.text,
+        v->kernel.running ? ": <BROADCAST,MULTICAST,UP,LOWER_UP> mtu "
+        : v->kernel.up    ? ": <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu "
+                          : ": <BROADCAST,MULTICAST> mtu "
+    );
     np_text_u64(&line.text, v->kernel.mtu);
-    np_text_str(&line.text, v->kernel.up ? " state UP" : " state DOWN");
+    np_text_str(&line.text, v->kernel.running ? " state UP" : " state DOWN");
     net_line_end(&line, 1);
     net_line_begin(&line, NULL);
     np_text_str(&line.text, "    link/ether ");

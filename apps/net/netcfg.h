@@ -17,7 +17,7 @@
 struct netcfg_view
 {
     char name[NETCFG_NAME_MAX];
-    int index, up, have_address, have_mac;
+    int index, up, running, have_address, have_mac; /* running: up with a carrier */
     unsigned prefix, mtu;
     uint8_t address[4], broadcast[4], mac[6];
 };

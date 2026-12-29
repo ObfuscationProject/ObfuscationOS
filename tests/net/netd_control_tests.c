@@ -10,15 +10,21 @@ enum
     UDP = 98,
     CONTROL = 99
 };
-static struct netcfg_view view = {.up = 1, .have_mac = 1};
+static struct netcfg_view view = {.up = 1, .running = 1, .have_mac = 1};
 static int pair[2], retry, to_dhcp, short_reply, expired, attempts, closed, published;
 static uint64_t elapsed;
-static int probing;
+static int probing, offline, policy, broken, staged, removed, opened;
 
-static int profile(char* bytes, size_t* size)
+static int profile(const char* path, char* bytes, size_t* size)
 {
+    if (!strcmp(path, NET_POLICY_PATH))
+    {
+        strcpy(bytes, broken ? "ipv6 maybe\n" : "ipv6 auto\n");
+        *size = strlen(bytes);
+        return 0;
+    }
     const char* text = "dhcp yes\ndhcp-attempts 1\ndhcp-timeout-ms 100\nfallback static\naddress 192.0.2.5/24\n";
-    if (to_dhcp)
+    if (to_dhcp || policy)
     {
         text = "dhcp no\naddress 192.0.2.5/24\n";
     }
@@ -38,7 +44,7 @@ static int set_address(const uint8_t* address, unsigned prefix)
 
 static int record(const char* path, const char* bytes)
 {
-    if (!strcmp(path, NET_STATE_PATH))
+    if (!policy && !strcmp(path, NET_STATE_PATH))
     {
         if (to_dhcp && published)
         {
@@ -56,6 +62,18 @@ static int record(const char* path, const char* bytes)
 
 static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
 {
+    if (policy)
+    {
+        elapsed += (unsigned)timeout;
+        assert(elapsed < 10000);
+        return 0;
+    }
+    if (offline && !view.have_address)
+    {
+        assert(entries[0].fd == -1 && count == 2 && !published);
+        entries[1].revents = POLLIN;
+        return 1;
+    }
     if (probing)
     {
         assert(entries[0].fd == -1 && count == 2 && entries[1].fd == CONTROL && timeout == 200);
@@ -91,7 +109,7 @@ static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
             return 1;
         }
         char reply[16];
-        assert(published == retry + 1 && closed == attempts && attempts == retry + 1);
+        assert(published == retry + 1 && closed == attempts && attempts == retry + !offline);
         assert(read(pair[1], reply, sizeof(reply)) == 8 && !memcmp(reply, "OKN1 OK\n", 8));
         exit(0);
     }
@@ -147,17 +165,60 @@ static int wait_client(int fd, short events, uint64_t until, short* out)
 #define netcfg_set_up(name, up) 0
 #define netcfg_clear_address(name) (view.have_address = 0)
 #define netcfg_route(add, dst, prefix, address, metric, name) ((void)(dst), (void)(name), 0)
-#define net_read_file(path, bytes, cap, size) profile(bytes, size)
+#define net_read_file(path, bytes, cap, size) profile(path, bytes, size)
 #define net_write_file(path, bytes, size) record(path, bytes)
 #define mkdir(path, mode) 0
-#define symlink(target, path) 0
+
+static int link_file(const char* target, const char* path)
+{
+    staged = strcmp(path, NET_RESOLV_DYNAMIC) != 0;
+    return strcmp(target, "lease.conf");
+}
+
+/* The saved policy replaces the link that resolved points at a temporary server. */
+static int rename_file(const char* from, const char* to)
+{
+    (void)from;
+    assert(policy && staged && elapsed >= 2000 && !strcmp(to, NET_RESOLV_DYNAMIC));
+    exit(0);
+}
+
+static int policy_file(const char* path, struct stat* info)
+{
+    if (!strcmp(path, NET_POLICY_PATH) ? policy || broken : offline)
+    {
+        *info = (struct stat){.st_ino = elapsed < 2000 ? 1 : 2};
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
 
 static int remove_file(const char* path)
 {
-    (void)path;
+    removed = !strcmp(path, "/etc/okgui/offline");
     return 0;
 }
 
+static int open_directory(const char* path)
+{
+    opened = removed && !strcmp(path, "/etc/okgui");
+    return UDP;
+}
+
+static int sync_directory(int fd)
+{
+    assert(fd == UDP && opened == 1);
+    ++opened;
+    return 0;
+}
+
+#define symlink link_file
+#define rename rename_file
+#define stat(path, info) policy_file(path, info)
+#define lstat(path, info) policy_file(path, info)
+#define open(path, flags) open_directory(path)
+#define fsync sync_directory
 #define unlink remove_file
 #define geteuid() 0
 #define socket(domain, type, protocol) ((domain) == AF_UNIX ? CONTROL : UDP)
@@ -185,8 +246,16 @@ int main(int argc, char** argv)
     to_dhcp = !strcmp(argv[1], "dhcp");
     const char* line = to_dhcp ? "OKN1 DHCP\n" : "OKN1 FIXED 192.0.2.9/24 -\n";
     assert(write(pair[1], line, strlen(line)) == (ssize_t)strlen(line));
+    if (!strcmp(argv[1], "online"))
+    {
+        assert(!online() && opened == 2 && closed == 1);
+        return 0;
+    }
     retry = !strcmp(argv[1], "retry");
-    if (retry || to_dhcp || !strcmp(argv[1], "boot"))
+    offline = !strcmp(argv[1], "offline");
+    policy = !strcmp(argv[1], "policy");
+    broken = !strcmp(argv[1], "broken");
+    if (retry || to_dhcp || offline || policy || broken || !strcmp(argv[1], "boot"))
     {
         return netd_main(1, argv);
     }
