@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import atexit
+from contextlib import contextmanager
+import fcntl
 import functools
 import hashlib
 import json
@@ -432,7 +434,6 @@ def producer_record(blob: bytes, roots) -> dict:
 
 
 def check_producer(name: str, blob: bytes, record: dict) -> None:
-    from package_seed import check_embedded_recipe
     from release_paths import check_paths
     roots = record.get("build_roots") if isinstance(record, dict) else None
     if not isinstance(roots, list) or not roots or any(
@@ -441,7 +442,10 @@ def check_producer(name: str, blob: bytes, record: dict) -> None:
         raise ValueError(f"missing or invalid producer build roots for {name}")
     if record.get("sha256") != hashlib.sha256(blob).hexdigest():
         raise ValueError(f"producer hash differs for {name}")
-    check_embedded_recipe(name, blob, record)
+    # The exported application SDK carries this module without the product recipes.
+    if (Path(__file__).resolve().parent / "package_seed.py").is_file():
+        from package_seed import check_embedded_recipe
+        check_embedded_recipe(name, blob, record)
     try:
         check_paths(name, blob, roots)
     except SystemExit as error:
@@ -508,10 +512,22 @@ def read_public(path: Path) -> bytes:
     return bytes.fromhex(match[1].decode())
 
 
+@contextmanager
+def repository_lock(repo: Path):
+    # The directory stays in place across package replacements.
+    fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def unsigned_index(repo: Path, arch: str, serial: int) -> None:
-    text = index_text(repo, arch, serial)
-    with (repo / "INDEX").open("x", encoding="ascii") as file:
-        file.write(text)
+    with repository_lock(repo):
+        text = index_text(repo, arch, serial)
+        with (repo / "INDEX").open("x", encoding="ascii") as file:
+            file.write(text)
 
 
 def sign_index(repo: Path, key: Path, catalogue: Path) -> None:
