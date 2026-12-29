@@ -14,7 +14,7 @@ root. Without ext4, a supported whole FAT32 or exFAT volume can supply
 
 `OK_BOOT_DISK name=NAME partition=N` identifies the selection. Zero means
 the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
-`source=nvme` or `source=ahci`. The boot inventory in `/run/disks` feeds
+`source=nvme`, `source=ahci` or `source=usb`. The boot inventory in `/run/disks` feeds
 [devd](DEVICE_MANAGER.md). It exposes no raw access on ordinary images.
 
 | Disk | Example | Stable key |

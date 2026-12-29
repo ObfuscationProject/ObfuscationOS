@@ -52,6 +52,11 @@ python3 scripts/test_pc_devices_guest.py --arch "$ARCH" --qemu "$QEMU" \
     --kernel "$KERNEL" --rootfs "$ROOTFS" --device usb-audio --out "$OUT"
 ```
 
+`--backend wav` captures what was played and compares it with the probe's
+tone. QEMU's `intel-hda` keeps its registers in the target's byte order,
+where the hardware is little-endian, so the HDA guests cannot run on ppc,
+mips and mips64. The `usb-audio` guest passes on ppc.
+
 Repeat with `hda-output` and `hda-duplex` and a fresh output directory on
 each PCI board. The launcher uses snapshot drives. Check two disk-ready
 messages, the configured device count, the input publication, the audio
@@ -81,7 +86,9 @@ an external recorder to check channel order and long-running clock drift.
   (flush, `stop_shutdown()`, then release the reference).
   A withdrawn generation cannot be reused while held. Verify old handles
   fail after a pull and cannot write a replacement. LUN zero is used,
-  one command at a time. UAS uses stream 1 at SuperSpeed. Transfers
+  one command at a time. A ready disk gets 30 seconds per transfer, discovery
+  one. A root on a USB disk keeps the controller running after the producers
+  stopped, until the filesystem seal has ended the disk. UAS uses stream 1 at SuperSpeed. Transfers
   use 512 to 4096 byte power-of-two sectors and 4096 byte chunks.
 - ABI 107 exposes one fixed playback format. The distribution controls
   `hda-controls` and `usb-audio` use `os.audio.controls.v1`. Serialize
