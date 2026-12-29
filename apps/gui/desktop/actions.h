@@ -203,7 +203,11 @@ static void panel_settings(void* context, const gui_settings_view* view)
         refresh_entries_view(d, view);
     }
     unsigned access = gui_access_value(view);
-    if ((access ^ d->access) & GUI_LARGE_TEXT)
+    /* The first settings snapshot follows dk_fonts_open, which already
+     * selected the user's size. Compare the actual fonts so a failed
+     * change can also be retried on a later settings event. */
+    int size = OK_THEME_FONT_UI + (access & GUI_LARGE_TEXT ? 2 : 0);
+    if (d->fonts.ui && gui_fontset_size(d->fonts.ui) != size)
     {
         dk_fonts next;
         if (!dk_fonts_open(&next, d->fonts.data))

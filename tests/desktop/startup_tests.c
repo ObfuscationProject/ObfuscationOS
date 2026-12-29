@@ -1,7 +1,7 @@
 /* Startup I/O over regular files and a model window connection. */
 #define _GNU_SOURCE
+#include "../../lib/gui/native/pictures.c"
 #include "desktop.h"
-#include "native/window.h"
 
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -38,12 +38,26 @@ int __real_gui_read_regular(const char*, size_t, char**, size_t*);
 int __wrap_gui_read_regular(const char* path, size_t max, char** data, size_t* size)
 {
     ++loads;
+    if (!strcmp(path, GUI_SETTINGS))
+    {
+        return ENOENT;
+    }
     return __real_gui_read_regular(path, max, data, size);
 }
 
 static void wallpaper(void)
 {
     gui_window window = {.fd = 10, .whole = 1};
+    uint32_t pixels[2] = {1, 2};
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 2, 1, 2);
+    gui_canvas_clip(&canvas, 0, 0, 1, 1);
+    window.paints_background = 1;
+    paint(&window, &canvas);
+    assert(pixels[0] == 1 && pixels[1] == 2);
+    window.paints_background = 0;
+    paint(&window, &canvas);
+    assert(pixels[0] == GUI_CANVAS_BG && pixels[1] == 2);
     window.pictures[0].number = 1;
     window.client.busy[0] = 1;
     assert(!native_trim(&window, 0) && !destroyed);
@@ -69,6 +83,10 @@ static void panel(void* context, const gui_settings_view* view)
 int main(void)
 {
     wallpaper();
+    assert(!unsetenv("OKGUI_SETTINGS") && !unsetenv("HOME"));
+    char value[16];
+    assert(!gui_settings_get("missing-test-key", value, sizeof(value)) && loads == 1);
+    loads = 0;
     assert(!setenv("OKGUI_SETTINGS", "settings", 1) && !setenv("OKGUI_NAMES", "registry", 1));
     FILE* f = fopen("settings", "w");
     assert(

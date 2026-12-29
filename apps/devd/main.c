@@ -721,6 +721,29 @@ int main(int argc, char** argv, char** environment)
             nanosleep(&pause, 0);
             continue;
         }
+        /* Dependents require verified device policy. The atomic inventory
+         * can still be pending, even after a successful scan. */
+        int first = !ready;
+        if (first)
+        {
+            STARTUP("devd", "policy");
+            ready = 1;
+            if (ready_fd >= 0)
+            {
+                ssize_t count;
+                do
+                {
+                    count = write(ready_fd, "R", 1);
+                } while (count < 0 && errno == EINTR);
+                close(ready_fd);
+                if (count != 1)
+                {
+                    perror("devd: ready");
+                    return 1;
+                }
+            }
+            STARTUP("devd", "ready");
+        }
         /* Keep the published generation until its replacement is visible. */
         if (!generation || dd_diff(&current, &next, 0, 0))
         {
@@ -744,25 +767,8 @@ int main(int argc, char** argv, char** environment)
                 warned = 0;
             }
         }
-        if (!ready)
+        if (first)
         {
-            STARTUP("devd", "policy");
-            ready = 1;
-            if (ready_fd >= 0)
-            {
-                ssize_t count;
-                do
-                {
-                    count = write(ready_fd, "R", 1);
-                } while (count < 0 && errno == EINTR);
-                close(ready_fd);
-                if (count != 1)
-                {
-                    perror("devd: ready");
-                    return 1;
-                }
-            }
-            STARTUP("devd", "ready");
             struct text_line t;
             text_reset(&t);
             text_add(&t, "OK_DEVD ready");

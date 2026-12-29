@@ -5,6 +5,33 @@ one CPU and two CPUs separately. A fresh disk reaches enrollment. A configured
 disk reaches login. The first editable form, the first panel frame and the
 first successful menu action answer three different questions.
 
+## Time the first form and the first panel
+
+Run `python3 scripts/boot_times.py "$LOG"` for one boot. It accepts older
+serial logs, keeps line numbers where clocks are absent and shows one row
+per service launch during startup. The guest columns show launch, PID 1
+acceptance or failure, and their difference. The last column uses the
+service's own first `ready` stamp when available. For example, netd can
+finish DHCP well after PID 1 accepts its exec. Audiod may never serve a
+client. Neither holds up the greeter. Overlapping intervals must not be
+added together.
+
+For elapsed host time, pipe the **live** serial stream through
+`python3 scripts/boot_times.py --stamp > "$LOG"` while collecting it.
+Use the resulting log with the same report command. This measures the
+interval between receipt of the kernel's `OK_BOOT_MEMORY version=` line
+and the first presented form. Buffering and serial load affect that
+measurement. Replaying an old file through the filter measures replay.
+The report never subtracts a guest clock from a host clock.
+
+With `OK_STARTUP_TRACE=1`, the report also measures PID 1 to the form and
+credential submission to the first presented panel using the guest clock.
+The latter starts immediately before the authentication or enrollment
+request. Check the first menu action separately to verify input works.
+On older replay logs, the maximum whole seconds shown while busy gives
+only a lower bound. An initial waiting picture, the compositor's empty
+frame and a shell that only opened its channel do not count.
+
 ## Collect one boot
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with a matching release
@@ -34,10 +61,13 @@ example, a line can look like
 OK_STARTUP us=314500 pid=12 task=shell step=wait peer=compositor
 ```
 
-The disabled macros drop their arguments. There is no switch lookup, clock,
-formatting, marker storage or output at runtime. No user names, arguments,
-input or secrets go into marks. Serial I/O can perturb the traced timings.
-Use an ordinary build for final external measurements.
+The disabled trace macros drop their arguments. The greeter and shell
+also emit the three endpoint marks with the existing GUI replay switch
+(`/etc/gui-reports`). Enabling both paths still emits each mark once per
+presentation or submission. With neither switch there is no extra clock
+sample or serial output. No user names, arguments, input or secrets go
+into marks. Serial I/O and replay digests can perturb the timings. Use
+an ordinary build for final external measurements.
 
 The table sorts by guest time, with milliseconds from PID 1 and deltas per
 process. PID 1's existing supervision events have only millisecond resolution
@@ -114,7 +144,7 @@ greeter -> sessiond account worker -> session job -> shell -> pinyin
   is oksh. No graphical dependency.
 * **devd and seatd.** Devd reads node policy, attempts configured loads
   (none here), inventories devices, CPUs and modules, applies and verifies
-  required ownership, publishes the snapshot and notifies. The scan loop
+  required ownership and notifies before publishing the snapshot. The scan loop
   sleeps 500 ms by default, configurable 100 to 10,000 ms, also on scan
   and publication failures. No general hotplug event replaces it here.
   Seatd only needs its broker state and listening socket to notify. It
@@ -171,8 +201,11 @@ greeter -> sessiond account worker -> session job -> shell -> pinyin
   busy or 10, 20, 40, then 60 s on other failures.
 * **Greeter.** Load the UI and fallback fonts, exchange role bytes,
   connect the shell and block on output events if the extent is unknown.
-  Load appearance and names, build the lock layer, request the user list
-  and watch session changes. Draw an editable form and wait for presentation.
+  For ordinary startup, start WATCH and USERS in that order before loading
+  appearance and building the lock layer. Check queued events before the
+  snapshot and apply the list only at END. A slow service still gets a
+  waiting picture. Live sessions, locks and setup retain their own paths.
+  Only the text and seals below the heading need damage on a busy tick.
   The clock ticks each second. A failed request retries on a tick, a failed
   WATCH after three skipped ticks. The list refresh interval is 10 s.
   Time spent typing and password derivation differ from initial drawing.
@@ -193,10 +226,12 @@ greeter -> sessiond account worker -> session job -> shell -> pinyin
   reconnect retry 250 ms. Process/ending-job probes are 100 ms when needed,
   console checks 1 s, pressure backoff up to 50 ms, idle lock 600 s.
 * **Shell.** Load font data, connect, read the 13 image entries (14 on live media), install
-  package and settings watches and the input indicator, then sample time,
-  appearance and network. Open wallpaper and panel layers and enumerate
-  existing tasks. The panel callback establishes the usable layout. A
-  watch or a changed stamp triggers rereading. Network and mixer checks
+  package and settings watches and the input indicator, then sample time
+  and appearance. Open wallpaper and panel layers and enumerate existing
+  tasks. The panel callback establishes the usable layout and schedules
+  the first network and mixer checks for the next timer turn. Disk space
+  checks also wait for the panel. A watch or a changed stamp triggers
+  rereading. Subsequent network and mixer checks
   are 5 s apart, 1 s with Settings open. With a grant, the client reads
   a 16-byte token from an inherited descriptor and a control exchange
   has a 100 ms budget. The clock wakes at a minute boundary.
@@ -292,6 +327,13 @@ administration have no dependency on painting. Login and greeter both check
 accounts because the generation can change between requests. Sharing a
 stale authorization result would be unsafe. The first user's language still
 has to follow enrollment, and an input method needs its designated job.
+
+Sessiond closes the gaps between inherited descriptors in each child's
+private table with up to four close-range calls. A rejected range falls
+back to individual closes before the identity change or exec. Verify the
+fast path on the target SDK and guest. The native greeter and wallpaper
+layers paint their entire damage, so they can omit the preceding canvas
+clear. Other layers retain it.
 
 The shell watches the store immediately. It first checks active packages on
 menu open, a surviving task, a fault or a native panel pin absent from the

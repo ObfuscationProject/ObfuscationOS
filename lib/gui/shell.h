@@ -65,8 +65,9 @@ typedef struct gui_layer_options
     /* Pixels painted GUI_TRANSPARENT show what lies below. */
     int transparent;
     unsigned zone;
-    uint32_t preview; /* native overlay: the toplevel to show */
-    int buffers;      /* 1 for a surface that hardly changes, else 2 */
+    uint32_t preview;      /* native overlay: the toplevel to show */
+    int buffers;           /* 1 for a surface that hardly changes, else 2 */
+    int paints_background; /* draw replaces every pixel of the damaged area */
 } gui_layer_options;
 
 /* The key colour of transparent layers; no theme colour is near it. */

@@ -437,7 +437,7 @@ static int setting(const char* text, const char* key, char* value, size_t capaci
 int gui_settings_get(const char* key, char* value, size_t capacity)
 {
     const char* paths[2] = {gui_settings_path(), GUI_SETTINGS};
-    int count = getenv("OKGUI_SETTINGS") ? 1 : 2;
+    int count = getenv("OKGUI_SETTINGS") || !strcmp(paths[0], paths[1]) ? 1 : 2;
     for (int index = 0; index < count; ++index)
     {
         char* data = NULL;

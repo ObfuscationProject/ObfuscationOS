@@ -261,6 +261,7 @@ gui_layer* gui_layer_open(
     window->sibling = root->popups;
     root->popups = window;
     window->transparent = options->transparent;
+    window->paints_background = options->paints_background && !options->transparent;
     window->user = user;
     window->secret = handlers->secret;
     window->leave = handlers->leave;

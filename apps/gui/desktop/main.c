@@ -22,6 +22,7 @@
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#define OK_GUI_STARTUP_REPORTS
 #include "../../../lib/audio/protocol.h"
 #include "../../disks/client.h"
 #include "../../lib/startup.h"
@@ -159,6 +160,7 @@ struct desktop
     int sliding, volume_focus;
     int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
+    int probe_pending;
     const char *sessiond, *net_path;
     unsigned session;
     struct sc_call call, appearance;
@@ -481,12 +483,21 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
-    s->shown = 1;
     if (s->kind == SURFACE_PANEL)
     {
-        STARTUP_ONCE("shell", "ready");
         s->desktop->visible = s->desktop->drawn;
+        if (!s->shown)
+        {
+            if (OK_STARTUP_TRACE || gui_reporting())
+            {
+                startup_mark("shell", "ready", "-");
+            }
+            /* Queue one status check without resetting the periodic timer. */
+            s->desktop->probe_pending = 1;
+            schedule(s->desktop);
+        }
     }
+    s->shown = 1;
 #if OK_STARTUP_TRACE
     if (s->kind == SURFACE_MENU)
     {
@@ -2599,7 +2610,48 @@ static void schedule(struct desktop* d)
         due = d->key_due;
     }
 #endif
-    gui_shell_set_timer(d->shell, due > now ? (int)(due - now) : 1);
+    gui_shell_set_timer(d->shell, !d->probe_pending && due > now ? (int)(due - now) : 1);
+}
+
+static void panel_time(struct desktop* d, uint64_t ms)
+{
+    time_t now = time(NULL);
+    struct tm local;
+    int minutes;
+    if (!ts_zone_read(&minutes))
+    {
+        now += minutes * 60;
+        gmtime_r(&now, &local);
+    }
+    else
+    {
+        localtime_r(&now, &local);
+    }
+    d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
+    if (!d->space_due || d->space_due > d->minute_due)
+    {
+        d->space_due = d->minute_due;
+    }
+    int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
+                  || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
+#ifdef OK_GUI_NATIVE
+    if (changed && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE)
+    {
+        d->sheet.today =
+            d->sheet.date.tm_year == local.tm_year && d->sheet.date.tm_mon == local.tm_mon ? local.tm_mday : 0;
+        gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
+    }
+#endif
+    gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
+    if (changed && panel && d->panel.width > 0)
+    {
+        gui_rect clock = dk_panel_clock(&d->panel, &d->fonts, &local);
+        gui_layer_damage(panel, clock.x, clock.y, clock.width, clock.height);
+    }
+    else
+    {
+        d->panel.now = local;
+    }
 }
 
 static void tick(void* user)
@@ -2623,7 +2675,8 @@ static void tick(void* user)
         }
         d->media_due = ms + (d->disk.fd >= 0 ? 40 : 1000);
     }
-    if (d->space_due && ms >= d->space_due)
+    int shown = d->surfaces[SURFACE_PANEL].shown;
+    if (shown && d->space_due && ms >= d->space_due)
     {
         d->space_due = 0;
         struct statvfs fs;
@@ -2665,53 +2718,15 @@ static void tick(void* user)
     {
         watch_file(d, TIME_ZONE, TS_ZONE_PATH);
     }
-    time_t now = time(NULL);
-    struct tm local;
-    int minutes;
-    if (!ts_zone_read(&minutes))
+    if (!d->probe_pending || ms >= d->minute_due || ms >= d->refresh_due)
     {
-        now += minutes * 60;
-        gmtime_r(&now, &local);
+        panel_time(d, ms);
     }
-    else
+    if (shown && (d->probe_pending || ms >= d->refresh_due))
     {
-        localtime_r(&now, &local);
-    }
-    d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
-    if (!d->space_due || d->space_due > d->minute_due)
-    {
-        d->space_due = d->minute_due;
-    }
-    int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
-                  || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
-#ifdef OK_GUI_NATIVE
-    if (changed && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE)
-    {
-        d->sheet.today =
-            d->sheet.date.tm_year == local.tm_year && d->sheet.date.tm_mon == local.tm_mon ? local.tm_mday : 0;
-        gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
-    }
-#endif
-    gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
-    if (changed && panel && d->panel.width > 0)
-    {
-        gui_rect clock = dk_panel_clock(&d->panel, &d->fonts, &local);
-        gui_layer_damage(panel, clock.x, clock.y, clock.width, clock.height);
-    }
-    else
-    {
-        d->panel.now = local;
-    }
-    if (ms >= d->refresh_due)
-    {
-        if (d->mixer < 0)
-        {
-            sound(d, AUDIO_GET, 0);
-        }
-        read_settings(d);
-        report_appearance(d);
-        struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
-        if (d->watches[NETWORK].fd < 0 || d->net_stamp.size <= 0)
+        const int first = d->probe_pending;
+        d->probe_pending = 0;
+        if (first || d->watches[NETWORK].fd < 0 || d->net_stamp.size <= 0)
         {
             if (d->watches[NETWORK].fd < 0)
             {
@@ -2719,6 +2734,16 @@ static void tick(void* user)
             }
             read_net(d);
         }
+        if (d->mixer < 0)
+        {
+            sound(d, AUDIO_GET, 0);
+        }
+    }
+    if (ms >= d->refresh_due)
+    {
+        read_settings(d);
+        report_appearance(d);
+        struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         if (d->store_root && d->watches[STORE].fd < 0 && d->surfaces[SURFACE_MENU].layer)
         {
             refresh_menu(d);
@@ -3033,9 +3058,11 @@ int main(int argc, char** argv)
 #ifdef OK_GUI_NATIVE
     listen_keys(&d);
 #endif
-    tick(&d); /* the clock, the settings and the network before the first frame */
+    d.panel.net = d.net.state = DK_NET_WAIT;
+    tick(&d); /* The clock and appearance belong in the first frame. */
     STARTUP("shell", "config");
-    const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
+    const gui_layer_options background =
+        {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1, .paints_background = 1};
     const gui_layer_options panel = {
         .layer = GUI_LAYER_PANEL,
         .anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT | GUI_ANCHOR_RIGHT,
