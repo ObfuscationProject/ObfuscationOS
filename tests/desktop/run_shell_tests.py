@@ -489,18 +489,18 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until("desktop", r"OK_TERM row=\d+ text=313432 ", "the terminal's output in the session")
     # Key repeat: a tap acts once although the compositor stands still past the
     # repeat delay before it reads the release; a held key repeats.
-    before = s.count("desktop", r"^OK_TERM key=45 ")
+    before = s.count("desktop", r"^OK_TERM key=sent$")
     s.send(f"key {ds.EVDEV['x']} 1")
-    s.until("desktop", r"^OK_TERM key=45 ", "the key", before + 1)
+    s.until("desktop", r"^OK_TERM key=sent$", "the key", before + 1)
     s.compositor.send_signal(signal.SIGSTOP)
     s.send(f"key {ds.EVDEV['x']} 0")
     time.sleep(1.5)
     s.compositor.send_signal(signal.SIGCONT)
     s.settle(1.0)
-    if s.count("desktop", r"^OK_TERM key=45 ") != before + 1:
+    if s.count("desktop", r"^OK_TERM key=sent$") != before + 1:
         raise AssertionError("a tap repeated while the compositor was late")
     s.send(f"key {ds.EVDEV['x']} 1")
-    s.until("desktop", r"^OK_TERM key=45 ", "the held key repeats", before + 5)
+    s.until("desktop", r"^OK_TERM key=sent$", "the held key repeats", before + 5)
     s.send(f"key {ds.EVDEV['x']} 0")
     s.settle()
     s.press_panel("menu")

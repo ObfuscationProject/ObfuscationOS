@@ -10,7 +10,7 @@
  *   wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]
  *
  * Keys: Tab moves the focus, Left/Right choose a segment, Enter on Done or
- * Ctrl+Q closes.
+ * Ctrl+Q closes. The Password page reports neither keys nor digests.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
  *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
@@ -20,6 +20,7 @@
  *   OK_PREFS retitle=HEX                    the style changed the window title
  *   OK_PREFS ev=N key=... | button=... | wheel=...
  *   OK_PREFS frame=F events=N names=fun|plain locale=M wallpaper=W focus=F digest=0x...
+ *   OK_PREFS password-frame=F digest=- | password=changed|failed
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
@@ -40,6 +41,8 @@ struct app
     gui_chrome chrome;
     gui_window* window;
     struct gui_display_client controls;
+    struct pw_call password;
+    int drawn_password;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
     int on_display_page;
@@ -87,6 +90,39 @@ static void connect_display(struct app* app)
     }
 }
 
+static void password_done(struct app* app, enum pw_result result)
+{
+    gui_window_set_timer(app->window, 0);
+    gui_window_unwatch(app->window, app->password.fd);
+    close(app->password.fd);
+    app->password.fd = -1;
+    prefs_password_result(&app->prefs, result);
+    gui_report("OK_PREFS password=%s\n", result == PW_CHANGED ? "changed" : "failed");
+    gui_window_redraw(app->window);
+}
+
+static void timeout(void* user)
+{
+    password_done(user, PW_UNCERTAIN);
+}
+
+static enum pw_result change_password(void* context, const gui_secret fields[3])
+{
+    struct app* app = context;
+    enum pw_result result = pw_start(&app->password, NULL, fields);
+    if (result == PW_WAITING)
+    {
+        if (gui_window_watch(app->window, app->password.fd, POLLIN))
+        {
+            close(app->password.fd);
+            app->password.fd = -1;
+            return PW_UNCERTAIN;
+        }
+        gui_window_set_timer(app->window, PW_TIMEOUT_MS);
+    }
+    return result;
+}
+
 static void after_event(struct app* app)
 {
     /* The compositor may have been replaced since: opening the page asks again. */
@@ -111,7 +147,7 @@ static void after_event(struct app* app)
     {
         gui_window_redraw(app->window);
     }
-    else
+    else if (!app->prefs.password_page)
     {
         gui_report("OK_PREFS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
     }
@@ -134,13 +170,16 @@ static void text_edit(void* user, const gui_text_edit* edit)
 static void key(void* user, const gui_key* key_event)
 {
     struct app* app = user;
-    gui_report(
-        "OK_PREFS ev=%u key=%u mods=%u pressed=%d\n",
-        ++app->events,
-        key_event->code,
-        key_event->mods,
-        key_event->pressed
-    );
+    if (!app->prefs.password_page)
+    {
+        gui_report(
+            "OK_PREFS ev=%u key=%u mods=%u pressed=%d\n",
+            ++app->events,
+            key_event->code,
+            key_event->mods,
+            key_event->pressed
+        );
+    }
     prefs_key(&app->prefs, key_event);
     after_event(app);
 }
@@ -175,9 +214,18 @@ static void display(void* user, const gui_display* output)
     }
 }
 
-static void display_ready(void* user, int fd, short events)
+static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
+    if (fd == app->password.fd)
+    {
+        enum pw_result result = pw_read(&app->password);
+        if (result != PW_WAITING)
+        {
+            password_done(app, result);
+        }
+        return;
+    }
     gui_display output = {.suggested = -1};
     int result = events & POLLIN ? gui_display_receive(&app->controls, &output) : -1;
     if (result < 0)
@@ -210,6 +258,10 @@ static void focus(void* user, int focused)
     {
         return;
     }
+    if (!focused && app->prefs.password_page)
+    {
+        prefs_clear_password(&app->prefs);
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
@@ -218,6 +270,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     prefs_draw(&app->prefs, canvas);
+    app->drawn_password = app->prefs.password_page;
     app->drawn_events = app->events;
     app->drawn_plain = app->prefs.plain;
     app->drawn_locale = app->prefs.locale_mode;
@@ -228,6 +281,11 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    if (app->drawn_password)
+    {
+        gui_report("OK_PREFS password-frame=%u digest=-\n", frame);
+        return;
+    }
     if (prefs_presented(&app->prefs))
     {
         gui_window_redraw(app->window);
@@ -284,7 +342,8 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    prefs_io io = {.save = real_save, .context = &app};
+    app.password.fd = -1;
+    prefs_io io = {.save = real_save, .change = change_password, .context = &app};
     if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
@@ -306,7 +365,8 @@ int main(int argc, char** argv)
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {
         .display = display,
-        .ready = display_ready,
+        .ready = ready,
+        .timer = timeout,
         .widgets = &app.prefs.ui,
         .draw = draw,
         .key = key,
@@ -351,6 +411,10 @@ int main(int argc, char** argv)
     if (app.controls.fd >= 0)
     {
         close(app.controls.fd);
+    }
+    if (app.password.fd >= 0)
+    {
+        close(app.password.fd);
     }
     gui_window_close(app.window);
     prefs_free(&app.prefs);

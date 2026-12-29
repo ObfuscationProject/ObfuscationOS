@@ -54,8 +54,8 @@ class EntryTests(unittest.TestCase):
     def test_every_program_has_an_entry(self):
         # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS} - {"/bin/wlgreeter", "/bin/wldesktop", "/bin/desktop-settings", "/bin/admin",
-                                                                         "/bin/wlime"}
+        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
+        built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
         self.assertLessEqual(built, launched)
 
 
@@ -68,7 +68,8 @@ class SourceTests(unittest.TestCase):
     def test_chinese_text_has_glyphs(self):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
-        for path in sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c")):
+        sources = sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c"))
+        for path in sources + sorted((ROOT / "apps/passwd").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}
             self.assertEqual(missing, set(), path)

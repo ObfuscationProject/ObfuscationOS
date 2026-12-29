@@ -279,6 +279,8 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     stubborn.until(lambda t: "OK_TERM child=left" in t, "the terminal leaving")
     if stubborn.finish() != 0:
         raise AssertionError("the terminal failed after leaving its program")
+    if re.search(r"OK_TERM key=\d|OK_COMPOSITOR input=key code=\d", session.text()):
+        raise AssertionError("terminal keys leaked into the trace")
     digests = {frame["digest"] for frame in summary["frames"]}
     return {"frames": replay["frames"], "pty_bytes": summary["pty_bytes"], "cjk_row": first,
             "compositor": ds.compositor_matches(session.text(), digests)}
@@ -810,6 +812,18 @@ def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> d
     title, retitles = prefs_titles(session.text())
     if (title, retitles) != ("Settings", ["Upsettings", "Settings"]):
         raise AssertionError(f"settings window titles: {title!r} then {retitles}")
+    session.tap("tab", "shift")
+    session.tap("ret")
+    session.until(lambda t: "OK_PREFS password-frame=" in t, "the password page")
+    before = session.text().count("OK_PREFS password-frame=")
+    session.type("x")
+    session.until(lambda t: t.count("OK_PREFS password-frame=") > before, "one hidden character")
+    text = session.text()
+    page = text.split("OK_PREFS password-frame=", 1)[1]
+    if re.search(r"OK_COMPOSITOR input=key code=\d", text) or re.search(r"OK_PREFS ev=.* key=", page):
+        raise AssertionError("Settings keys leaked into the trace")
+    if settings.read_text() != plain_file:
+        raise AssertionError("password entry changed the settings file")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_PREFS exit=0" in t, "the settings window's exit")
     if session.finish() != 0:

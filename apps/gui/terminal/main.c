@@ -23,11 +23,11 @@
  *   OK_TERM preedit=HEX|- caret=B,E     what an input method composes at the cursor, before the
  *                                         first frame that shows it
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
- *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
+ *   OK_TERM key=sent                     a key sent to the master
  *   OK_TERM commit bytes=N                an input method's text accepted for the program
  *   OK_TERM private=0|1                   Ctrl+Shift+P: keys never go to an input method
  *   OK_TERM copy bytes=N fnv=0x... result=E
- *   OK_TERM paste bytes=N fnv=0x... sent=N bracketed=B | paste error=E
+ *   OK_TERM paste bytes=N sent=N bracketed=B | paste error=E
  *   OK_TERM child=exited status=S
  *   OK_TERM fail=STEP errno=E
  */
@@ -504,9 +504,8 @@ static void paste(void* user, const char* text, size_t length, int error)
     else
     {
         gui_report(
-            "OK_TERM paste bytes=%lu fnv=0x%08x sent=%lu bracketed=%d\n",
+            "OK_TERM paste bytes=%lu sent=%lu bracketed=%d\n",
             (unsigned long)length,
-            gui_fnv1a(text, length),
             (unsigned long)sent,
             bracketed
         );
@@ -749,7 +748,8 @@ static void key(void* user, const gui_key* key_event)
         return;
     }
     scroll_view(terminal, 0);
-    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    /* A key code and modifiers would give away a hidden line. */
+    gui_report("OK_TERM key=sent\n");
     if (send_bytes(terminal, bytes, length))
     {
         gui_message("OK_TERM key write error=%d\n", EAGAIN);

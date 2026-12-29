@@ -175,7 +175,8 @@ must also wait for its focus. Options:
 (seconds, 60) and `--trace`. Input, frame and content tracing requires
 both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
 Without the marker the compositor hides client titles and application IDs.
-It never traces keys typed into the greeter.
+It hides key codes, symbols and modifiers for the greeter, Settings and
+Terminal, including releases after focus moves.
 
 - `session.c`: a session is one socket and everything its clients own:
   windows, layers, the focus, the task list, the clipboard. The peer's

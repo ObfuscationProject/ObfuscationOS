@@ -537,6 +537,13 @@ The core (`prefs.c`) is pure. The replay markers include
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
 
+**Password** opens three masked fields for the current password and the
+new password twice. Enter advances or submits. Escape goes back. Leaving
+the page, losing focus or submitting clears the fields. The window waits
+for [admind](ADMIN.md) through the event loop. Password keys are omitted
+from reports and the page reports `password-frame` without a digest.
+Terminal reports key delivery without key codes or modifiers.
+
 **Display** lists the sizes advertised by the compositor, with the current
 size and the host suggestion marked. Select with the pointer or arrow keys
 and press Enter or **Try size**. The status bar reports a refused size or a

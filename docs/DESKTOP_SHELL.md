@@ -232,6 +232,7 @@ leader can set them. The greeter reads only the system file and accepts
 only the three enumerated choices. Missing or invalid choices leave the
 system appearance in place. A lock never waits for a settings report.
 
+The Password page changes the current account through [admind](ADMIN.md).
 The Display page uses the compositor's `ok_display_v1` global.
 The compositor keeps the confirmed screen size in `/var/display/size` for
 all accounts. The greeter and panel resize with the output, including

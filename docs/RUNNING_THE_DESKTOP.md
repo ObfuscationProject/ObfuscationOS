@@ -160,6 +160,18 @@ hold for your account. The lock screen follows those choices. The login
 screen uses the system settings. Change its language with
 `admin desktop-settings locale zh` (or `en`).
 
+## Change your password
+
+Open **Settings → Password** or type `passwd` in Terminal. Enter your current
+password, then type the new one twice. Use 1–128 printable ASCII characters
+on the US keyboard. In Settings, Enter advances through the fields and
+submits the last one. Escape clears the form and goes back. Switching away
+clears the fields too. In Terminal, Ctrl+C cancels a prompt.
+
+The next unlock or login needs the new password. Changing yours leaves
+the administrator's password unchanged. If a save was interrupted, try
+the new password at login to finish it.
+
 ## The administrator
 
 Changes to the system need the administrator. Put `admin` in front of the command in
@@ -171,8 +183,10 @@ admin sntp pool.ntp.org
 admin
 ```
 
-The last line opens a shell as the administrator; `exit` leaves it. `:passwd` at the
-console's login prompt gives either account another password. See [ADMIN](ADMIN.md).
+The last line opens a shell as the administrator. Type `exit` to leave it.
+Use `admin passwd NAME` to reset another account, or `admin passwd root`
+to change the administrator's password. Give the administrator's password
+and the new password twice. See [ADMIN](ADMIN.md).
 
 ## More accounts
 
@@ -180,8 +194,8 @@ On the serial console (`exit` first if you are logged in there) answer `Login:`
 with `:useradd`, then the administrator's name, `root`, and password, and the new
 account's. It is an ordinary account: its files are in `/home/NAME`, it cannot read
 another's or end another user's programs. The login screen lists it.
-`:passwd` at the same prompt changes a password. The desktop has no page for
-accounts yet.
+At that same prompt, `:passwd` still changes a password after you enter the
+account name and its current password.
 
 ## Known limits
 

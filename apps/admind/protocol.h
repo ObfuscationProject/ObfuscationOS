@@ -2,13 +2,15 @@
 #define OK_ADMIN_PROTOCOL_H
 
 /*
- * The protocol between admin and admind, version 1 (docs/ADMIN.md). Pure
+ * The protocol of admind, version 1 (docs/ADMIN.md). Pure
  * functions over caller memory.
  *
- * admin to admind:
+ * client to admind:
+ *   OKADMIN1 PASSWD current=HEX new=HEX   the peer's own account
+ *   OKADMIN1 RESET name=NAME new=HEX      UID 0 only
  *   OKADMIN1 AUTH secret=HEX         the administrator's password
  *   OKADMIN1 RUN tty=N bytes=M       after OK; M bytes follow
- * admind to admin:
+ * admind to client:
  *   OKADMIN1 OK
  *   OKADMIN1 ERROR code=NAME
  *   OKADMIN1 EXIT status=N           the command ended, as a shell counts
@@ -27,7 +29,8 @@
 
 enum
 {
-    AD_LINE = 320, /* the longest line: AUTH with its secret */
+    AD_LINE = 560, /* PASSWD with two full secrets */
+    AD_NAME = 32,
     AD_SECRET = 128,
     AD_CODE = 16,
     AD_BYTES = 32768,
@@ -40,6 +43,8 @@ enum
 enum ad_kind
 {
     AD_INVALID,
+    AD_PASSWD,
+    AD_RESET,
     AD_AUTH,
     AD_RUN,
     AD_OK,
@@ -54,7 +59,10 @@ struct ad_message
     uint32_t bytes; /* RUN */
     char code[AD_CODE];
     /* Whoever has the message clears it after use. */
-    size_t secret_size;
+    char name[AD_NAME];
+    size_t current_size;
+    unsigned char current[AD_SECRET];
+    size_t secret_size; /* AUTH or the new password */
     unsigned char secret[AD_SECRET];
 };
 

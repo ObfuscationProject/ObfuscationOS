@@ -464,7 +464,11 @@ static int relay(int fd, int master)
         if (used && (wait[1].revents & POLLOUT))
         {
             const ssize_t count = write(master, input + sent, used - sent);
-            sent += count > 0 ? (size_t)count : 0;
+            if (count > 0)
+            {
+                explicit_bzero(input + sent, (size_t)count);
+                sent += (size_t)count;
+            }
             used = sent == used ? 0 : used;
         }
         if (wait[0].revents)
@@ -500,6 +504,14 @@ static int run(char** arguments)
     const int number = terminal_make(&master, *arguments != NULL);
     struct termios raw = outer;
     cfmakeraw(&raw);
+    if (*arguments && (!strcmp(*arguments, "passwd") || !strcmp(*arguments, "/bin/passwd")))
+    {
+        /* The input method sees only this outer terminal. Keep its lines hidden. */
+        raw.c_lflag |= ICANON;
+        raw.c_iflag |= ICRNL;
+        raw.c_cc[VEOL] = 3; /* pass Ctrl+C through to passwd */
+        raw.c_cc[VEOF] = 4;
+    }
     if (number < 0)
     {
         return fail("no terminal for the command");

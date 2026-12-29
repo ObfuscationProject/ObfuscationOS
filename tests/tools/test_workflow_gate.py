@@ -40,6 +40,14 @@ class DesktopWorkflowTests(unittest.TestCase):
         self.assertGreater(guest.converted_to, len(whole) // 2)
         self.assertEqual(guest.view(), apps.client_view(whole).decode().replace("\r", ""))
 
+    def test_passwords_and_terminal_keys_never_enter_the_replay(self):
+        for secret in (day.INTERMEDIATE, day.CHANGED, day.RESET):
+            encoded = secret.encode().hex()
+            pieces = f"OK_TERM pty offset=0 hex={encoded[:4]}\nOK_TERM pty offset=2 hex={encoded[4:]}\n"
+            for report in (secret, encoded, pieces, "OK_TERM key=30 mods=0 bytes=1\n"):
+                with self.assertRaisesRegex(RuntimeError, "password|key codes"):
+                    day.replays(types.SimpleNamespace(text=lambda: report), "boot")
+
     def test_the_clock_is_read_as_utc_to_two_minutes(self):
         def panel(moment: datetime):
             fields = f"{moment.month - 1}-{moment.day}-{moment.isoweekday() % 7}-{moment.hour}-{moment.minute}"
