@@ -52,6 +52,8 @@ def arguments():
             p.add_argument("--qemu", default=os.getenv("OK_APP_QEMU"))
         if command in ("run", "test"):
             sdk_guest.options(p)
+        if command == "run":
+            p.add_argument("--arg", action="append", default=[], help="program argument (repeatable)")
         if command == "repo":
             p.add_argument("operation", choices=("build", "check"))
             p.add_argument("--serial", type=int)

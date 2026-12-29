@@ -20,14 +20,20 @@ def declarations(text: str) -> set[str]:
     body = re.sub(r"^\s*#.*$", "", text, flags=re.M)
     body = re.sub(r'extern\s+"C"\s*\{', "", body)
     parts, depth, start = [], 0, 0
+    aggregate = False
     for index, char in enumerate(body):
         if char == "{":
+            if not depth:
+                # An aggregate and its trailing declarators form one declaration.
+                prefix = body[start:index].strip()
+                aggregate = not prefix.endswith(")") or prefix.startswith("typedef")
             depth += 1
         elif char == "}":
             depth = max(0, depth - 1)
-        if not depth and char in ";}":
+        if not depth and (char == ";" or (char == "}" and not aggregate)):
             parts.append(body[start:index + 1])
             start = index + 1
+            aggregate = False
     return {" ".join(line.split()) for line in [*directives, *parts, body[start:]] if line.strip()}
 
 
@@ -89,6 +95,13 @@ def compare(old: Path, new: Path) -> list[str]:
     for field in ("abi_flags", "elf_abi_version", "defines", "user_base", "ldflags"):
         if before["driver"][field] != after["driver"].get(field):
             changes.append("driver." + field)
+    old_frontend, new_frontend = before["driver"].get("frontend"), after["driver"].get("frontend")
+    if (old_frontend is None) != (new_frontend is None):
+        changes.append("driver.frontend")
+    elif old_frontend is not None:
+        for field in ("target", "flags"):
+            if old_frontend[field] != new_frontend.get(field):
+                changes.append("driver.frontend." + field)
     if before["kernel_sdk"]["window_version"] != after["kernel_sdk"]["window_version"]:
         changes.append("window version")
     for name in sorted(set(a["files"]) - (set(b["files"]) & set(after["files"]))):

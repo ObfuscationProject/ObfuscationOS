@@ -26,6 +26,7 @@ xmake is optional for this workflow.
 
 - `oksdk doctor` checks the pin, files, ABI, compiler and tools, including
   nm, host cc, debugfs, resize2fs and the profile's QEMU executable.
+  Each pinned cross tool must be a regular file with execute permission.
   Use `--qemu PATH` or OK_APP_QEMU to override its name. Missing guest
   tools don't prevent building or publishing.
 - `oksdk new demo --template console` creates a C program. Use `window`
@@ -36,6 +37,7 @@ xmake is optional for this workflow.
 - Run the other project commands beside `app.json`. It names the version,
   summary, exported commands, licence identifier, sources, optional
   launcher ID and guest tests. Put additional files below `assets/share`.
+  Lint and packaging fail if an asset directory cannot be read.
   Replace the private placeholder LICENSE and identifier before publishing.
   `oksdk lint` checks names, common SPDX identifiers or a LicenseRef,
   a nonempty notice, literal includes and private imports. The guest
@@ -45,7 +47,9 @@ xmake is optional for this workflow.
 - `oksdk build` writes a checked executable in `bin`, unstripped copies
   in `symbols` and `compile_commands.json` under `build/ARCH/MODE`.
   Point the editor there. Pick debug mode for source lines. `oksdk package`
-  rebuilds and writes to `repo` and `records` there. Use `--out DIR`
+  rebuilds and writes to `repo` and `records` there. If a file replacement
+  fails, the publisher restores the previous files under the repository
+  lock. Keep the output on one filesystem with hard link support. Use `--out DIR`
   consistently for a different output. The tutorial shows indexing, signing
   and verification. The index covers every package in that directory.
   Combine multiple projects by packaging into a common fresh output
@@ -105,24 +109,29 @@ oksdk run --image "$IMAGE_HTTPS_URL" --image-sha256 "$IMAGE_PIN" --gdb 1234 --ti
 
 Both commands rebuild and boot a fresh copy. They use resize2fs and
 debugfs on that copy, create a random signing key in memory and stage
-only the public key and signed repository. The guest installs the exact
+the signed repository and a guest public key file containing 64 lowercase
+hex digits and a newline. The guest installs the exact
 version using pkg with a temporary key directory. The serial console
 streams to the terminal. A failed install, missing journalled root,
 nonzero exit, lost prompt or timeout fails the command. The default
-timeout is 300 seconds per step. QEMU and scratch files go away on exit.
+timeout is 300 seconds per step, including time waiting to send input.
+After boot the runner waits for a distinct completion record and the
+shell prompt after each command. QEMU and scratch files go away on exit.
 Choose a QEMU display with `--display` (default sdl for windows).
-Pass program arguments with repeated `--arg=VALUE`.
+`oksdk run` opens a graphical session for projects with a launcher.
+Only `run` takes repeated `--arg=VALUE` options.
 
-Tests run the first exported command with each entry in `tests`, for
+`oksdk test` runs the first exported command with each entry in `tests`, for
 example `[{"args":["--test"],"expect":"passed"}]`. Expected lines are
 optional. Use short printable ASCII arguments. The greeting tests the
 translation path without opening a window. Set `"window":true` on a
-test for a graphical session and provide the probe. The probe starts
+test for a graphical session. This requires a launcher and the probe.
+Other entries still run on the maintenance console. The probe starts
 the compositor, creates a desktop and runs the application as uid 1000.
 The maintenance console itself runs programs as root.
 
 With `--gdb 1234`, QEMU pauses before boot and listens on loopback.
-In a target-aware GDB use `file PATH/hello.debug` from the printed symbol
+In a target-aware GDB use `file PATH/sdk-greeting.debug` from the printed symbol
 directory, `target remote 127.0.0.1:1234`, `hbreak main` and `continue`.
 Map `/usr/src/app` to the project with GDB's `set substitute-path`.
 This is a system debugger. Other processes may map the same addresses.
@@ -257,8 +266,12 @@ They do not extend the target's public headers.
 
 Hosted C++ is optional and experimental. A non-null `cxx` record identifies
 the installed libstdc++ headers, static archives and support objects.
-`sdk build` accepts `.cc`, `.cpp` and `.cxx` files in C++20 mode on those
-SDKs. The toolkit, search and PNG headers provide C linkage for C++ callers.
+`sdk build`, `oksdk` and `ok-c++` accept `.cc`, `.cpp`, `.cxx`, `.C`, `.cp`,
+`.c++` and `.CPP` files in C++20 mode on those SDKs. Hosted C++ links
+place the constructor markers around both objects and runtime libraries.
+On PowerPC, compile unfamiliar source suffixes or explicit `-x` inputs
+separately with `-c`. The GCC link step takes objects and static archives.
+The toolkit, search and PNG headers provide C linkage for C++ callers.
 There is no stable C++ ABI promise. The existing
 [hosted C++ results](qualification/HOSTED_LIBSTDCXX.md) used dynamic musl.
 Static exceptions, constructors and threads need separate guest tests.

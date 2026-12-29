@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 
 import app_build
 import app_sdk
+import musl_cc
 import okpkg
 import sdk_port
 
@@ -121,7 +124,7 @@ def validate(project, arch, surface):
             program = Path(project["program"])
             if program.is_absolute() or ".." in program.parts:
                 raise ValueError("invalid port program path")
-            sources = (p for p in Path("upstream").rglob("*") if p.suffix in (".c", ".cpp", ".cc", ".cxx"))
+            sources = (p for p in Path("upstream").rglob("*") if p.suffix in (".c", *musl_cc.CXX_SOURCES))
             lint_sources(sources, surface, upstream=True)
         else:
             raise ValueError(f"unknown build system: {system}")
@@ -129,6 +132,8 @@ def validate(project, arch, surface):
         if (not isinstance(test["args"], list) or not all(isinstance(a, str) for a in test["args"])
                 or not isinstance(test.get("expect", ""), str)):
             raise ValueError("tests require an argument list and optional expected line")
+        if not isinstance(test.get("window", False), bool) or (test.get("window") and "launcher" not in project):
+            raise ValueError("window must be boolean and window tests require a launcher")
     if "launcher" in project:
         launcher = project["launcher"]
         if not re.fullmatch("[a-z0-9-]{1,23}", launcher):
@@ -137,6 +142,30 @@ def validate(project, arch, surface):
         for field in ("NAME_EN", "NAME_ZH", "ICON"):
             if not re.search(r"^" + field + r"=.+$", entry.read_text(), re.M):
                 raise ValueError(f"launcher needs {field}")
+
+
+def add_assets(assets, files):
+    def raise_error(error):
+        raise error
+
+    try:
+        mode = assets.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"invalid asset directory: {assets}")
+    for directory, dirs, names in os.walk(assets, onerror=raise_error):
+        for name in dirs + names:
+            path = Path(directory) / name
+            relative = path.relative_to(assets)
+            target = relative.as_posix()
+            mode = path.lstat().st_mode
+            if target in files or relative.parts[0] != "share":
+                raise ValueError(f"invalid or duplicate asset: {path}")
+            if stat.S_ISREG(mode):
+                files[target] = path
+            elif not stat.S_ISDIR(mode):
+                raise ValueError(f"invalid asset file: {path}")
 
 
 def pack(root, project, arch, files, stage):
@@ -150,13 +179,7 @@ def pack(root, project, arch, files, stage):
     if "launcher" in project:
         for notice in ("ObfuscationOS/LICENSE", "freetype/FTL.TXT", "harfbuzz/COPYING"):
             files["share/licenses/" + notice] = notices / notice
-    assets = Path("assets")
-    for path in assets.rglob("*"):
-        target = path.relative_to(assets).as_posix()
-        if path.is_symlink() or target in files or not target.startswith("share/") and target != "share":
-            raise ValueError(f"invalid or duplicate asset: {path}")
-        if path.is_file():
-            files[target] = path
+    add_assets(Path("assets"), files)
     for target, source in files.items():
         okpkg.check_path(target)
         if target.startswith("share/licenses/") and not source.read_bytes().strip():

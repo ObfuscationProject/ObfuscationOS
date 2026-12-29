@@ -124,6 +124,6 @@ def invoke(root: Path, tool: str, args: list[str]) -> int:
                 print(json.dumps(record), file=stream)
     if tool == "c++" and mode == "link" and driver["cxx"]:
         lib = Path(driver["lib"])
-        args = [str(lib / "crtbegin.o"), *args, str(lib / "crtend.o")]
+        driver["hosted_cxx"] = True
         driver["supplements"][:0] = [str(lib / p) for p in ("libstdc++.a", *driver["cxx"]["runtimes"])]
     return musl_cc.drive(driver, args)

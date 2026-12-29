@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/tools"), str(ROOT / "scripts")]
@@ -25,12 +27,16 @@ import app_sdk
 import build_desktop
 import export_app_sdk as producer
 import kernel_sdk
+import musl_cc
 import musl_source
 import okpkg
 import ports
+import sdk_contract
 import sdk_cross
 import sdk_guest
+import sdk_port
 import sdk_project
+import stage_rootfs
 from static_elf import ELF_PROFILES
 from test_managed_init_elf import static_elf
 
@@ -108,27 +114,116 @@ class ProfileTests(unittest.TestCase):
                 self.assertIn("-S", command)
 
     def test_guest_requires_install_status_and_output(self):
-        from unittest.mock import Mock
-        project = dict(name="hello", version="1.0", exports=["hello"])
+        project = dict(name="hello", version="1.0", exports=["hello"], launcher="hello")
         boot = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable"
         done = "OK_PKG op=install name=hello version=1.0 from=- serial=1"
-        for install, command, success in ((done, "result\nxyz", True), (done, "result\nfailed", False),
+        for install, command, success in ((done, "result\nxyz", True), (done, "result\nxyz-failed", False),
                 (done, "xyz", False), ("", "result\nxyz", False), (done.replace("1.0", "1.1"), "result\nxyz", False)):
             console = sdk_guest.Console(Mock(), 1)
             console.read = Mock(side_effect=[boot, install + "\nxyz\noksh> ", command + "\noksh> "])
             with patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"):
                 def run():
-                    sdk_guest.exercise(console, project, [dict(args=["a b"], expect="result")], True, False)
+                    sdk_guest.exercise(console, project, [dict(args=["a b"], expect="result", window=True)], False)
                 if success:
                     run()
-                    sent = console.process.stdin.write.call_args_list
-                    self.assertIn(b"-K /srv/oksdk", sent[0].args[0])
-                    self.assertIn(b"window-probe --app /usr/pkg/bin/hello 'a b'", sent[1].args[0])
+                    sent = console.read.call_args_list
+                    self.assertIn(b"-K /srv/oksdk", sent[1].kwargs["pending"])
+                    self.assertIn(b"window-probe --app /usr/pkg/bin/hello 'a b'", sent[2].kwargs["pending"])
                 else:
                     self.assertRaises(RuntimeError, run)
-        console.read = Mock(return_value="hello && echo xyz || echo failed\noksh> ")
+        console.read = Mock(return_value="hello && echo 'xyz' || echo 'xyz-failed'\noksh> ")
         with patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"), self.assertRaises(RuntimeError):
             console.command(["hello"])
+
+    def test_guest_arguments(self):
+        arguments = runpy.run_path(ROOT / "bin/oksdk")["arguments"]
+        with patch.object(sys, "argv", ["oksdk", "run", "--arg=--mode", "--arg=batch"]):
+            self.assertEqual(arguments().arg, ["--mode", "batch"])
+        with patch.object(sys, "argv", ["oksdk", "test", "--arg=batch"]), patch.object(sys, "stderr", io.StringIO()) as err:
+            with self.assertRaises(SystemExit):
+                arguments()
+            self.assertIn("unrecognized arguments: --arg=batch", err.getvalue())
+
+    def test_guest_mixed_tests(self):
+        project = dict(name="demo", version="1", exports=["demo"], launcher="demo",
+                       tests=[dict(args=["--batch"]), dict(args=["--graphics"], window=True)])
+        args = argparse.Namespace(command="test", arch="x86_64", gdb=None, timeout=1)
+        console = Mock()
+        console.read.return_value = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable"
+        console.command.return_value = ["OK_PKG op=install name=demo version=1 from=- serial=1"]
+        with (patch.object(sdk_guest, "image", return_value=("kernel", "disk")) as image,
+              patch.object(sdk_guest, "stage"), patch.object(sdk_guest, "machine"),
+              patch.object(subprocess, "Popen"), patch.object(sdk_guest, "Console", return_value=console)):
+            sdk_guest.boot(args, project, ROOT)
+            image.assert_called_once_with(args, ROOT, True)
+            program = "/usr/pkg/bin/demo"
+            probe = ["/srv/oksdk/window-probe", "--app", program]
+            self.assertEqual([call.args for call in console.command.call_args_list[1:]],
+                             [([program, "--batch"], False), ([*probe, "--graphics"], False)])
+            args.command, args.arg = "run", ["interactive"]
+            sdk_guest.boot(args, project, ROOT)
+            console.command.assert_called_with([*probe, "interactive"], True)
+            args.command = "test"
+            del project["launcher"]
+            with self.assertRaisesRegex(ValueError, "launcher"):
+                sdk_guest.boot(args, project, ROOT)
+
+    def test_guest_backpressure(self):
+        def pipe():
+            reader, writer = os.pipe()
+            self.addCleanup(os.close, reader)
+            self.addCleanup(os.close, writer)
+            return reader, writer
+
+        _, sink = pipe()
+        output, _ = pipe()
+        source, feed = pipe()
+        os.set_blocking(sink, False)
+        with self.assertRaises(BlockingIOError):
+            while True:
+                os.write(sink, b"x" * 4096)
+        os.write(feed, b"input")
+        process = Mock()
+        process.stdout.fileno.return_value = output
+        process.stdin.fileno.return_value = sink
+        process.stdin.write.side_effect = AssertionError("blocking write on a full pipe")
+        with patch.object(sys, "stdin") as stdin:
+            stdin.buffer.fileno.return_value = source
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                sdk_guest.Console(process, 0.05).read(interactive=True)
+        os.set_blocking(source, False)
+        with self.assertRaises(BlockingIOError):
+            os.read(source, 1)
+
+    def test_guest_completion_record(self):
+        process = Mock()
+        process.stdin.fileno.return_value = 42
+
+        def ready(inputs, outputs, errors, timeout):
+            return ([], outputs, []) if outputs else (inputs, [], [])
+
+        for status in (b"xyz", b"xyz-failed"):
+            sent = bytearray()
+
+            def short_write(fd, data):
+                sent.extend(data[:4])
+                return min(4, len(data))
+
+            chunks = [b"demo && echo 'xyz' || echo 'xyz-failed'\r\noksh> ", b"still running\n",
+                      status, b"\r\nok", b"sh> "]
+            with (patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"),
+                  patch.object(sys, "stdout"), patch("select.select", side_effect=ready),
+                  patch("os.set_blocking") as blocking, patch("os.write", side_effect=short_write),
+                  patch("os.read", side_effect=chunks) as read):
+                console = sdk_guest.Console(process, 1)
+                if status == b"xyz":
+                    self.assertIn("oksh> still running", console.command(["demo"]))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "guest command failed"):
+                        console.command(["demo"])
+                self.assertEqual(read.call_count, len(chunks))
+                blocking.assert_called_once_with(42, False)
+                self.assertEqual(sent, b"demo && echo 'xyz' || echo 'xyz-failed'\n")
 
     @unittest.skipUnless(all(shutil.which(t) for t in ("mke2fs", "debugfs", "resize2fs")), "needs ext4 tools")
     def test_guest_stages_private_copy(self):
@@ -151,8 +246,14 @@ class ProfileTests(unittest.TestCase):
             _, copy = sdk_guest.image(args, work, True)
             sdk_guest.stage(work, copy, args.arch, True)
             self.assertEqual(app_sdk.digest(disk), digest)
-            key, = work.glob("?" * 16 + ".pub")
-            self.assertEqual(len(okpkg.verify_repo(work / "repo", okpkg.read_public(key))), 1)
+            # Read debugfs dumps with the key rules in apps/pkg/pkg.c.
+            _, key_id, signature = (work / "check-INDEX.sig").read_text("ascii").split()
+            raw = (work / f"check-{key_id}.pub").read_bytes()
+            self.assertIsNotNone(re.fullmatch(rb"[0-9a-f]{64}\n?", raw))
+            public = bytes.fromhex(raw[:64].decode("ascii"))
+            self.assertEqual(okpkg.key_id(public), key_id)
+            self.assertTrue(okpkg.verify(public, (work / "check-INDEX").read_bytes(), bytes.fromhex(signature)))
+            self.assertEqual(len(okpkg.verify_repo(work / "repo", public)), 1)
             self.assertEqual((work / "check-window-probe").read_bytes(), args.probe.read_bytes())
             args.image, args.kernel, args.rootfs, args.probe = "https://example.invalid/sdk", None, None, None
             args.image_sha256 = None
@@ -194,10 +295,15 @@ class ProfileTests(unittest.TestCase):
             clang = root / "clang"
             frontend = {"sha256": write(clang, "clang"), "flags": musl_source.PPC_CLANG_FLAGS,
                         "target": musl_source.PPC_CLANG_TARGET}
+            for tool in (root / "bin").iterdir():
+                tool.chmod(0o755)
             sdk = dict(arch="ppc", mode="release", driver=dict(abi_flags=musl_source.FLAGS["ppc"], frontend=frontend),
                        toolchain=dict(triple="powerpc-eabi", version="14", sha256=tools))
             (root / "include").mkdir()
             replies = ["powerpc-eabi", "14", str(root / "include"), frontend["target"]]
+            with patch("subprocess.check_output", side_effect=replies + ["nof", str(root)]), self.assertRaisesRegex(ValueError, "Clang"):
+                app_build.profile(root, sdk, root, clang, root)
+            clang.chmod(0o755)
             with patch("subprocess.check_output", side_effect=replies + ["nof", str(root)]):
                 driver = app_build.profile(root, sdk, root, clang, root)
                 self.assertEqual(driver["frontend"]["path"], str(clang))
@@ -209,6 +315,156 @@ class ProfileTests(unittest.TestCase):
             (root / "bin/powerpc-eabi-gcc").write_text("changed")
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 app_build.profile(root, sdk, root, clang, root)
+
+    def ppc_commands(self, tool, *args):
+        driver = dict(arch="ppc", compiler="powerpc-eabi-gcc", abi_flags=app_sdk.ABI_FLAGS["ppc"],
+                      frontend=dict(path="clang", include="/builtin", flags=app_sdk.PPC_FLAGS),
+                      defines=[], include="/usr/sdk/include", lib="/lib", user_base="0x40000000",
+                      linker_script="static.ld", ldflags=[], supplements=["/lib/atomic.a"],
+                      cxx=dict(version="14", host="powerpc-linux-musl", runtimes=["support.a"]))
+        with (patch.dict(os.environ, OK_APP_COMMANDS=""), patch.object(sdk_cross, "bind", return_value=driver),
+              patch.object(musl_cc, "run", return_value=0) as run):
+            self.assertEqual(sdk_cross.invoke(ROOT, tool, [*args, "-o", "model-output"]), 0)
+            return [call.args[0] for call in run.call_args_list]
+
+    def test_ppc_cxx_dispatch(self):
+        for suffix in (".C", ".cp", ".c++", ".CPP", ".cc", ".cpp", ".cxx"):
+            with self.subTest(suffix=suffix):
+                source = "hello" + suffix
+                compile, link = self.ppc_commands("c++", "-include", "config.h", source, "other.o")
+                self.assertEqual(compile[:1 + len(app_sdk.PPC_FLAGS)], ["clang", *app_sdk.PPC_FLAGS])
+                for flag in ("-std=c++20", "-c", "/usr/sdk/include", source):
+                    self.assertIn(flag, compile)
+                self.assertEqual(link[0], "powerpc-eabi-gcc")
+                self.assertNotIn(source, link)
+                self.assertIn(compile[-1], link)
+        for args in (("hello.unknown",), ("-x", "c++", "hello.o"), ("@inputs",), ("-",)):
+            with self.subTest(args=args), self.assertRaisesRegex(SystemExit, "unsupported link input"):
+                self.ppc_commands("c++", *args)
+
+    def test_cxx_wrapper_startup(self):
+        link, = self.ppc_commands("c++", "app.o", "libpair.a")
+        order = ["/lib/crti.o", "/lib/crtbegin.o", "app.o", "libpair.a", "-Wl,--start-group",
+                 "/lib/libc.a", "/lib/libstdc++.a", "/lib/support.a", "/lib/atomic.a", "-lgcc"]
+        self.assertEqual([part for part in link if part in order], order)
+        self.assertEqual(link[-3:], ["-Wl,--end-group", "/lib/crtend.o", "/lib/crtn.o"])
+        link, = self.ppc_commands("cc", "app.o")
+        self.assertNotIn("/lib/crtbegin.o", link)
+        self.assertNotIn("/lib/crtend.o", link)
+
+    def test_archive_source_time(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TZ="EST5"):
+            root = Path(tmp)
+            archive = root / "sample.tar"
+            write(root / "main.c", "const char stamp[] = __TIMESTAMP__;\n")
+            with tarfile.open(archive, "w") as stream:
+                stream.add(root / "main.c", arcname="sample-1/main.c")
+            port = dict(name="sample", version="1", archive=archive.name, sha256=app_sdk.digest(archive))
+            work = root / "work"
+            work.mkdir()
+            app_build.clean_environment()
+            source = sdk_port.unpack(port, root, work) / "main.c"
+            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), mode="debug", cxx=None)
+            env = sdk_port.Builder(root, sdk, {}, work).env
+            self.assertEqual(source.stat().st_mtime, int(env["SOURCE_DATE_EPOCH"]))
+            self.assertEqual(env["TZ"], "UTC0")
+            stamp = subprocess.check_output(["cc", "-E", "-P", source], env=env)
+            self.assertIn(b"Feb 17 00:00:00 2024", stamp)
+
+    def test_asset_enumeration_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / app_sdk.USR / "share/licenses/musl/COPYRIGHT", "notice")
+            write(root / "demo", "program")
+            project = dict(name="demo", version="1", exports=["demo"], system="recipe", summary="sample")
+            scandir = os.scandir
+
+            def unreadable(path):
+                if Path(path) == Path("assets/share"):
+                    raise PermissionError("cannot read assets/share")
+                return scandir(path)
+
+            def pack(directory):
+                return sdk_project.pack(root, project, "x86_64", {"bin/demo": root / "demo"}, root / directory)
+
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                pack("absent")
+                write(root / "assets/share/data", "asset")
+                with patch("os.scandir", side_effect=unreadable), self.assertRaisesRegex(PermissionError, "assets/share"):
+                    pack("unreadable")
+                self.assertIn("share/data", [entry["path"] for entry in okpkg.parse(pack("complete"))["entries"]])
+            finally:
+                os.chdir(previous)
+
+    def test_publication_rollback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "out"
+            out.mkdir()
+            name = okpkg.package_filename("demo", "1")
+            stage = root / "stage"
+            package = out / "repo" / name
+            record = out / "records" / (name + ".json")
+
+            def publish(text):
+                program = stage / "bin/demo"
+                write(program, text)
+                program.chmod(0o755)
+                blob = okpkg.pack("demo", "1", "x86_64", "store", stage, ["bin/demo"])
+                products = {program: out / "bin/demo"}
+                for target in ("symbols/demo.debug", "compile_commands.json"):
+                    write(root / target, text)
+                    products[root / target] = out / target
+                app_build.publish(out, name, blob, okpkg.producer_record(blob, [root]), products)
+
+            publish("old")
+            replace = Path.replace
+
+            def fail_last(source, target):
+                if target == package:
+                    self.assertEqual((out / "bin/demo").read_text(), "new")
+                    raise OSError(errno.ENOSPC, "no space")
+                return replace(source, target)
+
+            for missing in (False, True):
+                if missing:
+                    (out / "compile_commands.json").unlink()
+                original = app_sdk.inventory(out)
+                with patch.object(Path, "replace", fail_last), self.assertRaisesRegex(OSError, "no space"):
+                    publish("new")
+                self.assertEqual(app_sdk.inventory(out), original)
+                okpkg.index_text(out / "repo", "x86_64", 1, {name: json.loads(record.read_bytes())})
+
+    def test_compare_aggregates_and_frontend(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old, new = Path(tmp) / "old", Path(tmp) / "new"
+            frontend = dict(target=musl_source.PPC_CLANG_TARGET, flags=app_sdk.PPC_FLAGS, sha256="a" * 64)
+            header = "typedef struct { int x; } Position;\ntypedef struct { int w, h; } Size;\n"
+
+            def export(root, source, front):
+                surface = dict(headers=["types.h"], files=[], symbols={}, launcher={}, package={})
+                write(root / "interface.json", app_sdk.encoded(surface))
+                write(root / sdk_contract.INCLUDE / "types.h", source)
+                driver = dict(frontend=front, abi_flags=app_sdk.ABI_FLAGS["ppc"], elf_abi_version=0,
+                              user_base="0x40000000", ldflags=[], defines=app_sdk.DEFINES)
+                manifest = dict(arch="ppc", mode="debug", backend="native", interface=1, package_format=okpkg.FORMAT,
+                                driver=driver, kernel_sdk=dict(window_version=1), files=app_sdk.inventory(root))
+                write(root / "manifest.json", app_sdk.encoded(manifest))
+
+            export(old, header, frontend)
+            export(new, header + "int added(void);\n", dict(frontend, sha256="b" * 64))
+            self.assertEqual(sdk_contract.compare(old, new), [])
+            export(new, "typedef struct { int x; } Size;\ntypedef struct { int w, h; } Position;\n", frontend)
+            changes = sdk_contract.compare(old, new)
+            for alias in ("Position", "Size"):
+                self.assertTrue(any("types.h" in msg and alias in msg for msg in changes))
+            flags = [flag for flag in app_sdk.PPC_FLAGS if flag != "-msoft-float"]
+            for front, field in ((None, ""), (dict(frontend, flags=flags), ".flags"),
+                                 (dict(frontend, target="other"), ".target")):
+                export(new, header, front)
+                self.assertEqual(sdk_contract.compare(old, new), ["driver.frontend" + field])
 
     def test_c_headers_link_from_cxx(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -586,7 +842,7 @@ class ExportTests(unittest.TestCase):
         self.assertNotIn(app_sdk.USR + "lib/libc.so", sdk["files"])
         self.assertNotIn(str(shared), json.dumps(sdk))
         driver = app_build.profile(args.out, sdk, args.toolchain, None, self.root)
-        source = self.root / "example.cpp"
+        source = self.root / "example.C"
         write(source, """#include <vector>
 extern "C" int model_gcc(), model_support(), model_cxx();
 int main() { return model_gcc() + model_support() + model_cxx(); }
@@ -732,12 +988,17 @@ int main(void) { return 0; }
                 self.assertIn("-lokgui -lharfbuzz -lfreetype", flags)
                 self.assertIn("-limage", flags)
             public = okpkg.read_public(project / "keys/signing.pub")
-            for name in ("hello", "welcome"):
+            names = re.findall(r"^oksdk new (\S+) ", script, re.M)
+            self.assertEqual(len(names), 2)
+            for name in names:
                 out = project / name / "build/x86_64/debug"
                 rows = okpkg.verify_repo(out / "repo", public)
                 self.assertEqual([row["name"] for row in rows], [name])
                 blob = (out / "repo" / rows[0]["file"]).read_bytes()
-                entries = {e["path"]: e.get("data") for e in okpkg.parse(blob)["entries"]}
+                package = okpkg.parse(blob)
+                self.assertEqual(package["exports"], ["bin/" + name])
+                self.assertNotIn(name, stage_rootfs.APPS)
+                entries = {e["path"]: e.get("data") for e in package["entries"]}
                 self.assertIn("NAME_ZH=问候", entries[f"share/applications/{name}.desktop"].decode())
                 self.assertIn("share/licenses/musl/COPYRIGHT", entries)
                 self.assertEqual(entries["bin/" + name], (out / "bin" / name).read_bytes())
@@ -785,9 +1046,19 @@ int main(void) { return 0; }
         out = self.cli(self.root, "doctor", "--qemu", "missing-emulator", "--toolchain", self.root, success=False)
         self.assertIn("missing-emulator", out)
         self.assertIn("toolchain", out)
+        strip = self.args.toolchain / "bin/x86_64-elf-strip"
+        strip.chmod(0o644)
+        try:
+            self.assertIn("x86_64-elf-strip", self.cli(self.root, "doctor", "--qemu", "true", success=False))
+        finally:
+            strip.chmod(0o755)
         self.assertIn("SHA-256", self.cli(self.root, "doctor", "--sha256", "bad", success=False))
         self.assertIn("profile", self.cli(self.root, "build", "--arch", "all", success=False))
         self.cli(self.root, "new", "bad.name", success=False)
+        self.cli(self.root, "new", "batch")
+        config = self.root / "batch/app.json"
+        write(config, app_sdk.encoded(dict(json.loads(config.read_bytes()), tests=[dict(args=[], window=True)])))
+        self.assertIn("launcher", self.cli(config.parent, "lint", success=False))
         self.cli(self.root, "new", "paint", "--template", "window")
         project = self.root / "paint"
         for name, old, bad in (("app.json", "LicenseRef-Private", "unknown"), ("LICENSE", None, ""),

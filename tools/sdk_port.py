@@ -42,6 +42,8 @@ def unpack(port: dict, archives: Path, work: Path) -> Path:
                 with stream.extractfile(item) as source, target.open("xb") as output:
                     shutil.copyfileobj(source, output)
                 target.chmod(item.mode & 0o755)
+                # Compilers can read source mtimes for __TIMESTAMP__.
+                os.utime(target, (app_build.SOURCE_DATE_EPOCH,) * 2)
     if not (dest / top).is_dir():
         raise ValueError(f"missing source tree: {top}")
     return dest / top
@@ -58,7 +60,7 @@ class Builder:
         profile.write_bytes(app_sdk.encoded({**driver, "cxx": sdk["cxx"]}))
         self.commands = out / "commands.jsonl"
         self.commands.touch()
-        self.env = {k: os.environ[k] for k in ("TMPDIR", "LC_ALL", "SOURCE_DATE_EPOCH") if k in os.environ}
+        self.env = {k: os.environ[k] for k in ("TMPDIR", "LC_ALL", "TZ", "SOURCE_DATE_EPOCH") if k in os.environ}
         self.env.update(PATH=f'{root}/bin:{os.environ["PATH"]}', OK_APP_DRIVER=str(profile),
                         OK_APP_COMMANDS=str(self.commands), PKG_CONFIG_LIBDIR=str(root / "cross/pkgconfig"),
                         HOME=str(out), MAKEFLAGS="-j1")
