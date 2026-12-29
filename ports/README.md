@@ -54,6 +54,10 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 
 `make` and `xmake` are accepted descriptor values with no recipe yet.
 
+For optional store packages, see [Python](../docs/PYTHON.md) and
+[SQLite, Lua, GNU nano and Mbed TLS](../docs/STORE.md). Use their dedicated
+builders after fetching the pinned inputs.
+
 ## Toolchain: freestanding-GCC fallback
 
 Until SysToolchain 0.2.0 ships the `<arch>-linux-musl` family, ports build with

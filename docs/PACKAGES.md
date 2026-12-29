@@ -39,6 +39,9 @@ checks the profile, sources, inventory and static executable and signs a
 separate `/srv/bridge` repository with the fixture key. These arguments
 cannot be combined with product keys. Neither route preinstalls the bridge.
 
+Additional static programs for the store and their guest checks are in
+[STORE](STORE.md).
+
 ## Package format
 
 ```text
@@ -483,6 +486,6 @@ rescue tree get neither.
 ## Not yet
 
 - Package dependencies, configuration files outside the store, multiple
-  active repositories, HTTPS and automatic revocation.
+  active repositories, HTTPS in `pkg` and automatic revocation.
 - Partitioning: the installer formats the whole disk.
 - A run-time mount after formatting (install takes a reboot).
