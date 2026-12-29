@@ -40,6 +40,27 @@ the export. Public includes are relative to `sysroot/usr/include`.
   are regular files under share/licenses. Publication uses the matching
   guest parser. Keep the project and producer records outside the repo.
 
+## Check a built package against a release
+
+SDK builders add `app_sdk` to the private producer record, next to the
+package SHA-256. It records the exact SDK manifest SHA-256 and the
+compatibility fields in `interface.json` under `package.app_sdk`.
+Accept a different SDK pin only if `target_release`, application `interface`,
+`arch`, `mode`, `package_format` and the provisional `window_version` match
+the destination SDK exactly. The first policy supports one release at a
+time. There is no numeric ordering of prerelease labels or inference from
+the kernel module ABI. A record predating these fields has no verifiable
+target. The SDK refuses it with a rebuild instruction.
+
+Use `oksdk check-package FILE --record RECORD` before publication.
+Treat the record as trusted producer input. It cannot authenticate itself
+or prove the history of a bare ELF file. The low-level `tools/okpkg.py`
+format tool and the guest have no destination SDK. Release operators must
+still separate incompatible signing tracks. Keep testing older applications
+on the target image, especially ones using experimental C++ or direct UAPI.
+
+## Compare two exports
+
 Run `oksdk compare OLD NEW` on two authenticated export directories.
 It checks file inventories and compares profiles, the recorded public
 symbols, required paths, header declarations and record rules. A profile

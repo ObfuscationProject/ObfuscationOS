@@ -73,7 +73,7 @@ Retain the complete pinned sources, patches, local inputs and rebuild
 instructions with the release, including what is needed to relink.
 
 For a reproducibility check run the same command in two fresh directories
-using the same inputs and compare each pair of `.okpkg` files with `cmp`.
+using the same inputs and compare each pair of package files with `cmp`.
 The build fixes the release file timestamps used by Automake, maps compiler
 paths and checks the final bytes against the producer roots. Compare the
 packages separately from private manifests, logs and test keys.
@@ -83,8 +83,9 @@ package and architecture, use a fresh journalled rootfs-ext4 built with
 the matching disposable packages build and its test signing key.
 
 ```sh
+suffix=$(python3 -IB tools/okpkg.py extension)
 python3 -B scripts/test_store_package.py --arch x86_64 --qemu QEMU --kernel KERNEL \
-    --rootfs ROOTFS --packages-build PACKAGES --package OUT/packages/sqlite-3.50.4.okpkg \
+    --rootfs ROOTFS --packages-build PACKAGES --package "OUT/packages/sqlite-3.50.4$suffix" \
     --out EVIDENCE
 ```
 
@@ -182,7 +183,7 @@ loaded dynamically.
 
 With `NEOVIM_ARCHIVES` set, the hosted test builds a native editor and
 exercises both headless and interactive operation on a host PTY. For each
-target, run the guest command above with `OUT/packages/neovim-0.13.0.okpkg`.
+target, run the guest command above with `"OUT/packages/neovim-0.13.0$suffix"`.
 `tests/store/neovim.lua` checks the active runtime, parses with every grammar,
 exchanges data with a shell via `jobstart`, runs `:terminal` with a real TTY
 and prints `:checkhealth vim.health vim.treesitter`. The update probe is
@@ -368,6 +369,9 @@ profiles are image policy. They are distinct from kernel-provided files.
 
 ## External Lua and nano recipes
 
+See `docs/design/REPOSITORY_SPLIT.md` in the
+distribution for the remaining builders and their dependencies.
+
 The export includes independent projects under `examples/sdk-store/lua`
 and `examples/sdk-store/nano`. Copy each project's app.json and recipe.py
 to an empty directory outside the SDK. The JSON records the same versions,
@@ -402,3 +406,40 @@ in their `packages` directories with those in the corresponding external
 `repo` directories using `cmp`. Keep mode, architecture and input hashes
 the same. Private producer paths and catalogue fields differ by design
 and are outside the packages.
+
+The optional `source_dir` field on a tar input selects a single top-level
+directory, for example `sqlite-autoconf-3500400` or `Python-3.15.3`.
+An input with `"kind":"file"` passes the checked regular file to the
+recipe, useful for a pinned CA bundle. The default is a tar with a
+`name-version` directory. Keep one unique name and archive filename per
+input. The private project record contains the declared versions, licences
+and hashes and the hashes of app.json and recipe.py. Keep other inputs such
+as patches with the project revision. Recipes can read the SDK's wlterm
+description and the network helper sources in `apps/net` and `lib/netproto`.
+These source files are for rebuilding a port at its pin. They do not add
+public headers to the target sysroot.
+
+### Real archive check
+
+Run on Linux x86_64 with bubblewrap, user namespaces,
+inotify, Python 3.10+, a host C compiler, GNU make, tar and standard
+configure utilities. Supply a trusted SDK tar with top directory `app-sdk`,
+the corresponding SysToolchain and the two original release archives.
+Use a private scratch directory with space for the build.
+
+```sh
+TMPDIR="$SCRATCH" python3 -IB tests/tools/test_sdk_nano.py \
+    --sdk-archive "$SDK_TAR" --sha256 "$SDK_TAR_SHA256" \
+    --toolchain "$TOOLCHAIN" --archives "$ARCHIVES"
+```
+
+Each run unpacks its own copy, uses the exported repository template,
+checks the package, signs a disposable index and verifies it. The two mount
+names and build directories differ. Only the toolchain, SDK tar, source
+archives, private workspace and standard host facilities are available.
+Neither namespace mounts the checkout. At its original path the test mounts
+a read-only copy of the file names with empty contents, excluding scratch
+and Git directories. Inotify watches on those private directories fail the
+test if a build process opens a file or directory there. A control checks
+that file opens are visible.
+The test compares all package bytes and never executes nano.

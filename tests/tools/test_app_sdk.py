@@ -85,6 +85,21 @@ class ProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rv32"):
                 profiles(options)
 
+    def test_repository_template(self):
+        template = ROOT / "sdk/templates/repository"
+        workflow = (template / ".github/workflows/build.yml").read_text()
+        choices = re.search(r"options: \[(.*)\]", workflow)[1].split(", ")
+        self.assertCountEqual(choices, [*app_sdk.TRIPLES, "all"])
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            cli = directory / "bin/oksdk"
+            write(cli, '#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            cli.chmod(0o755)
+            for arch in [None, *choices]:
+                args = [template / "build.sh"] + ([arch] if arch else [])
+                command = subprocess.check_output(args, text=True, env=dict(OK_APP_SDK=tmp, OK_APP_TARGET_RELEASE="1"))
+                self.assertEqual(command.splitlines(), ["package", "--arch", arch or "x86_64", "--archives", "archives"])
+
     def test_cross_and_guest_profiles(self):
         ledger = json.loads((ROOT / "docs/plans/contracts/ledger.json").read_bytes())
         targets = {row["id"]: row["linux_target"] for row in ledger["architectures"]}
@@ -388,6 +403,28 @@ class ProfileTests(unittest.TestCase):
             stamp = subprocess.check_output(["cc", "-E", "-P", source], env=env)
             self.assertIn(b"Feb 17 00:00:00 2024", stamp)
 
+    def test_upstream_names_and_raw_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "out"
+            work.mkdir()
+            bundle = root / "roots.pem"
+            port = dict(name="cacert", version="2026-12-03", kind="file", archive=bundle.name,
+                        sha256=write(bundle, "pinned bytes"))
+            self.assertEqual(sdk_port.unpack(port, root, work).read_bytes(), bundle.read_bytes())
+            bundle.write_text("changed")
+            (work / "raw").mkdir()
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                sdk_port.unpack(port, root, work / "raw")
+            archive = root / "sqlite.tar"
+            with tarfile.open(archive, "w") as stream:
+                stream.add(bundle, arcname="sqlite-autoconf-3500400/test")
+            port = dict(name="sqlite", version="3.50.4", archive=archive.name, sha256=app_sdk.digest(archive))
+            with self.assertRaisesRegex(ValueError, "source directory"):
+                sdk_port.unpack(dict(port, source_dir="../outside"), root, work)
+            source = sdk_port.unpack(dict(port, source_dir="sqlite-autoconf-3500400"), root, work)
+            self.assertEqual((source / "test").read_bytes(), bundle.read_bytes())
+
     def test_asset_enumeration_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -615,6 +652,8 @@ __SIZE_TYPE__ strlen(const char *s) { return 1; }
 """)):
         subprocess.run(["cc", "-c", "-xc", "-o", lib / name, "-"], input=source, text=True, check=True)
     subprocess.run(["ar", "rcsD", lib / "libc.a", lib / "puts.o", lib / "stack.o"], check=True)
+    for name in app_sdk.MUSL_COMPAT:
+        write(lib / name, b"!<arch>\n")
     runtime = Path(tools["bindir"]).parent / "libgcc.a"
     record = dict(schema_version=1, version=musl_source.VERSION, architecture="x86_64", mode="debug",
                   archive_sha256=musl_source.source_pin()["archive_sha256"], sources=musl_source.musl_inputs(),
@@ -745,7 +784,7 @@ class ExportTests(unittest.TestCase):
             pin = write(manifest, app_sdk.encoded({**self.manifest, **change}))
             with self.subTest(change=reason), self.assertRaisesRegex(ValueError, reason):
                 app_sdk.admit(root, pin, "x86_64", "debug", 1)
-        for name, field, value in (("libgcc", "version", "0.1"), ("musl", "sha256", "bad")):
+        for name, field, value in (("libgcc", "version", "0.1"), ("libgcc", "sha256", "bad"), ("musl", "sha256", "bad")):
             data = json.loads(app_sdk.encoded(self.manifest))
             data["components"][name][field] = value
             pin = write(manifest, app_sdk.encoded(data))
@@ -766,6 +805,18 @@ class ExportTests(unittest.TestCase):
 
     def test_export_inventory(self):
         self.assertEqual(len(app_sdk.HOST_FILES), len(set(app_sdk.HOST_FILES)))
+        self.assertEqual(self.manifest["target_release"], stage_rootfs.VERSION)
+        self.assertTrue(os.access(self.sdk / "sdk/templates/repository/build.sh", os.X_OK))
+        required = app_sdk.required_files("x86_64", None)
+        for name in ("apps/net/net.c", "lib/netproto/src/http.c", "tools/release_paths.py",
+                     "sdk/templates/repository/.github/workflows/build.yml",
+                     app_sdk.USR + "share/licenses/gcc/COPYING.RUNTIME", app_sdk.USR + "lib/libm.a"):
+            self.assertIn(name, required)
+        for name in ("readelf", "objdump", "objcopy"):
+            self.assertEqual(self.manifest["toolchain"]["sha256"][name],
+                             app_sdk.digest(self.args.toolchain / "bin" / ("x86_64-elf-" + name)))
+        with self.assertRaisesRegex(ValueError, "requested 9.0"):
+            app_sdk.admit(self.sdk, self.pin, "x86_64", "debug", 1, target_release="9.0")
         contract = json.loads((self.sdk / "interface.json").read_bytes())
         self.assertEqual(set(contract["files"]), app_sdk.required_files("x86_64", None))
         self.assertEqual(self.manifest["package_format"], okpkg.FORMAT)
@@ -925,7 +976,7 @@ int main(void) { return 0; }
         with self.assertRaisesRegex(ValueError, r"\.ctors"):
             self.build_app(out, source)
         self.assertFalse((out / "bin/demo").exists())
-        self.assertFalse((out / "repo/demo-1.okpkg").exists())
+        self.assertFalse((out / "repo" / okpkg.package_filename("demo", "1")).exists())
 
     def test_gui_c_dialect(self):
         source = self.root / "gui.c"
@@ -948,9 +999,9 @@ int main(void) { return 0; }
             self.build_app(out, source)
         finally:
             os.chdir(previous)
-        blob = (out / "repo/demo-1.okpkg").read_bytes()
+        blob = (out / "repo" / okpkg.package_filename("demo", "1")).read_bytes()
         self.assertIn(b"/usr/src/source0/file.c", blob)
-        record = json.loads((out / "records/demo-1.okpkg.json").read_bytes())
+        record = json.loads((out / "records" / (okpkg.package_filename("demo", "1") + ".json")).read_bytes())
         self.assertIn(str(source.parent), record["build_roots"])
 
     def test_publication(self):
@@ -958,8 +1009,8 @@ int main(void) { return 0; }
         source = self.root / "demo.c"
         write(source, "int main(void) { return 0; }")
         self.build_app(out, source, "demo-2")
-        package = out / "repo/demo-2-1.okpkg"
-        record = out / "records/demo-2-1.okpkg.json"
+        package = out / "repo" / okpkg.package_filename("demo-2", "1")
+        record = out / "records" / (okpkg.package_filename("demo-2", "1") + ".json")
         program = out / "bin/demo-2"
         original = [path.read_bytes() for path in (package, record, program)]
         write(source, "int main(void) { return 1; }")
@@ -1007,13 +1058,13 @@ int main(void) { return 0; }
                                   launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None)
         with patch.dict(os.environ):
             app_build.run(self.sdk, self.manifest, args)
-            blob = (out / "repo/sdk-welcome-1.okpkg").read_bytes()
+            blob = (out / "repo" / okpkg.package_filename("sdk-welcome", "1")).read_bytes()
             self.assertIn(b"share/applications/sdk-welcome.desktop 0644", blob)
             self.assertIn(launcher.read_bytes(), blob)
             args.name = "another"
             with self.assertRaises(ValueError):
                 app_build.run(self.sdk, self.manifest, args)
-            self.assertFalse((out / "repo/another-1.okpkg").exists())
+            self.assertFalse((out / "repo" / okpkg.package_filename("another", "1")).exists())
 
     def environment(self, project, sdk=None):
         env = dict(os.environ, OK_APP_SDK=str(sdk or self.sdk), OK_APP_ARCH="x86_64", OK_APP_MODE="debug",
@@ -1151,6 +1202,45 @@ int main(void) { return 0; }
         self.cli(project, "sign", "--key", "keys/signing.key", success=False)
         self.assertFalse((out / "repo/INDEX.sig").exists())
 
+    def test_older_package(self):
+        project = self.root / "older"
+        self.cli(self.root, "new", project.name)
+        # An earlier authenticated export differs by documentation only.
+        old = self.root / "old-sdk"
+        shutil.copytree(self.sdk, old)
+        (old / "docs/STORE.md").write_text("Older documentation.\n")
+        pin = write(old / "manifest.json", app_sdk.encoded(dict(self.manifest, files=app_sdk.inventory(old))))
+        self.cli(project, "package", "--sdk", old, "--sha256", pin)
+        out = project / "build/x86_64/debug"
+        name = okpkg.package_filename(project.name, "1.0")
+        package = out / "repo" / name
+        record = out / "records" / (name + ".json")
+        data = json.loads(record.read_bytes())
+        self.assertEqual(data["app_sdk"]["sha256"], pin)
+        self.assertEqual(data["project"]["app_json_sha256"], app_sdk.digest(project / "app.json"))
+        self.assertNotEqual(pin, self.pin)
+        args = ("check-package", package, "--record", record)
+        self.assertIn("Accepted", self.cli(project, *args))
+        self.assertIn("requested 9.0", self.cli(project, *args, "--target-release", "9.0", success=False))
+        for key, value in (("target_release", "0.0"), ("interface", True), ("arch", "ppc"),
+                           ("mode", "release"), ("window_version", 0), ("package_format", 2)):
+            with self.subTest(key=key):
+                changed = dict(data, app_sdk={**data["app_sdk"], key: value})
+                write(record, app_sdk.encoded(changed))
+                self.assertIn(key.replace("_", " "), self.cli(project, *args, success=False))
+        write(record, app_sdk.encoded({k: v for k, v in data.items() if k != "app_sdk"}))
+        self.assertIn("Rebuild", self.cli(project, *args, success=False))
+        self.assertIn("Rebuild", self.cli(project, "repo", "build", "--serial", "1", success=False))
+        self.assertFalse((out / "repo/INDEX").exists())
+        write(record, app_sdk.encoded(data))
+        self.cli(project, "repo", "build", "--serial", "1")
+        incompatible = dict(data, app_sdk={**data["app_sdk"], "target_release": "0.0"})
+        write(out / "catalogue.json", app_sdk.encoded({"packages": {name: incompatible}}))
+        self.assertIn("target release", self.cli(project, "sign", "--key", "unused", success=False))
+        self.assertFalse((out / "repo/INDEX.sig").exists())
+        package.write_bytes(package.read_bytes() + b"!")
+        self.assertIn("hash differs", self.cli(project, *args, success=False))
+
     def test_public_header_boundary(self):
         self.cli(self.root, "new", "subset", "--template", "window-cpp")
         project = self.root / "subset"
@@ -1247,14 +1337,15 @@ int main(void) { return 0; }
         sdk("configure", "--out", "local")
         sdk("build", "--name", "sdk-welcome", "--version", "1", "--gui", "--launcher", "sdk-welcome.desktop",
             "--out", "with-launcher", "hello.c")
-        self.assertIn(b"share/applications/sdk-welcome.desktop", (project / "with-launcher/repo/sdk-welcome-1.okpkg").read_bytes())
+        welcome = project / "with-launcher/repo" / okpkg.package_filename("sdk-welcome", "1")
+        self.assertIn(b"share/applications/sdk-welcome.desktop", welcome.read_bytes())
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-fsyntax-only", "button.c")
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-g", "hello.c", "-o", "raw")
         with self.assertRaisesRegex(ValueError, "stripped"):
             app_build.check(project / "raw", "x86_64")
         run("xmake", "build", "-P", ".", "-j1", "sdk-hello")
         sdk("check", "build/bin/sdk-hello")
-        filename = "sdk-hello-1.0.okpkg"
+        filename = okpkg.package_filename("sdk-hello", "1.0")
         package = project / "build/repo" / filename
         blob = package.read_bytes()
         self.assertEqual(okpkg.parse(blob)["exports"], ["bin/sdk-hello"])

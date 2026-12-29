@@ -9,6 +9,7 @@
   okpkg.py sign    --repo DIR --key FILE --catalogue FILE   recheck and sign INDEX separately
   okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
   okpkg.py inspect FILE                              print the manifest
+  okpkg.py extension                                 print the archive suffix
 
 A package is the format line, `manifest <length>\\n`, the manifest text and the
 file payloads in manifest order. The repository index lists every package
@@ -37,6 +38,11 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+if __name__ == "__main__":
+    # Isolated Python (-I) omits the script directory. Keep the SDK read-only.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 _header = Path(__file__).resolve().parents[1] / "lib/okpkg/include/okpkg/okpkg.h"
 _format = dict(re.findall(r'^#define OKPKG_(\w+) "([^"]+)"$', _header.read_text(), re.M))
@@ -544,7 +550,7 @@ def unsigned_index(repo: Path, arch: str, serial: int) -> None:
             file.write(text)
 
 
-def sign_index(repo: Path, key: Path, catalogue: Path) -> None:
+def sign_index(repo: Path, key: Path, catalogue: Path, *, sdk: dict | None = None) -> None:
     if key.resolve().is_relative_to(repo.resolve()):
         raise ValueError("keep the signing key outside the repository")
     if catalogue.resolve().is_relative_to(repo.resolve()):
@@ -553,9 +559,15 @@ def sign_index(repo: Path, key: Path, catalogue: Path) -> None:
     producers = records.get("packages") if isinstance(records, dict) else None
     if not isinstance(producers, dict) or not producers:
         raise ValueError("missing package producers")
+    if sdk is not None:
+        import app_sdk
+        for filename, producer in producers.items():
+            app_sdk.check_target(filename, producer, sdk)
     text = (repo / "INDEX").read_bytes()
     admit_bytes("index", text)
     lines = text.decode("ascii").splitlines()
+    if sdk is not None and lines[1] != "arch " + sdk["arch"]:
+        raise ValueError("The repository architecture differs from the application SDK.")
     if text != index_text(repo, lines[1][5:], int(lines[2][7:]), producers).encode("ascii"):
         raise ValueError("unsigned index differs from repository")
     signature = signature_text(read_secret(key), text)
@@ -602,9 +614,10 @@ def keygen(out: Path) -> bytes:
     return public
 
 
-def main() -> int:
+def main(sdk: dict | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("extension")
     p = sub.add_parser("keygen")
     p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("pack", description=(
@@ -635,10 +648,14 @@ def main() -> int:
     p.add_argument("package", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "keygen":
+        if args.command == "extension":
+            print(EXTENSION)
+        elif args.command == "keygen":
             public = keygen(args.out)
             print(f"[okpkg] key {key_id(public)} SHA-256 {hashlib.sha256(public).hexdigest()}: {args.out}")
         elif args.command == "pack":
+            if sdk is not None and sdk["arch"] != args.arch:
+                raise ValueError("The package architecture differs from the application SDK.")
             blob = pack(args.name, args.version, args.arch, args.layout, args.root, args.export, args.summary)
             if args.out.exists():
                 raise ValueError(f"output exists: {args.out}")
@@ -646,6 +663,9 @@ def main() -> int:
                 raise ValueError("--build-root requires --record")
             if args.record:
                 record = producer_record(blob, [Path.cwd(), args.root, args.out.parent, *args.build_root])
+                if sdk is not None:
+                    import app_sdk
+                    record["app_sdk"] = app_sdk.package_target(sdk)
                 with args.record.open("x") as file:
                     json.dump(record, file, indent=2)
             with args.out.open("xb") as file:
@@ -654,7 +674,7 @@ def main() -> int:
         elif args.command == "index":
             unsigned_index(args.repo, args.arch, args.serial)
         elif args.command == "sign":
-            sign_index(args.repo, args.key, args.catalogue)
+            sign_index(args.repo, args.key, args.catalogue, sdk=sdk)
         elif args.command == "verify":
             rows = verify_repo(args.repo, read_public(args.pub))
             print(f"[okpkg] {len(rows)} packages verified")

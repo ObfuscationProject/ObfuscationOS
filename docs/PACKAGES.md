@@ -133,9 +133,14 @@ Put the PNG in `share/icons/paint.png`, or use a built-in such as
 repository as usual.
 
 ```sh
-python3 tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
-  --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1.okpkg"
+suffix=$(python3 -IB tools/okpkg.py extension)
+python3 -IB tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
+  --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1$suffix"
 ```
+
+This low-level example writes just the package. For publication from an
+application SDK use [manual staging](APP_SDK.md#check-and-sign-a-repository)
+with `sdk pkg pack --record` to retain the release target.
 
 - The declaration is at most 4096 bytes. Use one `KEY=VALUE` per line,
   LF separators, optional blank lines and comments starting with `#`.
