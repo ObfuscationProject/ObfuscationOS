@@ -375,7 +375,7 @@ static void idle(struct desktop* d)
     tick(d);
     assert(reads == 2 && !strcmp(d->net.address, "192.0.2.2") && !redraws[SURFACE_PANEL]);
     net_file("interface eth0\n");
-    wall_offset += 49;
+    wall_offset += 48; /* a second to the next minute */
     ms += 5000;
     tick(d);
     assert(d->panel.net == DK_NET_WAIT && redraws[SURFACE_PANEL] == 1 && interval == 1000);

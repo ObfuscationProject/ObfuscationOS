@@ -155,10 +155,11 @@ static void evaluate(calculator* c)
         snprintf(
             line,
             sizeof(line),
-            "%s  %s = %s",
+            "%s  %.*s = %s",
             row->mode      ? modes[row->mode]
             : row->degrees ? "DEG"
                            : "RAD",
+            GUI_ENTRY_LIMIT,
             row->line,
             number
         );

@@ -281,9 +281,9 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     stubborn.until(lambda t: "OK_TERM ready" in t and any(r["text"] == "deaf" for r in ds.terminal_script(t)[1]["screen"].values()),
                    "the program that ignores SIGHUP")
     stubborn.settle()
-    stubborn.tap("q", "ctrl", "shift")
+    stubborn.tap("q", ("ctrl", "shift"))
     stubborn.settle()
-    stubborn.tap("q", "ctrl", "shift")
+    stubborn.tap("q", ("ctrl", "shift"))
     stubborn.until(lambda t: "OK_TERM child=left" in t, "the terminal leaving")
     if stubborn.finish() != 0:
         raise AssertionError("the terminal failed after leaving its program")
