@@ -1,8 +1,9 @@
 # Additional store packages
 
-These optional programs use unmodified upstream sources. They do not change
-the image, kernel SDK, Python interpreter or package manager. All ten profiles
-use the static musl 1.2.5 build from [ports](../ports/README.md).
+These optional programs use pinned sources and static musl 1.2.5 on all ten
+profiles. [PACE](PACE.md) carries a native platform patch series and uses
+the static libraries in the shared musl sysroot. The other recipes below
+use unmodified upstream sources and the [static musl build](../ports/README.md).
 Descriptors stay planned with no qualified profiles until guest runs.
 
 | Package | Fetch these ports | Contents |
@@ -11,8 +12,14 @@ Descriptors stay planned with no qualified profiles until guest runs.
 | lua | lua | Lua 5.4.9, `lua`, `luac`, `lib/liblua.a`, public headers |
 | nano | nano, ncurses | GNU nano 8.6 with ncursesw 6.5 and three terminfo entries |
 | mbedtls | mbedtls, cacert | Mbed TLS 3.6.8, Mozilla roots dated 2026-12-03 and `https-fetch` |
+| pace | pace, libstdcxx, openssl, zlib, cacert, tomlplusplus, doctest | PACE 1.3.11, paced, pace-get, static SDK and roots |
 
 ## Build and verify
+
+For PACE follow [the offline C++ build](PACE.md#offline-build) with
+`tools/build_pace.py`. Its package uses the same guest runner and producer
+record. Keep the test fixtures beside the package for that run. The
+following build commands cover the other four recipes.
 
 The descriptor notes link to published hashes. Verify each URL, release and
 SHA-256 against upstream before qualification. Fetch rechecks the bytes.

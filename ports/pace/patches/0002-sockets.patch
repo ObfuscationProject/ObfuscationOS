@@ -1,0 +1,122 @@
+Use atomic socket flags and expose POSIX connect and datagram arguments to completion pollers.
+
+--- a/src/runtime/socket_io.hpp
++++ b/src/runtime/socket_io.hpp
+@@ -5,7 +5,7 @@
+ 
+ #if defined(_WIN32)
+ #include <mswsock.h>
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__OBFUSCATIONOS__)
+ #include <sys/socket.h>
+ #endif
+ 
+@@ -37,8 +37,11 @@
+     void* data = nullptr;
+     unsigned size = 0;
+     int flags = 0;
+-#if defined(__linux__) || defined(_WIN32)
++#if defined(__linux__) || defined(__OBFUSCATIONOS__) || defined(_WIN32)
+     sockaddr* address = nullptr;
++#ifdef __OBFUSCATIONOS__
++    socklen_t address_size = 0;
++#endif
+ #endif
+ #if defined(_WIN32)
+     int address_size = 0;
+--- a/src/net/net.cpp
++++ b/src/net/net.cpp
+@@ -208,7 +208,7 @@
+ 
+ native_socket_type accept_socket(native_socket_type listener)
+ {
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__OBFUSCATIONOS__)
+     const auto fast = ::accept4(listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+     if (fast != invalid_socket || errno != ENOSYS)
+     {
+@@ -286,7 +286,7 @@
+     initialize_sockets();
+ #if defined(_WIN32)
+     const auto fd = create_windows_socket(net::native_address_family(family), SOCK_STREAM, IPPROTO_TCP);
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__OBFUSCATIONOS__)
+     const auto fd = ::socket(net::native_address_family(family), SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+ #else
+     const auto fd = ::socket(net::native_address_family(family), SOCK_STREAM, 0);
+@@ -297,7 +297,7 @@
+     }
+     try
+     {
+-#if !defined(__linux__)
++#if !defined(__linux__) && !defined(__OBFUSCATIONOS__)
+         net::configure_stream(fd);
+ #endif
+         // Outbound mapped IPv4 destinations work consistently across systems.
+@@ -484,9 +484,10 @@
+             co_return result_access::fail<with_result, void>(error, "TCP connect");
+         }
+     }
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__OBFUSCATIONOS__)
+     if (first_write.empty() && socket_completion_access::enabled(*context_, adopted_))
+     {
++#ifdef _WIN32
+         try
+         {
+             bind_for_connect_ex(fd_, address);
+@@ -495,6 +496,7 @@
+         {
+             co_return result_access::fail<with_result, void>(error.code(), "bind before ConnectEx");
+         }
++#endif
+         auto completion = co_await socket_io{
+             .context = *context_,
+             .fd = fd_,
+@@ -506,7 +508,7 @@
+         {
+             if (completion.error)
+             {
+-                co_return result_access::fail<with_result, void>(completion.error, "ConnectEx");
++                co_return result_access::fail<with_result, void>(completion.error, "TCP connect");
+             }
+             co_return result_access::success<with_result>();
+         }
+--- a/src/net/udp.cpp
++++ b/src/net/udp.cpp
+@@ -121,7 +121,7 @@
+     initialize_sockets();
+ #if defined(_WIN32)
+     const auto fd = create_windows_socket(net::native_address_family(family), SOCK_DGRAM, IPPROTO_UDP);
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__OBFUSCATIONOS__)
+     const auto fd =
+         ::socket(net::native_address_family(family), SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
+ #else
+@@ -133,7 +133,7 @@
+     }
+     try
+     {
+-#if !defined(__linux__)
++#if !defined(__linux__) && !defined(__OBFUSCATIONOS__)
+         net::configure_socket(fd);
+ #endif
+ #if defined(_WIN32)
+@@ -542,7 +542,7 @@
+         }
+         message.prepare(target, payload, bytes.size(), false);
+         socket_io_result completion{.error = {}, .supported = false};
+-#if defined(__linux__) || defined(_WIN32)
++#if defined(__linux__) || defined(__OBFUSCATIONOS__) || defined(_WIN32)
+         if (socket_completion_access::enabled(*context_, adopted_))
+         {
+             completion = co_await socket_io{
+@@ -741,7 +741,7 @@
+         message_buffer message;
+         message.prepare(sender, buffer.data(), capacity, info != nullptr);
+         socket_io_result completion{.error = {}, .supported = false};
+-#if defined(__linux__) || defined(_WIN32)
++#if defined(__linux__) || defined(__OBFUSCATIONOS__) || defined(_WIN32)
+         if (socket_completion_access::enabled(*context_, adopted_))
+         {
+             completion = co_await socket_io{

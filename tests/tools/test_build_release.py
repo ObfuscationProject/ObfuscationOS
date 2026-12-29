@@ -16,7 +16,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
-from test_package_seed import approved_keys, producer, product_input  # noqa: E402
+from test_package_seed import BUILD_ROOT, approved_keys, producer, product_input  # noqa: E402
 import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402
@@ -433,6 +433,28 @@ class ReleaseTests(unittest.TestCase):
         notices["zlib/LICENSE"] = b"unrelated"
         with self.assertRaisesRegex(SystemExit, "package notice"):
             release.package_notices(seed["sources"]["catalogue"], notices)
+
+    def test_pace_release_needs_vendored_notices_and_root_policy(self):
+        import package_seed
+        import ports
+        records = {name: ports.load()[name] for name in ("pace", "cacert")}
+        for name, pin in records.items():
+            path = self.archives / pin["archive"]
+            if name == "cacert":
+                path.write_bytes(b"root bundle")
+            else:
+                with tarfile.open(path, "w:gz") as tar:
+                    for leaf in ("LICENSE", "src/crypto/vendor/bearssl/LICENSE.txt",
+                                 "src/crypto/vendor/blake3/LICENSE-CC0", "src/gateway/content_hash.hpp"):
+                        info = tarfile.TarInfo("PACE-1.3.11/" + leaf)
+                        info.size = len(leaf)
+                        tar.addfile(info, io.BytesIO(leaf.encode()))
+            pin["sha256"] = release.digest(path)
+        notices = release.licences(self.archives, records)
+        self.assertEqual(notices["cacert/NOTICE"], (ROOT / "ports/cacert/NOTICE").read_bytes())
+        for name in package_seed.PACE_NOTICES:
+            if name.startswith("pace/"):
+                self.assertTrue(notices[name].endswith(Path(name).name.encode()))
 
     def test_package_source_closure_and_record_mismatch(self):
         record = json.loads(self.record.read_bytes())

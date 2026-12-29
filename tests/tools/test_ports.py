@@ -35,9 +35,9 @@ class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
         self.assertEqual(sorted(loaded), [
-            "busybox", "cacert", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libxkbcommon", "lua",
-            "mbedtls", "musl", "nano", "ncurses", "noto-sans", "noto-sans-mono-cjk", "pixman", "python", "sqlite",
-            "unihan", "wayland", "wayland-protocols", "xkeyboard-config", "zlib"])
+            "busybox", "cacert", "doctest", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libxkbcommon", "lua",
+            "mbedtls", "musl", "nano", "ncurses", "noto-sans", "noto-sans-mono-cjk", "openssl", "pace", "pixman",
+            "python", "sqlite", "tomlplusplus", "unihan", "wayland", "wayland-protocols", "xkeyboard-config", "zlib"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
         self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])

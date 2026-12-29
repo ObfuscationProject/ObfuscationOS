@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -73,7 +74,43 @@ def mbedtls(g: Guest, reboot: bool):
         g.run("https-fetch http://example.org/ /var/downgrade", ["usage: https-fetch"], ["download complete"])
 
 
-CHECKS = {"mbedtls": (mbedtls, ["bin/https-fetch"]),
+def pace_files(package):
+    build = package.parent.parent
+    manifest = json.loads((build / "manifest.json").read_text())
+    if manifest["package"]["sha256"] != hashlib.sha256(package.read_bytes()).hexdigest():
+        raise ValueError("PACE checks belong to a different package")
+    files = {}
+    for name in ("pace-tests", "certs/ca.pem", "certs/localhost.pem", "certs/localhost-key.pem"):
+        path = build / "checks" / name
+        if hashlib.sha256(path.read_bytes()).hexdigest() != manifest["checks"][name]:
+            raise ValueError(f"changed PACE fixture {name}")
+        files["/srv/pace/" + name] = path
+    return files
+
+
+def pace(g: Guest, reboot: bool):
+    g.run("paced --features", ['"crypto":"openssl"', '"http1","tls","http2","http3","dns"'])
+    result_lines(g, "paced check -c /var/pkg/store/pace/cur/files/share/pace/static.toml", "configuration OK")
+    result_lines(g, "pace-get", "Hello from /PACE")
+    if reboot:
+        return
+    cases = ("OS backend", "due timers make progress while ready work is queued",
+             "cross-thread posts are not lost", "sleepers cancelled out of order leave surviving timers intact",
+             "poller respects its output span and one-shot delivery",
+             "network-order octets produce owned addresses and preserve mapped IPv6",
+             "TCP binary roundtrip and ownership", "short-read rearm*", "stop cancels pending accept",
+             "stop cancels pending read", "socket close cancels pending read", "UDP IPv4 round trip",
+             "OS WebSocket", "OS TLS", "OS echo")
+    markers = {"OS WebSocket": ["WebSocket verified"], "OS TLS": ["TLS verified"], "OS echo": ["100 echoes verified"]}
+    for case in cases:
+        output = g.run(f"/srv/pace/pace-tests --no-colors -tc='{case}'",
+                       ["[doctest] Status: SUCCESS!", *markers.get(case, [])])
+        if not re.search(r"test cases:\s+1 \|\s+1 passed \| 0 failed", output):
+            raise RuntimeError(f"expected one passing PACE case for {case}: {output}")
+
+
+CHECKS = {"pace": (pace, ["bin/pace-get", "bin/paced"]),
+          "mbedtls": (mbedtls, ["bin/https-fetch"]),
           "nano": (nano, ["bin/nano"]), "sqlite": (sqlite, ["bin/sqlite3"]),
           "lua": (lua, ["bin/lua", "bin/luac"])}
 
@@ -108,7 +145,10 @@ def main():
         repo.mkdir()
         shutil.copyfile(args.package, repo / args.package.name)
         okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
-        add_files(disk, {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())})
+        files = {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())}
+        if name == "pace":
+            files.update(pace_files(args.package))
+        add_files(disk, files)
         try:
             for phase in ("install", "reboot"):
                 g = Guest(args, disk, args.out / f"{phase}.log")

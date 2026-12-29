@@ -57,6 +57,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             if not notice.strip():
                 raise SystemExit(f"empty notice: {name}")
             found[f"{name}/NOTICES"] = notice
+        if name == "cacert":
+            found["cacert/NOTICE"] = (ROOT / "ports/cacert/NOTICE").read_bytes()
+            continue
         if name in ("noto-sans", "noto-sans-mono-cjk", "unihan", "jieba"):
             found[f"{name}/LICENSE"] = (ROOT / "ports" / name / "LICENSE").read_bytes()
             continue
@@ -67,6 +70,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             headers = {}
         if name == "python":
             required.update(("LICENSE", "Doc/license.rst"))
+        if name == "pace":
+            required.update(("LICENSE", "src/crypto/vendor/bearssl/LICENSE.txt",
+                             "src/crypto/vendor/blake3/LICENSE-CC0", "src/gateway/content_hash.hpp"))
         if name == "zlib":
             required.add("LICENSE")
         if name == "freetype":

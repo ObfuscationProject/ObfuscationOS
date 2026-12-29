@@ -90,7 +90,7 @@ class StoreTests(unittest.TestCase):
 
     def test_profiles_and_pins(self):
         self.assertEqual(set(store.ARCH_TRIPLES), set(okpkg.ARCHES))
-        self.assertEqual(set(store.RECIPES), set(guest.CHECKS))
+        self.assertEqual(set(store.RECIPES) | {"pace"}, set(guest.CHECKS))
         for name in ports.order(self.ports, list(store.RECIPES)):
             if name == "musl":
                 continue

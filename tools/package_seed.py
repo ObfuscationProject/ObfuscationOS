@@ -20,6 +20,12 @@ PROTOCOLS = {"wayland": ("protocol/wayland.xml",),
 PYTHON_NOTICES = {"python/LICENSE": "LICENSE", "python/license.rst": "THIRD-PARTY.rst", "zlib/LICENSE": "ZLIB"}
 
 
+# Names agree with build_release.licences. PACE includes two vendored libraries and an xxHash notice.
+PACE_NOTICES = ("pace/LICENSE", "pace/LICENSE.txt", "pace/LICENSE-CC0", "pace/content_hash.hpp",
+                "openssl/LICENSE.txt", "tomlplusplus/LICENSE", "doctest/LICENSE.txt", "zlib/LICENSE",
+                "musl/COPYRIGHT", "libstdcxx/COPYING3", "libstdcxx/COPYING.RUNTIME", "cacert/NOTICE")
+
+
 def check_fingerprints(fingerprints: list[str]) -> None:
     policy = json.loads(KEYS.read_bytes())
     roles = ("primary", "rotation")
@@ -59,6 +65,8 @@ def recipe(filename: str, descriptors: dict) -> dict:
     """Bind each shipped package identity to its builder and static inputs."""
     if filename == okpkg.package_filename("python", descriptors["python"]["version"]):
         builder, license, direct = "build_python", descriptors["python"]["license"], ["python"]
+    elif "pace" in descriptors and filename == okpkg.package_filename("pace", descriptors["pace"]["version"]):
+        builder, license, direct = "build_pace", descriptors["pace"]["license"], ["pace"]
     elif filename == "wayland-bridge-1.0.okpkg":
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
@@ -77,17 +85,21 @@ def recipe(filename: str, descriptors: dict) -> dict:
             notices[f"{name}/{Path(path).name}.txt"] = None
     if "python" in closure:
         notices.update(dict.fromkeys(PYTHON_NOTICES))
+    if "pace" in closure:
+        notices.update(dict.fromkeys(PACE_NOTICES))
     return {"recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
-def embedded_notices(blob: bytes) -> dict:
+def embedded_notices(blob: bytes, package="python") -> dict:
     entries = {e["path"]: e["data"] for e in okpkg.parse(blob)["entries"] if e["kind"] == "file"}
     result = {}
-    for name, leaf in PYTHON_NOTICES.items():
-        data = entries.get("share/licenses/python/" + leaf, b"")
+    names = ({key: "python/" + leaf for key, leaf in PYTHON_NOTICES.items()} if package == "python"
+             else {key: key for key in PACE_NOTICES})
+    for name, leaf in names.items():
+        data = entries.get("share/licenses/" + leaf, b"")
         if not data.strip():
-            raise ValueError(f"missing Python package notice: {leaf}")
+            raise ValueError(f"missing {package} package notice: {leaf}")
         result[name] = hashlib.sha256(data).hexdigest()
     return result
 
@@ -99,8 +111,9 @@ def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=N
     item = recipe(package.name, ports.load())
     if item["ports"] != archives:
         raise ValueError(f"builder archives differ from recipe for {package.name}")
-    if "python" in archives:
-        item["notices"].update(embedded_notices(blob))
+    for name in ("python", "pace"):
+        if name in archives:
+            item["notices"].update(embedded_notices(blob, name))
     for name in archives:
         for path in PROTOCOLS.get(name, ()):
             if not trees or name not in trees:
@@ -137,6 +150,9 @@ def source_inventory(catalogue: dict) -> dict:
             raise ValueError(f"package source inventory differs from builder for {filename}")
         names.update(item["ports"])
         inputs.add(ROOT / item["recipe"])
+    if "pace" in names:
+        from build_pace import recipe_files
+        inputs.update(recipe_files())
     for name in names:
         port = descriptors[name]
         if (not re.fullmatch("[0-9a-f]{64}", port["sha256"]) or not port["archive"] or not port["version"]
@@ -171,10 +187,10 @@ def inspect(repo: Path, trusted: list[str], arch: str, catalogue: dict) -> dict:
     public = {name: {k: v for k, v in item.items() if k != "build_roots"} for name, item in packages.items()}
     sources = source_inventory({**catalogue, "packages": public})
     for row in rows:
-        if row["name"] == "python":
-            notices = embedded_notices((repo / row["file"]).read_bytes())
+        if row["name"] in ("python", "pace"):
+            notices = embedded_notices((repo / row["file"]).read_bytes(), row["name"])
             if any(packages[row["file"]]["notices"][k] != v for k, v in notices.items()):
-                raise ValueError("Python notices differ from package")
+                raise ValueError(row["name"] + " notices differ from package")
     return {"serial": int(index[2][7:]), "signer": signer, "index_sha256": ports.digest(repo / "INDEX"),
             "fingerprints": fingerprints, "sources": sources,
             "build_roots": {name: item["build_roots"] for name, item in packages.items()}}
