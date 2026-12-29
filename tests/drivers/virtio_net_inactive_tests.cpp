@@ -84,7 +84,7 @@ usize drain_platform_irqs()
     return 0;
 }
 
-bool wait_for_line(IrqLine)
+bool wait_for_event(EventSequence&, usize, u64, IrqLine)
 {
     ++irq_calls;
     return false;

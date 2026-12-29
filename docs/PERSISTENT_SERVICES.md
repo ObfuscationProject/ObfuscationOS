@@ -97,8 +97,8 @@ returns to the state machine. A permanent wait failure ends acquisition
 or retires the current lease and starts transport recovery.
 
 The default long-running netd also waits for controls on /run/netd.sock,
-from the first DHCP attempt through retry waits, reacquisition, renewal
-and static operation. A root peer can send OKN1 DHCP or OKN1 FIXED
+from the first DHCP attempt through address checks, retry waits,
+reacquisition, renewal and static operation. A root peer can send OKN1 DHCP or OKN1 FIXED
 ADDRESS/PREFIX GATEWAY with LF. A dash omits the gateway. The prefix is
 1–30 and the addresses must be distinct usable hosts on the same subnet.
 The peer must stay connected for the reply. A request has 250 ms after
@@ -107,8 +107,10 @@ current profile and any acquisition intact. A full OKN1 OK admits the
 new profile, closes the old DHCP transport and interrupts acquisition
 without waiting for a lease timeout. When switching to DHCP the state
 reports method none and applied no during acquisition. Check /run/netd/state
-for the applied address. DHCP retries use the boot configuration for
-fallback. Restarting netd restores the boot address policy.
+for the applied address. Temporary DHCP uses the image fallback while
+keeping the saved IPv6 and DNS settings. Replacing /etc/net.user or
+restarting netd restores the saved address policy. The service checks
+the link and policy at least once per second during normal waits.
 
 Lease information goes to /run/netd/lease.conf. The active resolv.conf
 in that directory initially points there. A root peer can send resolved

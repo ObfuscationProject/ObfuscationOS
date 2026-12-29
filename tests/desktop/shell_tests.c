@@ -317,11 +317,21 @@ static void test_entries(const char* directory)
     CHECK(calculators == 1);
     CHECK(viewers == 1);
     CHECK(packages == 1);
+}
+
+static void test_network(void)
+{
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
     dk_net_parse("interface eth0\n", &net);
     CHECK(net.state == DK_NET_WAIT);
+    dk_net_parse("method none\naddress 0.0.0.0/0\napplied no\n", &net);
+    CHECK(net.state == DK_NET_WAIT && !*net.address);
+    dk_net_parse("address6 2001:db8::1/64\ngateway6 fe80::1\n", &net);
+    CHECK(net.state == DK_NET_UP && !strcmp(net.address6, "2001:db8::1/64") && !strcmp(net.gateway6, "fe80::1"));
+    dk_net_parse("link down\naddress6 2001:db8::1/64\n", &net);
+    CHECK(net.state == DK_NET_OFF);
     dk_net_parse(NULL, &net);
     CHECK(net.state == DK_NET_OFF);
 }
@@ -1155,6 +1165,7 @@ int main(int argc, char** argv)
     test_repeat();
     test_settings(argv[4]);
     test_entries(argv[3]);
+    test_network();
     test_lock_appearance(fonts);
     test_greeter_focus(fonts);
     test_greeter(fonts);

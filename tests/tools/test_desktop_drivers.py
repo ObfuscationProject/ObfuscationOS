@@ -49,6 +49,12 @@ class DesktopDrivers(unittest.TestCase):
     def test_explicit_polling(self):
         self.run_driver("virtio_poll", "-DOS_VIRTIO_POLLING=1")
 
+    def test_pc_devices(self):
+        self.run_driver("pc_devices")
+
+    def test_hda_controller(self):
+        self.run_driver("hda_controller")
+
     def test_xhci_shutdown(self):
         self.run_driver("xhci_shutdown")
 
@@ -71,6 +77,18 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_network_events(self):
         self.run_driver("virtio_net_events")
+
+    def test_wired(self):
+        self.run_driver("wired", "-fno-access-control")
+
+    def test_wired_order(self):
+        self.run_driver("wired_order")
+
+    def test_wired_boot(self):
+        self.run_driver("wired_boot", "-fno-access-control")
+
+    def test_wired_irq(self):
+        self.run_driver("wired_irq", "-fno-access-control")
 
     def test_ps2(self):
         self.run_driver("ps2_queue")

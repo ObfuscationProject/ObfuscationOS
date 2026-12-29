@@ -6,6 +6,10 @@
 #include "ok/net/service_gate.hpp"
 #include "ok/user/native_futex_wake_operation_sdk_profile.hpp"
 
+#ifdef OS_NET_DHCP
+#include "network_policy.hpp"
+#endif
+
 extern "C" void ok_platform_console_write_char(char value) __attribute__((weak));
 extern "C" void ok_platform_display_clear() __attribute__((weak));
 extern "C" void ok_platform_display_write_char(char value) __attribute__((weak));
@@ -127,7 +131,7 @@ Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel&)
     {
         return Status::busy("distribution shutdown closed ordinary admission");
     }
-    // The NIC driver is the native module /lib/modules/virtio-net.okmod.
+    // Boot retained the selected Ethernet module before switching roots.
     auto driver = os::boot::acquire_ethernet_driver();
     if (!driver)
     {
@@ -165,7 +169,7 @@ Result<net::InterfaceConfig> DistributionRuntime::network_interface(Kernel& kern
         return link.status();
     }
 #if defined(OS_NET_DHCP)
-    return net::InterfaceConfig{link.value().local_mac, 1500, std::nullopt, true};
+    return network_config(net::InterfaceConfig{link.value().local_mac, 1500, std::nullopt, true});
 #else
     return net::InterfaceConfig{
         link.value().local_mac,

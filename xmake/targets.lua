@@ -494,6 +494,21 @@ target("virtio-input-queue-test")
     end)
 target_end()
 
+target("pc-devices-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "pc-devices")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/pc_devices_tests.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+    end)
+target_end()
+
 target("hid-report-test")
     set_kind("phony")
     set_default(false)
@@ -526,7 +541,7 @@ target("usb-hotplug-test")
             "-I" .. path.join(sdk, "include"), "-I" .. project,
             "-fno-access-control", path.join(project, "tests/drivers/usb_hotplug_tests.cpp"), probe, "-o", out})
         batchcmds:vrunv(out, {})
-        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late"}) do
+        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late", "duplicate", "hub", "disk", "bounded", "pull", "reports"}) do
             batchcmds:vrunv(out, {scenario})
         end
     end)
@@ -615,6 +630,7 @@ local driver_module_sources = {
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["intel-hda"] = {"drivers/audio/intel_hda.cpp"},
     ["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
     ["ps2"] = {"drivers/input/ps2.cpp"},
@@ -622,6 +638,14 @@ local driver_module_sources = {
     ["usb-hid"] = {"drivers/usb/usb_hid.cpp"},
     ["files-fixture"] = {"drivers/test/files_fixture.cpp"},
 }
+local wired = get_config("wired_nics")
+local wired_omit = ""
+for _, name in ipairs({"e1000", "e1000e", "igb", "rtl8168"}) do
+    if wired == "all" or wired == name then
+        driver_module_sources[name] = {"drivers/net/wired/" .. name .. ".cpp"}
+        wired_omit = wired_omit .. ",lib_modules_" .. name .. ".okmod"
+    end
+end
 -- Test fixture modules: built and checked with the driver modules on every
 -- profile, but never staged in the rescue tree (so no product image carries
 -- or preloads them). Fixture images stage them explicitly
@@ -907,7 +931,7 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "lib_modules_nvme.okmod,lib_modules_ahci.okmod," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
-    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod"
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod,lib_modules_virtio-snd.okmod,lib_modules_intel-hda.okmod" .. wired_omit
 
 target("rootfs-simplefs")
     set_kind("phony")

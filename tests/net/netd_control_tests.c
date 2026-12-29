@@ -13,10 +13,11 @@ enum
 static struct netcfg_view view = {.up = 1, .have_mac = 1};
 static int pair[2], retry, to_dhcp, short_reply, expired, attempts, closed, published;
 static uint64_t elapsed;
+static int probing;
 
 static int profile(char* bytes, size_t* size)
 {
-    const char* text = "dhcp yes\ndhcp-attempts 1\nfallback static\naddress 192.0.2.5/24\n";
+    const char* text = "dhcp yes\ndhcp-attempts 1\ndhcp-timeout-ms 100\nfallback static\naddress 192.0.2.5/24\n";
     if (to_dhcp)
     {
         text = "dhcp no\naddress 192.0.2.5/24\n";
@@ -55,6 +56,17 @@ static int record(const char* path, const char* bytes)
 
 static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
 {
+    if (probing)
+    {
+        assert(entries[0].fd == -1 && count == 2 && entries[1].fd == CONTROL && timeout == 200);
+        elapsed += (unsigned)timeout;
+        if (elapsed == 400)
+        {
+            entries[1].revents = POLLIN;
+            return 1;
+        }
+        return 0;
+    }
     if (entries[0].fd == UDP)
     {
         ++attempts;
@@ -70,7 +82,7 @@ static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
             return 1;
         }
     }
-    else if (timeout < 0)
+    else if (to_dhcp || view.address[3] == 9)
     {
         if (to_dhcp)
         {
@@ -85,7 +97,7 @@ static int poll_daemon(struct pollfd* entries, nfds_t count, int timeout)
     }
     else
     {
-        assert(retry && count == 1 && entries[0].fd == CONTROL && published == 1);
+        assert(retry && count == 2 && entries[1].fd == CONTROL && published == 1);
     }
     assert(timeout > 0);
     elapsed += (unsigned)timeout;
@@ -129,16 +141,24 @@ static int wait_client(int fd, short events, uint64_t until, short* out)
     return ready;
 }
 
+#define netcfg_probe_lease(name, addr) (errno = probing ? EAGAIN : ENOTTY, -1)
 #define netcfg_read(name, out) ((void)(name), *(out) = view, 0)
 #define netcfg_set_address(name, address, prefix, step) set_address(address, prefix)
 #define netcfg_set_up(name, up) 0
 #define netcfg_clear_address(name) (view.have_address = 0)
-#define netcfg_route(add, dst, prefix, address, metric, name) ((void)(dst), 0)
+#define netcfg_route(add, dst, prefix, address, metric, name) ((void)(dst), (void)(name), 0)
 #define net_read_file(path, bytes, cap, size) profile(bytes, size)
 #define net_write_file(path, bytes, size) record(path, bytes)
 #define mkdir(path, mode) 0
 #define symlink(target, path) 0
-#define unlink(path) ((void)(path))
+
+static int remove_file(const char* path)
+{
+    (void)path;
+    return 0;
+}
+
+#define unlink remove_file
 #define geteuid() 0
 #define socket(domain, type, protocol) ((domain) == AF_UNIX ? CONTROL : UDP)
 #define net_set_nonblocking(fd) 0
@@ -179,6 +199,25 @@ int main(int argc, char** argv)
     }
     const struct config boot = {.dhcp = 1};
     struct config current = boot;
+    if (!strcmp(argv[1], "probe") || !strcmp(argv[1], "probe-short"))
+    {
+        probing = 1;
+        short_reply = !strcmp(argv[1], "probe-short");
+        listener = CONTROL;
+        struct np_dhcp_client client = {.lease = {.lease_s = 30}};
+        struct transport t = {.fd = UDP};
+        int result = check_lease(&boot, &current, &client, &t, NULL);
+        if (short_reply)
+        {
+            // A rejected switch must not restart the address check deadline.
+            assert(result == -1 && current.dhcp && elapsed == 15000);
+        }
+        else
+        {
+            assert(result == 2 && !current.dhcp && current.address[3] == 9 && elapsed == 400);
+        }
+        return 0;
+    }
     assert(!reconfigure(&boot, &current) && current.dhcp && !current.have_address);
     return 0;
 }

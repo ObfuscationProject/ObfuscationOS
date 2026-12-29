@@ -30,12 +30,18 @@ class Ahci
     };
 
     static constexpr u32 ae = 1u << 31, errors = 0x7f800000, changed = (1u << 22) | (1u << 6);
-    static constexpr usize fis = 1024, tables = 1280;
+    static constexpr usize fis = 1024, tables = 1280, payload = 2 * page;
+    static constexpr u32 events = errors | changed | 9;
 
     struct Port
     {
         Memory memory{};
-        u32 base{}, depth{};
+        u32 base{}, depth{}, slots{};
+        usize offset{};
+        std::span<Transfer> requests{};
+        detail::DeviceSignal event{};
+        u64 generation{};
+        bool fenced{};
         bool online{}, started{}, extended{};
         u8 flush{};
         u8 serial[20]{};
@@ -100,7 +106,10 @@ public:
                 continue;
             }
             const unsigned bits = (caps_ & (1u << 31)) ? 64 : 32;
-            if (auto status = p.memory.allocate(io, page + limit(), bits); !status)
+            const usize slots = (caps_ & (1u << 30)) ? 1 + ((caps_ >> 8) & 31) : 1;
+            p.offset = (tables + slots * 256 + page - 1) & ~(page - 1);
+            const auto bytes = slots * payload + limit();
+            if (auto status = p.memory.allocate(io, p.offset + bytes, bits); !status)
             {
                 return status;
             }
@@ -125,6 +134,13 @@ public:
                 }
                 continue;
             }
+            p.slots = p.depth ? p.depth : 1;
+            auto storage = native_module_allocate(io.context, p.slots * sizeof(Transfer));
+            if (!storage)
+            {
+                return storage.status();
+            }
+            p.requests = {new (storage.value()) Transfer[p.slots]{}, p.slots};
             p.online = true;
             media[count++] = disk;
         }
@@ -144,7 +160,139 @@ public:
 
     u8* data(const Media& disk)
     {
-        return ports_[disk.id].memory.data(page);
+        return ports_[disk.id].memory.data(ports_[disk.id].offset);
+    }
+
+    BlockLimits limits(const Media& disk) const
+    {
+        return {ports_[disk.id].slots, disk.bytes == page ? page : payload, false};
+    }
+
+    template <class Action>
+    Status synchronous(const Media& disk, Action action)
+    {
+        return io.locked([&] { return occupied(ports_[disk.id]) ? Status::busy("SATA tagged I/O active") : action(); });
+    }
+
+    Result<u64> submit(Transfer transfer)
+    {
+        auto& p = ports_[transfer.disk.id];
+        u64 tag{};
+        auto status = io.locked(
+            [&]
+            {
+                if (!live || !p.online || removed(p) || p.generation == (~u64{} >> 10))
+                {
+                    return Status::io_error("SATA disk unavailable");
+                }
+                if (p.fenced || (transfer.exclusive && occupied(p)))
+                {
+                    return Status::busy("SATA port fenced");
+                }
+                auto now = io.now();
+                if (!now)
+                {
+                    return now.status();
+                }
+                bind();
+                for (usize slot = 0; slot < p.slots; ++slot)
+                {
+                    auto& item = p.requests[slot];
+                    if (!item.tag)
+                    {
+                        if ((io.read(p.base + pis) & errors) || (io.read(p.base + tfd) & 1))
+                        {
+                            return Status::io_error("SATA port error");
+                        }
+                        tag = (++p.generation << 10) | (transfer.disk.id << 5) | slot;
+                        item = transfer;
+                        item.begin(tag, transfer.request, now.value());
+                        p.fenced = item.exclusive;
+                        send_tag(p, slot);
+                        return Status{};
+                    }
+                }
+                return Status::busy("SATA queue full");
+            },
+            true
+        );
+        if (!status)
+        {
+            return status;
+        }
+        return tag;
+    }
+
+    Result<bool> poll_tag(const Media& disk, u64 tag)
+    {
+        auto& p = ports_[disk.id];
+        const usize slot = tag & 31;
+        if (!tag || slot >= p.slots)
+        {
+            return Status::invalid_argument("invalid SATA tag");
+        }
+        Result<bool> result{false};
+        auto locked = io.locked(
+            [&]
+            {
+                auto& item = p.requests[slot];
+                if (item.tag != tag)
+                {
+                    result = Status::invalid_argument("unknown SATA tag");
+                    return Status{};
+                }
+                if (item.pending)
+                {
+                    const bool driven = bound_ && io.service(p.event);
+                    const bool timeout = item.expired(io.now());
+                    if (!driven || p.event.take() || timeout)
+                    {
+                        harvest(p, disk, timeout);
+                    }
+                    if (item.pending && timeout)
+                    {
+                        recover(p, disk);
+                    }
+                }
+                if (!item.pending)
+                {
+                    if (item.exclusive)
+                    {
+                        p.fenced = false;
+                    }
+                    result = item.take(p.memory.data(p.offset + limit() + slot * payload + item.skip));
+                }
+                return Status{};
+            },
+            true
+        );
+        if (!locked)
+        {
+            return false;
+        }
+        return result;
+    }
+
+    void interrupt()
+    {
+        u32 pending = io.read(is);
+        for (u32 i = 0; i < 32; ++i)
+        {
+            if (!(pending & (1u << i)) || !ports_[i].base)
+            {
+                continue;
+            }
+            auto& p = ports_[i];
+            const auto status = io.read(p.base + pis);
+            // Preserve error evidence until the request owner stops the port.
+            if (status & (errors | changed))
+            {
+                io.write(p.base + ie, 0);
+            }
+            io.write(p.base + pis, status & 0x3f);
+            io.write(is, 1u << i);
+            p.event.raise();
+        }
     }
 
     Status execute(const Media& disk, Op op, u64 lba, usize bytes)
@@ -155,6 +303,7 @@ public:
             p.online = false;
             return Status::io_error("SATA disk removed");
         }
+        bind();
         const bool write = op == Op::write;
         const u8 opcode = op == Op::flush ? p.flush
                           : p.depth       ? (write ? 0x61 : 0x60)
@@ -164,14 +313,7 @@ public:
         {
             return {};
         }
-        p.online = false;
-        const bool lost = removed(p);
-        // A queued error invalidates the batch. Fence old tags before reuse.
-        Media current = disk;
-        if (stop(p) && !lost && start(p, true) && identify(p, current, true) && current == disk)
-        {
-            p.online = true;
-        }
+        recover(p, disk);
         return Status::io_error("SATA request failed");
     }
 
@@ -184,7 +326,7 @@ public:
         for (usize i = 0; i < count; ++i)
         {
             const auto& p = ports_[media[i].id];
-            if (!p.online || removed(p) || io.read(p.base + ci) || io.read(p.base + sact)
+            if (!p.online || occupied(p) || removed(p) || io.read(p.base + ci) || io.read(p.base + sact)
                 || (io.read(p.base + cmd) & 17) != 17 || (io.read(p.base + pis) & errors))
             {
                 return false;
@@ -196,23 +338,39 @@ public:
     Status halt(bool)
     {
         live = false;
+        Status result{};
+        if (bound_)
+        {
+            io.write(ghc, ae);
+            result = io.detach();
+            bound_ = false;
+        }
         for (auto& p : ports_)
         {
             if (p.started)
             {
                 if (auto status = stop(p); !status)
                 {
-                    return status;
+                    result = status;
                 }
             }
+            retire(p);
         }
-        return {};
+        return result;
     }
 
     Status release()
     {
         for (auto& p : ports_)
         {
+            if (!p.requests.empty())
+            {
+                if (auto status = native_module_free(io.context, p.requests.data(), p.requests.size_bytes()); !status)
+                {
+                    return status;
+                }
+                p.requests = {};
+            }
             if (auto status = p.memory.release(io); !status)
             {
                 return status;
@@ -222,6 +380,116 @@ public:
     }
 
 private:
+    void bind()
+    {
+        if (!bound_ && io.bind(*this))
+        {
+            bound_ = true;
+            for (usize i = 0; i < count; ++i)
+            {
+                auto& p = ports_[media[i].id];
+                io.write(p.base + ie, events);
+            }
+            io.write(ghc, ae | 2);
+        }
+    }
+
+    static bool occupied(const Port& p)
+    {
+        for (const auto& item : p.requests)
+        {
+            if (item.tag)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void retire(Port& p)
+    {
+        for (auto& item : p.requests)
+        {
+            if (item.pending)
+            {
+                item.finish(Status::io_error("SATA port stopped"));
+            }
+        }
+    }
+
+    void recover(Port& p, const Media& disk)
+    {
+        p.online = false;
+        const bool lost = removed(p);
+        io.write(p.base + ie, 0);
+        // NCQ error invalidates the outstanding set, including ambiguous writes.
+        const auto stopped = stop(p);
+        retire(p);
+        Media current = disk;
+        if (stopped && !lost && start(p, true))
+        {
+            if (bound_)
+            {
+                io.write(p.base + ie, events);
+            }
+            const auto depth = p.depth;
+            if (identify(p, current, true) && current == disk && p.depth == depth)
+            {
+                p.online = true;
+            }
+        }
+    }
+
+    void send_tag(Port& p, usize slot)
+    {
+        auto& item = p.requests[slot];
+        const auto kind = item.command(p.memory.data(p.offset + limit() + slot * payload));
+        const bool write = kind == Kind::write;
+        const u8 opcode = kind == Kind::flush ? p.flush
+                          : p.depth           ? (write ? 0x61 : 0x60)
+                          : p.extended        ? (write ? 0x35 : 0x25)
+                                              : (write ? 0xca : 0xc8);
+        send(p, slot, opcode, item.lba, item.bytes, item.disk.bytes, write, limit() + slot * payload);
+    }
+
+    void harvest(Port& p, const Media& disk, bool timeout)
+    {
+        // PxCI may clear as soon as the device accepts an NCQ command.
+        const auto active = io.read(p.base + ci) | io.read(p.base + sact);
+        if (removed(p) || (io.read(p.base + pis) & errors) || (io.read(p.base + tfd) & 1))
+        {
+            recover(p, disk);
+            return;
+        }
+        barrier();
+        for (usize slot = 0; slot < p.slots; ++slot)
+        {
+            auto& item = p.requests[slot];
+            if (!item.pending || (active & (1u << slot)))
+            {
+                continue;
+            }
+            if (!p.depth && little(reinterpret_cast<volatile u32*>(p.memory.data())[1]) != item.bytes)
+            {
+                recover(p, disk);
+                return;
+            }
+            if (item.merging)
+            {
+                if (timeout)
+                {
+                    return;
+                }
+                item.merging = false;
+                send_tag(p, slot);
+            }
+            else
+            {
+                item.finish();
+            }
+        }
+    }
+
     bool connected(const Port& p) const
     {
         return (io.read(p.base + ssts) & 15) == 3;
@@ -290,7 +558,7 @@ private:
         {
             return false;
         }
-        const auto* id = p.memory.data(page);
+        const auto* id = p.memory.data(p.offset);
         const auto w = [&](usize i) { return word(id + 2 * i); };
         if ((w(0) & 0x8000) || (w(49) & 0x300) != 0x300 || (w(83) & 0xc000) != 0x4000)
         {
@@ -315,6 +583,7 @@ private:
         __builtin_memcpy(p.serial, id + 20, 20);
         p.flush = p.extended && (w(83) & (1 << 13)) ? 0xea : w(83) & (1 << 12) ? 0xe7 : 0;
         disk.writable = p.flush != 0;
+        disk.removable = (w(0) & 0xc0) == 0x80;
         for (usize i = 0; i < sizeof(disk.model); ++i)
         {
             disk.model[i] = static_cast<char>(id[54 + (i ^ 1)]);
@@ -330,6 +599,59 @@ private:
             }
         }
         return true;
+    }
+
+    void send(Port& p, usize slot, u8 opcode, u64 lba, usize length, u32 bytes, bool write, usize offset)
+    {
+        const auto base = p.base;
+        const bool ncq = opcode == 0x60 || opcode == 0x61;
+        const u32 sectors = static_cast<u32>(length / bytes);
+        const usize table = tables + slot * 256;
+        auto* header = reinterpret_cast<u32*>(p.memory.data(slot * 32));
+        auto* f = p.memory.data(table);
+        __builtin_memset(header, 0, 32);
+        __builtin_memset(f, 0, 256);
+        header[0] = little(5u | (write ? 64u : 0) | (length ? 65536u : 0));
+        header[2] = little(static_cast<u32>(p.memory.bus(table)));
+        header[3] = little(static_cast<u32>(p.memory.bus(table) >> 32));
+        f[0] = 0x27;
+        f[1] = 0x80;
+        f[2] = opcode;
+        if (opcode != 0xec && length)
+        {
+            f[4] = static_cast<u8>(lba);
+            f[5] = static_cast<u8>(lba >> 8);
+            f[6] = static_cast<u8>(lba >> 16);
+            f[7] = 0x40 | (p.extended ? 0 : static_cast<u8>(lba >> 24));
+            if (p.extended)
+            {
+                f[8] = static_cast<u8>(lba >> 24);
+                f[9] = static_cast<u8>(lba >> 32);
+                f[10] = static_cast<u8>(lba >> 40);
+            }
+            f[ncq ? 3 : 12] = static_cast<u8>(sectors);
+            f[ncq ? 11 : 13] = static_cast<u8>(sectors >> 8);
+            if (ncq)
+            {
+                f[12] = static_cast<u8>(slot << 3);
+            }
+        }
+        if (length)
+        {
+            const auto address = p.memory.bus(p.offset + offset);
+            auto* prd = reinterpret_cast<u32*>(f + 128);
+            prd[0] = little(static_cast<u32>(address));
+            prd[1] = little(static_cast<u32>(address >> 32));
+            prd[3] = little(static_cast<u32>(length - 1));
+        }
+        const u32 bit = 1u << slot;
+
+        barrier();
+        if (ncq)
+        {
+            io.write(base + sact, bit);
+        }
+        io.write(base + ci, bit);
     }
 
     bool issue(Port& p, u8 opcode, u64 lba, usize size, u32 bytes, bool write)
@@ -349,52 +671,8 @@ private:
             {
                 const usize length = ncq && size - offset > page ? page : size - offset;
                 const u32 sectors = static_cast<u32>(length / bytes);
-                const usize table = tables + slot * 256;
-                auto* header = reinterpret_cast<u32*>(p.memory.data(slot * 32));
-                auto* f = p.memory.data(table);
-                __builtin_memset(header, 0, 32);
-                __builtin_memset(f, 0, 256);
-                header[0] = little(5u | (write ? 64u : 0) | (length ? 65536u : 0));
-                header[2] = little(static_cast<u32>(p.memory.bus(table)));
-                header[3] = little(static_cast<u32>(p.memory.bus(table) >> 32));
-                f[0] = 0x27;
-                f[1] = 0x80;
-                f[2] = opcode;
-                if (opcode != 0xec && length)
-                {
-                    f[4] = static_cast<u8>(lba);
-                    f[5] = static_cast<u8>(lba >> 8);
-                    f[6] = static_cast<u8>(lba >> 16);
-                    f[7] = 0x40 | (p.extended ? 0 : static_cast<u8>(lba >> 24));
-                    if (p.extended)
-                    {
-                        f[8] = static_cast<u8>(lba >> 24);
-                        f[9] = static_cast<u8>(lba >> 32);
-                        f[10] = static_cast<u8>(lba >> 40);
-                    }
-                    f[ncq ? 3 : 12] = static_cast<u8>(sectors);
-                    f[ncq ? 11 : 13] = static_cast<u8>(sectors >> 8);
-                    if (ncq)
-                    {
-                        f[12] = static_cast<u8>(slot << 3);
-                    }
-                }
-                if (length)
-                {
-                    const auto address = p.memory.bus(page + offset);
-                    auto* prd = reinterpret_cast<u32*>(f + 128);
-                    prd[0] = little(static_cast<u32>(address));
-                    prd[1] = little(static_cast<u32>(address >> 32));
-                    prd[3] = little(static_cast<u32>(length - 1));
-                }
-                const u32 bit = 1u << slot;
-                pending |= bit;
-                barrier();
-                if (ncq)
-                {
-                    io.write(base + sact, bit);
-                }
-                io.write(base + ci, bit);
+                pending |= 1u << slot;
+                send(p, slot, opcode, lba, length, bytes, write, offset);
                 offset += length;
                 lba += sectors;
                 if (offset == size)
@@ -408,7 +686,8 @@ private:
                         return removed(p) || (io.read(base + pis) & errors)
                                || !((io.read(base + ci) | io.read(base + sact)) & pending);
                     },
-                    detail::request_deadline_ns
+                    detail::request_deadline_ns,
+                    bound_
                 ))
             {
                 return false;
@@ -429,5 +708,6 @@ private:
 
     Port ports_[32]{};
     u32 caps_{};
+    bool bound_{};
 };
 } // namespace os::drivers::storage

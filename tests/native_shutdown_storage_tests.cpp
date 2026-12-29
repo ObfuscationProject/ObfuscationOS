@@ -28,7 +28,9 @@ public:
 
 namespace
 {
-class Disk final : public ok::driver::BlockDevice
+class Disk final
+    : public ok::driver::BlockDevice
+    , public ok::driver::BlockQueue
 {
 public:
     ok::driver::BlockGeometry geometry_value{2048, 512, true};
@@ -43,6 +45,27 @@ public:
     {
         ++storage_seam::flushes;
         return storage_seam::flush_status;
+    }
+
+    ok::driver::BlockQueue* block_queue() override
+    {
+        return this;
+    }
+
+    ok::driver::BlockLimits limits() const override
+    {
+        return {4, 4096, true};
+    }
+
+    ok::Result<ok::u64> submit(ok::driver::BlockTransfer transfer) override
+    {
+        last_write = transfer.first_block;
+        return transfer.fua ? 9 : 10;
+    }
+
+    ok::Result<bool> poll_tag(ok::u64 tag) override
+    {
+        return tag == 9;
     }
 
     ok::u64 last_read{}, last_write{};
@@ -768,6 +791,7 @@ void raw_controls()
     reset();
     journal_constructed = false;
     assert(!storage_capability(vfs, action));
+    static_assert(std::size(more_raw) + 1 == disks.entries.size());
     assert(publish_raw_disk(vfs, disk));
     assert(!raw_disk.attach(other_disk) && raw_disk.device() == &disk);
     auto* node = raw_disk.root().lookup("vda");
@@ -818,6 +842,18 @@ void selection(const char* file, unsigned sector)
     assert(disks.root->write_blocks(6, super) && other_disk.last_write == 4096 + 6);
     assert(!disks.root->write_blocks(7, super) && !disks.root->read_blocks(~ok::u64{}, super));
     assert(other_disk.last_write == 4096 + 6 && disks.root->flush());
+    auto* queue = disks.root->block_queue();
+    assert(queue && queue->limits().depth == 4 && queue->limits().fua);
+    using Kind = ok::driver::BlockTransfer::Kind;
+    auto tag = queue->submit({Kind::write, 5, {}, super, true});
+    assert(tag && other_disk.last_write == 4101 && queue->poll_tag(tag.value()).value());
+    assert(!queue->submit({Kind::read, 7, super}) && !queue->submit({Kind::write, ~ok::u64{}, {}, super}));
+    assert(queue->submit({Kind::flush}) && other_disk.last_write == 0);
+    os::boot::media::collect();
+    os::boot::media::publish(vfs, {});
+    const auto& facts = os::boot::media::snapshots[1];
+    assert(vfs.files_data.size() == sizeof(media_info) && facts.count == 2 && facts.number[1] == 2);
+    assert(facts.start[1] == 4096 && facts.fs[1] == FS_EXT4 && (facts.flags & DISK_SYSTEM));
     assert(publish_inventory(vfs, {}) && vfs.files_path == "/run/disks");
     const std::string text(reinterpret_cast<const char*>(vfs.files_data.data()), vfs.files_data.size());
     assert(text == "vda 512 2048 0 0\nnvme40n7 " + std::to_string(sector) + " 8192 1 2\n");

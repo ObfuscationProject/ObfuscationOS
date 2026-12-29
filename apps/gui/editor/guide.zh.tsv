@@ -1,59 +1,61 @@
 Desktop quick guide	桌面快速指南
-Page Down and Page Up scroll Help. Ctrl+F searches. Ctrl+Q closes.	Page Down、Page Up 翻页，Ctrl+F 查找，Ctrl+Q 关闭。
+Page Down and Page Up scroll. Ctrl+F finds. Ctrl+Q closes.	Page Down、Page Up 翻页，Ctrl+F 查找，Ctrl+Q 关闭。
 1 / First start	1 / 首次启动
-Choose language, US or UK keys, time zone and wallpaper. Use DHCP for wired access or Skip network.	选语言、美式或英式键盘、时区和壁纸。有线选“使用 DHCP”，否则跳过网络。
-Names take 1-31 characters. Start with a-z or _. Digits and - may follow.	用户名限 1-31 字符，先用 a-z 或 _，之后可加数字和 -。
+Choose language, US/UK keys, zone, wallpaper and wired DHCP or Skip network.	选语言、美/英键盘、时区、壁纸。有线用 DHCP 或跳过。
+Names (1-31) start with a-z or _. Digits and - may follow.	用户名 1-31 字符，首用 a-z 或 _，后可加数字和 -。
 Avoid root, display, greeter and audio. Switch languages at bottom left.	保留名为 root、display、greeter 和 audio。左下角切换语言。
-Type your password twice. Choose Create account. Home is /home/NAME.	输两次口令，选“创建账户”。主目录是 /home/用户名。
+Type password twice. Choose Create account. Home is /home/NAME.	口令输两次，点创建账户。主目录为 /home/NAME。
 Use 1-128 printable ASCII characters. Ctrl+U clears.	用 1-128 个可打印 ASCII 字符。Ctrl+U 清空。
-Administrator root shares the initial password. Change it separately.	管理员 root 初始口令相同，另行更改。
-Later choose your name, type the password and click Log in or Unlock.	下次选用户名，输口令，点登录或解锁。
+Change root's shared initial password separately.	管理员 root 初始口令相同，另行更改。
+Later pick your name, type password, Log in or Unlock.	下次选用户名，输口令，点登录或解锁。
 2 / Desktop	2 / 桌面
-Click Desktop. Page Down and Page Up scroll. Use arrows and press Enter.	点桌面，Page Down、Page Up 翻页。方向键选择，Enter 启动。
+Desktop lists apps. Page Down and Page Up scroll. Arrow then press Enter.	桌面用 Page Down、Page Up 翻页，方向键选，Enter 启动。
 Panel buttons raise or minimise windows.	点面板按钮置前，再点最小化。
-On native use Super for apps, Super+P for panel. Tab or arrows move. Press Enter or Esc. Super+L locks even during launch.	原生桌面用 Super 打开启动器，Super+P 到面板。Tab 或方向键移动，Enter 选择，Esc 返回。启动中也能用 Super+L 锁屏。
-Right-click an app or use Shift+F10 to pin it. Panel menus sort pins, move windows and reopen files. Click the clock for dates.	右击或按 Shift+F10 固定应用。面板菜单可排序、移动窗口、重开文件。点时钟看日历。
-Hold Alt, tap Tab to preview, Shift to reverse. Release Alt to switch, Esc to cancel. Super+D hides or restores.	按住 Alt 按 Tab 预览，加 Shift 反向。松开 Alt 切换，Esc 取消。Super+D 隐藏或恢复窗口。
-Click or scroll desktop numbers to switch. Window menus offer On all desktops.	点击或滚动桌面编号切换。窗口菜单可选“所有桌面显示”。
+Native Super opens apps, Super+P panel. Tab or arrows move. Press Enter or Esc. Super+L locks.	原生 Super 启动器，Super+P 面板。Tab 或方向键移动，Enter 选，Esc 退。Super+L 锁屏。
+Right-click or Shift+F10 pins apps. Panel menus sort pins, move windows and reopen files. Clock shows dates.	右击或 Shift+F10 固定。面板可排序、移动窗口、重开文件。点钟看日历。
+Alt+Tab previews, Shift reverses. Release Alt to switch, Esc to cancel. Super+D hides/restores.	Alt+Tab 预览，加 Shift 反向。松 Alt 切换，Esc 取消。Super+D 隐藏或恢复。
+Click or scroll desktop numbers. Window menu offers On all desktops.	点或滚动编号切换。窗口菜单可选所有桌面。
 Super+Up maximises, Super+Down restores. Drag to an edge to tile.	Super+上 最大化，Super+下 还原。拖到边缘平铺。
-For notifications right-click the clock (click on Wayland), use Ctrl+Alt+N in apps or F8 in shell menus. Arrows browse 16 until logout.	右击时钟（Wayland 单击）、应用中按 Ctrl+Alt+N 或桌面菜单中按 F8 看通知。方向键浏览最近 16 条，注销清除。
-Press Enter to reopen senders if offered, Delete to dismiss, Esc to close. D toggles Do not disturb.	Enter 重开发送程序（如可用），Delete 删除通知，Esc 关闭，D 切换免打扰。
+Notifications: right-click clock (click on Wayland), Ctrl+Alt+N in apps, F8 in shell menus. Arrows browse 16 until logout.	右击钟（Wayland 单击）、应用 Ctrl+Alt+N 或菜单 F8 看通知。方向键看 16 条，注销清除。
+Press Enter to reopen if offered, Delete dismisses, Esc closes. D toggles Do not disturb.	Enter 尝试重开，Delete 删除，Esc 关闭，D 免打扰。
 3 / Files and text	3 / 文件与文本
-In Files double-click or press Enter for folders, text, pictures or archive previews. Backspace goes up. Tab reaches the sidebar, Alt+Home goes home, Ctrl+L edits paths.	文件管理器中双击或按 Enter 打开目录、文本、图片或预览归档。Backspace 上一级，Tab 到侧栏，Alt+Home 回主目录，Ctrl+L 改路径。
-Ctrl+1 lists, Ctrl+2 shows icons. Ctrl+S sorts by name, size or reverse name. Ctrl+H shows hidden items, Ctrl+I owner, permissions and total size. Ctrl+R refreshes.	Ctrl+1 列表，Ctrl+2 图标。Ctrl+S 按名称、大小或名称逆序排列。Ctrl+H 显示隐藏项，Ctrl+I 查看所有者、权限和总大小。Ctrl+R 刷新。
-Select ranges with Shift and arrows or clicks. Hold Ctrl and click or use arrows then Space for single items. Ctrl+A selects all. Drag to folders to move, hold Ctrl at drop to copy.	Shift 加方向键或点击连选。按住 Ctrl 点击或用方向键后按 Space 逐项选。Ctrl+A 全选。拖到目录移动，放下时按住 Ctrl 复制。
-In lists Ctrl+C copies, Ctrl+X cuts. Ctrl+V pastes in this window. For conflicts R replaces, K keeps both, S skips. Press A first for all. Esc cancels.	列表中 Ctrl+C 复制，Ctrl+X 剪切，本窗口内 Ctrl+V 粘贴。冲突时 R 替换，K 都保留，S 跳过。先按 A 应用于全部。Esc 取消。
-Ctrl+N focuses Name. Type a name, then F2 to rename, F5 to copy, F6 to move or F7 for a new folder. Esc returns to the list.	Ctrl+N 到名称栏。输入新名称，F2 改名，F5 复制，F6 移动，F7 建目录。Esc 返回列表。
-Press Delete twice to move to Trash. If Trash fails, a second question offers permanent deletion. Press Delete again to confirm or Esc to keep the item.	按两次 Delete 移到回收站。无法移入时会再问是否永久删除。再按 Delete 确认或按 Esc 保留。
-Ctrl+T opens Trash. Press Enter to restore selected items or Delete twice to empty permanently. Ctrl+Z undoes rename, move or trash.	Ctrl+T 打开回收站。Enter 恢复所选项，按两次 Delete 永久清空。Ctrl+Z 撤销改名、移动或移入回收站。
-Name a .zip, .tar or .tar.gz and press F8 to pack selected items. Shift+F8 makes uncompressed ZIP. F9 extracts all to a new folder. Type its name or keep the archive name to add .out. Esc closes preview.	输入 .zip、.tar 或 .tar.gz 文件名，按 F8 打包所选项。Shift+F8 创建无压缩 ZIP。F9 全部解压到新目录。输入目录名或保留归档名以追加 .out。Esc 关闭预览。
+Files: double-click or press Enter to open or preview. Backspace goes up. Tab reaches sidebar, Alt+Home home, Ctrl+L paths.	双击或 Enter 打开或预览。Backspace 上级，Tab 侧栏，Alt+Home 主目录，Ctrl+L 路径。
+Ctrl+1 list, Ctrl+2 icons, Ctrl+S sort, Ctrl+H hidden, Ctrl+I owner, permissions and size, Ctrl+R refresh.	Ctrl+1 列表，Ctrl+2 图标，Ctrl+S 排序，Ctrl+H 隐藏项，Ctrl+I 所有者、权限和大小，Ctrl+R 刷新。
+Shift selects ranges. Ctrl-click or arrows then Space toggle items. Ctrl+A selects all. Drag to move, Ctrl at drop copies.	Shift 连选，Ctrl 点击或方向键后 Space 切换选中状态。Ctrl+A 全选。拖动移动，放下按 Ctrl 复制。
+List: Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes here. Conflicts: R replace, K keep both, S skip. A first for all. Esc cancels.	列表 Ctrl+C 复制，Ctrl+X 剪切，Ctrl+V 本窗粘贴。冲突 R 替换，K 都留，S 跳过，先按 A 全选。Esc 取消。
+Ctrl+N focuses Name. Type then F2 rename, F5 copy, F6 move or F7 new folder. Esc returns.	Ctrl+N 输入名称，F2 改名，F5 复制，F6 移动，F7 建目录。Esc 返回。
+Delete twice moves to Trash. If asked to delete permanently instead, press Delete again or Esc to keep.	两次 Delete 移入回收站。失败再问永久删除。再按 Delete 确认或 Esc 保留。
+Ctrl+T opens Trash. Press Enter to restore, Delete twice empties forever. Ctrl+Z undoes rename, move or trash.	Ctrl+T 回收站。Enter 恢复，两次 Delete 永久清空。Ctrl+Z 撤销改名、移动或回收。
+Name .zip, .tar or .tar.gz and press F8 to pack selection. Shift+F8 makes plain ZIP. F9 extracts to a new folder (Name or archive.out). Esc closes preview.	命名 .zip、.tar 或 .tar.gz，F8 打包所选。Shift+F8 无压缩 ZIP。F9 解压到新目录（自定名或原名加 .out）。Esc 关预览。
 In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.	文本编辑器用 Ctrl+N 新建，Ctrl+S 保存，Ctrl+Shift+S 另存为。
-Ctrl+T adds a tab, Ctrl+W closes, Ctrl+O opens paths. Ctrl+E lists recent files. Press a number to resume.	Ctrl+T 新标签，Ctrl+W 关闭，Ctrl+O 打开路径，Ctrl+E 列最近文件。按数字续读。
-Colours follow extensions. In large files keep typing during updates. Press Enter to indent. Ctrl+/ toggles comments. Ctrl+Z undoes.	按扩展名着色，更新时可继续输入。Enter 缩进，Ctrl+/ 切换行注释，Ctrl+Z 撤销。
+Ctrl+T new tab, Ctrl+W close, Ctrl+O open. Ctrl+E lists recent files. Type a number to resume.	Ctrl+T 新标签，Ctrl+W 关闭，Ctrl+O 打开路径，Ctrl+E 列最近文件。按数字续读。
+Extension sets colours. During updates keep typing. Press Enter to indent. Ctrl+/ comments. Ctrl+Z undoes.	按扩展名着色，更新时可继续输入。Enter 缩进，Ctrl+/ 切换行注释，Ctrl+Z 撤销。
 4 / Terminal	4 / 终端
 Type pwd and press Enter for your folder, ls for files, exit to quit.	输 pwd 按 Enter 查看目录，ls 列文件，exit 退出。
 Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and Ctrl+V.	Ctrl+Shift+C 复制，Ctrl+Shift+V 粘贴。文本编辑器用 Ctrl+C 和 Ctrl+V。
-Ctrl+Shift+T or middle-click opens a shell here. If the folder is gone you get a notice and your home folder. Ctrl+Shift+Q asks before closing a running program.	Ctrl+Shift+T 或在文本区点中键在此打开命令行。目录消失时提示并改用主目录。Ctrl+Shift+Q 关闭，有程序运行时需确认。
-In both apps click tabs or use Ctrl+Tab. Shift reverses. Middle-click a tab to close.	两者均可点击标签或按 Ctrl+Tab 切换，加 Shift 反向，中键关闭。
-Ctrl and wheel zoom. Hold Shift to select in mouse apps. Hold Ctrl and click a link for its full address. Enlarge if asked.	Ctrl 加滚轮缩放。程序用鼠标时按住 Shift 选择。Ctrl 加点击看链接完整地址，按提示放大窗口。
-Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard changes.	Ctrl+Shift+Y 复制，Esc 取消。也用这两键允许或拒绝剪贴板更改。
+Ctrl+Shift+T or middle-click opens a shell here (notice and home folder if gone). Ctrl+Shift+Q confirms closing active programs.	Ctrl+Shift+T 或中键在此开终端，目录失效提示并回主目录。Ctrl+Shift+Q 确认关闭运行中程序。
+Click tabs or Ctrl+Tab in both apps. Shift reverses. Middle-click closes.	点标签或 Ctrl+Tab 切换，加 Shift 反向，中键关闭。
+Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click links for full address. Enlarge if asked.	Ctrl 加滚轮缩放。鼠标应用按 Shift 选择。Ctrl 点击看完整地址，按提示放大。
+Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard changes.	Ctrl+Shift+Y 复制，Esc 取消。也可批准或拒绝剪贴板更改。
 5 / Packages	5 / 软件包
-Package Manager uses F5 to reload. In Available use Ctrl+F, select and click Install.	软件包管理器用 F5 刷新。在“可用”中 Ctrl+F 搜索，选中点安装。
-Update from Updates or Remove from Installed. Check names, versions and space.	在更新中更新，在已安装中移除。核对名称、版本和空间。
-Continue with administrator password. Stop safely keeps completed changes.	点继续，输管理员口令。安全停止保留已完成的更改。
-Check online needs network and repository. Some images lack catalogues. Only some packages add launchers.	在线检查需网络和仓库。有些映像无目录。只有部分包添加启动项。
+Package Manager: F5 reloads. Available: Ctrl+F, select and Install.	软件包管理器用 F5 刷新。在“可用”中 Ctrl+F 搜索，选中点安装。
+Update from Updates, remove from Installed. Check names, versions and space.	在更新中更新，在已安装中移除。核对名称、版本和空间。
+Continue with administrator password. Stop safely keeps completed changes.	继续需管理员口令，安全停止保留已完成项。
+Check online needs network and repository. Catalogues and launchers may be absent.	在线检查需网络和仓库。有些映像无目录。只有部分包添加启动项。
 In Terminal replace HOST/PATH with your repository.	在终端用仓库地址替换 HOST/PATH。
 admin pkg -r http://HOST/PATH update	命令为 admin pkg -r http://HOST/PATH update
 6 / Accounts and passwords	6 / 账户与口令
-In Settings > Password type old password, new one twice. Click Change password. Unlock with it.	设置中选口令。输原口令和两次新口令，点更改口令。用新口令解锁。
-For root run admin passwd root. Give administrator password, then new one twice.	终端用 admin passwd root 改 root 口令。输管理员口令和两次新口令。
+Settings > Password: old, new twice, Change password. Unlock with new.	设置选口令，输旧口令和两次新口令，点更改。用新口令解锁。
+admin passwd root asks for admin password then new one twice.	admin passwd root 需管理员口令和两次新口令。
 Add users via :useradd at serial Login: with admin credentials.	串口 Login: 下用 :useradd 和管理员凭据添加账户。
 7 / Network	7 / 网络
-Click network for your address. Releases use DHCP. Development images may start offline.	点网络图标看地址。发行版用 DHCP，开发版可能离线。
-Allow time for DHCP. Store access may still fail.	稍后重试。有地址也未必能访问商店。
-In Settings > System use arrows and press Enter. Tab moves, arrows choose. Apply lasts until restart.	设置中选系统，用方向键和 Enter 打开。Tab 移动，左右键选择。应用后重启前有效。
-Choose DHCP, fixed IPv4 with prefix and optional gateway or DNS (blank for auto). Fixed IP may stop DHCP. Reopen to check.	选 DHCP、带前缀和可选网关的固定 IPv4 或 DNS（留空自动）。固定地址可中断 DHCP。重开核对。
-Time takes minutes east of UTC. Sync now checks once. Storage shows usage, About hardware and licences.	时间用 UTC 以东分钟数。立即同步校时一次。存储看用量，关于列硬件和许可证。
+Click network for IP. Releases use DHCP. Dev images may be offline.	点网络图标看地址。发行版用 DHCP，开发版可能离线。
+Allow DHCP time. Store access may fail.	稍后重试。有地址也未必能访问商店。
+Settings > System: arrows then press Enter. Tab moves. Apply lasts until restart.	设置中选系统，用方向键和 Enter 打开。Tab 移动，应用后重启前有效。
+Choose DHCP, fixed IPv4/prefix (optional gateway) or IPv4 DNS (blank resets). Fixed stops DHCP. Reopen to check.	选 DHCP、固定 IPv4/前缀（网关可选）或 IPv4 DNS（留空重置）。固定会停 DHCP。重开核对。
+Time: minutes east of UTC. Sync now checks once. Storage shows usage, About hardware and licences.	时间用 UTC 以东分钟。立即同步一次。存储看用量，关于看硬件和许可。
+Settings > Network lists addresses, routers and DNS. Save with admin password for all users. Blank IPv4 uses DHCP. Include /prefix for fixed IP, e.g. 192.0.2.8/24. Manual DNS overrides auto.	设置中网络列地址、路由和 DNS。输管理员口令为全机保存。IPv4 留空用 DHCP，固定需带 /前缀。手动 DNS 优先。
+IPv6 Auto/On uses router advertisements. Restart for IPv6 or temporary IP changes. Manual IPv6 and router are saved only.	IPv6 自动或开启用路由通告。改 IPv6 或临时地址需重启。手动 IPv6 和路由只保存。
 8 / Sound	8 / 声音
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中选声音、总音量。用 -5%、+5%、静音切换和测试声音。
 If unavailable check sound was enabled at startup.	无声音时检查启动时是否启用。
@@ -62,15 +64,15 @@ In Settings > Language, Auto follows the system. Reopen apps.	设置中语言选
 Ctrl+Space toggles pinyin. Type a syllable. Press Space to accept or type a number.	Ctrl+Space 切换拼音。输入音节，按 Space 选高亮项或输入编号。
 Page Up and Page Down turn pages. Passwords use direct input.	Page Up 和 Page Down 翻页。口令直接输入。
 System sets keyboard layout and repeat, wheel speed and direction, text and log readers.	系统可设键盘布局和重复、滚轮方向和速度、文本和日志阅读程序。
-Use native Desktop keys for 2-8 desktops, reduced motion, larger text (reopen apps) and high contrast.	原生桌面与快捷键可设 2-8 个桌面、减少动态、放大文字（重开应用）和高对比度。
-Select a shortcut, press Enter and type keys. Check warnings. Native Help lists current bindings.	选快捷键，按 Enter 输入组合。留意警告。原生帮助末尾列当前快捷键。
+Use native Desktop keys for 2-8 desktops, reduced motion, larger text (reopen apps) and high contrast.	原生桌面与快捷键可设 2-8 桌面、减少动态、大字（重开应用）、高对比度。
+Select a shortcut, press Enter and type keys. Check warnings. Native Help lists current bindings.	选快捷键按 Enter 输入组合。注意警告。原生帮助列快捷键。
 10 / Screenshots	10 / 截图
 In native Screenshot choose Whole screen, Active window or Rectangle. Click Capture.	原生截图选整个屏幕、活动窗口或矩形区域，点截图。
 Print captures, Alt+Print targets windows, Shift+Print areas. Confirm in apps.	Print 截屏，Alt+Print 截窗口，Shift+Print 截区域。在应用中需确认。
 Drag in preview and Save. See ~/Pictures for the PNG or choose Show in Files.	在预览图上拖出矩形并保存。到 ~/Pictures 找 PNG 或选在文件中显示。
 11 / Stuck or closed apps	11 / 程序无响应或退出
-In Task Manager Ctrl+T toggles the tree, Ctrl+G changes processor. Select for details, Delete to end, Ctrl+P to stop or continue.	任务管理器用 Ctrl+T 切换树，Ctrl+G 换处理器。选中看详情，Delete 结束，Ctrl+P 停止或继续。
-Ctrl+S opens Services. Select one, Tab to Start or Stop, give admin password if asked. Esc returns. Restart dependencies are protected.	Ctrl+S 打开服务。选中后 Tab 到启动或停止，按提示输管理员口令。Esc 返回。重启依赖的服务受保护。
+In Task Manager Ctrl+T toggles the tree, Ctrl+G changes processor. Select for details, Delete to end, Ctrl+P to stop or continue.	任务管理器 Ctrl+T 树，Ctrl+G 换处理器。选中看详情，Delete 结束，Ctrl+P 暂停或继续。
+Ctrl+S opens Services. Select one, Tab to Start or Stop, give admin password if asked. Esc returns. Restart dependencies are protected.	Ctrl+S 服务，选中后 Tab 到启动或停止，按提示输管理员口令。Esc 返回。重启依赖受保护。
 Wait for saves. Verify the name before End task.	等保存完成，结束任务前核对程序名。
 Use Force end last. It risks data loss.	强制结束可能丢失工作，慎用。
 After crashes use Open again or restart from Desktop. Check saved work.	崩溃后选重新打开或从桌面重启。检查保存的文件。
@@ -79,5 +81,9 @@ Use the top right power menu. Lock keeps your session. Save and Log out to switc
 Close apps. Confirm Shut down or Ask to close. At Force exit choose Cancel to check work.	关闭应用。用关机或请求关闭确认。遇到强制退出选取消检查工作。
 Wait for power off. Closing the machine window risks data loss.	等机器关机。直接关虚拟机窗口可能丢失数据。
 13 / Alpha limits	13 / 测试版限制
-Back up off disk. Run trusted apps only. They can read your files. One desktop shows. Network and sound need devices.	在盘外备份。应用能读文件，只运行可信程序。一次显示一个桌面。网络和声音取决于设备。
+Back up off disk. Run trusted apps only. They can read your files. One desktop shows. Network and sound need devices.	盘外备份。程序可读文件，只用可信程序。一次显示一桌面。网络和声音需设备。
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.	登录、锁屏和 Wayland 上不能截图。Ctrl+Q 关闭帮助。
+14 / Disks	14 / 磁盘
+Connect USB before boot. Refresh, arrow to disk or partition. Tab then press Enter.	开机前接 USB。刷新，方向键选盘或分区。Tab 选操作，按 Enter。
+Mount, open path in Files. Close files and leave folder. Unmount, Eject disk, wait for Done before unplugging.	挂载后在文件中打开路径。关闭文件并退出目录。卸载、弹出，完成再拔。
+Back up. New table replaces all partitions. Format erases one. Check name, model and size before Erase data. Cancel before writing. Stay connected through flush. Refresh if lost.	先备份。新表替换所有分区，格式化清空所选分区。擦除前核对名称、型号和容量。写前可取消，同步完才可拔。丢失时刷新。

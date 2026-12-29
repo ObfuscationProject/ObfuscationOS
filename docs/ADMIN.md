@@ -10,6 +10,28 @@ admin pkg install python      # one command
 admin                         # a shell; `exit` leaves it
 ```
 
+## Disk requests
+
+The ordinary user's Disks and `diskctl` connect to `/run/admin.sock` and
+check for a root peer. The exact line `OKADMIN1 DISKS` selects a fixed
+`/bin/disk-worker` process with the accepted socket as descriptor zero.
+It takes no command arguments from the client. The worker verifies its
+own effective UID and the socket peer. Ordinary users can list disks.
+For changes the worker asks `sessiond` for `OKSESS1 LIST` and requires
+the peer UID to own the active seat. It checks again after confirmation.
+These operations need no administrator password. Any process running as
+that user can request them. Confirmation in the client guards against
+mistakes.
+
+The local `OKD1` protocol in `apps/disks/protocol.h` uses native byte order,
+a 48-byte request and 208-byte replies. After Ready, send one operation,
+disk name, partition number and review generation. List leaves all target
+fields empty. The worker alone chooses the device, extent, mount path and
+owner. Each row or progress event precedes the final result. Only Confirm
+expects an extra byte. A missing reply or anything other than `Y` within
+ten seconds cancels before writing. A dropped connection during a write
+does not guarantee cancellation. Refresh to check the outcome.
+
 ## Changing passwords
 
 At first both accounts have the same password. Change yours in **Settings →

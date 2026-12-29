@@ -249,7 +249,15 @@ static void net_line(dk_net* net, const char* line, size_t length)
     net_field(line, length, "address", net->address, sizeof(net->address));
     net_field(line, length, "gateway", net->gateway, sizeof(net->gateway));
     net_field(line, length, "method", net->method, sizeof(net->method));
-    net->state = *net->address ? DK_NET_UP : DK_NET_WAIT;
+    net_field(line, length, "address6", net->address6, sizeof(net->address6));
+    net_field(line, length, "gateway6", net->gateway6, sizeof(net->gateway6));
+    net_field(line, length, "link", net->link, sizeof(net->link));
+    net_field(line, length, "applied", net->applied, sizeof(net->applied));
+    if (!strncmp(net->address, "0.0.0.0/", 8) || !strcmp(net->applied, "no"))
+    {
+        net->address[0] = 0;
+    }
+    net->state = !strcmp(net->link, "down") ? DK_NET_OFF : *net->address || *net->address6 ? DK_NET_UP : DK_NET_WAIT;
 }
 
 void dk_net_parse(const char* text, dk_net* out)
@@ -275,7 +283,7 @@ int dk_net_read(const char* path, dk_net* net)
     {
         return -1;
     }
-    if (fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size > 4096)
+    if (fstat(fd, &status) || !S_ISREG(status.st_mode) || status.st_size > 8192)
     {
         close(fd);
         return -1;
@@ -290,7 +298,7 @@ int dk_net_read(const char* path, dk_net* net)
         {
             continue;
         }
-        if (n < 0 || (total += (size_t)n) > 4096)
+        if (n < 0 || (total += (size_t)n) > 8192)
         {
             close(fd);
             *net = (dk_net){0};
@@ -311,10 +319,6 @@ int dk_net_read(const char* path, dk_net* net)
         if (!n || memchr(block, 0, (size_t)n))
         {
             net_line(net, line, used);
-            break;
-        }
-        if (*net->interface && *net->method && *net->address && *net->gateway)
-        {
             break;
         }
     }

@@ -10,9 +10,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static char resolver[80] = "nameserver 2001:db8:1111:2222:3333:4444:5555:6666\n";
+
 static FILE* sync_file(const char* path, const char* mode)
 {
     static char value[] = "interrupted";
+    static char disks[] = "vda 512 4096 0 0\nusb0 512 4096 1 2\n";
+    if (!strcmp(path, "/run/disks"))
+    {
+        return fmemopen(disks, strlen(disks), mode);
+    }
+    static char state[] = "interface eth0\naddress6 2001:db8::1/64\napplied no\n";
+    if (!strcmp(path, "/run/netd/state"))
+    {
+        return fmemopen(state, strlen(state), mode);
+    }
+    if (!strcmp(path, "/run/netd/resolv.conf"))
+    {
+        return fmemopen(resolver, strlen(resolver), mode);
+    }
     assert(!strcmp(path, "/run/timed.sync"));
     return fmemopen(value, strlen(value), mode);
 }
@@ -76,6 +92,17 @@ int main(void)
     assert(!setenv("TZ", "JST-9", 1));
     tzset();
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    inventory(&info, 1);
+    assert(info.count == 2 && !strcmp(info.lines[0], "Disk   vda") && !strcmp(info.lines[1], "System disk   usb0"));
+    inspect_system(PREFS_NETWORK, &info);
+    assert(strstr(info.summary, "Connected") && strstr(info.summary, "2001:db8::1/64") && !*info.address);
+    assert(strstr(info.summary, "DNS 2001:db8:1111:2222:3333:4444:5555:6666") && !*info.dns);
+    strcpy(resolver, "nameserver 192.0.2.53\n");
+    inspect_system(PREFS_NETWORK, &info);
+    assert(!strcmp(info.dns, "192.0.2.53"));
+    strcpy(resolver, "nameserver 2001:db8::53\n");
+    inspect_system(PREFS_NETWORK, &info);
+    assert(strstr(info.summary, "DNS 2001:db8::53") && !*info.dns);
     inspect_system(PREFS_TIME, &info);
     assert(!strcmp(info.zone, "540"));
     override = 1;

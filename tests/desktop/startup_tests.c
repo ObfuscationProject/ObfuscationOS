@@ -96,6 +96,22 @@ int main(void)
     assert(f && fprintf(f, "%0250d\naddress 192.0.2.3", 0) > 0 && !fclose(f));
     assert(!dk_net_read("state", &net) && !strcmp(net.address, "192.0.2.3"));
 
+    f = fopen("state", "w");
+    assert(
+        f
+        && fprintf(
+               f,
+               "interface eth0\nmethod dhcp\naddress 192.0.2.1\ngateway 192.0.2.2\n%04100d\n"
+               "address6 2001:db8::1/64\ngateway6 fe80::1\napplied no\n",
+               0
+           ) > 0
+        && !fclose(f)
+    );
+    assert(
+        !dk_net_read("state", &net) && net.state == DK_NET_UP && !net.address[0]
+        && !strcmp(net.address6, "2001:db8::1/64") && !strcmp(net.gateway6, "fe80::1")
+    );
+
     for (int i = 0; i < 19; ++i)
     {
         snprintf(name, sizeof(name), "app%d.desktop", i);

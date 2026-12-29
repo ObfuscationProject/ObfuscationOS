@@ -10,7 +10,7 @@
  *   wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]
  *
  * Keys: Tab moves the focus, Left/Right choose a segment, Enter on Done or
- * Ctrl+Q closes. The Password page reports neither keys nor digests.
+ * Ctrl+Q closes. Network and password pages suppress keys and digests.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
  *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
@@ -23,6 +23,7 @@
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../admin_client.h"
 #include "display_client.h"
 #include "gui.h"
 #include "prefs.h"
@@ -35,8 +36,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct network_job
+{
+    int fd, master, slave, auth_failed;
+    unsigned ticks;
+    char reply[AD_LINE], request[AD_LINE + 512];
+    size_t used, start, end;
+};
+
 struct app
 {
+    struct network_job network;
+    int on_network_page;
     prefs_app prefs;
     gui_chrome chrome;
     gui_window* window;
@@ -126,10 +137,234 @@ static void password_done(struct app* app, enum pw_result result)
     gui_window_redraw(app->window);
 }
 
+static void network_read(void* context, prefs_network* policy, gui_widget* status)
+{
+    (void)context;
+    char* data;
+    size_t size;
+    const char* keys[] = {"address", "gateway", "dns4", "address6", "gateway6", "dns6"};
+    if (policy && !gui_read_file("/etc/net.user", 512, &data, &size))
+    {
+        char* rest = data;
+        char* line;
+        while ((line = strsep(&rest, "\n")))
+        {
+            if (!strcmp(line, "ipv6 on"))
+            {
+                policy->mode = 1;
+            }
+            if (!strcmp(line, "ipv6 off"))
+            {
+                policy->mode = 2;
+            }
+            if (!strcmp(line, "temporary yes"))
+            {
+                policy->temporary = 1;
+            }
+            char* value = strchr(line, ' ');
+            if (!value)
+            {
+                continue;
+            }
+            *value++ = 0;
+            for (unsigned i = 0; i < 6; i++)
+            {
+                if (!strcmp(line, keys[i]) && strlen(value) < 64)
+                {
+                    strcpy(policy->values[i], value);
+                }
+            }
+        }
+        free(data);
+    }
+    int top = status->top;
+    gui_list_clear(status);
+    if (!gui_read_file("/run/netd/state", 8192, &data, &size))
+    {
+        char* rest = data;
+        char* line;
+        while ((line = strsep(&rest, "\n")))
+        {
+            char* value = strchr(line, ' ');
+            if (!value)
+            {
+                continue;
+            }
+            *value++ = 0;
+            const char* label = !strcmp(line, "address")      ? "IPv4"
+                                : !strcmp(line, "gateway")    ? gui_text("Router 4", "IPv4 路由器")
+                                : !strcmp(line, "address6")   ? "IPv6"
+                                : !strcmp(line, "gateway6")   ? gui_text("Router 6", "IPv6 路由器")
+                                : !strcmp(line, "nameserver") ? "DNS"
+                                                              : NULL;
+            if (label)
+            {
+                char row[128];
+                snprintf(row, sizeof(row), "%s   %.80s", label, value);
+                gui_list_add(status, row);
+            }
+            if (!strcmp(line, "manual6"))
+            {
+                gui_list_add(status, gui_text("Manual IPv6 unavailable", "不支持手动 IPv6 地址"));
+            }
+            if (!strcmp(line, "temporary6"))
+            {
+                gui_list_add(status, gui_text("  Temporary address", "  临时地址"));
+            }
+            if (!strcmp(line, "deprecated6"))
+            {
+                gui_list_add(status, gui_text("  Deprecated address", "  已弃用地址"));
+            }
+            if (!strcmp(line, "link") && !strcmp(value, "down"))
+            {
+                gui_list_add(status, gui_text("Link down", "链路已断开"));
+            }
+        }
+        free(data);
+    }
+    if (!status->item_count)
+    {
+        gui_list_add(status, gui_text("No address yet", "尚无地址"));
+    }
+    if (!policy && top < status->item_count)
+    {
+        status->top = top;
+    }
+}
+
+static void network_close(struct network_job* job)
+{
+    if (job->fd >= 0)
+    {
+        close(job->fd);
+    }
+    if (job->master >= 0)
+    {
+        close(job->master);
+    }
+    if (job->slave >= 0)
+    {
+        close(job->slave);
+    }
+    *job = (struct network_job){.fd = -1, .master = -1, .slave = -1};
+}
+
+static int network_save(void* context, const prefs_network* policy, gui_secret* password)
+{
+    struct app* app = context;
+    struct network_job* job = &app->network;
+    static const char prefix[] = "/\0\0/bin/netd\0--configure";
+    static const char* const modes[] = {"auto", "on", "off"};
+    if ((unsigned)policy->mode >= 3 || gui_admin_auth(&job->fd, &job->auth_failed, password))
+    {
+        network_close(job);
+        return -1;
+    }
+    job->start = AD_LINE;
+    memcpy(job->request + AD_LINE, prefix, sizeof(prefix));
+    job->end = AD_LINE + sizeof(prefix);
+    for (int i = 0; i < 8; i++)
+    {
+        const char* value = !i       ? modes[policy->mode]
+                            : i == 1 ? (policy->temporary ? "yes" : "no")
+                                     : policy->values[i - 2];
+        size_t length = strlen(value) + 1;
+        memcpy(job->request + job->end, value, length);
+        job->end += length;
+    }
+    gui_window_set_timer(app->window, 50);
+    return 0;
+}
+
+static int network_step(struct network_job* job)
+{
+    if (++job->ticks > 1200)
+    {
+        return 1;
+    }
+    if (job->master >= 0 && job->start < job->end)
+    {
+        ssize_t n = send(job->fd, job->request + job->start, job->end - job->start, MSG_NOSIGNAL);
+        if (n > 0)
+        {
+            job->start += (size_t)n;
+        }
+        else if (n == 0 || (errno != EINTR && errno != EAGAIN))
+        {
+            return 1;
+        }
+        return -1;
+    }
+    ssize_t n = recv(job->fd, job->reply + job->used, sizeof(job->reply) - job->used, 0);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+    {
+        return -1;
+    }
+    if (n <= 0)
+    {
+        return 1;
+    }
+    job->used += (size_t)n;
+    if (!memchr(job->reply, '\n', job->used))
+    {
+        return job->used < AD_LINE ? -1 : 1;
+    }
+    struct ad_message reply;
+    if (ad_parse(job->reply, job->used, &reply))
+    {
+        return 1;
+    }
+    job->used = 0;
+    if (job->master >= 0)
+    {
+        return reply.kind != AD_EXIT ? 1 : reply.value == 2 ? 2 : reply.value != 0;
+    }
+    if (reply.kind == AD_ERROR && !strcmp(reply.code, "denied"))
+    {
+        return 3;
+    }
+    unsigned number;
+    if (job->auth_failed || reply.kind != AD_OK || gui_admin_terminal(&job->master, &job->slave, &number))
+    {
+        return 1;
+    }
+    struct ad_message run = {.kind = AD_RUN, .value = number, .bytes = (uint32_t)(job->end - AD_LINE)};
+    char line[AD_LINE];
+    size_t length = ad_encode(&run, line);
+    if (!length)
+    {
+        return 1;
+    }
+    job->start -= length;
+    memcpy(job->request + job->start, line, length);
+    return -1;
+}
+
 static void timeout(void* user)
 {
     struct app* app = user;
-    if (app->prefs.sound_page)
+    if (app->prefs.network_page)
+    {
+        if (app->prefs.saving_network)
+        {
+            int result = network_step(&app->network);
+            if (result >= 0)
+            {
+                network_close(&app->network);
+                prefs_network_result(&app->prefs, result);
+            }
+        }
+        else if (app->prefs.net_status->visible)
+        {
+            network_read(app, NULL, app->prefs.net_status);
+        }
+        if (app->prefs.ui.dirty)
+        {
+            gui_window_redraw(app->window);
+        }
+        gui_window_set_timer(app->window, app->prefs.saving_network ? 50 : 1000);
+    }
+    else if (app->prefs.sound_page)
     {
         prefs_refresh_sound(&app->prefs);
         if (app->prefs.ui.dirty)
@@ -185,7 +420,7 @@ static enum pw_result system_control(void* context, const char* command, const g
 
 static int sensitive(const prefs_app* app)
 {
-    return app->password_page || (app->admin && app->admin->visible);
+    return app->password_page || app->network_page || (app->admin && app->admin->visible);
 }
 
 static void after_event(struct app* app)
@@ -200,6 +435,11 @@ static void after_event(struct app* app)
     {
         app->on_sound_page = app->prefs.sound_page;
         gui_window_set_timer(app->window, app->on_sound_page ? 500 : 0);
+    }
+    if (app->prefs.network_page != app->on_network_page)
+    {
+        app->on_network_page = app->prefs.network_page;
+        gui_window_set_timer(app->window, app->on_network_page ? 1000 : 0);
     }
     if (app->prefs.retitled)
     {
@@ -445,7 +685,10 @@ int main(int argc, char** argv)
         return fail("fonts");
     }
     app.password.fd = -1;
+    app.network = (struct network_job){.fd = -1, .master = -1, .slave = -1};
     prefs_io io = {
+        .network_read = network_read,
+        .network_save = network_save,
         .save = real_save,
         .change = change_password,
         .sound = audio_control,
@@ -531,6 +774,7 @@ int main(int argc, char** argv)
     {
         close(app.password.fd);
     }
+    network_close(&app.network);
     gui_window_close(app.window);
     prefs_free(&app.prefs);
     gui_chrome_close(&app.chrome);

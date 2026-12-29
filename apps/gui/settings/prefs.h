@@ -37,12 +37,20 @@ typedef struct prefs_info
     char address[24], gateway[20], dns[24], zone[12], summary[160], lines[80][112];
 } prefs_info;
 
+typedef struct prefs_network
+{
+    int mode, temporary;
+    char values[6][64];
+} prefs_network;
+
 typedef struct prefs_io
 {
     /* Zero on success, errno before replacement, negative errno after it. */
     int (*save)(void* context, const char* key, const char* value);
     enum pw_result (*change)(void* context, const gui_secret fields[3]);
     int (*sound)(enum audio_action action, const char* program, int value, struct audio_state* state);
+    void (*network_read)(void* context, prefs_network* policy, gui_widget* status);
+    int (*network_save)(void* context, const prefs_network* policy, gui_secret* password);
     void* context;
     void (*inspect)(enum prefs_page page, prefs_info* info);
     enum pw_result (*control)(void* context, const char* command, const gui_secret* secret);
@@ -79,6 +87,9 @@ typedef struct prefs_app
     unsigned access;
     gui_shortcuts keys;
 #endif
+    int network_page, network_tab, saving_network;
+    prefs_network policy;
+    gui_widget *network, *tabs, *mode, *temporary, *values[3], *net_admin, *net_status;
     unsigned trial, drawn_trial, visible_trial;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
     int chinese;                                    /* the window's own language, fixed when it opens */
@@ -90,6 +101,7 @@ typedef struct prefs_app
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
 void prefs_system_result(prefs_app* app, enum pw_result result);
 int prefs_command(const prefs_app* app, char command[96]);
+void prefs_network_result(prefs_app* app, int status);
 void prefs_refresh_sound(prefs_app* app);
 #ifdef OK_GUI_NATIVE
 void prefs_refresh_desktop(prefs_app* app);

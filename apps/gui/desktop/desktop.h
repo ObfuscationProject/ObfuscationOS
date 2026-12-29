@@ -79,6 +79,7 @@ typedef struct dk_net
 {
     int state;
     char interface[16], address[24], gateway[20], method[12];
+    char address6[48], gateway6[40], link[8], applied[8];
 } dk_net;
 
 /* The text of /run/netd/state; NULL: no such file. */

@@ -43,7 +43,7 @@ static void system_fields(prefs_app* app)
         gui_set_text(app->value, choice == 2 ? app->info.dns : app->info.address);
         gui_set_text(app->router, app->info.gateway);
         app->first_label =
-            choice == 2 ? text(app, "DNS server (blank for automatic)", "DNS 服务器（留空为自动）")
+            choice == 2 ? text(app, "IPv4 DNS (blank for automatic)", "IPv4 DNS（留空为自动）")
                         : text(app, "IPv4 address and prefix, e.g. 192.0.2.4/24", "IPv4 地址和前缀，例如 192.0.2.4/24");
         app->second_label = text(app, "Gateway (optional)", "网关（可选）");
     }
@@ -65,7 +65,7 @@ static void system_page(prefs_app* app, enum prefs_page page)
     int home = page == PREFS_HOME, menu = page == PREFS_SYSTEM, report = page == PREFS_STORAGE || page == PREFS_ABOUT;
     int privileged = page == PREFS_NETWORK || page == PREFS_TIME;
     app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
-        app->display->visible = app->password->visible = app->system->visible = home;
+        app->display->visible = app->password->visible = app->system->visible = app->network->visible = home;
 #ifdef OK_GUI_NATIVE
     app->desktop->visible = home;
 #endif

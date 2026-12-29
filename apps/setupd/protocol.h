@@ -10,7 +10,7 @@
 #ifndef SETUP_BLOCKS
 #define SETUP_BLOCKS 16384
 #endif
-#define SETUP_MAX_ROWS (34 * 130)
+#define SETUP_MAX_ROWS (38 * 130)
 
 enum setup_kind
 {

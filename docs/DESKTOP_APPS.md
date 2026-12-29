@@ -28,6 +28,7 @@ On the installed image only the greeter can save first-start choices.
    |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
+   +-- /bin/wldisks ---- admind (disk-worker)
    +-- /bin/wlcalc
    +-- /bin/wlpkg ---- /bin/pkg (read), admind (changes)
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
@@ -368,6 +369,44 @@ clearing, the protocol with a model peer, partial records and interrupted
 commands. Repaint tests drive both clients. The desktop workflow compares
 the opening list or error screen with the reference renderer. Only opening
 records and frames are replayed. The window never reports keys.
+
+## wldisks (apps/gui/disks)
+
+Disks shows each disk above its numbered partitions. The bar uses physical
+offsets, with gaps for unused space. Select a row with the arrow keys and use
+Tab and Enter for the actions. The disk row offers Eject and New table.
+Partition rows offer formatting. Mount and Unmount follow the volume.
+A dash means that a fact was unavailable. Refresh checks the boot disks
+and follows the same disk name and partition number if still present.
+Connect USB storage before boot. Reconnecting a disk does not restore
+access. Changes require an unused removable disk outside the system drive.
+
+A destructive action opens a separate review with the disk name, model,
+total bytes, scope of erasure and the requested format. Cancel has focus.
+After Erase data, the window keeps Cancel available during checks and
+for another 1.5 seconds at the worker's confirmation point. The worker
+finishes a started write even if the window closes. The progress bar marks
+stages, without estimating remaining time. See [storage](STORAGE.md#removable-media)
+and the [administrator service](ADMIN.md#disk-requests).
+
+Reference pictures from the AppKit model show the [partition view](design/disks/disks.png)
+and [confirmation in Chinese](design/disks/disks-review-zh.png).
+Run the hosted `disk_pictures FONT_DIR OUTPUT_DIR` to regenerate them.
+
+### Files sidebar hook
+
+The current Files implementation has no independent sidebar extension.
+In `apps/gui/files/main.c`, add an asynchronous inventory request to the
+`files_io` worker in `files.h`. Link `apps/disks/client.c` and `protocol.c`.
+Start a zeroed `disk_request` with `.magic = DISK_MAGIC` and `.action = DISK_LIST`
+using `disk_start`. Consume `disk_next` until a final result, then `disk_close`.
+Keep `DISK_ROW` records with `DISK_REMOVABLE`, grouped by `name`, and publish
+the list only after `DISK_OK`. In `files.c`, open a mounted row using
+`files_chdir(app, row.mount)`. Leave the volume and release directory watches
+before eject. For a mounted row, send `DISK_UNMOUNT` with its name, part and
+review. On success list again, then send `DISK_EJECT` with the fresh disk
+row's name, review and part zero. Check `disk_allowed` for button state.
+Refresh after each result and display failures with `disk_message`.
 
 ## wlabout (apps/gui/about)
 
@@ -987,7 +1026,7 @@ Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which
 (`language=0|1`), for the replay. The terminal reports the language of its search and close controls with the frame. Text from the system (file names, log records) is never translated.
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
-the desktop is plain only: 桌面 / Desktop (decision 0010).
+the desktop (decision 0010) and Disks keep their plain names in both modes.
 
 ## wlsettings (apps/gui/settings)
 
@@ -1036,7 +1075,9 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 and Defaults. Use arrows and Enter to open a page, Tab between controls
 and Esc to go back. Apply sends one request. Network and clock controls use
 [admind](ADMIN.md#desktop-controls). The connection summary comes from netd
-and the active resolver configuration. Reopen to see the outcome of DHCP or
+and the active resolver configuration. The summary can show an IPv6 DNS
+server. The temporary override accepts IPv4 or a blank for automatic DNS.
+Reopen to see the outcome of DHCP or
 clock synchronisation. A fixed address can interrupt a DHCP attempt.
 Settings shows the setup time zone until a runtime offset overrides it.
 It shows an interrupted sync after timed restarts during a check.
@@ -1047,10 +1088,20 @@ state before applying again. These settings are runtime changes.
 QWERTZ (swap Y and Z, retaining US or UK punctuation from setup), repeat off, normal or fast, and wheel direction
 and steps. Files opens text and .log files independently in Text Editor or
 Logs. Pictures continue to use Viewer. Storage shows filesystem capacity,
-disks reported by devd and logical file sizes by kind under Home. A scan
+the boot disks with the system disk marked, and logical file sizes by kind
+under Home. If the boot inventory is absent, Storage uses devd. A scan
 stops at 1,024 entries or five subdirectory levels, skips links and marks
 partial results. About reads the release, hardware inventory and installed
 licence directory.
+
+**Network** on the Settings home page saves policy across restarts.
+It has Status, IPv4, IPv6 and Save tabs. Status refreshes once a
+second and lists the addresses, routers and name servers published by netd.
+Edit the address with its prefix, the router and a DNS server on each family
+tab. The IPv6 tab also controls automatic configuration and temporary
+addresses. Save authenticates through admind. Network and Password pages
+suppress key reports and frame digests. See [network settings](qualification/astra-net6os.md)
+for the reboot requirement and manual IPv6 limitations.
 
 **Sound** shows the native mixer's output format and active programs.
 Select Master or a program and use the five-point buttons or mute.
@@ -1156,9 +1207,9 @@ a menu dismissal on focus loss and `close` records a window close request.
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
 `wlshot`, `wlcalc`, `wlabout`, `wlviewer`, `wlpkg`,
-`wldesktop`, `wlgreeter`, `desktop-settings`, `admin`, `passwd` and the setup-only
-`wlinstall`. Wayland adds `wlime` for 18 programs. Native adds `pinyin`,
-`audiod`, `audioctl` and `wavplay` for 21. They use the Linux personality
+`wldisks`, `diskctl`, `disk-worker`, `wldesktop`, `wlgreeter`, `desktop-settings`, `admin`, `passwd` and the setup-only
+`wlinstall`. Wayland adds `wlime` for 21 programs. Native adds `pinyin`,
+`audiod`, `audioctl` and `wavplay` for 24. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
 
@@ -1316,8 +1367,8 @@ SIGKILL. It fails when the debug kernel's lock counters are not zero. With
 which the distribution's port does not select yet) those run on the kernel's
 `/proc` first.
 
-`tests/desktop/repaint_programs.py` runs 12 windowed applications, including
-About and the live Installer, plus the greeter and shell on both backends.
+`tests/desktop/repaint_programs.py` runs 13 windowed applications, including
+About, Disks and the live Installer, plus the greeter and shell on both backends.
 The installer sees a model live session without a setup service. The terminal
 keeps its shell while the test drives the PTY. Each run compares partial
 frames with complete drawings. Only the terminal must reach at least one

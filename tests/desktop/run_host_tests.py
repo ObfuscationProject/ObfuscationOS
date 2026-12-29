@@ -1219,6 +1219,7 @@ def main() -> int:
         scratch = out / "appkit"
         scratch.mkdir()
         run([str(tools["bin"] / "appkit_tests"), str(tools["fonts"])], log, cwd=scratch)
+        run([str(tools["bin"] / "disk_pictures"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "appkit_pixels"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)

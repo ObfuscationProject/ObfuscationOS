@@ -152,7 +152,7 @@ private:
                     {
                         return Status::fault("storage PCI ownership changed");
                     }
-                    if (!controller.idle())
+                    if (!stop && !controller.idle())
                     {
                         return Status::busy("storage controller unavailable");
                     }

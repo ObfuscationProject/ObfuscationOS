@@ -191,7 +191,7 @@ greeter -> sessiond account worker -> session job -> shell -> pinyin
   Request lines get 5 s, seat lookup 1 s, switch 8 s, accept and Wayland
   reconnect retry 250 ms. Process/ending-job probes are 100 ms when needed,
   console checks 1 s, pressure backoff up to 50 ms, idle lock 600 s.
-* **Shell.** Load font data, connect, read the 12 image entries (13 on live media), install
+* **Shell.** Load font data, connect, read the 13 image entries (14 on live media), install
   package and settings watches and the input indicator, then sample time,
   appearance and network. Open wallpaper and panel layers and enumerate
   existing tasks. The panel callback establishes the usable layout. A
@@ -243,10 +243,10 @@ costs.
 | sessiond | `/run/sessiond/*` including `power`, `/proc/PID/stat` on liveness checks | No retained sessions on fresh boot. Up to 63 bytes per saved record and 511 per stat probe. |
 | compositor | `/run/wayland/display-previous`, `/var/display/size` | –, –. Each at most 32, width x height plus LF. |
 | GUI programs | `/etc/gui-reports` | Absent. One cached metadata check per process, test marker is empty. |
-| greeter, shell | `/etc/okgui/settings.conf`, `$HOME/.config/okgui/settings.conf`, `/usr/share/okgui/names.tsv` | –, –, 2,554. First language line 12 bytes. Settings up to 4,096 per layer, names up to 65,536. |
+| greeter, shell | `/etc/okgui/settings.conf`, `$HOME/.config/okgui/settings.conf`, `/usr/share/okgui/names.tsv` | –, –, 2,590. First language line 12 bytes. Settings up to 4,096 per layer, names up to 65,536. |
 | greeter, shell, later titles | `/usr/share/fonts/okgui/NotoSans-Regular-subset.ttf`, `NotoSansMonoCJKsc-subset.otf` | 47,788 and 1,852,400 in the hosted font bundle. Titles skip both until needed. |
-| shell | `/usr/share/applications/*.desktop` | about 60, calc 99, editor 113, files 104, help 68, logs 99, pkg 45, screenshot 60, settings 111, tasks 102, terminal 107, viewer 139. Total 1,107. Live media add installer 69. Cap 4,096 each. |
-| shell | `/run/netd/state` | Generated or missing. Read in 256-byte blocks through interface, address, gateway and method, up to 4,096. Missing state falls back to interface enumeration. |
+| shell | `/usr/share/applications/*.desktop` | about 60, calc 99, disks 61, editor 113, files 104, help 68, logs 99, pkg 45, screenshot 60, settings 111, tasks 102, terminal 107, viewer 139. Total 1,168. Live media add installer 69. Cap 4,096 each. |
+| shell | `/run/netd/state` | Generated or missing. Read in 256-byte blocks through both address families and the application result, up to 8,192. Missing state falls back to interface enumeration. |
 | pinyin | `/usr/share/okgui/pinyin.dat`, `$HOME/.config/okgui/pinyin-learned` | Cached x86_64 dictionary example 822,096, cap 4 MiB. Learned file absent, cap 512 KiB. |
 | audiod | `/run/audio.grant`, `/var/audio/UID.v1` | 32, – (1,123 bytes for the current preference structure) |
 
@@ -461,11 +461,12 @@ verified executable copies, pkg is stripped before staging and the release
 network link now strips the remaining symbols. Signed packages are measured
 as supplied. Do not strip or remove files inside a signed archive.
 
-The 12 launchers and names occupy 3,661 bytes together. Built-in icons
-are code/data. Help is 6,830 bytes in English and 6,699 in Chinese.
+The 13 launchers and names occupy 3,758 bytes together. Built-in icons
+are code/data. Help is 6,761 bytes in English and 6,571 in Chinese.
 The native shortcuts add 825 and 847 bytes by default. Even allowing
 all four modifiers and a five-byte key name on every line adds at most
-1,349 and 1,386 bytes, within 8,192. The three samples total 2,705 bytes. They and the installed licenses have later uses. On a clean boot
+1,349 and 1,386 bytes, within 8,192. The three samples total 2,705 bytes.
+They and the installed licenses have later uses. On a clean boot
 the seed archives, INDEX, signature, keys and license catalogue need no
 bulk read. As a parser check on an older cached x86_64 seed, the 6,942-byte
 greet-2.0 package contained 426 bytes of metadata, a 6,512-byte executable

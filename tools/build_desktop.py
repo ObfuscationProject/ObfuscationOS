@@ -69,7 +69,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlpkg", "admin", "passwd", "wlinstall")
+                   "wlshot", "wlcalc", "wlabout", "wlviewer", "wlpkg", "wldisks", "diskctl", "disk-worker", "admin", "passwd", "wlinstall")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
 AUDIO = ROOT / "lib/audio"
 AUDIO_CLIENT = [AUDIO / "client.c"]
@@ -90,6 +90,15 @@ GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "tex
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
                                              "secret.c", "repeat.c", "preedit.c", "find.c")]
 APPKIT = [ROOT / "lib/gui" / name for name in ("appkit.c", "kit_files.c", "kit_loop.c")]
+DISKS = ROOT / "apps/disks"
+DISKS_GUI = ROOT / "apps/gui/disks"
+DISKS_CLIENT = [DISKS / "protocol.c", DISKS / "client.c"]
+DISKS_SERVICE = [DISKS / name for name in ("worker.c", "device.c", "service.c", "probe.c", "format.c")]
+DISKS_FILES = [*DISKS_CLIENT, *DISKS_SERVICE, DISKS / "main.c", DISKS_GUI / "view.c", DISKS_GUI / "main.c",
+               DISKS_GUI / "disks.h", *[DISKS / name for name in ("protocol.h", "device.h", "service.h", "client.h")],
+               ROOT / "modules/boot/partition_table.h", ROOT / "apps/login/users.h", ROOT / "apps/login/accounts.h", ROOT / "apps/login/password.h",
+               ROOT / "apps/session/session.h", ROOT / "apps/setupd/install.h", ROOT / "apps/setupd/layout.h",
+               ROOT / "apps/lib/poll_deadline.h"]
 ABOUT_MAIN = ROOT / "apps/gui/about/main.c"
 GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
 GUI_NATIVE = [ROOT / "lib/gui/native" / name for name in ("window.c", "pictures.c", "popup.c", "input.c", "clipboard.c", "shell.c")]
@@ -163,7 +172,7 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/app
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
            ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h", ROOT / "apps/gui/desktop/workspace.h", ROOT / "apps/gui/desktop/actions.h",
-           ROOT / "apps/gui/packages/packages.h",
+           ROOT / "apps/gui/packages/packages.h", ROOT / "apps/gui/admin_client.h",
            ROOT / "apps/gui/calc/calc.h", ROOT / "apps/gui/calc/decimal.h", ROOT / "apps/gui/calc/evaluate.h",
            ROOT / "apps/gui/desktop/programs.h",
            ROOT / "apps/gui/session/shot.h", ROOT / "lib/image/png_encode.h",
@@ -342,6 +351,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     pkg_client = builder.objects("pkg-client", [PKG_CLIENT], app_flags) + [password_client[1]]
     pkg = builder.objects("pkg", [PKG_MAIN], app_flags) + pkg_client + pkg_core
     calc = builder.objects("calc", [CALC_MAIN], app_flags)
+    disk_client = builder.objects("disk-client", DISKS_CLIENT, app_flags)
+    disk_worker = builder.objects("disk-worker", DISKS_SERVICE, app_flags)
+    disk_gui = builder.objects("disks", [DISKS_GUI / "main.c", DISKS_GUI / "view.c"], app_flags)
     tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
     tasks = builder.objects("tasks", [TASKS_MAIN], app_flags) + password_client
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
@@ -375,6 +387,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
     }
     programs.update({
+        "wldisks": builder.link("wldisks", disk_gui + disk_client, toolkit, system),
+        "diskctl": builder.link("diskctl", builder.objects("diskctl", [DISKS / "main.c"], app_flags) + disk_client, [], []),
+        "disk-worker": builder.link("disk-worker", disk_worker + disk_client, [], []),
         "wlpkg": builder.link("wlpkg", pkg, toolkit, system),
         "wlabout": builder.link("wlabout", about, toolkit, system),
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
@@ -469,7 +484,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
             wrapped += ("gui_window_run", "ioctl", "mmap", "munmap", "poll", "__poll_chk", "clock_gettime", "close")
         driver = builder.objects("repaint-tests", drivers, app_flags)
         wraps = [f"-Wl,--wrap={name}" for name in wrapped]
-        for name, objects in (("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
+        media = builder.objects("disk-model", [ROOT / "tests/disks/model.c"], app_flags) + disk_client[:1]
+        pictures = builder.objects("disk-pictures", [ROOT / "tests/disks/pictures.c"], app_flags)
+        programs["disk_pictures"] = builder.link("disk_pictures", pictures + media + disk_gui[1:] + shot_core[-1:],
+                                                 toolkit, system)
+        for name, objects in (("wldisks", disk_gui + media + kit), ("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
                               ("wlshot", shot + shot_core), ("wlabout", about + kit + image + probe),
                               ("wlinstall", installer),
                               ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
@@ -507,6 +526,7 @@ def launcher_files() -> list[Path]:
     entries = [
         "about",
         "calc",
+        "disks",
         "editor",
         "files",
         "help",
@@ -532,7 +552,7 @@ def source_hashes(native: bool = False) -> dict:
                  *[ROOT / "apps/audiod" / name for name in ("mixer.h", "output.h", "store.h")],
                  *PKG_CORE, PKG_MAIN, PKG_CLIENT, *SHOT_CORE, SHOT_MAIN,
                  *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE,
-                 *GUI, *APPKIT, ABOUT_MAIN, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
+                 *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native/desktop_keys.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
@@ -544,7 +564,7 @@ def source_hashes(native: bool = False) -> dict:
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
-    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+    files = [*PKG_CORE, PKG_MAIN, PKG_CLIENT, PKG_TEST, *AUDIO_CLIENT, AUDIO / "audio.h", AUDIO / "protocol.h", *VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *APPKIT, *DISKS_FILES, ABOUT_MAIN, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SETUP_FILES,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],

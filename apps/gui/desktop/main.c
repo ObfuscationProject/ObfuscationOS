@@ -1526,7 +1526,7 @@ static void surface_key(void* user, const gui_key* key)
 
 static void net_notice(struct desktop* d)
 {
-    char body[160];
+    char body[192];
     const dk_net* net = &d->net;
     if (net->state == DK_NET_OFF)
     {
@@ -1538,16 +1538,19 @@ static void net_notice(struct desktop* d)
     }
     else
     {
+        const char* via = gui_text(" gateway ", " 网关 ");
         snprintf(
             body,
             sizeof(body),
-            "%s %s%s%s",
+            "%s %s%s%s%s%s%s%s",
             net->interface,
             net->address,
-            !net->gateway[0]                      ? ""
-            : gui_names_locale() == GUI_LOCALE_ZH ? " 网关 "
-                                                  : " gateway ",
-            net->gateway
+            net->gateway[0] ? via : "",
+            net->gateway,
+            net->address6[0] ? "  " : "",
+            net->address6,
+            net->gateway6[0] ? via : "",
+            net->gateway6
         );
     }
     notify(d, gui_text("Network", "网络"), body);

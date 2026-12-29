@@ -7,7 +7,9 @@ namespace os::boot
 using Extent = setup_extent;
 
 // Normalize native LBAs once. All subsequent filesystem offsets are relative.
-class Partition final : public ok::driver::BlockDevice
+class Partition final
+    : public ok::driver::BlockDevice
+    , public ok::driver::BlockQueue
 {
 public:
     void bind(ok::driver::BlockDevice& parent, Extent extent)
@@ -25,6 +27,36 @@ public:
             disk.writable && disk.block_size == 512 && extent_.first <= disk.block_count
                 && extent_.sectors <= disk.block_count - extent_.first
         };
+    }
+
+    ok::driver::BlockQueue* block_queue() override
+    {
+        return parent_->block_queue() ? this : nullptr;
+    }
+
+    ok::driver::BlockLimits limits() const override
+    {
+        return parent_->block_queue()->limits();
+    }
+
+    ok::Result<ok::u64> submit(ok::driver::BlockTransfer request) override
+    {
+        using Kind = ok::driver::BlockTransfer::Kind;
+        if (request.kind != Kind::flush)
+        {
+            const auto bytes = request.kind == Kind::read ? request.out.size() : request.in.size();
+            if (!fits(request.first_block, bytes))
+            {
+                return ok::Status::invalid_argument("partition transfer");
+            }
+            request.first_block += extent_.first;
+        }
+        return parent_->block_queue()->submit(request);
+    }
+
+    ok::Result<bool> poll_tag(ok::u64 tag) override
+    {
+        return parent_->block_queue()->poll_tag(tag);
     }
 
     ok::Status read_blocks(ok::u64 first, std::span<std::byte> out) override
@@ -61,7 +93,12 @@ public:
     ok::usize count{};
     bool partitioned{};
 
-    ok::Status read(const drivers::Disk& disk, std::span<const std::byte, 512> boot, uint8_t* header = nullptr)
+    ok::Status read(
+        const drivers::Disk& disk,
+        std::span<const std::byte, 512> boot,
+        uint8_t* header = nullptr,
+        uint8_t* readonly = nullptr
+    )
     {
         table_reader t{};
         t.context = disk.device;
@@ -74,6 +111,7 @@ public:
         t.scale = disk.logical_bytes == 4096 ? 8 : 1;
         t.capacity = disk.device->geometry().block_count / t.scale;
         t.parts = entries.data();
+        t.readonly = readonly;
         int result = table_read(&t, reinterpret_cast<const uint8_t*>(boot.data()));
         count = result == 1 ? t.count : 0;
         partitioned = t.partitioned;

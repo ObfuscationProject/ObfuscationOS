@@ -233,7 +233,7 @@ static void desktop_action(gui_widget* widget, int index, void* user)
         gui_ui_pointer_cancel(&app->ui);
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
             app->sound->visible = app->display->visible = app->password->visible = app->system->visible =
-                app->desktop->visible = !open;
+                app->network->visible = app->desktop->visible = !open;
         app->options->visible = app->return_home->visible = app->defaults->visible = open;
         if (open)
         {
@@ -326,7 +326,7 @@ static void show_page(prefs_app* app, int display)
     app->desktop->visible = !display;
 #endif
     app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
-        app->display->visible = app->system->visible = app->password->visible = !display;
+        app->display->visible = app->system->visible = app->network->visible = app->password->visible = !display;
     app->sizes->visible = app->apply->visible = app->back->visible = display;
     gui_focus(&app->ui, display ? (app->apply->disabled ? app->back : app->sizes) : app->display);
     app->ui.dirty = 1;
@@ -351,10 +351,130 @@ void prefs_password_result(prefs_app* app, enum pw_result result)
     gui_set_text(app->status, pw_message(result));
 }
 
+enum
+{
+    NET_STATUS,
+    NET_IPV4,
+    NET_IPV6,
+    NET_SAVE
+};
+
+static int network_capture(prefs_app* app)
+{
+    if (app->network_tab != NET_IPV4 && app->network_tab != NET_IPV6)
+    {
+        return 0;
+    }
+    int base = app->network_tab == NET_IPV4 ? 0 : 3;
+    for (int i = 0; i < 3; i++)
+    {
+        if (app->values[i]->length >= sizeof(app->policy.values[0]))
+        {
+            gui_set_text(app->status, text(app, "Address too long.", "地址过长。"));
+            return -1;
+        }
+        strcpy(app->policy.values[base + i], app->values[i]->text);
+    }
+    app->policy.mode = app->mode->selected;
+    app->policy.temporary = app->temporary->selected;
+    return 0;
+}
+
+void prefs_network_result(prefs_app* app, int status)
+{
+    prefs_clear_password(app);
+    app->saving_network = status < 0;
+    app->cancel->disabled = app->change->disabled = app->tabs->disabled = app->net_admin->disabled =
+        app->saving_network;
+    gui_focus(&app->ui, app->saving_network ? NULL : app->net_admin);
+    gui_set_text(
+        app->status,
+        app->saving_network ? text(app, "Saving…", "正在保存…")
+        : !status ? text(app, "Saved. Restart for IPv6 and privacy changes.", "已保存。重启后应用 IPv6 和隐私设置。")
+        : status == 2 ? text(app, "Check addresses, prefixes and routers.", "请检查地址、前缀和路由器。")
+        : status == 3 ? text(app, "Wrong administrator password.", "管理员口令不正确。")
+                      : text(app, "Save unconfirmed. Check network settings.", "保存未确认。请检查网络设置。")
+    );
+}
+
+static void network_action(gui_widget* w, int index, void* user)
+{
+    prefs_app* app = user;
+    if (app->saving_network)
+    {
+        return;
+    }
+    int open = w != app->cancel;
+    if (w == app->change || w == app->net_admin)
+    {
+        int started = app->io.network_save && !app->io.network_save(app->io.context, &app->policy, &app->secrets[0]);
+        prefs_network_result(app, started ? -1 : 1);
+        return;
+    }
+    if (w == app->network)
+    {
+        app->policy = (prefs_network){0};
+        if (app->io.network_read)
+        {
+            app->io.network_read(app->io.context, &app->policy, app->net_status);
+        }
+        app->mode->selected = app->policy.mode;
+        app->temporary->selected = app->policy.temporary;
+        index = NET_STATUS;
+    }
+    else if (open && network_capture(app))
+    {
+        app->tabs->selected = app->network_tab;
+        return;
+    }
+    gui_ui_pointer_cancel(&app->ui);
+    prefs_clear_password(app);
+    app->network_page = open;
+    app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
+        app->display->visible = app->password->visible = app->system->visible = app->network->visible = !open;
+#ifdef OK_GUI_NATIVE
+    app->desktop->visible = !open;
+#endif
+    app->network_tab = app->tabs->selected = open ? index : NET_STATUS;
+    app->tabs->visible = app->cancel->visible = open;
+    app->net_admin->visible = app->change->visible = open && index == NET_SAVE;
+    gui_set_text(
+        app->change,
+        open ? text(app, "Save network", "保存网络设置") : text(app, "Change password", "更改口令")
+    );
+    app->net_status->visible = open && index == NET_STATUS;
+    app->mode->visible = app->temporary->visible = open && index == NET_IPV6;
+    for (int i = 0; i < 3; i++)
+    {
+        gui_widget* input = app->values[i];
+        input->visible = open && (index == NET_IPV4 || index == NET_IPV6);
+        if (input->visible)
+        {
+            gui_set_text(input, app->policy.values[i + (index == NET_IPV6 ? 3 : 0)]);
+            input->caret = input->length;
+        }
+    }
+    gui_set_text(
+        app->status,
+        !open               ? text(app, "Changes save at once.", "改动会立即保存。")
+        : index == NET_IPV4 ? text(app, "Leave the address blank for DHCP.", "地址留空使用 DHCP。")
+        : index == NET_IPV6
+            ? text(app, "Manual IPv6 address and router are stored only.", "手动 IPv6 地址和路由器仅保存。")
+        : index == NET_SAVE ? text(app, "Applies to all users.", "设置对所有用户生效。")
+                            : text(app, "Edit IPv4 or IPv6, then choose Save.", "编辑 IPv4 或 IPv6 后选择保存。")
+    );
+    gui_focus(&app->ui, !open ? app->network : index == NET_SAVE ? app->net_admin : app->tabs);
+}
+
 static void password_action(gui_widget* widget, int index, void* user)
 {
     (void)index;
     prefs_app* app = user;
+    if (app->network_page)
+    {
+        network_action(widget, index, app);
+        return;
+    }
     if (app->waiting)
     {
         return;
@@ -366,7 +486,8 @@ static void password_action(gui_widget* widget, int index, void* user)
         prefs_clear_password(app);
         app->password_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
-            app->sound->visible = app->display->visible = app->system->visible = app->password->visible = !open;
+            app->sound->visible = app->display->visible = app->system->visible = app->network->visible =
+                app->password->visible = !open;
 #ifdef OK_GUI_NATIVE
         app->desktop->visible = !open;
 #endif
@@ -468,7 +589,8 @@ static void sound_action(gui_widget* widget, int index, void* user)
         gui_ui_pointer_cancel(&app->ui);
         app->sound_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
-            app->sound->visible = app->display->visible = app->system->visible = app->password->visible = !open;
+            app->sound->visible = app->display->visible = app->system->visible = app->network->visible =
+                app->password->visible = !open;
 #ifdef OK_GUI_NATIVE
         app->desktop->visible = !open;
 #endif
@@ -623,7 +745,7 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     gui_ui* ui = &app->ui;
     const int left = GUI_CONTENT_X + 16, right = width - GUI_CONTENT_X - 16;
     app->names = gui_segmented(ui, left, SECTION_NAMES + 44, 240, 32, names_action, app);
-    app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 300, 32, language_action, app);
+    app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 296, 32, language_action, app);
     app->wallpaper = gui_segmented(ui, left, SECTION_WALLPAPER + 44, 300, 32, wallpaper_action, app);
     app->done = gui_button(
         ui,
@@ -669,6 +791,8 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
         app
     );
 #endif
+    app->network =
+        gui_button(ui, right - 96, SECTION_LANGUAGE + 44, 96, 32, text(app, "Network", "网络"), network_action, app);
     app->password = kit_control(
         ui,
         AK_BUTTON,
@@ -742,6 +866,32 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     }
     app->options->visible = app->return_home->visible = app->defaults->visible = 0;
 #endif
+    app->tabs = gui_segmented(ui, left, SECTION_NAMES, right - left, 30, network_action, app);
+    app->mode = gui_segmented(ui, left + 146, SECTION_NAMES + 40, right - left - 146, 28, NULL, app);
+    app->temporary = gui_segmented(ui, left + 146, SECTION_NAMES + 76, right - left - 146, 28, NULL, app);
+    app->net_status = gui_list(ui, left, SECTION_NAMES + 40, right - left, y - SECTION_NAMES - 52, NULL, app);
+    app->net_admin =
+        gui_secret_field(ui, left, SECTION_NAMES + 110, right - left, 32, &app->secrets[0], network_action, app);
+    if (!app->network || !app->tabs || !app->mode || !app->temporary || !app->net_status || !app->net_admin
+        || gui_list_add(app->tabs, text(app, "Status", "状态")) || gui_list_add(app->tabs, "IPv4")
+        || gui_list_add(app->tabs, "IPv6") || gui_list_add(app->tabs, text(app, "Save", "保存"))
+        || gui_list_add(app->mode, text(app, "Auto", "自动")) || gui_list_add(app->mode, text(app, "On", "开启"))
+        || gui_list_add(app->mode, text(app, "Off", "关闭")) || gui_list_add(app->temporary, text(app, "Off", "关闭"))
+        || gui_list_add(app->temporary, text(app, "On", "开启")))
+    {
+        return -1;
+    }
+    app->tabs->visible = app->mode->visible = app->temporary->visible = app->net_status->visible =
+        app->net_admin->visible = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        app->values[i] = gui_entry(ui, left + 126, SECTION_NAMES + 120 + i * 48, right - left - 126, 32, "", NULL, app);
+        if (!app->values[i])
+        {
+            return -1;
+        }
+        app->values[i]->visible = 0;
+    }
     app->apply->primary = 1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
@@ -821,6 +971,11 @@ void prefs_key(prefs_app* app, const gui_key* key)
         system_action(app->return_button, 0, app);
         return;
     }
+    if (app->network_page && key->sym == GUI_KEY_ESCAPE)
+    {
+        network_action(app->cancel, 0, app);
+        return;
+    }
     if (app->sound_page && key->sym == GUI_KEY_ESCAPE)
     {
         sound_action(app->sound_back, 0, app);
@@ -859,7 +1014,7 @@ void prefs_pointer_button(prefs_app* app, int x, int y, unsigned button, int pre
 void prefs_wheel(prefs_app* app, int x, int y, int steps)
 {
     if (
-        app->display_page || app->sound_page || app->page
+        app->display_page || app->sound_page || app->network_page || app->page
 #ifdef OK_GUI_NATIVE
         || app->options->visible
 #endif
@@ -945,6 +1100,34 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
         {
             const char* label = text(app, "Administrator password", "管理员口令");
             gui_draw_text(canvas, app->fonts, app->admin->x, app->admin->y - 6, label, strlen(label), OK_THEME_TEXT);
+        }
+    }
+    else if (app->network_page)
+    {
+        const char* labels[] = {
+            "IPv6",
+            text(app, "Temporary IP", "临时地址"),
+            text(app, "Address / bits", "地址 / 前缀长度"),
+            text(app, "Router", "路由器"),
+            text(app, "DNS server", "DNS 服务器"),
+            text(app, "Administrator password", "管理员口令")
+        };
+        gui_widget* rows[] =
+            {app->mode, app->temporary, app->values[0], app->values[1], app->values[2], app->net_admin};
+        for (int i = 0; i < 6; i++)
+        {
+            if (rows[i]->visible)
+            {
+                gui_draw_text(
+                    canvas,
+                    app->fonts,
+                    GUI_CONTENT_X + 16,
+                    rows[i]->y + (i == 5 ? -10 : 20),
+                    labels[i],
+                    strlen(labels[i]),
+                    OK_THEME_TEXT
+                );
+            }
         }
     }
     else if (app->sound_page)

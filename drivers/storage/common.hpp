@@ -5,6 +5,7 @@
 #include "../module_interfaces.hpp"
 #include "../module_lifecycle.hpp"
 #include "../pci/pci.hpp"
+#include "../virtio/block.hpp"
 #include "../virtio/io.hpp"
 #include "../virtio/poll.hpp"
 
@@ -13,6 +14,9 @@
 namespace os::drivers::storage
 {
 using namespace ok;
+using detail::Kind;
+using driver::BlockLimits;
+using driver::BlockTransfer;
 using virtio::barrier;
 using virtio::little;
 constexpr u64 ms = 1'000'000;
@@ -127,12 +131,48 @@ public:
         return guard.status() ? action() : guard.status();
     }
 
-    bool bind()
+    static Result<u64> now()
+    {
+        return arch::monotonic_nanoseconds();
+    }
+
+    bool service(const detail::DeviceSignal& signal)
+    {
+        return detail::service_block_irqs(irq_, signal);
+    }
+
+    template <class Ready>
+    bool service_queue(Ready ready)
+    {
+        if (detail::spin_takes_lines && smp::spin_service)
+        {
+            // The handler harvests by itself. A signal kept here would hide lost interrupts.
+            const bool driven = detail::drain_block_irqs() && detail::check_block_signal(signal_);
+            static_cast<void>(signal_.take());
+            return driven;
+        }
+        bool driven = true;
+        static_cast<void>(locked(
+            [&]
+            {
+                driven = detail::service_block_irqs(irq_, signal_, ready);
+                static_cast<void>(signal_.take());
+                return Status{};
+            },
+            true
+        ));
+        return driven;
+    }
+
+    template <class Controller>
+    bool bind(Controller& controller)
     {
         if (irq_.bound() || !interrupt::platform_irqs_started())
         {
             return irq_.bound();
         }
+        controller_ = &controller;
+        service_ = [](void* device) { static_cast<Controller*>(device)->interrupt(); };
         const auto line = pci.interrupt_line();
         if (!line || !interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
         {
@@ -169,7 +209,7 @@ public:
                     clock,
                     start.value(),
                     timeout,
-                    [&] { return completion.wait(); }
+                    [&] { return signal_.pending() || completion.wait(); }
                 );
                 interrupt::count_device_wait(completion);
                 return status;
@@ -196,16 +236,17 @@ public:
     }
 
 private:
-    static void nvme_irq(void* context, interrupt::IrqLine)
+    static void handle_irq(void* context, interrupt::IrqLine)
     {
         auto& io = *static_cast<Hardware*>(context);
-        // The submitter acknowledges the level by consuming the CQ.
-        io.write(0x0c, 1);
+        io.service_(io.controller_);
         io.signal_.raise();
     }
 
+    void* controller_{};
+    void (*service_)(void*){};
     detail::DeviceSignal signal_{};
-    interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &Hardware::nvme_irq};
+    interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &Hardware::handle_irq};
 };
 
 enum class Op
@@ -222,13 +263,49 @@ struct Media
     u64 blocks{};
     bool writable{};
     char model[40]{};
+    bool removable{};
 
     bool operator==(const Media&) const = default;
 };
 
-// Serialize an entire request, including both sides of a partial native LBA.
+// A partial native write holds exclusive admission across both commands.
+struct Transfer : detail::BlockSlot
+{
+    Media disk{};
+    u64 lba{};
+    usize skip{}, bytes{};
+    bool merging{}, exclusive{};
+
+    void prepare(Media media, BlockTransfer transfer)
+    {
+        disk = media;
+        request = transfer;
+        lba = disk.bytes == page ? transfer.first_block >> 3 : transfer.first_block;
+        skip = disk.bytes == page && transfer.kind != Kind::flush ? (transfer.first_block & 7) * 512 : 0;
+        const usize size = transfer.in.size() + transfer.out.size();
+        bytes = (skip + size + disk.bytes - 1) & ~usize(disk.bytes - 1);
+        merging = transfer.kind == Kind::write && bytes != size;
+        exclusive = merging || transfer.barrier();
+    }
+
+    Kind command(u8* buffer) const
+    {
+        if (merging)
+        {
+            return Kind::read;
+        }
+        if (request.kind == Kind::write)
+        {
+            __builtin_memcpy(buffer + skip, request.in.data(), request.in.size());
+        }
+        return request.kind;
+    }
+};
+
 template <class Controller>
-class Volume final : public driver::BlockDevice
+class Volume final
+    : public driver::BlockDevice
+    , public driver::BlockQueue
 {
 public:
     Disk attach(Controller& controller, Media media)
@@ -257,12 +334,45 @@ public:
         decimal(controller.io.pci.devfn());
         name_[used++] = Controller::separator;
         decimal(media.id);
-        return {this, {name_, used}, Controller::name, media.bytes, {media_.model, sizeof(media_.model)}};
+        return {
+            this,
+            {name_, used},
+            Controller::name,
+            media.bytes,
+            {media_.model, sizeof(media_.model)},
+            media.removable
+        };
     }
 
     driver::BlockGeometry geometry() const override
     {
         return {media_.bytes == page ? media_.blocks << 3 : media_.blocks, 512, media_.writable};
+    }
+
+    driver::BlockQueue* block_queue() override
+    {
+        return this;
+    }
+
+    BlockLimits limits() const override
+    {
+        return owner_->limits(media_);
+    }
+
+    Result<u64> submit(BlockTransfer request) override
+    {
+        if (auto status = detail::validate_transfer(request, limits(), geometry()); !status)
+        {
+            return status;
+        }
+        Transfer transfer;
+        transfer.prepare(media_, request);
+        return owner_->submit(transfer);
+    }
+
+    Result<bool> poll_tag(u64 tag) override
+    {
+        return owner_->poll_tag(media_, tag);
     }
 
     driver::BlockIoStats io_stats() const override
@@ -297,7 +407,8 @@ private:
         {
             return Status::denied("read-only disk");
         }
-        return owner_->io.locked(
+        return owner_->synchronous(
+            media_,
             [&]() -> Status
             {
                 if (!owner_->available(media_))

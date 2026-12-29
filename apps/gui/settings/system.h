@@ -41,18 +41,34 @@ static void field_from(const char* path, const char* key, char* out, size_t capa
 
 static void inventory(prefs_info* info, int storage)
 {
+    // A loaded block module need not own the root.
+    char line[256], name[48];
+    FILE* disks = storage ? fopen("/run/disks", "r") : NULL;
+    if (disks)
+    {
+        while (fgets(line, sizeof(line), disks) && info->count < 76)
+        {
+            unsigned system;
+            if (sscanf(line, "%47s %*s %*s %u", name, &system) == 2)
+            {
+                const char* label = system ? gui_text("System disk", "系统磁盘") : gui_text("Disk", "磁盘");
+                snprintf(info->lines[info->count++], 112, "%s   %s", label, name);
+            }
+        }
+        fclose(disks);
+        return;
+    }
     FILE* f = fopen("/run/devd/devices", "r");
     if (!f)
     {
         return;
     }
-    char line[256], name[48];
     int processors = 0;
     while (fgets(line, sizeof(line), f) && info->count < 76)
     {
         if (storage && !strcmp(line, "module name=virtio-blk\n"))
         {
-            strcpy(info->lines[info->count++], gui_text("Virtio system disk", "Virtio 系统磁盘"));
+            strcpy(info->lines[info->count++], "Virtio Block");
         }
         if (storage && strstr(line, " type=block ") && sscanf(line, "node path=%47s", name) == 1)
         {
@@ -138,22 +154,25 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
     if (page == PREFS_NETWORK)
     {
         const char* state = "/run/netd/state";
-        char applied[12] = "", method[12] = "", link[20] = "";
+        char applied[12] = "", method[12] = "", link[20] = "", address6[48] = "", dns[48] = "";
         field_from(state, "interface ", link, sizeof(link));
         field_from(state, "method ", method, sizeof(method));
         field_from(state, "applied ", applied, sizeof(applied));
         field_from(state, "address ", info->address, sizeof(info->address));
         field_from(state, "gateway ", info->gateway, sizeof(info->gateway));
-        field_from("/run/netd/resolv.conf", "nameserver ", info->dns, sizeof(info->dns));
+        field_from(state, "address6 ", address6, sizeof(address6));
+        field_from("/run/netd/resolv.conf", "nameserver ", dns, sizeof(dns));
+        // The temporary resolver control accepts only IPv4.
+        strcpy(info->dns, !strchr(dns, ':') && strlen(dns) < sizeof(info->dns) ? dns : "");
         info->first = !strcmp(method, "static");
         snprintf(
             info->summary,
             sizeof(info->summary),
             "%s  %s  %s   DNS %s",
             link,
-            !strcmp(applied, "yes") ? gui_text("Connected", "已连接") : gui_text("Offline", "未连接"),
-            info->address,
-            *info->dns ? info->dns : "—"
+            (!strcmp(applied, "yes") || address6[0]) ? gui_text("Connected", "已连接") : gui_text("Offline", "未连接"),
+            !strcmp(applied, "yes") ? info->address : address6,
+            *dns ? dns : "—"
         );
     }
     else if (page == PREFS_TIME)

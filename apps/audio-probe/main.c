@@ -148,13 +148,31 @@ static int play(int fd, struct ok_audio_lease* lease)
     return 1;
 }
 
+static const char* playback_name;
+
 static int probe(int controller)
 {
     struct ok_audio_info info = {.size = sizeof(info), .version = OK_AUDIO_UAPI_VERSION};
     if (control(controller, OK_AUDIO_IOC_GET_INFO, &info) || info.active || info.session >= UINT64_MAX - 1
         || info.format != OK_AUDIO_S16LE || info.rate != OK_AUDIO_RATE || info.channels != OK_AUDIO_CHANNELS
         || info.period_frames != OK_AUDIO_PERIOD_FRAMES || info.periods != OK_AUDIO_PERIODS
-        || info.target != OK_AUDIO_TARGET || info.refill != OK_AUDIO_REFILL || strcmp(info.name, "virtio-snd0"))
+        || info.target != OK_AUDIO_TARGET || info.refill != OK_AUDIO_REFILL)
+    {
+        return 1;
+    }
+    if (!strcmp(info.name, "virtio-snd0"))
+    {
+        playback_name = "virtio-snd0";
+    }
+    else if (!strcmp(info.name, "intel-hda0"))
+    {
+        playback_name = "intel-hda0";
+    }
+    else if (!strcmp(info.name, "pc-sound0"))
+    {
+        playback_name = "pc-sound0";
+    }
+    else
     {
         return 1;
     }
@@ -208,7 +226,8 @@ int main(int argc, char** argv)
         return 1;
     }
     printf(
-        "OK_AUDIO_PROBE device=virtio-snd0 frames=%u drain=pass release=pass\n",
+        "OK_AUDIO_PROBE device=%s frames=%u drain=pass release=pass\n",
+        playback_name,
         total_periods * OK_AUDIO_PERIOD_FRAMES
     );
     return 0;

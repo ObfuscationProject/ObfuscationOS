@@ -604,7 +604,7 @@ extern "C"
         void (*paint)(gui_widget*, gui_canvas*, int focused);
     };
 
-#define GUI_MAX_WIDGETS 36
+#define GUI_MAX_WIDGETS 48
 
     struct gui_ui
     {

@@ -55,13 +55,14 @@ class EntryTests(unittest.TestCase):
     def test_every_program_has_an_entry(self):
         # The greeter, the desktop and the command-line tools are not launched from the menu.
         launched = {fields["EXEC"].split()[0] for _, fields in self.entries()}
-        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "wlime"}
+        hidden = {"wlgreeter", "wldesktop", "desktop-settings", "admin", "passwd", "diskctl", "disk-worker", "wlime"}
         built = {f"/bin/{name}" for name in build_desktop.PROGRAMS if name not in hidden}
         installer = (ROOT / "apps/gui/installer/installer.desktop").read_text().splitlines()
         self.assertIn("EXEC=/bin/wlinstall", installer)
         self.assertNotIn("/bin/wlinstall", launched)
         self.assertEqual(built, launched | {"/bin/wlinstall"})
-        self.assertEqual(len(build_desktop.launcher_files()), 12)
+        self.assertIn("/bin/wldisks", launched)
+        self.assertEqual(len(build_desktop.launcher_files()), 13)
 
 
 class SourceTests(unittest.TestCase):

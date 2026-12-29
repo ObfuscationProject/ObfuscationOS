@@ -275,7 +275,9 @@ standalone Wayland backend keeps its own keyboard handling.
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
   (`OKPANEL1`, hidden without an engine), the speaker, the network (`/run/netd/state`,
-  with an interface lookup if unavailable); date and time; the power button.
+  with an interface lookup if unavailable), date and time and the power button.
+  Click Network for the first address and router of each family. Settings
+  lists additional addresses and routers. A down link clears the indicator.
 - **Speaker** shows a disabled icon without an active mixer. Click to
   open the volume slider, middle-click to toggle mute or scroll over it
   for five-point steps. In the popup use Left/Right, Enter for mute
@@ -292,7 +294,7 @@ standalone Wayland backend keeps its own keyboard handling.
   program or press Enter to start it. Escape closes the launcher.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
-  The normal image has 12 entries, including Help and About. The live
+  The normal image has 13 entries, including Help, About and Disks. The live
   installer adds its own entry.
   The shell grows its image entry list as it reads the launchers at startup.
   The first menu, surviving task or program fault triggers a package scan.
@@ -403,6 +405,11 @@ and when they change, over [OKSESS1](SEAT_SESSION.md). Only the session's
 leader can set them. The greeter reads only the system file and accepts
 only the three enumerated choices. Missing or invalid choices leave the
 system appearance in place. A lock never waits for a settings report.
+
+The Network page edits system-wide policy through admind. It reads live
+addresses and gateways from netd, separately from saved preferences.
+See [network controls](qualification/astra-net6os.md) for activation and
+kernel support.
 
 The Password page changes the current account through [admind](ADMIN.md).
 The Display page uses the compositor's `ok_display_v1` global.

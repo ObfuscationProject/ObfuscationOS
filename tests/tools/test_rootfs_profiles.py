@@ -317,6 +317,25 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertNotIn(f"/bin/{name}".encode(), packed)
             self.assertIn(f"/bin/{name}".encode(), rescue)
 
+    def test_wired_modules_follow_boot_selection(self):
+        import mkarchive
+        import mksimplefs
+        modules = []
+        for name in ("e1000", "e1000e", "igb", "rtl8168"):
+            path = self.work / (name + ".okmod")
+            path.write_bytes(name.encode())
+            modules.extend(("--driver-module", str(path)))
+        for profile in ("rescue", "product-boot"):
+            root = self.run_stage(profile, "--profile", profile, *modules)
+            packed = mkarchive.pack(root)
+            for name in modules[1::2]:
+                self.assertIn(b"/lib/modules/" + Path(name).name.encode(), packed)
+            if profile == "product-boot":
+                omit = frozenset("lib_modules_" + Path(name).name for name in modules[1::2])
+                self.assertFalse(mksimplefs.collect_files(root, omit))
+        single = self.run_stage("single", "--profile", "product-boot", *modules[:2])
+        self.assertEqual([path.name for path in (single / "lib/modules").iterdir()], ["e1000.okmod"])
+
     def test_product_dependencies_and_root_policy(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
         product = targets.split('target("rootfs-product")')[1].split("target_end()")[0]

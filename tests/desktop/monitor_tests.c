@@ -230,6 +230,7 @@ static void settings(void)
             gui_set_text(app.value, "192.0.2.7/24");
             assert(!prefs_command(&app, command) && !strcmp(command, "OKN1 FIXED 192.0.2.7/24 -"));
             prefs_key(&app, &right);
+            assert(strstr(app.first_label, "IPv4 DNS"));
             gui_set_text(app.value, "1.2.3.4\n");
             assert(prefs_command(&app, command) < 0);
             gui_set_text(app.value, "");

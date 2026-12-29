@@ -20,12 +20,13 @@ enum
     OPT_T1 = 58,
     OPT_T2 = 59,
     OPT_CLIENT_ID = 61,
+    OPT_CLASSLESS = 121,
     OPT_END = 255,
 };
 
 static const uint8_t magic[4] = {99, 130, 83, 99};
 static const uint8_t default_parameters[] =
-    {OPT_MASK, OPT_ROUTER, OPT_DNS, OPT_DOMAIN, OPT_NTP, OPT_LEASE, OPT_T1, OPT_T2};
+    {OPT_MASK, OPT_CLASSLESS, OPT_ROUTER, OPT_DNS, OPT_DOMAIN, OPT_NTP, OPT_LEASE, OPT_T1, OPT_T2};
 static const uint8_t broadcast4[4] = {255, 255, 255, 255};
 
 static uint32_t be32(const uint8_t* p)
@@ -45,11 +46,6 @@ static void put32(uint8_t* p, uint32_t v)
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)v;
-}
-
-static int zero4(const uint8_t* a)
-{
-    return !(a[0] | a[1] | a[2] | a[3]);
 }
 
 struct writer
@@ -197,6 +193,30 @@ int np_dhcp_build_reply(const struct np_dhcp_message* m, uint8_t* out, size_t ca
         {
             option(&w, OPT_MASK, m->mask, 4);
         }
+        if (m->route_count)
+        {
+            uint8_t routes[NP_DHCP_ROUTES_MAX * 9];
+            size_t used = 0;
+            if (m->route_count > NP_DHCP_ROUTES_MAX)
+            {
+                return -1;
+            }
+            for (size_t i = 0; i < m->route_count; ++i)
+            {
+                const struct np_dhcp_route* route = &m->routes[i];
+                if (route->prefix > 32)
+                {
+                    return -1;
+                }
+                routes[used++] = route->prefix;
+                size_t n = (route->prefix + 7u) / 8;
+                memcpy(routes + used, route->destination, n);
+                used += n;
+                memcpy(routes + used, route->gateway, 4);
+                used += 4;
+            }
+            option(&w, OPT_CLASSLESS, routes, used);
+        }
         if (m->router_count)
         {
             option(&w, OPT_ROUTER, m->routers, 4 * m->router_count);
@@ -225,9 +245,49 @@ static void list_append(uint8_t (*list)[4], size_t* count, const uint8_t* value,
     }
 }
 
+/* A route may straddle option and overload boundaries (RFC 3396). */
+struct classless
+{
+    uint8_t bytes[NP_DHCP_ROUTES_MAX * 9];
+    size_t size;
+};
+
+static int decode_routes(const struct classless* data, struct np_dhcp_message* m)
+{
+    size_t at = 0;
+    while (at < data->size)
+    {
+        unsigned bits = data->bytes[at++];
+        size_t n = (bits + 7) / 8;
+        if (bits > 32 || n + 4 > data->size - at || m->route_count == NP_DHCP_ROUTES_MAX)
+        {
+            return -1;
+        }
+        struct np_dhcp_route* route = &m->routes[m->route_count++];
+        route->prefix = (uint8_t)bits;
+        memcpy(route->destination, data->bytes + at, n);
+        put32(route->destination, be32(route->destination) & np_ipv4_mask(bits));
+        at += n;
+        memcpy(route->gateway, data->bytes + at, 4);
+        if (route->gateway[0] >= 224 || route->gateway[0] == 127)
+        {
+            return -1;
+        }
+        at += 4;
+    }
+    return 0;
+}
+
 /* Parses one options area; returns -1 on a malformed area. `overload`
  * receives option 52 when it appears in the main area. */
-static int options(const uint8_t* p, size_t size, struct np_dhcp_message* m, uint8_t* overload, int* ended)
+static int options(
+    const uint8_t* p,
+    size_t size,
+    struct np_dhcp_message* m,
+    uint8_t* overload,
+    int* ended,
+    struct classless* routes
+)
 {
     size_t at = 0;
     while (at < size)
@@ -250,20 +310,26 @@ static int options(const uint8_t* p, size_t size, struct np_dhcp_message* m, uin
         const uint8_t* value = p + at + 2;
         size_t length = p[at + 1];
         at += 2 + length;
+        if ((code == OPT_ROUTER || code == OPT_DNS || code == OPT_NTP) && (!length || length % 4))
+        {
+            return -1;
+        }
         switch (code)
         {
             case OPT_TYPE:
-                if (length == 1)
+                if (length != 1 || m->type)
                 {
-                    m->type = value[0];
+                    return -1;
                 }
+                m->type = value[0];
                 break;
             case OPT_SERVER:
-                if (length == 4)
+                if (length != 4 || m->has_server_id)
                 {
-                    memcpy(m->server_id, value, 4);
-                    m->has_server_id = 1;
+                    return -1;
                 }
+                memcpy(m->server_id, value, 4);
+                m->has_server_id = 1;
                 break;
             case OPT_REQUESTED:
                 if (length == 4)
@@ -273,32 +339,44 @@ static int options(const uint8_t* p, size_t size, struct np_dhcp_message* m, uin
                 }
                 break;
             case OPT_MASK:
-                if (length == 4)
+                if (length != 4 || m->has_mask)
                 {
-                    memcpy(m->mask, value, 4);
-                    m->has_mask = 1;
+                    return -1;
                 }
+                memcpy(m->mask, value, 4);
+                m->has_mask = 1;
                 break;
             case OPT_LEASE:
-                if (length == 4)
+                if (length != 4 || m->has_lease)
                 {
-                    m->lease_s = be32(value);
-                    m->has_lease = 1;
+                    return -1;
                 }
+                m->lease_s = be32(value);
+                m->has_lease = 1;
                 break;
             case OPT_T1:
-                if (length == 4)
+                if (length != 4 || m->has_t1)
                 {
-                    m->t1_s = be32(value);
-                    m->has_t1 = 1;
+                    return -1;
                 }
+                m->t1_s = be32(value);
+                m->has_t1 = 1;
                 break;
             case OPT_T2:
-                if (length == 4)
+                if (length != 4 || m->has_t2)
                 {
-                    m->t2_s = be32(value);
-                    m->has_t2 = 1;
+                    return -1;
                 }
+                m->t2_s = be32(value);
+                m->has_t2 = 1;
+                break;
+            case OPT_CLASSLESS:
+                if (!length || length > sizeof(routes->bytes) - routes->size)
+                {
+                    return -1;
+                }
+                memcpy(routes->bytes + routes->size, value, length);
+                routes->size += length;
                 break;
             case OPT_ROUTER:
                 list_append(m->routers, &m->router_count, value, length);
@@ -315,6 +393,10 @@ static int options(const uint8_t* p, size_t size, struct np_dhcp_message* m, uin
                 size_t used = strlen(m->domain);
                 for (size_t i = 0; i < length && used < NP_DHCP_DOMAIN_MAX; ++i)
                 {
+                    if (value[i] && (value[i] < 32 || value[i] >= 127))
+                    {
+                        return -1;
+                    }
                     if (value[i])
                     {
                         m->domain[used++] = (char)value[i];
@@ -359,9 +441,10 @@ int np_dhcp_parse(const uint8_t* bytes, size_t size, struct np_dhcp_message* m)
     memcpy(m->siaddr, bytes + 20, 4);
     memcpy(m->giaddr, bytes + 24, 4);
     memcpy(m->chaddr, bytes + 28, 6);
+    struct classless routes = {0};
     uint8_t overload = 0;
     int ended = 0;
-    if (options(bytes + 240, size - 240, m, &overload, &ended) < 0 || !ended)
+    if (options(bytes + 240, size - 240, m, &overload, &ended, &routes) < 0 || !ended)
     {
         return -1;
     }
@@ -369,7 +452,7 @@ int np_dhcp_parse(const uint8_t* bytes, size_t size, struct np_dhcp_message* m)
     if (overload & 1)
     {
         ended = 0;
-        if (options(bytes + 108, 128, m, NULL, &ended) < 0 || !ended)
+        if (options(bytes + 108, 128, m, NULL, &ended, &routes) < 0 || !ended)
         {
             return -1;
         }
@@ -377,12 +460,12 @@ int np_dhcp_parse(const uint8_t* bytes, size_t size, struct np_dhcp_message* m)
     if (overload & 2)
     {
         ended = 0;
-        if (options(bytes + 44, 64, m, NULL, &ended) < 0 || !ended)
+        if (options(bytes + 44, 64, m, NULL, &ended, &routes) < 0 || !ended)
         {
             return -1;
         }
     }
-    if (overload > 3)
+    if (overload > 3 || decode_routes(&routes, m))
     {
         return -1;
     }
@@ -486,6 +569,28 @@ static void restart(struct np_dhcp_client* c, uint64_t now)
     c->state = NP_DHCP_INIT;
     c->next_ms = now;
     memset(&c->offer, 0, sizeof(c->offer));
+}
+
+int np_dhcp_decline(struct np_dhcp_client* c, uint64_t now, struct np_dhcp_output* out)
+{
+    if (c->state != NP_DHCP_BOUND)
+    {
+        return -1;
+    }
+    struct np_dhcp_message m = {.type = NP_DHCP_DECLINE, .xid = c->xid, .has_requested = 1, .has_server_id = 1};
+    memcpy(m.chaddr, c->mac, 6);
+    memcpy(m.requested, c->lease.address, 4);
+    memcpy(m.server_id, c->lease.server, 4);
+    int size = np_dhcp_build(&m, out->bytes, sizeof(out->bytes));
+    if (size < 0)
+    {
+        return -1;
+    }
+    out->size = (size_t)size;
+    memcpy(out->destination, broadcast4, 4);
+    memset(&c->lease, 0, sizeof(c->lease));
+    restart(c, now + 10000);
+    return 0;
 }
 
 static uint64_t lease_at(const struct np_dhcp_client* c, uint32_t seconds)
@@ -605,7 +710,10 @@ static void lease_from(struct np_dhcp_lease* lease, const struct np_dhcp_message
     memcpy(lease->routers, m->routers, sizeof(m->routers));
     memcpy(lease->dns, m->dns, sizeof(m->dns));
     memcpy(lease->ntp, m->ntp, sizeof(m->ntp));
-    lease->router_count = m->router_count;
+    lease->route_count = m->route_count;
+    memcpy(lease->routes, m->routes, sizeof(lease->routes));
+    /* RFC 3442 supersedes option 3 even without a default. */
+    lease->router_count = m->route_count ? 0 : m->router_count;
     lease->dns_count = m->dns_count;
     lease->ntp_count = m->ntp_count;
     memcpy(lease->domain, m->domain, sizeof(lease->domain));
@@ -613,23 +721,18 @@ static void lease_from(struct np_dhcp_lease* lease, const struct np_dhcp_message
     /* T1 0.5 and T2 0.875 of the lease unless the server set consistent values. */
     lease->t1_s = m->lease_s / 2;
     lease->t2_s = (uint32_t)((uint64_t)m->lease_s * 7 / 8);
-    if (m->has_t1 && m->t1_s <= m->lease_s)
+    uint32_t t1 = m->has_t1 ? m->t1_s : lease->t1_s;
+    uint32_t t2 = m->has_t2 ? m->t2_s : lease->t2_s;
+    if (t1 && t1 < t2 && t2 < m->lease_s)
     {
-        lease->t1_s = m->t1_s;
-    }
-    if (m->has_t2 && m->t2_s <= m->lease_s && m->t2_s >= lease->t1_s)
-    {
-        lease->t2_s = m->t2_s;
-    }
-    if (lease->t1_s > lease->t2_s)
-    {
-        lease->t1_s = lease->t2_s;
+        lease->t1_s = t1;
+        lease->t2_s = t2;
     }
 }
 
 static int usable_address(const uint8_t a[4])
 {
-    return !zero4(a) && a[0] != 127 && a[0] < 224 && memcmp(a, broadcast4, 4);
+    return a[0] && a[0] != 127 && a[0] < 224 && memcmp(a, broadcast4, 4);
 }
 
 enum np_dhcp_event np_dhcp_client_receive(
@@ -641,14 +744,25 @@ enum np_dhcp_event np_dhcp_client_receive(
 )
 {
     struct np_dhcp_message m;
-    if (np_dhcp_parse(bytes, size, &m) < 0 || m.op != 2 || m.xid != c->xid || memcmp(m.chaddr, c->mac, 6))
+    if (np_dhcp_parse(bytes, size, &m) < 0 || m.op != 2 || m.xid != c->xid || memcmp(m.chaddr, c->mac, 6)
+        || !m.has_server_id || !usable_address(m.server_id)
+        || (m.has_mask && (np_ipv4_mask_prefix(m.mask) < 1 || np_ipv4_mask_prefix(m.mask) > 30)))
     {
         return NP_DHCP_EVENT_NONE;
+    }
+    if (m.type == NP_DHCP_OFFER || m.type == NP_DHCP_ACK)
+    {
+        uint32_t host_mask = m.has_mask ? ~be32(m.mask) : 255;
+        uint32_t host = be32(m.yiaddr) & host_mask;
+        if (!usable_address(m.yiaddr) || !host || host == host_mask)
+        {
+            return NP_DHCP_EVENT_NONE;
+        }
     }
     switch (c->state)
     {
         case NP_DHCP_SELECTING:
-            if (m.type != NP_DHCP_OFFER || !m.has_server_id || !usable_address(m.yiaddr))
+            if (m.type != NP_DHCP_OFFER)
             {
                 return NP_DHCP_EVENT_NONE;
             }
@@ -663,7 +777,8 @@ enum np_dhcp_event np_dhcp_client_receive(
         case NP_DHCP_REBINDING:
         {
             const struct np_dhcp_lease* expected = c->state == NP_DHCP_REQUESTING ? &c->offer : &c->lease;
-            if (c->state == NP_DHCP_REQUESTING && m.has_server_id && memcmp(m.server_id, expected->server, 4))
+            if ((c->state != NP_DHCP_REBINDING && memcmp(m.server_id, expected->server, 4))
+                || (c->state != NP_DHCP_REQUESTING && now >= lease_at(c, c->lease.lease_s)))
             {
                 return NP_DHCP_EVENT_NONE; /* another server's answer to our broadcast */
             }
@@ -673,16 +788,13 @@ enum np_dhcp_event np_dhcp_client_receive(
                 memset(&c->lease, 0, sizeof(c->lease));
                 return NP_DHCP_EVENT_NAK;
             }
-            if (m.type != NP_DHCP_ACK || !m.has_lease || !m.lease_s || memcmp(m.yiaddr, expected->address, 4))
+            if (m.type != NP_DHCP_ACK || !m.has_lease || !m.lease_s || now >= c->request_ms + (uint64_t)m.lease_s * 1000
+                || memcmp(m.yiaddr, expected->address, 4))
             {
                 return NP_DHCP_EVENT_NONE;
             }
             struct np_dhcp_lease lease;
             lease_from(&lease, &m);
-            if (!m.has_server_id)
-            {
-                memcpy(lease.server, expected->server, 4);
-            }
             lease.acquired_ms = c->request_ms;
             c->lease = lease;
             c->state = NP_DHCP_BOUND;

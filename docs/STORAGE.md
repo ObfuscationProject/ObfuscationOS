@@ -1,7 +1,7 @@
 # Persistent root filesystem
 
 The boot archive carries the external Virtio, NVMe and AHCI block modules.
-Boot checks writable disks in that order. PCI devices follow bus 0 slot
+Boot checks writable disks in that order, then USB disks. PCI devices follow bus 0 slot
 and function order, then ascending active namespace ID or port number.
 An ext4 signature at byte 1080 identifies a candidate. On each disk a
 whole volume takes priority. Among Linux partitions the newest marked installation takes priority
@@ -19,7 +19,7 @@ root. Without ext4, a supported whole FAT32 or exFAT volume can supply
 
 `OK_BOOT_DISK name=NAME partition=N` identifies the selection. Zero means
 the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
-`source=nvme` or `source=ahci`. The boot inventory in `/run/disks` feeds
+`source=nvme`, `source=ahci` or `source=usb`. The boot inventory in `/run/disks` feeds
 [devd](DEVICE_MANAGER.md). It exposes no raw access on ordinary images.
 
 | Disk | Example | Stable key |
@@ -27,6 +27,7 @@ the whole device. The existing `OK_STORAGE` line uses `source=virtio`,
 | Virtio | `vda` | Original single Virtio device |
 | NVMe | `nvme32n7` | PCI slot × 8 + function, then namespace ID |
 | AHCI | `sata40p2` | PCI slot × 8 + function, then zero-based port |
+| USB | `usb0` | Order in which the host set the disks up at boot |
 
 A hole in the namespace list, an ATAPI port or removal of another disk
 does not renumber a device. Moving hardware to another PCI address or
@@ -55,6 +56,77 @@ The default is 512. Input volumes must be nonempty and sector aligned.
 The tool prints offsets in native LBAs and refuses to replace an existing file.
 Run filesystem checkers against the corresponding volume.
 
+## Removable media
+
+Use [Disks](DESKTOP_APPS.md#wldisks-appsguidisks) or run these commands as
+the ordinary user on the active seat. Use the name and partition number
+from `diskctl list`. Zero identifies a filesystem on the whole disk.
+
+| Command | Target and effect |
+| --- | --- |
+| `diskctl list` | Disk and partition rows, capacities in bytes, model, filesystem, mount path, free bytes and I/O errors when known |
+| `diskctl mount DISK PART` | Attach the volume at `/media/DISK` for the current user |
+| `diskctl unmount DISK PART` | Close open files and leave the directory first. The owner can then sync and release the volume. |
+| `diskctl eject DISK` | Flush the unmounted device and retire its access for this boot |
+| `diskctl table DISK` | Replace the partition table with one MiB-aligned GPT basic data partition |
+| `diskctl fat32 DISK PART`, `diskctl exfat DISK PART`, `diskctl ext4 DISK PART` | Format a numbered partition, erasing its contents |
+
+Back up first. For table creation or formatting, the CLI prints the disk
+name, model, byte capacity and target, then asks you to type the disk name.
+Keep the device connected until completion. Neither action securely wipes
+old data. An interruption can leave the table or filesystem unusable.
+
+### Inventory and authority
+
+Boot keeps the existing `/run/disks` text format. Optional root-owned
+`/run/disk-infoNN` records add the model, logical sector size, partition
+layout, signatures and the driver's I/O error count at boot. These facts
+can be stale. Mounted free space comes from filesystem statistics when
+available. For unmounted media the worker checks ext4 counters, FAT32
+FSInfo or a bounded exFAT bitmap walk. Unknown free space is distinct
+from a full disk. A missing record leaves a display-only inventory.
+
+On an installed durable root, boot publishes `/run/removableNN` only for
+an explicitly removable, addressable secondary device. AHCI uses the ATA
+removable indication. The boot inventory also admits USB mass storage
+with 512-byte sectors as usb0 through usb3. Only the boot generation is
+eligible. Reconnecting a disk or plugging one in later does not grant
+access. NVMe and Virtio stay fixed. Being an extra disk
+grants no authority. The bridge uses one permanent VFS attachment at
+`/media`. Its hidden `.infoNN` control and `.rawNN` data files are root-only.
+The raw view checks device identity, geometry, removal, mount state and
+write access on each transfer. It excludes the boot selection and its
+parent device. Its byte range must fit a signed guest word.
+
+[The worker](ADMIN.md#disk-requests) serializes changes under
+`/run/disks.lock`, rescans after confirmation and verifies the extent on
+the open device before writing. A mounted sibling blocks changes to the
+disk. Read-only devices and GPT read-only partitions reject formatting.
+The bridge checks the generation on control operations, re-reads the
+partition at mount and increments the generation on mounts, unmounts and
+raw writes. One removable volume can be mounted at a time. The view
+exposes regular files and directories with owner-only access. Retained
+paths prevent unmount. Eject is logical. The boot inventory stays fixed
+even if the USB host detects a new device.
+
+### Filesystem support
+
+The SDK with `ok/fs/volume.hpp` supplies `mount_volume` for FAT32, exFAT,
+read-only ISO 9660 and ext4. SDK 107 uses the existing FAT and ext4
+providers directly. Its FAT formats use 512-byte sectors on the partition
+view and at most 262144 data clusters. FAT32 needs at least 65525 data
+clusters. The worker requires the exFAT capability for exFAT operations.
+Media ext4 uses the bounded non-journalled profile with 4 KiB blocks,
+extents and up to 32 groups, from 4 MiB through 4 GiB. The installed
+system retains its own journal and shutdown policy.
+
+Formatting checks the partition bounds and verifies writes by reading them
+back. It flushes metadata before publishing the primary boot record or
+superblock. Table creation writes the backup GPT before the primary and
+publishes the protective MBR last. The data GUID keeps the new partition
+out of Linux system-root selection. Use `tests/tools/test_disks.py` for the
+private image cases and the hosted SDK bridge model.
+
 ## Graphical installation
 
 The [live image](INSTALLING.md) uses a separate selection policy. Exactly
@@ -62,7 +134,8 @@ one whole disk must have the `OK-LIVE-1` boot tag and a journalled ext4
 superblock. This is the only disk mounted. Boot publishes root-only RAM
 records in `/run/setup-NN` and reuses the recovery raw nodes for the other
 writable, addressable disks. A fresh `/run/setup-live` identifies the live
-session. Ordinary installations expose no raw disk nodes.
+session. Ordinary installations omit the installer targets and use the separate
+removable bridge above.
 
 Boot and the native helper share `modules/boot/partition_table.h`. The helper
 checks device size, reads the last sector, checks for EOF and rescans after
@@ -99,6 +172,53 @@ SHA-256. It then publishes `OK-SYSTEM-1` with a flush and readback. This
 assumes atomic logical sector replacement and working device flushes. The
 digest checks integrity. Trust comes from the supplied installation media.
 
+## Tagged block I/O
+
+Use an SDK exporting `ok/driver/block_queue.hpp` and the matching
+`BlockDevice::block_queue()` vtable. Rebuild the boot extension and all
+modules together. The ABI number alone does not identify this change.
+Whole disks and the selected partition expose the same queue limits. The
+partition checks its extent before translating the starting sector.
+
+A caller may submit reads and writes up to `limits().bytes` in multiples of
+512. Each accepted tag owns a separate DMA buffer. Keep the caller's span
+live until `poll_tag` returns success or an error. False means pending.
+Completion order is independent of poll order. A used tag cannot be collected
+twice. A busy refusal borrows nothing. Drain prior tags before submitting
+FLUSH or an NVMe FUA write. These requests exclude successors until collected.
+The same exclusion protects partial writes to 4096-byte native blocks.
+Synchronous boot and recovery I/O also require an idle queue.
+
+| Transport | Usable tags | Maximum bytes per tag | Durability |
+| --- | --- | --- | --- |
+| [Virtio](VIRTIO_BLOCK.md) | Up to 4 rings, 8 indirect or 2 direct requests per full ring | Up to 4096, bounded by segment size | FLUSH |
+| NVMe | Up to 7 per allocated pair, shared by namespaces | 16384 or 8192 according to MDTS, less 4096 on 4 KiB media | FLUSH and per-write FUA |
+| AHCI | Minimum of the port and device NCQ depths, otherwise 1 | 8192 on 512-byte media, 4096 on 4 KiB media | FLUSH CACHE or FLUSH CACHE EXT |
+
+The smaller limit for 4 KiB media leaves space for both unaligned edges.
+The block session may further constrain queue depth and transfer size.
+A normal shutdown drains the filesystem before preflight. Preflight
+rejects live tags. A final stop closes admission and fences or quarantines
+DMA. Unfinished tags return errors and completed tags retain their results.
+After a timeout, buffer reuse requires a confirmed DMA stop.
+
+Bound queues use the SDK's DeviceCompletion. It samples the line event
+before the final readiness check. The IRQ router advances that sequence
+after the handlers publish their work. Wait admission checks the sample
+with interrupts masked, so a remote completion can cancel the halt or
+wake an admitted waiter. NVMe rechecks the requested slot under its lane
+lock in case another poller has consumed the shared signal. The lock is
+released before waiting. AHCI and Virtio keep their latched signals.
+
+Polling serves local interrupts and drains bottom halves. The spin path
+checks hardware periodically even without a signal. Other boards use a
+bounded device-line wait. Refusal, including on a secondary CPU behind
+an 8259, falls back to a hardware check. IRQ retirement forces polling
+for the last barriers. Preflight syncs removable volumes before xHCI
+ejects secondary disks. At the seal a later raw write fails shutdown
+without issuing I/O to a retired device. A USB root keeps the host until
+its clean seal.
+
 ## PCI drivers and SDK limits
 
 The modules in `drivers/storage/` use the OS PCI helper, the SDK's coherent
@@ -112,12 +232,9 @@ in the existing coherent allocator would allow low-memory placement on
 large machines. The SDK currently uses an identity DMA domain.
 
 Each PCI module publishes up to 16 disks from up to four controllers.
-The controller request gate protects bounce storage, partial 4 KiB
-read-modify-write operations, recovery and shutdown. A batch may have
-four commands outstanding. Calls on one controller serialize even when
-there are multiple submission queues. A failed command returns an error
-to its caller. The driver never automatically repeats a write. A failed
-stop keeps the DMA allocation charged.
+Synchronous requests use a shared recovery buffer and may batch four
+commands. Tagged I/O uses independent buffers. The driver never automatically
+repeats a write. A failed stop keeps the DMA allocation charged.
 
 - NVMe uses [Base 2.0e](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0e-2024.07.29-Ratified.pdf),
   [PCIe transport 1.1](https://nvmexpress.org/wp-content/uploads/NVM-Express-PCI-Express-Transport-Specification-Revision-1.1-2024.08.05-Ratified.pdf)
@@ -128,13 +245,16 @@ stop keeps the DMA allocation charged.
   information and requires a 4 KiB controller page. The boot extension passes
   its online CPU mask at acquisition. Set Features requests a queue pair
   per online CPU, up to 16. A smaller allocation or doorbell window selects
-  one shared pair. Later CPUs use the first pair. Requests use PRPs and
-  PRP lists, respect MDTS, and match completion phase, queue and command ID.
-  INTx uses vector 0. Early, unbound and IRQ-closed waits can poll. ABI 107
-  has no MSI-X allocation service. Supporting MSI-X needs a kernel call to
+  one shared pair. Each CPU prefers its own pair and may use a free slot on
+  another pair. Each pair has an independent device lock. Control operations
+  close admission before synchronizing with each pair in turn. Requests use
+  PRPs and private PRP lists. The INTx bottom half drains the completion
+  queues on vector 0 and checks phase, queue and command ID. Command status
+  belongs to one tag. A malformed completion or timeout fences all pairs.
+  ABI 107 has no MSI-X allocation service. Supporting MSI-X needs a call to
   allocate, route and release a PCI vector with its device binding.
-  All writes set FUA because `BlockDevice::write_blocks` has no per-request
-  flag. A write-options argument would allow selective FUA. FLUSH is explicit.
+  Synchronous writes keep their original FUA policy. Tagged writes set FUA
+  only when requested. FLUSH is explicit.
   Recovery waits for disable before clearing queues and checks namespace
   identity and geometry again. Shutdown requests normal notification,
   waits for SHST complete, then disables the controller.
@@ -142,9 +262,12 @@ stop keeps the DMA allocation charged.
   The module handles BIOS handoff, HBA reset, command and FIS engine stop
   and start, ATA IDENTIFY, plain DMA and NCQ. Both controller and device
   must support NCQ. Completion waits for the issued slots to leave PxCI
-  and PxSACT. Ports are polled. Only disks with FLUSH CACHE or FLUSH CACHE
-  EXT are writable. ATAPI is ignored. A failed batch stops the port, uses
-  COMRESET and checks the disk serial and geometry before reuse. A lost
+  and PxSACT. The INTx handler acknowledges port events and preserves
+  errors for recovery. Each NCQ tag owns its command table, FIS, PRD and
+  buffer. Only disks with FLUSH CACHE or FLUSH CACHE EXT are writable.
+  ATAPI is ignored. A port error invalidates commands still outstanding
+  on that port. Recovery stops both engines, uses COMRESET and checks the
+  disk serial, geometry and queue depth before reuse. A lost
   link retires the port for this boot. Further I/O fails, even on replug.
 
 All ten builds keep Virtio. ABI 107 supplies PCI configuration and BAR
@@ -168,12 +291,19 @@ The automated distro check requires the requested storage source.
 The x86 IDE boot loader remains separate from the root disk.
 
 The hosted `test_storage` in `tests/tools/test_desktop_drivers.py` runs
-both register models. `test_native_shutdown_storage.py` probes images from
+both PCI register models. The Virtio model runs in `test_block_shutdown`.
+They count device notifications and interrupts for reordered batches,
+inject failures and late DMA, and check outstanding shutdown.
+`test_native_shutdown_storage.py` probes images from
 the partition tool and exercises the storage seal. For guest verification
 run both controllers with the durable, persistent, FAT, package and
 installer scripts using `--storage`. Verify the reported name, controller
 and partition, `devctl list`, sync and reboot persistence, and a clean halt.
-Also check two CPUs on x86_64, mixed disks, sparse namespaces including
+Compare one and several CPUs with simultaneous reads and writes. Exercise
+Virtio on both buses with MQ, EVENT_IDX and INDIRECT_DESC enabled and
+disabled, including legacy MMIO. Verify IRQ delivery, queue wrap and
+durability after a flush or FUA write. Check timeout and shutdown with
+requests in flight on disposable images. Include mixed disks, sparse namespaces including
 a 4 KiB namespace, ATAPI alongside SATA, and removal of a SATA data disk.
 Check the sealed filesystem offline with `e2fsck -fn`.
 

@@ -9,9 +9,13 @@
 #include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
 #include "../../apps/setupd/media.h"
+#include "disk_facts.hpp"
 #include "distribution.hpp"
 #include "driver_modules.hpp"
 #include "partitions.hpp"
+#if !defined(OS_RECOVERY_TARGET) && !defined(OS_SETUP_TARGET)
+#include "media_provider.hpp"
+#endif
 #ifdef OS_SETUP_TARGET
 #include "setup.hpp"
 #endif
@@ -20,6 +24,10 @@
 #include <optional>
 #ifdef OS_RECOVERY_TARGET
 #include "recovery_disk.hpp"
+#endif
+
+#ifdef OS_NET_DHCP
+#include "network_policy.hpp"
 #endif
 
 extern "C" void ok_platform_console_write_char(char);
@@ -32,7 +40,7 @@ alignas(os::boot::Partition) std::byte partition_storage[sizeof(os::boot::Partit
 ok::u32 partition_number{};
 #ifdef OS_RECOVERY_TARGET
 bool raw_candidates[disks.entries.size()]{};
-constinit os::boot::RawDiskFileSystem more_raw[31];
+constinit os::boot::RawDiskFileSystem more_raw[disks.entries.size() - 1];
 #endif
 
 void report(std::string_view value)
@@ -340,6 +348,15 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
         }
     }
 #endif
+#if !defined(OS_RECOVERY_TARGET) && !defined(OS_SETUP_TARGET)
+    if (final)
+    {
+        if (auto status = os::boot::media::drain(storage_shutdown_phase != StorageShutdownPhase::idle); !status)
+        {
+            return status;
+        }
+    }
+#endif
     return final ? driver->preflight_shutdown() : driver->shutdown_capability();
 }
 
@@ -582,12 +599,28 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         return attached.status();
     }
     run_attachment = attached.value();
+#ifdef OS_NET_DHCP
+    if (auto* node = vfs.lookup("/etc/net.user"))
+    {
+        const auto metadata = node->metadata();
+        if (metadata.type == ok::fs::NodeType::regular && !metadata.uid && !(metadata.mode & 0022u))
+        {
+            std::array<char, 64> prefix{};
+            auto size = node->read_chunk(0, std::as_writable_bytes(std::span{prefix}));
+            if (size && size.value() <= prefix.size())
+            {
+                os::boot::network_policy.parse({prefix.data(), size.value()});
+            }
+        }
+    }
+#endif
 #ifdef OS_SETUP_TARGET
     if (auto status = os::boot::setup::publish(vfs, context); !status)
     {
         return status;
     }
 #endif
+    os::boot::media::publish(vfs, context);
     if (auto status = publish_inventory(vfs, context); !status)
     {
         return status;
@@ -840,6 +873,7 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
     {
         return status;
     }
+    os::boot::media::collect();
     auto* disk = &driver.value()->device();
     report("OK_BOOT_DISK name=");
     report(disks.entries[disks.selected].name);
@@ -1021,6 +1055,12 @@ static ok::Status mount_boot_root(ok::fs::VirtualFileSystem& vfs)
 extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
 {
     auto status = mount_boot_root(vfs);
+#if !defined(OS_RECOVERY_TARGET) && !defined(OS_SETUP_TARGET)
+    if (status && durable_root && os::boot::media::available() && ensure_runtime_mountpoint(vfs, {}, "/media"))
+    {
+        os::boot::media::attach(vfs);
+    }
+#endif
 #ifdef OS_PRODUCT_ROOT
     const bool mounted = status.ok();
     if (mounted)

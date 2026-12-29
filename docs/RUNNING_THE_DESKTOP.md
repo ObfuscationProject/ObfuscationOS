@@ -137,6 +137,14 @@ PCM WAV with `wavplay FILE.wav`. Use `audioctl` to list levels,
 to silence notices. See the [desktop playback check](qualification/DESKTOP_AUDIO.md#guest-gate)
 and the separate [maintenance probe](qualification/AUDIO_PLAYBACK.md).
 
+On PCI profiles, `scripts/qemu_desktop.py` also accepts `--usb-hub`,
+`--usb-storage RAW`, `--usb-uas RAW`, `--usb-tablet`, `--usb-audio` and
+`--intel-hda hda-duplex` or `--intel-hda hda-output`. USB disks use
+temporary snapshot overlays. The hub carries the tablet, USB audio
+and bulk-only disk. UAS keeps a separate root port. Use
+`--pc-backend sdl` to listen, or leave the default silent backend.
+See [PC device qualification](qualification/PC_DEVICES.md).
+
 The terminal the command runs in is the machine's serial console. It has a
 login of its own for the same accounts. After graphical enrolment the
 console switches to the login prompt automatically.
@@ -211,90 +219,84 @@ application names. The development build above omits the optional
 <!-- guide -->
 Desktop quick guide
 
-Page Down and Page Up scroll Help. Ctrl+F searches. Ctrl+Q closes.
+Page Down and Page Up scroll. Ctrl+F finds. Ctrl+Q closes.
 
 1 / First start
 
-Choose language, US or UK keys, time zone and wallpaper. Use DHCP for
-wired access or Skip network.
+Choose language, US/UK keys, zone, wallpaper and wired DHCP or Skip
+network.
 
-Names take 1-31 characters. Start with a-z or _. Digits and - may follow.
+Names (1-31) start with a-z or _. Digits and - may follow.
 
 Avoid root, display, greeter and audio. Switch languages at bottom left.
 
-Type your password twice. Choose Create account. Home is /home/NAME.
+Type password twice. Choose Create account. Home is /home/NAME.
 
 Use 1-128 printable ASCII characters. Ctrl+U clears.
 
-Administrator root shares the initial password. Change it separately.
+Change root's shared initial password separately.
 
-Later choose your name, type the password and click Log in or Unlock.
+Later pick your name, type password, Log in or Unlock.
 
 2 / Desktop
 
-Click Desktop. Page Down and Page Up scroll. Use arrows and press Enter.
+Desktop lists apps. Page Down and Page Up scroll. Arrow then press Enter.
 
 Panel buttons raise or minimise windows.
 
-On native use Super for apps, Super+P for panel. Tab or arrows move. Press
-Enter or Esc. Super+L locks even during launch.
+Native Super opens apps, Super+P panel. Tab or arrows move. Press Enter or
+Esc. Super+L locks.
 
-Right-click an app or use Shift+F10 to pin it. Panel menus sort pins, move
-windows and reopen files. Click the clock for dates.
+Right-click or Shift+F10 pins apps. Panel menus sort pins, move windows
+and reopen files. Clock shows dates.
 
-Hold Alt, tap Tab to preview, Shift to reverse. Release Alt to switch, Esc
-to cancel. Super+D hides or restores.
+Alt+Tab previews, Shift reverses. Release Alt to switch, Esc to cancel.
+Super+D hides/restores.
 
-Click or scroll desktop numbers to switch. Window menus offer On all
-desktops.
+Click or scroll desktop numbers. Window menu offers On all desktops.
 
 Super+Up maximises, Super+Down restores. Drag to an edge to tile.
 
-For notifications right-click the clock (click on Wayland), use Ctrl+Alt+N
-in apps or F8 in shell menus. Arrows browse 16 until logout.
+Notifications: right-click clock (click on Wayland), Ctrl+Alt+N in apps,
+F8 in shell menus. Arrows browse 16 until logout.
 
-Press Enter to reopen senders if offered, Delete to dismiss, Esc to close.
-D toggles Do not disturb.
+Press Enter to reopen if offered, Delete dismisses, Esc closes. D toggles
+Do not disturb.
 
 3 / Files and text
 
-In Files double-click or press Enter for folders, text, pictures or
-archive previews. Backspace goes up. Tab reaches the sidebar, Alt+Home
-goes home, Ctrl+L edits paths.
+Files: double-click or press Enter to open or preview. Backspace goes up.
+Tab reaches sidebar, Alt+Home home, Ctrl+L paths.
 
-Ctrl+1 lists, Ctrl+2 shows icons. Ctrl+S sorts by name, size or reverse
-name. Ctrl+H shows hidden items, Ctrl+I owner, permissions and total size.
-Ctrl+R refreshes.
+Ctrl+1 list, Ctrl+2 icons, Ctrl+S sort, Ctrl+H hidden, Ctrl+I owner,
+permissions and size, Ctrl+R refresh.
 
-Select ranges with Shift and arrows or clicks. Hold Ctrl and click or use
-arrows then Space for single items. Ctrl+A selects all. Drag to folders to
-move, hold Ctrl at drop to copy.
+Shift selects ranges. Ctrl-click or arrows then Space toggle items. Ctrl+A
+selects all. Drag to move, Ctrl at drop copies.
 
-In lists Ctrl+C copies, Ctrl+X cuts. Ctrl+V pastes in this window. For
-conflicts R replaces, K keeps both, S skips. Press A first for all. Esc
-cancels.
+List: Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes here. Conflicts: R
+replace, K keep both, S skip. A first for all. Esc cancels.
 
-Ctrl+N focuses Name. Type a name, then F2 to rename, F5 to copy, F6 to
-move or F7 for a new folder. Esc returns to the list.
+Ctrl+N focuses Name. Type then F2 rename, F5 copy, F6 move or F7 new
+folder. Esc returns.
 
-Press Delete twice to move to Trash. If Trash fails, a second question
-offers permanent deletion. Press Delete again to confirm or Esc to keep
-the item.
+Delete twice moves to Trash. If asked to delete permanently instead, press
+Delete again or Esc to keep.
 
-Ctrl+T opens Trash. Press Enter to restore selected items or Delete twice
-to empty permanently. Ctrl+Z undoes rename, move or trash.
+Ctrl+T opens Trash. Press Enter to restore, Delete twice empties forever.
+Ctrl+Z undoes rename, move or trash.
 
-Name a .zip, .tar or .tar.gz and press F8 to pack selected items. Shift+F8
-makes uncompressed ZIP. F9 extracts all to a new folder. Type its name or
-keep the archive name to add .out. Esc closes preview.
+Name .zip, .tar or .tar.gz and press F8 to pack selection. Shift+F8 makes
+plain ZIP. F9 extracts to a new folder (Name or archive.out). Esc closes
+preview.
 
 In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.
 
-Ctrl+T adds a tab, Ctrl+W closes, Ctrl+O opens paths. Ctrl+E lists recent
-files. Press a number to resume.
+Ctrl+T new tab, Ctrl+W close, Ctrl+O open. Ctrl+E lists recent files. Type
+a number to resume.
 
-Colours follow extensions. In large files keep typing during updates.
-Press Enter to indent. Ctrl+/ toggles comments. Ctrl+Z undoes.
+Extension sets colours. During updates keep typing. Press Enter to indent.
+Ctrl+/ comments. Ctrl+Z undoes.
 
 4 / Terminal
 
@@ -303,31 +305,28 @@ Type pwd and press Enter for your folder, ls for files, exit to quit.
 Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and
 Ctrl+V.
 
-Ctrl+Shift+T or middle-click opens a shell here. If the folder is gone you
-get a notice and your home folder. Ctrl+Shift+Q asks before closing a
-running program.
+Ctrl+Shift+T or middle-click opens a shell here (notice and home folder if
+gone). Ctrl+Shift+Q confirms closing active programs.
 
-In both apps click tabs or use Ctrl+Tab. Shift reverses. Middle-click a
-tab to close.
+Click tabs or Ctrl+Tab in both apps. Shift reverses. Middle-click closes.
 
-Ctrl and wheel zoom. Hold Shift to select in mouse apps. Hold Ctrl and
-click a link for its full address. Enlarge if asked.
+Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click
+links for full address. Enlarge if asked.
 
 Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard
 changes.
 
 5 / Packages
 
-Package Manager uses F5 to reload. In Available use Ctrl+F, select and
-click Install.
+Package Manager: F5 reloads. Available: Ctrl+F, select and Install.
 
-Update from Updates or Remove from Installed. Check names, versions and
+Update from Updates, remove from Installed. Check names, versions and
 space.
 
 Continue with administrator password. Stop safely keeps completed changes.
 
-Check online needs network and repository. Some images lack catalogues.
-Only some packages add launchers.
+Check online needs network and repository. Catalogues and launchers may be
+absent.
 
 In Terminal replace HOST/PATH with your repository.
 
@@ -335,29 +334,33 @@ admin pkg -r http://HOST/PATH update
 
 6 / Accounts and passwords
 
-In Settings > Password type old password, new one twice. Click Change
-password. Unlock with it.
+Settings > Password: old, new twice, Change password. Unlock with new.
 
-For root run admin passwd root. Give administrator password, then new one
-twice.
+admin passwd root asks for admin password then new one twice.
 
 Add users via :useradd at serial Login: with admin credentials.
 
 7 / Network
 
-Click network for your address. Releases use DHCP. Development images may
-start offline.
+Click network for IP. Releases use DHCP. Dev images may be offline.
 
-Allow time for DHCP. Store access may still fail.
+Allow DHCP time. Store access may fail.
 
-In Settings > System use arrows and press Enter. Tab moves, arrows choose.
-Apply lasts until restart.
+Settings > System: arrows then press Enter. Tab moves. Apply lasts until
+restart.
 
-Choose DHCP, fixed IPv4 with prefix and optional gateway or DNS (blank for
-auto). Fixed IP may stop DHCP. Reopen to check.
+Choose DHCP, fixed IPv4/prefix (optional gateway) or IPv4 DNS (blank resets).
+Fixed stops DHCP. Reopen to check.
 
-Time takes minutes east of UTC. Sync now checks once. Storage shows usage,
+Time: minutes east of UTC. Sync now checks once. Storage shows usage,
 About hardware and licences.
+
+Settings > Network lists addresses, routers and DNS. Save with admin
+password for all users. Blank IPv4 uses DHCP. Include /prefix for fixed
+IP, e.g. 192.0.2.8/24. Manual DNS overrides auto.
+
+IPv6 Auto/On uses router advertisements. Restart for IPv6 or temporary IP
+changes. Manual IPv6 and router are saved only.
 
 8 / Sound
 
@@ -424,6 +427,18 @@ Back up off disk. Run trusted apps only. They can read your files. One
 desktop shows. Network and sound need devices.
 
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
+
+14 / Disks
+
+Connect USB before boot. Refresh, arrow to disk or partition. Tab then
+press Enter.
+
+Mount, open path in Files. Close files and leave folder. Unmount, Eject
+disk, wait for Done before unplugging.
+
+Back up. New table replaces all partitions. Format erases one. Check name,
+model and size before Erase data. Cancel before writing. Stay connected
+through flush. Refresh if lost.
 <!-- /guide -->
 
 ## Change your password

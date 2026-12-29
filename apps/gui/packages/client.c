@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "../admin_client.h"
 #include "packages.h"
 
 #include <errno.h>
@@ -15,8 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
-
-_Static_assert(GUI_SECRET_MAX == AD_SECRET, "password capacity");
 
 void pkg_dispose(struct pkg_job* job)
 {
@@ -70,51 +69,7 @@ int pkg_read(struct pkg_job* job)
 
 int pkg_auth(struct pkg_job* job, gui_secret* password)
 {
-    struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = AD_PATH};
-    struct ucred peer;
-    socklen_t length = sizeof(peer);
-    int fd = job->fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    int result = -1;
-    if (fd >= 0 && password->length && !password->overflow && password->length <= AD_SECRET
-        && !connect(fd, (struct sockaddr*)&address, sizeof(address))
-        && !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) && length == sizeof(peer) && !peer.uid)
-    {
-        struct ad_message m = {.kind = AD_AUTH, .secret_size = password->length};
-        memcpy(m.secret, password->bytes, password->length);
-        char line[AD_LINE];
-        size_t n = ad_encode(&m, line);
-        gui_wipe(&m, sizeof(m));
-        if (n)
-        {
-            /* A busy service can reply and close before our first write. */
-            job->auth_failed = send(fd, line, n, MSG_NOSIGNAL) != (ssize_t)n;
-            result = 0;
-        }
-        gui_wipe(line, sizeof(line));
-    }
-    gui_secret_clear(password);
-    return result;
-}
-
-/* Keep the slave open through EXIT, as admin does. No terminal input
- * comes from the keyboard. Only a request to stop goes to the master. */
-static int terminal(struct pkg_job* job, unsigned* number)
-{
-    int fd = job->master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0 || fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || grantpt(fd) || unlockpt(fd) || ioctl(fd, TIOCGPTN, number))
-    {
-        return -1;
-    }
-    char path[32];
-    snprintf(path, sizeof(path), "/dev/pts/%u", *number);
-    job->slave = open(path, O_RDWR | O_NOCTTY | O_CLOEXEC);
-    struct termios settings;
-    if (job->slave < 0 || tcgetattr(job->slave, &settings))
-    {
-        return -1;
-    }
-    cfmakeraw(&settings);
-    return tcsetattr(job->slave, TCSANOW, &settings);
+    return gui_admin_auth(&job->fd, &job->auth_failed, password);
 }
 
 int pkg_command(struct pkg_job* job, const struct packages* p)
@@ -168,7 +123,7 @@ int pkg_command(struct pkg_job* job, const struct packages* p)
         }
     }
     unsigned number;
-    if (count != p->total || terminal(job, &number))
+    if (count != p->total || gui_admin_terminal(&job->master, &job->slave, &number))
     {
         return -1;
     }

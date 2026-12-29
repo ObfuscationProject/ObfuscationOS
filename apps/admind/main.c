@@ -416,6 +416,17 @@ static void serve(int fd, uint32_t uid)
     uint64_t now;
     size_t used = 0;
     int parsed = request(fd, &m, 0);
+    if (!parsed && m.kind == AD_DISKS && uid >= OK_USER_FIRST_UID)
+    {
+        char* const args[] = {"/bin/disk-worker", 0};
+        char* const env[] = {"LANG=C.UTF-8", 0};
+        if (dup2(fd, STDIN_FILENO) == STDIN_FILENO)
+        {
+            execve(args[0], args, env);
+        }
+        answer(fd, AD_ERROR, 0, "failed");
+        return;
+    }
     if (!parsed && (m.kind == AD_PASSWD || m.kind == AD_RESET))
     {
         const char* error = ad_change(uid, &m);

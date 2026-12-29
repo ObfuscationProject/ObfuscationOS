@@ -96,8 +96,20 @@ static ssize_t test_recv(int fd, void* bytes, size_t size, int flags)
 #define setsockopt(fd, level, option, value, size) ((void)(value), 0)
 #define bind(fd, address, size) 0
 #define sendto(fd, data, size, flags, address, length) ((ssize_t)(size))
-#define recv test_recv
+#define recvfrom(fd, data, size, flags, peer, len) model_receive(fd, data, size, flags, peer, len)
+
+static ssize_t model_receive(int fd, void* bytes, size_t size, int flags, struct sockaddr* peer, socklen_t* length)
+{
+    *(struct sockaddr_in*)peer = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(67)};
+    *length = sizeof(struct sockaddr_in);
+    return test_recv(fd, bytes, size, flags);
+}
+
+#include "../../apps/net/netcfg.h"
+#define netcfg_read(name, out) ((void)(name), (out)->up = 1, 0)
+#define netcfg_probe_lease(name, addr) (errno = ENOTTY, -1)
 #include <sys/stat.h>
+#define mkdir(path, mode) 0
 static int first, enrolled, offline;
 
 static int test_lstat(const char* path, struct stat* info)
@@ -112,7 +124,7 @@ static int test_lstat(const char* path, struct stat* info)
 #include "../../apps/net/netd.c"
 #undef main
 #undef lstat
-#undef recv
+#undef recvfrom
 #undef sendto
 #undef bind
 #undef setsockopt
@@ -148,71 +160,71 @@ int main(void)
     }
     assert(!control_parse("OKN1 DHCP\n", 10, 0, &boot, &changed) && changed.dhcp);
     expected_fd = expected_timeout = -1;
-    assert(!wait_dhcp(-1, NULL));
+    assert(!wait_dhcp(-1, NULL, -1));
     poll_error = EAGAIN;
-    assert(!wait_dhcp(-1, NULL) && delay_ms == 50);
+    assert(!wait_dhcp(-1, NULL, -1) && delay_ms == 50);
     delay_ms = poll_error = 0;
     struct np_dhcp_client client = {.state = NP_DHCP_SELECTING, .next_ms = 15000};
     expected_fd = 7;
     expected_timeout = 12000;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     poll_error = ENOMEM;
-    assert(wait_dhcp(7, &client) == 1 && delay_ms == 50);
+    assert(wait_dhcp(7, &client, -1) == 1 && delay_ms == 50);
     delay_ms = 0;
     poll_error = EINTR;
-    assert(!wait_dhcp(7, &client) && !delay_ms);
+    assert(!wait_dhcp(7, &client, -1) && !delay_ms);
     poll_error = EBADF;
-    assert(wait_dhcp(7, &client) < 0 && errno == EBADF && !delay_ms);
+    assert(wait_dhcp(7, &client, -1) < 0 && errno == EBADF && !delay_ms);
     poll_error = 0;
     poll_events = POLLERR;
-    assert(wait_dhcp(7, &client) < 0 && !delay_ms);
+    assert(wait_dhcp(7, &client, -1) < 0 && !delay_ms);
     poll_events = POLLIN;
-    assert(wait_dhcp(7, &client) == 1);
+    assert(wait_dhcp(7, &client, -1) == 1);
     poll_events = 0;
     client.next_ms = 86401000;
     clock_error = 1;
     expected_timeout = 50;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     clock_error = 0;
     seconds = 86400;
     expected_timeout = 1000;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     seconds = 0;
     expected_timeout = 86401000;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     seconds = 3;
     client.state = NP_DHCP_BOUND;
     client.lease.acquired_ms = 1000;
     client.lease.t1_s = 3600;
     expected_timeout = 3598000;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     poll_error = EAGAIN;
     nanoseconds = 990000000;
     seconds = 3600;
     expected_timeout = 10;
     fail_after_poll = 1;
-    assert(wait_dhcp(7, &client) == 1 && delay_ms == 10);
+    assert(wait_dhcp(7, &client, -1) == 1 && delay_ms == 10);
     clock_error = fail_after_poll = 0;
     advance_ms = 3;
-    assert(wait_dhcp(7, &client) == 1 && delay_ms == 7);
+    assert(wait_dhcp(7, &client, -1) == 1 && delay_ms == 7);
     expected_timeout = 7;
     delay_ms = 0;
     advance_ms = 7;
-    assert(wait_dhcp(7, &client) == 1 && !delay_ms);
+    assert(wait_dhcp(7, &client, -1) == 1 && !delay_ms);
     seconds = 3;
     nanoseconds = advance_ms = poll_error = 0;
     client.lease.t1_s = UINT32_MAX;
     expected_timeout = INT32_MAX;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     clock_error = 1;
     expected_timeout = 50;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     clock_error = 0;
     client.lease.t1_s = 2;
     expected_timeout = 0;
-    assert(!wait_dhcp(7, &client));
+    assert(!wait_dhcp(7, &client, -1));
     poll_error = EIO;
-    assert(wait_dhcp(7, &client) < 0 && errno == EIO);
+    assert(wait_dhcp(7, &client, -1) < 0 && errno == EIO);
 
     /* A 1 ms base has no jitter. An error must leave the acquisition loop. */
     struct config config = {.dhcp_timeout_ms = 1, .dhcp_attempts = 3};
@@ -220,17 +232,17 @@ int main(void)
     struct outcome result = {0};
     expected_timeout = 1;
     poll_calls = 0;
-    assert(run_dhcp(&config, &config, &client, &transport, &result) < 0);
+    assert(run_dhcp(&config, &config, &client, &transport, &result, NULL) < 0);
     assert(poll_calls == 1 && !strcmp(result.dhcp, "poll=EIO"));
 
     poll_calls = 0;
     receiving = &client;
     poll_error = ENOMEM;
-    assert(!run_dhcp(&config, &config, &client, &transport, &result));
+    assert(!run_dhcp(&config, &config, &client, &transport, &result, NULL));
     assert(replies == 2 && poll_calls == 2 && client.state == NP_DHCP_BOUND && client.lease.acquired_ms == 3002);
     client.state = NP_DHCP_RENEWING;
     client.next_ms = 3005;
     poll_error = EAGAIN;
-    assert(wait_dhcp(7, &client) == 1 && delay_ms == 1);
+    assert(wait_dhcp(7, &client, -1) == 1 && delay_ms == 1);
     return 0;
 }

@@ -8,8 +8,17 @@
 using namespace ok;
 using namespace os::drivers::detail;
 
+namespace ok::arch
+{
+Result<u64> monotonic_nanoseconds()
+{
+    return 100;
+}
+} // namespace ok::arch
+
 namespace ok::interrupt
 {
+EventSequence progress;
 bool sleep_allowed{}, retired{}, started{}, deny{}, draining{};
 
 bool platform_irqs_started()
@@ -26,6 +35,7 @@ Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
         return Status::denied();
     }
     binding.line_ = line;
+    binding.progress_ = &progress;
     binding.bound_ = true;
     return {};
 }
@@ -40,8 +50,9 @@ Status unbind_device_irq(DeviceBinding& binding)
     return {};
 }
 
-bool wait_for_line(IrqLine line)
+bool wait_for_event(EventSequence& event, usize expected, u64 deadline, IrqLine line)
 {
+    assert(&event == &progress && expected == event.observe() && deadline == 10'000'100);
     assert(line == 7);
     return sleep_allowed && !retired;
 }

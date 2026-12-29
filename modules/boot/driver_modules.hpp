@@ -15,9 +15,9 @@ namespace os::boot
 // for a discovery miss because not_found can also mean a missing file.
 ok::Status load_driver_module(std::string_view module);
 
-// Loads every driver module while the boot archive is still the root (the
+// Loads the selected driver modules while the boot archive is still the root (the
 // first step of ok_boot_filesystem). Absent devices are reported and skipped.
-// Debug images also unload and reload virtio-rng on its real device first.
+// Debug images also cycle virtio-rng and a selected wired NIC before acquisition.
 ok::Status preload_driver_modules();
 
 // Loads the display and input modules and attaches the devices they publish
@@ -28,7 +28,7 @@ ok::Status attach_seat_devices();
 // Filled once under the boot lock. A partition keeps its parent disk's owner.
 struct DiskCatalog
 {
-    std::array<drivers::Disk, 34> entries{};
+    std::array<drivers::Disk, 38> entries{};
     ok::usize count{};
     ok::usize selected{};
     ok::driver::BlockDevice* root{};

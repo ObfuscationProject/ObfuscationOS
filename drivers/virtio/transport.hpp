@@ -287,6 +287,12 @@ public:
         write<u32>(base_ + 0x20, value);
     }
 
+    u32 queue_limit(u16 number)
+    {
+        write<u32>(base_ + 0x30, number);
+        return read<u32>(base_ + 0x34);
+    }
+
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
         return setup_dma(number, size, physical(descriptors), physical(available), physical(used));
@@ -596,6 +602,16 @@ public:
     {
         write<u32>(common_ + 8, bank);
         write<u32>(common_ + 12, value);
+    }
+
+    u32 queue_limit(u16 number)
+    {
+        if (number >= read<u16>(common_ + 18))
+        {
+            return 0;
+        }
+        write<u16>(common_ + 22, number);
+        return read<u16>(common_ + 24);
     }
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
