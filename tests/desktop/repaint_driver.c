@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -172,10 +174,20 @@ int __wrap_kill(pid_t process, int signal)
     return -1;
 }
 
-/* A child has ended when its parent goes on, so that a seed repeats. */
+/* A child has ended when its parent goes on, so that a seed repeats. The
+ * terminal lives as long as its shell: that one sleeps until the run is over. */
 pid_t __wrap_fork(void)
 {
     const pid_t child = __real_fork();
+    if (!strcmp(setting("REPAINT_WORLD"), "shell"))
+    {
+        while (!child)
+        {
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            pause();
+        }
+        return child;
+    }
     siginfo_t ended;
     while (child > 0 && waitid(P_PID, (id_t)child, &ended, WEXITED | WNOWAIT) && errno == EINTR)
     {
