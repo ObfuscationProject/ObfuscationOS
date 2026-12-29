@@ -162,10 +162,11 @@ local function define_app(name, login)
         if name == "admind" then
             add_files(path.join(project, "apps", "admind", "protocol.c"),
                       path.join(project, "apps", "admind", "command.c"),
+                      path.join(project, "apps", "admind", "change.c"),
                       path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"),
                       path.join(project, "apps", "login", "password.c"))
-            for _, source in ipairs({"accounts", "lock", "store"}) do
+            for _, source in ipairs({"accounts", "lock", "store", "users", "users_store", "system_users"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))
             end
         end

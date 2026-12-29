@@ -1,6 +1,6 @@
 /*
  * admind: one command as the administrator, for a user who knows the
- * administrator's password (docs/ADMIN.md).
+ * administrator's password, or a password change (docs/ADMIN.md).
  *
  * No program of the system has a set-id bit. bin/admin asks for the password
  * and sends it here; who asks is what the kernel says (SO_PEERCRED). A worker
@@ -16,6 +16,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "change.h"
 #include "command.h"
 #include "protocol.h"
 
@@ -342,10 +343,17 @@ static void serve(int fd, uint32_t uid)
 {
     static char bytes[AD_BYTES];
     static char* strings[AD_STRINGS + 1];
-    struct ad_message m;
+    struct ad_message m = {0};
     uint64_t now;
     size_t used = 0;
-    if (request(fd, &m, 0) < 0 || m.kind != AD_AUTH)
+    int parsed = request(fd, &m, 0);
+    if (!parsed && (m.kind == AD_PASSWD || m.kind == AD_RESET))
+    {
+        const char* error = ad_change(uid, &m);
+        answer(fd, error ? AD_ERROR : AD_OK, 0, error);
+        return;
+    }
+    if (parsed < 0 || m.kind != AD_AUTH || !uid)
     {
         ok_password_clear(&m, sizeof(m));
         answer(fd, AD_ERROR, 0, "invalid");
@@ -366,6 +374,7 @@ static void serve(int fd, uint32_t uid)
     answer(fd, AD_OK, 0, 0);
     if (request(fd, &m, 1) < 0 || m.kind != AD_RUN || st_clock(&now) < 0)
     {
+        ok_password_clear(&m, sizeof(m));
         answer(fd, AD_ERROR, 0, "invalid");
         return;
     }
@@ -436,9 +445,9 @@ static void accept_client(int listener, int children)
             ++same;
         }
     }
-    if (!known || peer.uid < OK_USER_FIRST_UID)
+    if (!known || (peer.uid && peer.uid < OK_USER_FIRST_UID))
     {
-        turn_away(fd, "permission"); /* root needs no password, a service has no business here */
+        turn_away(fd, "permission"); /* system accounts have no password */
     }
     else if (free == WORKERS || same >= WORKERS_PER_USER)
     {

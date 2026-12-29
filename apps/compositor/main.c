@@ -29,7 +29,7 @@
  *
  * Input and content traces require /etc/gui-reports in the guest. The
  * first form writes the ones marked * only with --trace, and never a key that
- * was typed into the greeter:
+ * was typed into the greeter, Settings or Terminal:
  *   OK_COMPOSITOR seat lease=pass generation=G display=NAME node=PATH mode=WxH pitch=P refresh_mhz=R inputs=N
  *   OK_COMPOSITOR keymap=xkb_v1 size=N digest=0x... keys=K root=DIR layout=L
  *   OK_COMPOSITOR input index=I device=NAME node=PATH capabilities=0xC

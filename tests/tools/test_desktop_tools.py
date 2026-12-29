@@ -164,6 +164,20 @@ class ConfigTests(unittest.TestCase):
 
 
 class BackendTests(unittest.TestCase):
+    def test_password_clients_share_the_protocol_on_both_backends(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], False, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            self.assertIn("passwd", build_desktop.NATIVE_PROGRAMS if sdk else build_desktop.PROGRAMS)
+            self.assertIn(ROOT / "apps/passwd/main.c", links["passwd"])
+            for name in ("wlsettings", "passwd"):
+                self.assertIn(ROOT / "apps/passwd/client.c", links[name])
+                self.assertIn(ROOT / "apps/admind/protocol.c", links[name])
+
     def test_native_has_no_wayland_inputs(self):
         builder = Mock()
         builder.objects.side_effect = lambda group, sources, flags: sources

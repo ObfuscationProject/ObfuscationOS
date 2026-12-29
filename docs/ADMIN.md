@@ -10,8 +10,23 @@ admin pkg install python      # one command
 admin                         # a shell; `exit` leaves it
 ```
 
-At first both accounts have the same password. `:passwd` at the console's
-login prompt changes that of either.
+## Changing passwords
+
+At first both accounts have the same password. Change yours in **Settings →
+Password** or run `passwd` in Terminal. Enter your current password, then
+the new password twice. Use 1–128 printable ASCII characters on the US
+keyboard. The change applies to your next unlock or login. The administrator
+keeps the original password until changed separately.
+
+Run `admin passwd NAME` to reset a named account, including `admin passwd root`
+for the first administrator on a desktop installation. Give `admin` the
+administrator's password, then enter the replacement twice. A reset needs
+no password from the target user. An existing root shell can run `passwd NAME`
+directly. Never put a password on the command line.
+
+If saving is interrupted, try the new password at login. A login completes
+a staged change. The console's `:passwd` still works with the selected
+account's current password.
 
 ## Behaviour
 
@@ -43,18 +58,17 @@ login prompt changes that of either.
 
 No file of the system has a set-id bit, and `admin` has no rights of its own.
 It is a musl program of the desktop build (`tools/build_desktop.py`). `admind` is
-a native one, as `login` and `sessiond` are: it reads their account store and
+a native one, as `login` and `sessiond` are. It shares their account stores and
 needs the kernel's process jobs.
 `admind` is a service that PID 1 starts as root (`config/services-desktop.conf`).
 It listens on `/run/admin.sock`; the kernel names the peer (`SO_PEERCRED`).
 System users (UID 1–999) are refused. Each connection gets a worker process,
 at most 16 and at most four per user; more are answered with `busy`.
 
-The worker reads the account store under its lock, never writes it, derives
-the password without the lock and reads the store again before it believes the
-result. A wrong password is answered a second after the check. While an
-account change is unfinished nobody becomes the administrator this way: a login
-completes the change first.
+For a command, the worker reads the administrator's account under the lock,
+checks the password without the lock and reads the store again before accepting
+the result. A wrong password is answered a second after the check. A pending
+administrator change must be completed by login before `admin` can run commands.
 
 `admin` opens a pseudo-terminal and names its number. The worker accepts it
 only if it is a terminal device that belongs to the caller, makes it the
@@ -66,6 +80,14 @@ The protocol is in `apps/admind/protocol.h`: `AUTH`, then `RUN` with the
 working directory, the terminal type and the arguments, then `EXIT`. The log
 gets `OK_ADMIN event=authenticate|refused|ended` with the caller's UID, never
 the command or the password.
+
+Settings and `passwd` use a separate one-request exchange on that socket.
+`PASSWD` has no account selector. The worker looks up the peer UID and checks
+the current password. Only a UID 0 peer may use `RESET` with a name. In
+`admin passwd NAME` the command started by `admin` is that peer. Neither
+request grants command execution. Both return just `OK` or an error code.
+[Account transactions](native-users.md) describe the lock, verification and
+recovery rules.
 
 ## Limits
 
@@ -82,7 +104,8 @@ the command or the password.
   to the ordinary user.
 - A hidden prompt *inside* an administrator's shell is not recognised as one by the
   pinyin input method, because the outer terminal passes bytes only. Type
-  passwords in English mode there.
+  passwords in English mode there. Direct `admin passwd NAME` keeps the
+  outer terminal in hidden line mode for the reset.
 - Killed with SIGKILL, `admin` cannot restore its terminal, which then stays in
   raw mode. Close that window.
 - Job control stops (Ctrl+Z) are off for `admin COMMAND`; in the shell
@@ -90,7 +113,9 @@ the command or the password.
 
 ## Tests
 
-`tests/tools/test_admin_protocol.py` checks the protocol (scope=model).
+`tests/tools/test_admin_protocol.py` checks the protocol. With
+`OK_TEST_KERNEL_SDK` pointing at a debug SDK, `tests/tools/test_passwd.py`
+checks the clients, worker and store transactions with hosted peers.
 `scripts/test_desktop_workflow.py` uses `admin` in the terminal of the running
-desktop: a wrong and a right password, the status, a shell, and a client that is
-ended while its command runs. It ends the compositor through `admin` on the second boot.
+desktop. It checks a wrong and a right password, command status, a shell,
+an interrupted client, changes from Settings and Terminal, and a named reset. It ends the compositor through `admin` on the second boot.

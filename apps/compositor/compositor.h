@@ -338,7 +338,7 @@ struct comp_seat
     unsigned press_device; /* whose button that was, */
     uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
-    uint8_t keys_down[96], keys_sent[96];
+    uint8_t keys_down[96], keys_sent[96], keys_hidden[96];
     struct comp_pressed pressed;
     uint8_t partial, unsynced, keyboards_seen;
     uint64_t input_after;
@@ -456,7 +456,7 @@ struct comp_server
 /* main.c */
 void comp_log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 /* Records for the gates (every frame, key and focus change): only with --trace
- * or in the `-- CLIENT` mode. A key typed into the greeter is never recorded. */
+ * or in the `-- CLIENT` mode. Password clients have their keys hidden. */
 extern int comp_tracing;
 extern int comp_reports;
 #define comp_trace(...)                                                                                                \

@@ -221,7 +221,8 @@ panel and every open popup; an open notice keeps what it said.
 `$HOME/.config/okgui/settings.conf`, which wins key by key and is the file
 written. A program that saves one key keeps the lines it does not know. The
 greeter reads the system's file only. `wlsettings` chooses names, language and
-wallpaper. Its Display page uses the compositor's `ok_display_v1` global.
+wallpaper. Its Password page changes the current account through
+[admind](ADMIN.md). Its Display page uses the compositor's `ok_display_v1` global.
 The compositor keeps the confirmed screen size in `/var/display/size` for
 all accounts. The greeter and panel resize with the output, including
 during a trial and its 15-second rollback.

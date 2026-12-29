@@ -39,7 +39,8 @@ staging fail. `recovery_kind` and `change_index` identify the pending operation.
 Opening never publishes or removes staging. Before `recover`, the caller must
 authenticate the administrator for an addition, or the selected staged user with
 the new credentials for a rotation. Before `add`/`stage_add`/`rotate`, the caller
-must authenticate the administrator/administrator/current selected user respectively.
+must authenticate the administrator for additions and the current selected
+user for self-service rotation. A named reset requires a root peer in `admind`.
 
 The console workflow uses `stage_add`, which synchronizes the complete successor
 and selects it in memory without renaming `users.db`. The caller checks that the
@@ -84,8 +85,8 @@ workspace and salts/verifiers. The caller owns hidden password input, trusted
 entropy, plaintext clearing, home publication and final credential readback.
 Three programs open these stores: the console login, `sessiond`, which
 enrolls and authenticates for the graphical login, and `admind`
-([ADMIN](ADMIN.md)), which only reads. The writer lock of
-`apps/login/lock.h` serializes them. A process holds it to open the stores and
+([ADMIN](ADMIN.md)), which checks administrator commands and changes
+passwords. The writer lock of `apps/login/lock.h` serializes them. A process holds it to open the stores and
 from the first staging of a transaction to its last publication, never while a
 person types; a store opened before a prompt compares its observed bytes again
 inside the transaction and refuses when they changed, so a first administrator
@@ -107,10 +108,42 @@ in neither registry. Ordinary UIDs start at 1000, so the allocator cannot
 return them and a registry record cannot name them; both names are refused for
 new accounts.
 
+## Desktop password changes
+
+Settings and `passwd` send the current and new passwords to `admind` after
+checking the repeat entry locally. The service uses the UID from
+`SO_PEERCRED` to select the account. An unknown ordinary UID still costs one
+verification. A failed match incurs login's one-second monotonic delay.
+Only a UID 0 peer may instead select an existing account by its canonical
+name and reset it. This includes the actual administrator name chosen during
+console enrollment.
+
+The worker opens both stores under the writer lock and requires an active
+administrator and no staging. It releases the lock for verification and
+derivation. A new password must contain 1–128 printable ASCII bytes.
+The worker takes fresh salt from `getrandom` and uses login's 600000-round
+derivation. Under the lock again it reopens the stores, checks the selected
+name, IDs, salt and verifier, then confirms the database and calls
+`ok_users_store_rotate` or `ok_account_store_rotate`. No settings file or
+session record receives a password.
+
+A failed or unanswered request can leave the new password selected. Sign
+in with it to finish a staged rotation. An interrupted addition needs the
+administrator's login. The worker never discards or publishes an existing
+staging file. The console's `:passwd` remains available independently.
+
+## Hosted checks
+
 Run `python3 tools/test_native_users.py` for actual-source hosted parser and
 store controls, including independent wire fixtures, sixteen-user preservation,
 strict recovery successors and syscall-failure boundaries. The test namespace
 and ownership/sync seams are substitutes and establish no guest execution.
+
+With `OK_TEST_KERNEL_SDK` set, `python3 tests/tools/test_passwd.py` also checks
+the desktop clients and the worker, including a concurrent change and
+interruption after staging.
+
+## Login and session entry
 
 The first start at the graphical login makes the administrator `root` and one
 ordinary user with one password; the console's own enrollment ("Create the

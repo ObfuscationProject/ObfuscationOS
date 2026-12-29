@@ -15,6 +15,8 @@ First boot
   administrator  `admin` in the terminal: a wrong password, then the right one;
              the command's exit status; a root shell; a client that is ended
              restores its terminal and takes its command along
+  password   Settings changes the first user's password, passwd changes it
+             again. The old password must fail at unlock
   fetch      in the terminal, a file from the HTTP server by name; a word of
              the terminal's output is copied
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
@@ -24,7 +26,7 @@ First boot
              window is offered no clipboard and the greeter pastes nothing; a
              wrong password, then the right one; the clipboard is back
   accounts   a second, ordinary account, made on the serial console, which has
-             a login of its own
+             a login of its own after an administrator reset
   ordinary   that account logs in after a log out. It cannot signal the
              administrator's program from a shell nor in the task manager, nor
              read the seat's input or display, nor the first user's files
@@ -71,6 +73,7 @@ from qemu_desktop import SIZES, check_smp, desktop_command
 from test_tablet_input import axis_value
 
 USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
+INTERMEDIATE, CHANGED, RESET = "Reed-8 red", "Lake-5 mud", "Rock-2 air"
 ORDINARY, ORDINARY_PASSWORD = "bob", "Plain-4 tea"
 USERS = [gate.ADMINISTRATOR, USER, ORDINARY]  # as the login screen lists them
 SENTENCE = "我爱北京天安门"
@@ -329,6 +332,44 @@ def administrator(g: Guest) -> dict:
     return {"prompts": spoken(g).count(b"Administrator's password: ")}
 
 
+def terminal_change(g: Guest, new: str, current: str | None = None) -> None:
+    """Only type into a hidden prompt, never a shell command."""
+    prompts = [(b"New password: ", new), (b"Repeat new password: ", new)]
+    before = spoken(g)
+    if current is not None:
+        prompts.insert(0, (b"Current password: ", current))
+        g.type("passwd; echo changed=$?\n", "terminal")
+    else:
+        g.type(f"admin passwd {ORDINARY}; echo changed=$?\n", "terminal")
+        admin_password(g, before.count(b"Administrator's password: ") + 1, PASSWORD)
+    for prompt, answer in prompts:
+        g.until(lambda: prompt in spoken(g)[len(before):], "a password prompt")
+        g.type(answer + "\n", "terminal")
+    output(g, None, r"^changed=0$", "password saved")
+
+
+def password(g: Guest) -> None:
+    started(g, "settings", "OK_PREFS")
+    g.tap("tab", "shift")
+    g.tap("ret", delivered=("OK_PREFS password-frame=", 1))
+    for value in (PASSWORD, INTERMEDIATE, INTERMEDIATE):
+        for qcode, shift in ds.key_strokes(value + "\n"):
+            g.tap(qcode, "shift" if shift else None, ("OK_PREFS password-frame=", 1))
+    g.expect(r"^OK_PREFS password=changed$", "password saved from Settings")
+    if re.search(r"^OK_PREFS ev=.* key=", g.since("OK_PREFS ready").split("digest=-", 1)[-1], re.M):
+        raise RuntimeError("Settings reported password keys")
+    closed(g, "OK_PREFS")
+    started(g, "terminal", "OK_TERM")
+    terminal_change(g, CHANGED, INTERMEDIATE)
+    g.type("exit\n", "terminal")
+    g.until_tasks(lambda tasks: not tasks, "the terminal gone")
+
+
+def reset_password(g: Guest) -> None:
+    show(g, "terminal")
+    terminal_change(g, RESET)
+
+
 def compose(g: Guest, text: str) -> None:
     """Typed into a composition: each key changes the text the editor shows."""
     for qcode, _ in ds.key_strokes(text):
@@ -491,9 +532,9 @@ def lock(g: Guest) -> dict:
     else:
         g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
                  editors + 1)
-    g.secret(WRONG)
+    g.secret(PASSWORD)
     g.tap("ret")
-    g.expect(r"mode=lock message=denied", "the wrong password refused")
+    g.expect(r"mode=lock message=denied", "the previous password refused")
     if g.count(g.unlocked()):
         raise RuntimeError("a wrong password unlocked the session")
     g.quiet()
@@ -502,7 +543,7 @@ def lock(g: Guest) -> dict:
         spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
         if spoken:
             raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
-    g.secret(PASSWORD)
+    g.secret(CHANGED)
     g.tap("ret")
     g.expect(g.unlocked(), "the unlock")
     if not g.native():
@@ -562,7 +603,7 @@ def log_in(g: Guest, name: str, password: str, session: int) -> None:
 def ordinary(g: Guest) -> dict:
     log_out(g)
     g.screen("login", {"greeter": (0, 0)}, [f"users {','.join(USERS)}", "dots 0 0"])
-    log_in(g, ORDINARY, ORDINARY_PASSWORD, 2)
+    log_in(g, ORDINARY, RESET, 2)
     started(g, "terminal", "OK_TERM")
     output(g, "echo $USER-$(id -u)", rf"^{ORDINARY}-1001$", "the ordinary account's shell")
     tries = {"signal": "kill $(pidof sleep)", "input": "head -c1 /dev/input/event0", "display": "head -c1 /dev/display0",
@@ -592,7 +633,7 @@ def ordinary(g: Guest) -> dict:
 
 def again(g: Guest) -> None:
     log_out(g)
-    log_in(g, USER, PASSWORD, 3)
+    log_in(g, USER, CHANGED, 3)
     g.powered_off()
 
 
@@ -633,7 +674,7 @@ def second_boot(g: Guest) -> dict:
     g.mode = (int(ready.group(1)), int(ready.group(2)))
     g.expect(r"mode=login message=none .*users=3 ", "the login screen")
     g.use_tablet()
-    log_in(g, USER, PASSWORD, 1)
+    log_in(g, USER, CHANGED, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
     if g.native():
@@ -645,8 +686,11 @@ def second_boot(g: Guest) -> dict:
 def replays(g: Guest, name: str) -> dict:
     """Every frame of the greeter and the desktop."""
     text = g.text()
-    for secret in (PASSWORD, WRONG, ORDINARY_PASSWORD):
-        if secret in text or secret.encode().hex() in text:
+    terminal = bytes.fromhex("".join(match[2] for match in ds.TERM_PTY.finditer(text)))
+    if re.search(r"^OK_TERM key=\d", text, re.M):
+        raise RuntimeError("the terminal reported key codes")
+    for secret in (PASSWORD, WRONG, ORDINARY_PASSWORD, INTERMEDIATE, CHANGED, RESET):
+        if secret in text or secret.encode().hex() in text or secret.encode() in terminal:
             raise RuntimeError("a password is on the serial console")
     return shell.replay(g.tools(), shell.frames(text, None, g.mode), g.entries, g.out / f"{name}-replay.txt",
                         [f"users {','.join(USERS)}", f"lock {USER}"])
@@ -713,8 +757,10 @@ def main() -> int:
             step("network", network)
             if args.arch not in NO_RTC:
                 step("clock", lambda g: {"shown": clock(g, g.offset)})
-            for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
-                                 ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
+            for name, action in (("administrator", administrator), ("password", password),
+                                 ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
+                                 ("ordinary-account", ordinary_account), ("reset-password", reset_password),
+                                 ("ordinary", ordinary), ("shut-down", again)):
                 step(name, action)
             finish("boot1")
             if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:

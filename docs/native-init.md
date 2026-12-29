@@ -24,8 +24,8 @@ save may require the new password on the next sign-in. Recovery authenticates
 a complete active staging record for the same account before publishing it.
 Partial, malformed or conflicting staging keeps login closed and is never
 automatically discarded. A failed save does not promise the old password is
-still selected. This bounded single-administrator flow adds no offline reset,
-multiuser policy or general shell `passwd` command.
+still selected. The desktop image also provides [Settings and the
+`passwd` command](ADMIN.md) through `admind`.
 
 ## Persistent console login profile
 

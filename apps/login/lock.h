@@ -4,9 +4,8 @@
 #include <stdint.h>
 
 /*
- * The account store's writer lock. accounts.db and users.db have two readers
- * and writers since sessiond enrolls and authenticates for the graphical
- * login: whoever opens a store, or carries a transaction from its first
+ * The account store's writer lock. Login, sessiond and admind share both
+ * stores. Whoever opens a store, or carries a transaction from its first
  * staging to its last publication, holds this lock. It is not held while a
  * person types: a store opened before a prompt compares its observed bytes
  * again inside every transaction and refuses when they changed.
