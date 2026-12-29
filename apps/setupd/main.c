@@ -15,7 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static struct setup_disk disk;
+static struct setup_disk disk, reviewed[SETUP_DISKS];
 static struct setup_reply rows[SETUP_MAX_ROWS];
 static unsigned char owner[SETUP_MAX_ROWS], part[SETUP_MAX_ROWS];
 static unsigned count;
@@ -87,7 +87,12 @@ static unsigned list(void)
             return READ_FAILED;
         }
         int fd = volume(O_RDONLY);
-        for (unsigned p = 0; p <= disk.count; ++p)
+        if (fd >= 0 && !setup_scan(fd, &disk))
+        {
+            disk.writable = 0;
+        }
+        reviewed[d] = disk;
+        for (unsigned p = 0; p <= disk.count + !!disk.gap.sectors; ++p)
         {
             struct setup_reply* row = &rows[count];
             if (!setup_inspect(fd, &disk, p, row))
@@ -132,7 +137,7 @@ static unsigned install(const struct setup_request* r)
     }
     count = 0;
     verified = 0;
-    if (load(owner[i]) != 1)
+    if (load(owner[i]) != 1 || disk.mounted || !disk.writable || strcmp(disk.name, reviewed[owner[i]].name))
     {
         return CHANGED;
     }
@@ -142,7 +147,7 @@ static unsigned install(const struct setup_request* r)
         return CHANGED;
     }
     int image = open(SETUP_IMAGE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    unsigned result = image < 0 ? BAD_IMAGE : setup_write(image, fd, &disk, part[i], &rows[i], report);
+    unsigned result = image < 0 ? BAD_IMAGE : setup_write(image, fd, &reviewed[owner[i]], part[i], &rows[i], report);
     if (image >= 0)
     {
         close(image);

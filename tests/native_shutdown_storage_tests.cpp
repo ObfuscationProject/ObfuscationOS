@@ -823,13 +823,22 @@ void selection(const char* file, unsigned sector)
     assert(text == "vda 512 2048 0 0\nnvme40n7 " + std::to_string(sector) + " 8192 1 2\n");
     setup_disk inventory{};
     assert(os::boot::setup::describe(disks.entries[1], false, inventory));
-    assert(inventory.count == 2 && inventory.writable && inventory.parts[1].first == 4096);
+    assert(
+        inventory.logical == sector && inventory.count == 2 && inventory.writable && inventory.parts[1].first == 4096
+    );
     assert(os::boot::setup::describe(disks.entries[1], true, inventory));
     assert(!inventory.writable && inventory.mounted && !inventory.count);
     auto* first = other_disk.contents.data() + 2048 * 512;
     auto* second = other_disk.contents.data() + 4096 * 512;
     std::memcpy(first + 1080, "\x53\xef", 2);
     std::memcpy(second, SETUP_SYSTEM, sizeof(SETUP_SYSTEM));
+    assert(select_root(super, fat) && partition_number == 2);
+    std::memcpy(first, SETUP_SYSTEM, sizeof(SETUP_SYSTEM));
+    std::memcpy(first + 512, SETUP_ORDER, 8);
+    first[520] = 1;
+    assert(select_root(super, fat) && partition_number == 1);
+    std::memcpy(second + 512, SETUP_ORDER, 8);
+    second[520] = 2;
     assert(select_root(super, fat) && partition_number == 2);
     std::memcpy(second, SETUP_PENDING, sizeof(SETUP_PENDING));
     assert(select_root(super, fat) && partition_number == 1);
@@ -841,7 +850,12 @@ void selection(const char* file, unsigned sector)
         {
             other_disk.contents[offset] ^= 1;
             super = {};
+            assert(select_root(super, fat) && partition_number == 2);
+            assert(os::boot::setup::describe(disks.entries[1], false, inventory) && inventory.count == 2);
+            auto& backup = other_disk.contents[other_disk.contents.size() - sector + 16];
+            backup ^= 1;
             assert(select_root(super, fat) && disks.selected == 0 && !raw_candidates[1]);
+            backup ^= 1;
             other_disk.contents[offset] ^= 1;
         }
     }

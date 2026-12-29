@@ -101,10 +101,12 @@ ok::Status select_root(Super& super, bool& fat)
         if (auto status = table.read(disk, boot); status)
         {
             os::boot::Extent selected{};
+            bool installed = false;
+            ok::u64 newest = 0;
             for (ok::usize j = 0; j < table.count; ++j)
             {
                 const auto& extent = table.entries[j];
-                if (!extent.linux_data || extent.sectors < 4)
+                if (!extent.usable || extent.sectors < 4)
                 {
                     continue;
                 }
@@ -122,8 +124,19 @@ ok::Status select_root(Super& super, bool& fat)
                 {
                     if (!__builtin_memcmp(boot.data(), SETUP_SYSTEM, sizeof(SETUP_SYSTEM)))
                     {
-                        selected = extent;
-                        break;
+                        ok::u64 order = 0;
+                        if (disk.device->read_blocks(extent.first + 1, boot)
+                            && !__builtin_memcmp(boot.data(), SETUP_ORDER, 8))
+                        {
+                            order = disk_le64(reinterpret_cast<const uint8_t*>(boot.data()) + 8);
+                        }
+                        if (!installed || order > newest)
+                        {
+                            selected = extent;
+                            newest = order;
+                            installed = true;
+                        }
+                        continue;
                     }
                     if (!selected.number)
                     {

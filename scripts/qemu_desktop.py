@@ -35,6 +35,13 @@ def network_card(arch: str, backend: str) -> list[str]:
             "-device", f"{device},netdev=net0,mac=02:11:22:33:44:55" + ("" if arch in MMIO else ",disable-legacy=on")]
 
 
+def nvme_namespace(cmd: list[str], drive: str) -> None:
+    """Attach a 4 KiB namespace with the geometry used to write its GPT."""
+    at = cmd.index(f"nvme,serial=OSNVME0,drive={drive}")
+    cmd[at:at+1] = ["nvme,serial=OSNVME0,id=controller", "-device",
+                    f"nvme-ns,bus=controller,drive={drive},logical_block_size=4096,physical_block_size=4096"]
+
+
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
                     text_console: bool = False, restart: bool = False, memory: str | None = None,
@@ -112,6 +119,8 @@ def main() -> int:
     parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: what the tests use)")
     parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
     storage_options(parser)
+    parser.add_argument("--sector-size", type=int, choices=(512, 4096), default=512,
+                        help="Logical sector size of the system disk (4096 requires NVMe)")
     sound_options(parser)
     parser.add_argument("--no-network", action="store_true")
     parser.add_argument("--text-console", action="store_true",
@@ -119,6 +128,8 @@ def main() -> int:
     parser.add_argument("--print", action="store_true", dest="print_only", help="Print the QEMU command and stop")
     args = parser.parse_args()
     arch = normalize_arch(args.arch)
+    if args.sector_size == 4096 and args.storage != "nvme":
+        parser.error("4096-byte sectors require --storage nvme")
     for name in ("qemu", "kernel", "rootfs"):
         path = getattr(args, name).resolve()
         if not path.is_file():
@@ -147,6 +158,8 @@ def main() -> int:
                                   storage=args.storage, extra_disks=tuple(args.extra_disk))
     except ValueError as error:
         parser.error(str(error))
+    if args.sector_size == 4096:
+        nvme_namespace(command, "fsdisk")
     if args.print_only:
         print(" ".join(command))
         return 0

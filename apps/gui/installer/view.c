@@ -55,7 +55,8 @@ static const char* contents(struct setup* a, unsigned type)
         {"NTFS", "NTFS"},
         {"ObfuscationOS", "ObfuscationOS"},
         {"Empty", "空白"},
-        {"Unfinished", "未完成"}
+        {"Unfinished", "未完成"},
+        {"Free space", "未分配空间"}
     };
     return labels[type][a->prefs.language];
 }
@@ -67,7 +68,7 @@ static const char* state(struct setup* a, unsigned status)
         {"In use", "使用中"},
         {"Too small", "空间不足"},
         {"Unavailable", "不可用"},
-        {"In use / reserved", "已占用或保留"}
+        {"Occupied", "已占用或保留"}
     };
     return labels[status][a->prefs.language];
 }
@@ -148,11 +149,53 @@ static void control(struct view* v, int x, int y, int width, int height, int act
 
 static void button(struct view* v, int x, int y, int width, int action, const char* s)
 {
-    int primary = action == NEXT;
-    gui_box_shadow(v->canvas, v->x + x, v->y + y, width, 40, 6, 3, OK_THEME_SHADOW);
-    gui_box(v->canvas, v->x + x, v->y + y, width, 40, 6, primary ? GUI_ACCENT : GUI_CANVAS_BG, GUI_BORDER, 1);
-    label(v, x + 14, y + 27, width - 24, s, primary ? GUI_SURFACE : GUI_TEXT, 0);
-    control(v, x, y, width, 40, action);
+    struct setup* a = v->app;
+    int disabled = action == NEXT && a->page == REVIEW && !setup_matches(a);
+    int primary = action == NEXT && !disabled;
+    if (!disabled)
+    {
+        gui_box_shadow(v->canvas, v->x + x, v->y + y, width, 40, 6, 3, OK_THEME_SHADOW);
+    }
+    gui_box(
+        v->canvas,
+        v->x + x,
+        v->y + y,
+        width,
+        40,
+        6,
+        disabled  ? GUI_SEPARATOR
+        : primary ? GUI_ACCENT
+                  : GUI_CANVAS_BG,
+        disabled ? GUI_SEPARATOR : GUI_BORDER,
+        1
+    );
+    gui_fontset* font = a->text[a->prefs.large];
+    size_t n = strlen(s);
+    if (gui_text_width(font, s, n) > width - 16)
+    {
+        font = a->text[0];
+    }
+    int left = (width - gui_text_width(font, s, n)) / 2;
+    int baseline = (40 - gui_fontset_line_height(font)) / 2 + gui_fontset_ascent(font);
+    if (left < 4)
+    {
+        a->clipped = 1;
+    }
+    gui_draw_text(
+        v->canvas,
+        font,
+        v->x + x + left,
+        v->y + y + baseline,
+        s,
+        n,
+        disabled  ? GUI_TEXT_SECONDARY
+        : primary ? GUI_SURFACE
+                  : GUI_TEXT
+    );
+    if (!disabled)
+    {
+        control(v, x, y, width, 40, action);
+    }
 }
 
 static void disk_line(struct view* v, int y, unsigned i, int selected)
@@ -165,7 +208,7 @@ static void disk_line(struct view* v, int y, unsigned i, int selected)
     label(v, 46, y + 22, 330, row->target, color, 0);
     snprintf(buf, sizeof(buf), "%llu MiB", (unsigned long long)(row->sectors / 2048));
     label(v, 388, y + 22, 220, buf, color, 0);
-    label(v, 618, y + 22, 166, state(a, row->state), color, 0);
+    label(v, 656, y + 22, 128, state(a, row->state), color, 0);
     label(v, 46, y + 45, 606, row->model, color, 0);
     label(v, 656, y + 45, 128, contents(a, row->content), color, 0);
     if (a->page == DISKS)
@@ -177,8 +220,24 @@ static void disk_line(struct view* v, int y, unsigned i, int selected)
 static void entry(struct view* v, int y)
 {
     struct setup* a = v->app;
-    gui_box(v->canvas, v->x + 32, v->y + y, WIDTH - 64, 44, 6, GUI_SURFACE, GUI_ACCENT, 2);
+    int focused = a->focus == FIELD;
+    gui_box(
+        v->canvas,
+        v->x + 32,
+        v->y + y,
+        WIDTH - 64,
+        44,
+        6,
+        GUI_SURFACE,
+        focused ? GUI_ACCENT : GUI_BORDER,
+        focused ? 2 : 1
+    );
+    control(v, 32, y, WIDTH - 64, 44, FIELD);
     label(v, 48, y + 29, 720, a->typed, GUI_TEXT, 0);
+    if (!focused)
+    {
+        return;
+    }
     int offset = gui_text_width(a->text[a->prefs.large], a->typed, strlen(a->typed));
     gui_fill(v->canvas, v->x + 49 + offset, v->y + y + 10, 2, 24, GUI_ACCENT);
 }
@@ -313,8 +372,8 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             32,
             144,
             760,
-            T("Choose a whole disk or an empty partition. The system needs 64 MiB.",
-              "选择整块磁盘或空白分区。系统需要 64 MiB。"),
+            T("Choose a disk, empty partition or free space. Allow 128 MiB for ext4.",
+              "选择整块磁盘、空白分区或未分配空间。ext4 至少需要 128 MiB。"),
             GUI_TEXT,
             0
         );
@@ -351,9 +410,12 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             32,
             242,
             760,
-            row->part ? T("Only this partition will be erased. Other partitions will be kept.",
-                          "仅清除此分区。其他分区将保留。")
-                      : T("All partitions and data on this disk will be lost.", "此磁盘上的所有分区和数据都将丢失。"),
+            row->content == CONTENT_GAP ? T("Create a GPT partition here. Keep all existing partitions.",
+                                            "将在此创建 GPT 分区，保留所有现有分区。")
+            : row->part                 ? T("Only this partition will be erased. Other partitions will be kept.",
+                                            "仅清除此分区。其他分区将保留。")
+                                        : T("Replace all partitions and data with one new GPT partition.",
+                                            "此磁盘上的所有分区和数据将被一个新 GPT 分区取代。"),
             GUI_ACCENT,
             0
         );
@@ -369,12 +431,18 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
         snprintf(buf, sizeof(buf), T("Type %s below to confirm.", "请在下方输入 %s 以确认。"), row->target);
         label(v, 32, 332, 760, buf, GUI_TEXT, 0);
         entry(v, 350);
-        if (a->error)
-        {
-            label(v, 32, 435, 760, T("Type the exact name shown above.", "请输入上方显示的完整名称。"), GUI_ACCENT, 0);
-        }
+        label(
+            v,
+            32,
+            435,
+            760,
+            T("The system uses up to 128 GiB. Extra space stays unused.", "系统最多使用 128 GiB，超出部分将保留不用。"),
+            GUI_TEXT_SECONDARY,
+            0
+        );
         button(v, 32, 478, 120, BACK, T("Back", "上一步"));
-        next = T("Erase and install", "清除并安装");
+        next =
+            row->content == CONTENT_GAP ? T("Create and install", "创建并安装") : T("Erase and install", "清除并安装");
     }
     else if (a->page == PROGRESS)
     {
@@ -399,16 +467,101 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
         label(
             v,
             32,
-            215,
+            210,
             760,
-            T("Restart, then boot from the installed disk without the live drive.",
-              "重新启动后，请移除安装盘，从已安装的磁盘启动。"),
+            T("After shutdown, remove the live drive. Keep the installed disk first.",
+              "关机后移除安装盘。将已安装的磁盘排在系统盘首位。"),
             GUI_TEXT,
             0
         );
+        label(
+            v,
+            32,
+            248,
+            760,
+            T("No firmware loader was installed. Use the matching distro/kernel.bin.",
+              "未安装固件引导程序。请使用对应的 distro/kernel.bin。"),
+            GUI_TEXT,
+            0
+        );
+        const char* boot =
+#if defined(__x86_64__)
+            T("x86_64   BIOS boots kernel.bin as the first IDE drive.",
+              "x86_64   BIOS 从第一块 IDE 磁盘 kernel.bin 引导。");
+#elif defined(__i386__)
+            T("i386   BIOS boots kernel.bin as the first IDE drive.",
+              "i386   BIOS 从第一块 IDE 磁盘 kernel.bin 引导。");
+#elif defined(__aarch64__)
+            "aarch64   -M virt -cpu cortex-a57 -kernel kernel.bin";
+#elif defined(__arm__)
+            "arm32   -M virt -cpu cortex-a15 -kernel kernel.bin";
+#elif defined(__riscv)
+#if __riscv_xlen == 64
+            "rv64   -M virt -bios none -kernel kernel.bin";
+#else
+            "rv32   -M virt -bios none -kernel kernel.bin";
+#endif
+#elif defined(__loongarch__)
+            "loongarch64   -M virt -kernel kernel.bin";
+#elif defined(__mips__) && __SIZEOF_POINTER__ == 8
+            "mips64   -M malta -cpu MIPS64R2-generic -kernel kernel.bin";
+#elif defined(__mips__)
+            "mips   -M malta -kernel kernel.bin";
+#elif defined(__powerpc__)
+            "ppc   -M ppce500 -cpu e500v2_v22 -smp 1 -kernel kernel.bin";
+#else
+#error Unknown installer profile
+#endif
+        label(v, 32, 286, 760, boot, GUI_TEXT, 0);
+        if (a->selected < a->count && a->rows[a->selected].logical == 4096)
+        {
+            label(
+                v,
+                32,
+                324,
+                760,
+                T("Keep 4096-byte sectors. Use scripts/qemu_desktop.py with",
+                  "保留 4096 字节扇区。运行 scripts/qemu_desktop.py 并添加"),
+                GUI_TEXT,
+                0
+            );
+            label(
+                v,
+                32,
+                362,
+                760,
+                T("--storage nvme --sector-size 4096. See docs/INSTALLING.md.",
+                  "--storage nvme --sector-size 4096。详见 docs/INSTALLING.md。"),
+                GUI_TEXT,
+                0
+            );
+        }
+        else
+        {
+            label(
+                v,
+                32,
+                324,
+                760,
+                T("In a matching release, use the installed image as disk.img.",
+                  "使用相同版本的发行包时，请将已安装的磁盘映像用作 disk.img。"),
+                GUI_TEXT,
+                0
+            );
+            label(
+                v,
+                32,
+                362,
+                760,
+                T("Start with ./start.sh or start.cmd. See docs/INSTALLING.md.",
+                  "运行 ./start.sh 或 start.cmd。详见 docs/INSTALLING.md。"),
+                GUI_TEXT,
+                0
+            );
+        }
         if (a->error)
         {
-            label(v, 32, 267, 760, setup_event_text(a, a->error), GUI_ACCENT, 0);
+            label(v, 32, 400, 760, setup_event_text(a, a->error), GUI_ACCENT, 0);
         }
     }
     else if (a->page == FAILED)

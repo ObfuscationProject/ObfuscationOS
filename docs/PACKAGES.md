@@ -668,5 +668,6 @@ rescue tree get neither.
 
 - Package dependencies, configuration files outside the store, multiple
   active repositories, HTTPS in `pkg` and automatic revocation.
-- Partitioning: the installer formats the whole disk.
+- The console recovery installer still formats the whole disk. The
+  [graphical installer](INSTALLING.md) can also use or create a partition.
 - A run-time mount after formatting (install takes a reboot).

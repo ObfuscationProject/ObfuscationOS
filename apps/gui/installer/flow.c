@@ -18,6 +18,10 @@ void setup_init(struct setup* a, int first, const char* checkpoint)
             }
         }
         a->page = a->prefs.step = checkpoint[8] - '0';
+        if (a->page == KEYBOARD)
+        {
+            a->focus = FIELD;
+        }
         a->prefs.language = checkpoint[9] - '0';
         a->prefs.keyboard = checkpoint[10] - '0';
         a->prefs.zone = checkpoint[11] - '0';
@@ -96,13 +100,13 @@ static void select_row(struct setup* a, unsigned n)
         default:
             break;
     }
-    a->focus = NEXT;
+    a->focus = a->page == KEYBOARD ? FIELD : NEXT;
 }
 
 static void go(struct setup* a, enum page page)
 {
     a->page = page;
-    a->focus = NEXT;
+    a->focus = page == REVIEW || page == KEYBOARD ? FIELD : NEXT;
     a->typed[0] = 0;
     a->error = 0;
     a->show_log = 0;
@@ -129,6 +133,11 @@ static void log_event(struct setup* a, int event)
     }
 }
 
+int setup_matches(const struct setup* a)
+{
+    return a->page == REVIEW && a->selected < a->count && a->typed[0] && !strcmp(a->typed, a->rows[a->selected].target);
+}
+
 void setup_action(struct setup* a, int action)
 {
     if (action == SIZE)
@@ -149,6 +158,11 @@ void setup_action(struct setup* a, int action)
     }
     if (a->request.kind || a->fd >= 0 || a->page == PROGRESS || a->page == SCAN)
     {
+        return;
+    }
+    if (action == FIELD)
+    {
+        a->focus = FIELD;
         return;
     }
     if (action >= CHOICE)
@@ -213,9 +227,9 @@ void setup_action(struct setup* a, int action)
         case REVIEW:
         {
             const struct setup_reply* row = &a->rows[a->selected];
-            if (strcmp(a->typed, row->target))
+            if (!setup_matches(a))
             {
-                a->error = DENIED;
+                a->focus = FIELD;
                 break;
             }
             ask(a, SETUP_INSTALL);
@@ -258,11 +272,15 @@ void setup_key(struct setup* a, const gui_key* key)
         {
             ++i;
         }
-        a->focus = a->controls[(i + ((key->mods & GUI_MOD_SHIFT) ? a->total - 1 : 1)) % a->total].action;
+        do
+        {
+            i = (i + ((key->mods & GUI_MOD_SHIFT) ? a->total - 1 : 1)) % a->total;
+            a->focus = a->controls[i].action;
+        } while (a->page == REVIEW && a->focus == NEXT && !setup_matches(a));
     }
     else if (key->sym == GUI_KEY_ENTER && key->pressed == 1)
     {
-        setup_action(a, a->focus);
+        setup_action(a, a->focus == FIELD ? NEXT : a->focus);
     }
     else if (key->sym == GUI_KEY_ESCAPE)
     {
@@ -301,7 +319,7 @@ void setup_key(struct setup* a, const gui_key* key)
             a->typed[n] = key->utf8[0];
             a->typed[n + 1] = 0;
         }
-        a->focus = NEXT;
+        a->focus = FIELD;
         a->error = 0;
     }
 }
@@ -335,7 +353,7 @@ void setup_reply(struct setup* a, const struct setup_reply* r)
         return;
     }
     if (a->page == SCAN && r->event == TARGET && r->value == a->count && a->count < SETUP_MAX_ROWS
-        && r->state < STATE_COUNT && r->content < CONTENT_COUNT && !r->target[31] && !r->model[43])
+        && r->state < STATE_COUNT && r->content < CONTENT_COUNT && !r->target[31] && !r->model[sizeof(r->model) - 1])
     {
         a->rows[a->count++] = *r;
         return;

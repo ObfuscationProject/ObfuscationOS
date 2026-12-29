@@ -47,6 +47,7 @@ inline ok::Status describe(const drivers::Disk& disk, bool mounted, setup_disk& 
     out = {};
     out.sectors = geometry.block_count;
     out.mounted = mounted;
+    out.logical = disk.logical_bytes;
     if (disk.name.size() >= sizeof(out.name) || disk.source.size() >= sizeof(out.model))
     {
         return ok::Status::invalid_argument("installation drive name");
@@ -81,26 +82,15 @@ inline ok::Status describe(const drivers::Disk& disk, bool mounted, setup_disk& 
     }
     out.writable = 1;
     Partitions table;
-    if (!table.read(disk, boot))
+    if (!table.read(disk, boot, out.gpt))
     {
         out.invalid = 1;
         return {};
     }
     __builtin_memcpy(out.boot, boot.data(), sizeof(out.boot));
-    if (table.count && boot[450] == std::byte{0xee})
-    {
-        out.gpt_sector = disk.logical_bytes / 512;
-        if (!disk.device->read_blocks(out.gpt_sector, boot))
-        {
-            out.writable = 0;
-            return {};
-        }
-        __builtin_memcpy(out.gpt, boot.data(), sizeof(out.gpt));
-    }
     for (ok::usize j = 0; j < table.count; ++j)
     {
-        const auto& e = table.entries[j];
-        out.parts[out.count++] = {e.first, e.sectors, e.number, e.linux_data};
+        out.parts[out.count++] = table.entries[j];
     }
     return {};
 }

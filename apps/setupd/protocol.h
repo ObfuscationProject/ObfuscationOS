@@ -10,8 +10,7 @@
 #ifndef SETUP_BLOCKS
 #define SETUP_BLOCKS 16384
 #endif
-#define SETUP_BYTES (SETUP_BLOCK * SETUP_BLOCKS)
-#define SETUP_MAX_ROWS (34 * 129)
+#define SETUP_MAX_ROWS (34 * 130)
 
 enum setup_kind
 {
@@ -33,6 +32,7 @@ enum setup_content
     CONTENT_SYSTEM,
     CONTENT_EMPTY,
     CONTENT_PENDING,
+    CONTENT_GAP,
     CONTENT_COUNT
 };
 
@@ -81,7 +81,8 @@ struct setup_reply
     uint64_t sectors;
     uint32_t event, value, part, content, state;
     uint8_t ticket[16];
-    char target[32], model[44];
+    char target[32], model[42];
+    uint16_t logical;
 };
 
 int setup_parse(const void* bytes, size_t length, struct setup_request* out);

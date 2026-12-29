@@ -31,6 +31,7 @@ enum action
     SAVE,
     RESCAN,
     SKIP,
+    FIELD,
     CHOICE = 32
 };
 
@@ -66,6 +67,7 @@ struct setup
 
 void setup_init(struct setup* app, int first, const char* checkpoint);
 void setup_action(struct setup* app, int action);
+int setup_matches(const struct setup* app);
 void setup_key(struct setup* app, const gui_key* key);
 void setup_click(struct setup* app, int x, int y);
 void setup_reply(struct setup* app, const struct setup_reply* reply);

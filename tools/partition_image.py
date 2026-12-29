@@ -10,7 +10,7 @@ import uuid
 import zlib
 
 
-def pack(out: Path, volumes: list[Path], scheme: str, sector: int) -> list[tuple[int, int]]:
+def pack(out: Path, volumes: list[Path], scheme: str, sector: int, *, free_mib: int = 0) -> list[tuple[int, int]]:
     if scheme not in ("gpt", "mbr") or sector not in (512, 4096):
         raise ValueError("unsupported partition format or sector size")
     if not 1 <= len(volumes) <= (4 if scheme == "mbr" else 128):
@@ -25,7 +25,9 @@ def pack(out: Path, volumes: list[Path], scheme: str, sector: int) -> list[tuple
         length = size // sector
         extents.append((cursor, length))
         cursor += (length + alignment - 1) // alignment * alignment
-    total = cursor + alignment
+    if free_mib < 0:
+        raise ValueError("negative free space")
+    total = cursor + (1 + free_mib) * alignment
     boot = bytearray(sector)
     boot[510:512] = b"\x55\xaa"
     if scheme == "mbr" and total > 2**32:

@@ -17,15 +17,24 @@ if two have the same model and size.
    A whole drive has a name like `vdb`. A partition has a number after
    a dash, such as `nvme32n1-2`. Names can change when you move a drive.
    Virtio disks show the device type in place of a hardware model.
-4. **Whole disk** removes access to every partition and file on that drive.
-   **Empty partition** preserves the partition table and the other partitions.
-   An empty partition must already exist, be writable Linux data, contain only
-   zero bytes and have at least 64 MiB. This check can take time. Unallocated
-   space, a newly formatted filesystem and a partition with unrecognized data
-   do not count as empty. The live system is always in use.
+4. Choose how to use the space. Allow **128 MiB** for the system.
+
+   - **Whole disk** replaces all partitions and data with a GPT and one
+     Linux partition. Use a drive of at least **130 MiB** for the partition
+     and the space around it. This also works on a blank drive.
+   - **Empty** uses an existing writable Linux data partition. The installer
+     reads the entire partition to make sure it contains only zero bytes.
+     A formatted filesystem is already in use, even if it has no files.
+   - **Free space** creates a Linux partition in the largest suitable gap on
+     a GPT disk. The number in the name is the proposed partition number.
+     This option needs a free table entry and 128 MiB after alignment.
+     Existing partitions stay in place and keep their sizes and contents.
+
 5. Select **Review**. Read the warning and check the destination again.
-   Type its exact name, including any dash and partition number, then press
-   **Erase and install**. To change the destination, go back before confirming.
+   The cursor starts in the box. Type the exact name, including any dash
+   and partition number. Only a match enables **Erase and install** or
+   **Create and install** for free space. Press Enter to confirm. Go back
+   before confirming to change the destination.
 6. Keep power and both drives connected. The percentage is for the current
    phase. The installer checks the source, writes the system and reads it
    back. It gives no time estimate. **Show log** displays the steps and
@@ -33,14 +42,62 @@ if two have the same model and size.
    Move a previous log before saving another one. Take the log with you
    before removing the live drive.
 7. After **System verified and saved**, choose **Restart**. Remove the live
-   drive once the machine stops. Start the ordinary distribution kernel
-   with the installed drive first in the storage order. In a virtual machine
-   the operator switches the kernel and attached disks between boots.
+   drive once the machine stops. Follow [Starting the installed system](#starting-the-installed-system)
+   below. The installed disk needs a separate kernel.
 
 Use arrows to select, Tab or Shift+Tab to move between controls and Enter
 to activate the focused control. Escape goes back where possible or hides
 the log. F2 changes text size. F3 opens or closes the log. Ctrl+S saves it.
 Ctrl+Q closes the installer while no installation is running.
+
+## Starting the installed system
+
+Remove the live drive and its setup kernel. Keep the installed disk first
+among the system disks. The distribution kernel looks for Virtio, then NVMe,
+then AHCI. On a disk with several installed systems, it opens the most
+recently installed one. A restart may close the virtual machine.
+
+Use the **matching architecture and build**. Keep a backup of the original
+images. In a separate unpacked release directory, use the installed whole
+disk image as writable `disk.img` next to the matching `kernel.bin`. Run
+`./start.sh` on Unix or `start.cmd` on Windows. These launchers attach
+`disk.img` as Virtio with 512-byte logical sectors. Keep the same sector size
+as during installation. For 4096-byte sectors, use the local launcher below with
+`--storage nvme --sector-size 4096`.
+
+For a local build, set `ARCH` to the profile, `QEMU` to its full executable
+path and `DISK` to the existing installed whole disk image. From the source
+directory, run the following command for a debug build. Substitute `release`
+for `debug` for that mode. Keep `--rootfs` and `--disk` pointed at the same
+existing file and omit `--fresh`. Use `--storage nvme` or `--storage ahci`
+for the corresponding controller with ordinary 512-byte sectors.
+
+```sh
+python3 scripts/qemu_desktop.py --arch "$ARCH" --qemu "$QEMU" \
+  --kernel "build/$ARCH/debug/distro/kernel.bin" --rootfs "$DISK" --disk "$DISK"
+```
+
+The launcher supplies the following boot settings and the desktop devices.
+
+| Profile | Executable | How the separate kernel starts |
+| --- | --- | --- |
+| i386 | `qemu-system-i386` | PC BIOS boots the first IDE drive `kernel.bin` with `-boot c -cpu max` |
+| x86_64 | `qemu-system-x86_64` | PC BIOS boots the first IDE drive `kernel.bin` with `-boot c` |
+| aarch64 | `qemu-system-aarch64` | `-M virt -cpu cortex-a57 -kernel kernel.bin` |
+| arm32 | `qemu-system-arm` | `-M virt -cpu cortex-a15 -kernel kernel.bin` |
+| rv64 | `qemu-system-riscv64` | `-M virt -bios none -kernel kernel.bin` |
+| rv32 | `qemu-system-riscv32` | `-M virt -bios none -kernel kernel.bin` |
+| loongarch64 | `qemu-system-loongarch64` | `-M virt -kernel kernel.bin` with QEMU 9.1 or later |
+| mips | `qemu-system-mips` | `-M malta -kernel kernel.bin` |
+| mips64 | `qemu-system-mips64` | `-M malta -cpu MIPS64R2-generic -kernel kernel.bin` |
+| ppc | `qemu-system-ppc` | `-M ppce500 -cpu e500v2_v22 -smp 1 -accel tcg,thread=single -kernel kernel.bin` with QEMU 10.2 or later |
+
+**Firmware boot** is unavailable. No profile needs an MBR boot partition
+on the system drive. Both x86 releases use a separate BIOS disk built with
+the SDK's `boot/boot16.bin`. An x86_64 UEFI option would need a PE/COFF
+loader such as `EFI/BOOT/BOOTX64.EFI`, a supported kernel handoff and an
+EFI System Partition for that loader. The release and SDK supply no such
+loader or handoff. Copying `kernel.bin` to a FAT partition will not boot it.
 
 ## First start
 
@@ -82,14 +139,15 @@ service, an administrator can enable it later by removing
 
 ## Media and limits
 
-The installed filesystem is a fixed 64 MiB journalled ext4 volume. A larger
-destination keeps unused space beyond it. A whole-disk installation replaces
-the partition layout with the volume itself. It does not securely wipe old
-data. There is no resizing, partition creation or firmware bootloader setup.
-The kernel is supplied separately on all ten profiles. See [storage](STORAGE.md)
-for the primary MBR and GPT formats and [console recovery](PACKAGES.md#recovery-image-and-installer)
-for the package bootstrap tools. The signed I/O offset limit on i386, arm32,
-rv32, mips and ppc requires the **entire target disk** to be smaller than 2 GiB.
+The journalled ext4 filesystem fills its partition in 4 KiB blocks, up to
+**128 GiB** (1,024 groups of at most 128 MiB in the kernel's durable writer).
+Extra capacity in a larger partition stays unused. Newly created partitions
+start and end on 1 MiB boundaries. Whole-disk installs replace the layout.
+They do not securely wipe old data. The installer never moves or shrinks
+partitions to make room. See [storage](STORAGE.md) for GPT and MBR support
+and [console recovery](PACKAGES.md#recovery-image-and-installer) for the
+package bootstrap tools. The signed I/O offset limit on i386, arm32, rv32,
+mips and ppc requires the **entire target disk** to be smaller than 2 GiB.
 
 ## Building and checking the media
 
@@ -125,11 +183,17 @@ python3 scripts/test_setup.py --arch x86_64 --qemu "$QEMU" \
   --out "$EVIDENCE/setup-virtio"
 ```
 
-Repeat with a fresh output directory for `--partition mbr` and
-`--partition gpt`. On machines with PCI storage also exercise
-`--storage nvme` and `--storage ahci`. Check the offline choice and restart by hand. Interrupt a write on disposable media,
-then check for **Unfinished** and reinstall. Interrupt first start after
-each choice and during enrollment, then finish and log in again.
+Use a fresh output directory for each run. Test existing empty partitions
+with `--partition mbr` and `--partition gpt`. Use `--partition gap` to
+create one alongside existing data. On machines with PCI storage exercise
+`--storage nvme`, `--storage nvme --sector-size 4096` and `--storage ahci`.
+
+Check the offline choice and restart by hand. Interrupt a write on disposable
+media, then check for **Unfinished** and reinstall. Interrupt first start
+after each choice and during enrollment, then finish and log in again.
+On a larger disk, write enough files to use the second block group, sync,
+restart and read them back. Shut down cleanly before running `e2fsck -fn`
+on the extracted partition.
 
 For hosted references, set `OK_TEST_DESKTOP_HOST` to a matching
 `tools/build_desktop.py host` build and `OK_SETUP_PICTURES` to a new

@@ -4,8 +4,10 @@ The boot archive carries the external Virtio, NVMe and AHCI block modules.
 Boot checks writable disks in that order. PCI devices follow bus 0 slot
 and function order, then ascending active namespace ID or port number.
 An ext4 signature at byte 1080 identifies a candidate. On each disk a
-whole volume takes priority. Among Linux partitions the first marked
-installed system takes priority over the first ordinary ext4 candidate.
+whole volume takes priority. Among Linux partitions the newest marked installation takes priority
+over the first ordinary ext4 candidate. Installation order is a little-endian
+counter after `OK-ORDER` at byte 512. Older markers have order zero.
+Table order resolves ties.
 The boot probe skips unfinished installations. The kernel
 `Ext4FileSystem` validates it. A mount or replay failure stops selection.
 The release desktop also requires an executable `/init`. Discovery never
@@ -33,10 +35,11 @@ physical target before formatting or moving a disk.
 
 For each disk, probe the whole device first, then Linux data partitions in
 table order. `modules/boot/partitions.hpp` checks primary MBR entries (type
-0x83) and the primary GPT (revision 1, 92-byte header, up to 128 entries of
+0x83) and GPT (revision 1, 92-byte header, up to 128 entries of
 128 bytes, Linux filesystem GUID). It checks bounds and overlaps, verifies
-both primary GPT CRCs and skips read-only GPT partitions. There is no
-extended MBR traversal or automatic backup GPT repair. A partition view
+the header and entry array CRCs and skips read-only GPT partitions.
+On a failed primary validation it checks the secondary copy at the last
+native LBA. Boot never rewrites a table. There is no extended MBR traversal. A partition view
 bounds every transfer and translates the offset once. The filesystem sees
 512-byte sectors. Partition table LBAs use the device's native logical size.
 
@@ -61,16 +64,39 @@ records in `/run/setup-NN` and reuses the recovery raw nodes for the other
 writable, addressable disks. A fresh `/run/setup-live` identifies the live
 session. Ordinary installations expose no raw disk nodes.
 
-The native helper reads the same partition inventory that boot uses.
-It checks the selected media and table headers again after hashing the
-payload. A partition must be empty or have the installer's unfinished
-record. The helper flushes `OK-WRITING-1` in the reserved boot sector
-before changing other sectors. It flushes the volume and compares the
-SHA-256 of the complete readback with the checked desktop image, using
-the expected commit sector for that comparison. Only then does it write,
-flush and read back `OK-SYSTEM-1`. This ordering assumes atomic sector
-replacement and working device flushes. A power cut leaves the previous
-volume, an unfinished installation or a committed system. The payload
+Boot and the native helper share `modules/boot/partition_table.h`. The helper
+checks device size, reads the last sector, checks for EOF and rescans after
+hashing the payload. A different table, target or capacity invalidates the
+review. An existing partition must be writable Linux data and entirely empty
+or carry the unfinished record. A free-space choice takes the largest
+MiB-aligned GPT gap and the first unused slot. It preserves all occupied
+entries. A whole-disk choice makes a protective MBR and one Linux GPT
+partition. The helper marks the whole disk unfinished before replacing its
+layout and publishes the protective MBR last.
+
+Both new GPT copies have independent header CRCs and a checked entry-array
+CRC. The helper writes and verifies the backup array and header before the
+primary. If only the backup is valid, the primary goes first. An interruption
+during a gap install leaves the old table or a new table with an unfinished
+partition. Resuming a pending partition discovered through the backup
+restores the primary. Each table sector is flushed and read back. The helper
+checks the layout again after the filesystem writes, before publication.
+
+The 64 MiB `mkext4.py` desktop is the seed. Its file extents, checksums and
+UUID stay intact. The helper places the group-zero maps, inode table and
+internal journal beyond the seed so the primary descriptor table can grow.
+It builds 32-byte descriptors for up to 1,024 groups of at most 32,768
+blocks each (128 GiB). For a short last group it reduces the group span
+in multiples of eight blocks. Sparse backup groups get a superblock and
+descriptor table. Empty groups use ext4 lazy initialization, with an explicit
+final block bitmap. Journal sizes are 4 MiB below 512 MiB, 8 MiB from
+512 MiB, 16 MiB from 2 GiB and 32 MiB from 8 GiB. No free-space wipe runs.
+
+The helper flushes `OK-WRITING-1` before writing filesystem data. After
+flushing it regenerates the expected blocks and compares every written
+block, including zero-filled allocated blocks, while rechecking the seed
+SHA-256. It then publishes `OK-SYSTEM-1` with a flush and readback. This
+assumes atomic logical sector replacement and working device flushes. The
 digest checks integrity. Trust comes from the supplied installation media.
 
 ## PCI drivers and SDK limits

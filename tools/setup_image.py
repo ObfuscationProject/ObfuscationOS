@@ -2,6 +2,8 @@
 """Compose a live desktop with the checked journalled desktop as its payload."""
 import argparse
 import hashlib
+import struct
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +49,62 @@ def pack(source: Path, target: Path) -> None:
             raise ValueError("oversized desktop image")
         out.seek(0)
         out.write(digest.digest() + bitmap)
+
+
+def installed_offset(disk: Path, sector: int, partition: str | None, size: int) -> int:
+    last = disk.stat().st_size // sector - 1
+    with disk.open("rb") as stream:
+        boot = stream.read(sector)
+        if boot[510:512] != b"\x55\xaa":
+            raise ValueError("missing MBR signature")
+        if partition == "mbr":
+            start, count = struct.unpack_from("<II", boot, 454)
+            if boot[450] != 0x83 or start * sector != 1024**2 or count * sector != size:
+                raise ValueError("changed MBR")
+            return start * sector
+        if boot[450] != 0xee:
+            raise ValueError("missing protective MBR")
+        primary = None
+        for location, other in ((1, last), (last, 1)):
+            stream.seek(location * sector)
+            header = bytearray(stream.read(92))
+            crc, = struct.unpack_from("<I", header, 16)
+            struct.pack_into("<I", header, 16, 0)
+            if (header[:8] != b"EFI PART" or zlib.crc32(header) != crc
+                    or struct.unpack_from("<QQ", header, 24) != (location, other)):
+                raise ValueError("bad GPT header")
+            table, count, width, checksum = struct.unpack_from("<QIII", header, 72)
+            if (count, width) != (128, 128) or table != (2 if location == 1 else last - 16384 // sector):
+                raise ValueError("unexpected GPT layout")
+            stream.seek(table * sector)
+            entries = stream.read(count * width)
+            if zlib.crc32(entries) != checksum or (primary is not None and primary != entries):
+                raise ValueError("GPT copies differ")
+            primary = entries
+        index = int(partition == "gap")
+        start, end = struct.unpack_from("<QQ", primary, index * 128 + 32)
+        if (start * sector != (index + 1) * 1024**2 or (end + 1 - start) * sector != size
+                or any(primary[(index + 1) * 128:])):
+            raise ValueError("unexpected installed extent")
+        if index:
+            stream.seek(1024**2)
+            if stream.read(4096) != b"Z" * 4096:
+                raise ValueError("existing partition changed")
+        return start * sector
+
+
+def verify(source: Path, volume: Path) -> None:
+    """The installed group metadata differs, but the complete desktop must match."""
+    from rootfs_policy import Ext4
+    seed = Ext4(source.read_bytes(), journalled=True)
+    installed = Ext4(volume.read_bytes(), journalled=True)
+    paths = seed.paths()
+    if installed.paths() != paths:
+        raise ValueError("installed file inventory differs from the desktop")
+    for name, number in paths.items():
+        if (seed.metadata(number) != installed.metadata(number)
+                or seed.contents(number) != installed.contents(number)):
+            raise ValueError(f"installed file differs from the desktop: {name}")
 
 
 def live(tree: Path, image: Path) -> None:

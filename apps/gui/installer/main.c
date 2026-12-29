@@ -104,13 +104,14 @@ static void draw(void* user, gui_canvas* canvas)
     gui_chrome_draw(&app->chrome, canvas, canvas->width, canvas->height, NULL);
     setup_draw(&app->flow, canvas, 2, GUI_CONTENT_Y);
     gui_report(
-        "OK_INSTALL page=%d stage=%u percent=%u rows=%u error=%d saved=%d target=%s\n",
+        "OK_INSTALL page=%d stage=%u percent=%u rows=%u error=%d saved=%d matched=%d target=%s\n",
         app->flow.page,
         app->flow.stage,
         app->flow.percent,
         app->flow.count,
         app->flow.error,
         app->flow.saved,
+        setup_matches(&app->flow),
         app->flow.page == REVIEW ? app->flow.rows[app->flow.selected].target : "-"
     );
 }

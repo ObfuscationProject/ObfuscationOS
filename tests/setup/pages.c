@@ -44,10 +44,12 @@ static void pages(void)
     assert(a.page == DISKS);
     key(&a, GUI_KEY_DOWN);
     key(&a, GUI_KEY_ENTER);
-    assert(a.page == REVIEW);
+    assert(a.page == REVIEW && a.focus == FIELD && !setup_matches(&a));
     strcpy(a.typed, "vdb-1");
     key(&a, GUI_KEY_ENTER);
-    assert(!a.request.kind && a.error);
+    assert(!a.request.kind && !a.error && a.focus == FIELD);
+    setup_action(&a, NEXT);
+    assert(!a.request.kind);
     key(&a, GUI_KEY_ESCAPE);
     key(&a, GUI_KEY_ENTER);
     assert(!a.typed[0]);
@@ -80,6 +82,8 @@ static void pages(void)
     key(&a, GUI_KEY_ENTER);
     assert(a.request.kind == SETUP_REBOOT);
 
+    setup_init(&a, 1, "# setup 100000\n");
+    assert(a.page == KEYBOARD && a.focus == FIELD);
     setup_init(&a, 1, "# setup 412321\n");
     assert(a.page == LANGUAGE && !a.prefs.step);
     for (int i = 0; i < 4; ++i)
@@ -252,6 +256,7 @@ int main(int argc, char** argv)
                 a.page = a.show_log ? DONE : page;
                 a.first = page >= ZONE && page <= NETWORK;
                 a.error = page == FAILED ? WRITE_FAILED : 0;
+                a.focus = page == KEYBOARD || page == REVIEW ? FIELD : NEXT;
                 a.lines = 4;
                 for (unsigned i = 0; i < a.lines; ++i)
                 {
@@ -271,6 +276,49 @@ int main(int argc, char** argv)
                 if (argc == 3)
                 {
                     picture(&a, argv[2], names[page]);
+                }
+                if (page == DONE)
+                {
+                    a.rows[3].logical = 4096;
+                    setup_draw(&a, &canvas, 100, 110);
+                    assert(!a.clipped);
+                    if (argc == 3)
+                    {
+                        picture(&a, argv[2], "done-4k");
+                    }
+                    a.rows[3].logical = 512;
+                }
+                if (page == REVIEW)
+                {
+                    for (int i = 0; i < a.total; i++)
+                    {
+                        assert(a.controls[i].action != NEXT);
+                        key(&a, GUI_KEY_TAB);
+                        assert(a.focus != NEXT);
+                    }
+                    setup_click(&a, 720, 606);
+                    assert(!a.request.kind && a.focus == FIELD);
+                    strcpy(a.typed, a.rows[a.selected].target);
+                    setup_draw(&a, &canvas, 100, 110);
+                    assert(!a.clipped && setup_matches(&a) && a.controls[a.total - 1].action == NEXT);
+                    if (argc == 3)
+                    {
+                        picture(&a, argv[2], "confirmed");
+                    }
+                    a.focus = NEXT;
+                    key(&a, GUI_KEY_BACKSPACE);
+                    assert(!setup_matches(&a) && a.focus == FIELD);
+                    key(&a, GUI_KEY_ENTER);
+                    assert(!a.request.kind);
+                    a.typed[0] = 0;
+                    a.rows[3].content = CONTENT_GAP;
+                    setup_draw(&a, &canvas, 100, 110);
+                    assert(!a.clipped);
+                    if (argc == 3)
+                    {
+                        picture(&a, argv[2], "free-space");
+                    }
+                    a.rows[3].content = CONTENT_EMPTY;
                 }
             }
             a.page = DISKS;

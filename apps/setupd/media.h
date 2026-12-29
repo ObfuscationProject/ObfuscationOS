@@ -4,6 +4,7 @@
 #define SETUP_LIVE "OK-LIVE-1"
 #define SETUP_PENDING "OK-WRITING-1"
 #define SETUP_SYSTEM "OK-SYSTEM-1"
+#define SETUP_ORDER "OK-ORDER"
 #define SETUP_SESSION "/run/setup-live"
 #define SETUP_DISKS 34
 #define SETUP_PARTS 128
@@ -17,11 +18,12 @@ struct setup_extent
 
 struct setup_disk
 {
-    uint64_t sectors;
+    uint64_t sectors, order;
     uint32_t count, mounted, writable, invalid;
     char name[25], model[41];
     uint8_t boot[512], gpt[92];
-    uint32_t gpt_sector;
+    uint32_t logical;
+    struct setup_extent gap;
     struct setup_extent parts[SETUP_PARTS];
 };
 

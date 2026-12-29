@@ -12,13 +12,14 @@ import sys
 import time
 
 import desktop_session as ds
-from qemu_desktop import desktop_command, MMIO
+from qemu_desktop import desktop_command, MMIO, nvme_namespace
 from qemu_distro import disk_args, storage_options
 from test_desktop_apps import Guest
 from test_tablet_input import axis_value
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from partition_image import pack
+from setup_image import installed_offset, verify
 
 
 class SetupGuest(Guest):
@@ -30,6 +31,9 @@ class SetupGuest(Guest):
         if live:
             cmd.extend(item.replace("id=fsdisk", "id=targetdisk").replace("drive=fsdisk", "drive=targetdisk")
                        for item in disk_args(self.out / "target.img", args.storage, args.arch in MMIO, ()))
+        if args.sector_size == 4096:
+            drive = "targetdisk" if live else "fsdisk"
+            nvme_namespace(cmd, drive)
         return [*cmd, "-qmp", f"unix:{qmp_path},server=on,wait=off"], ()
 
     def expect(self, pattern: str) -> re.Match:
@@ -59,7 +63,7 @@ class SetupGuest(Guest):
         self.expect(r"OK_DESKTOP frame=1 surface=panel ")
 
 
-def install(g: SetupGuest, partition: bool):
+def install(g: SetupGuest, partition: str | None):
     g.desktop()
     g.expect(r"OK_INSTALL page=0 ")
     g.tap("q", "ctrl")
@@ -73,20 +77,24 @@ def install(g: SetupGuest, partition: bool):
     g.tap("ret")
     g.expect(r"OK_INSTALL page=7 .*rows=[2-9]")
     g.screendump("disks")
-    if partition:
+    steps = 2 if partition == "gap" else int(bool(partition))
+    for _ in range(steps):
         g.tap("down", delivered=("OK_INSTALL page=7 ", 1))
     g.tap("ret")
     target = g.expect(r"OK_INSTALL page=8 .*target=([a-z0-9-]+)\n")[1]
-    if target.endswith("-1") != partition:
+    if (steps and not target.endswith(f"-{steps}")) or (not steps and "-" in target):
         raise RuntimeError(f"unexpected reviewed destination {target}")
-    g.tap("ret")
-    g.expect(r"OK_INSTALL page=8 .*error=9 ")
+    g.tap("ret", delivered=("OK_INSTALL page=8 ", 1))
+    g.expect(r"OK_INSTALL page=8 .*error=0 .*matched=0 ")
     g.screendump("review")
     g.text(target, "OK_INSTALL page=8 ")
+    g.expect(r"OK_INSTALL page=8 .*matched=1 ")
+    g.screendump("confirmed")
     g.tap("ret")
     done = g.expect(r"OK_INSTALL page=(10|11) .*error=(\d+)")
     if done[1] != "10":
         raise RuntimeError(f"installation stopped with error {done[2]}")
+    g.screendump("boot-instructions")
     g.tap("f3", delivered=("OK_INSTALL page=10 ", 1))
     g.tap("s", "ctrl")
     g.expect(r"OK_INSTALL page=10 .*saved=2 ")
@@ -135,41 +143,48 @@ def main():
         parser.add_argument(f"--{option}", required=True, type=lambda path: Path(path).resolve())
     parser.add_argument("--arch", required=True)
     parser.add_argument("--timeout", default=900, type=int)
-    parser.add_argument("--partition", choices=("mbr", "gpt"))
+    parser.add_argument("--partition", choices=("mbr", "gpt", "gap"))
+    parser.add_argument("--sector-size", type=int, choices=(512, 4096), default=512)
     storage_options(parser, extras=False)
     args = parser.parse_args()
+    if args.sector_size == 4096 and args.storage != "nvme":
+        parser.error("the 4 KiB guest fixture uses --storage nvme")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     os.chdir(out)
     live, target, volume = out / "live.img", out / "target.img", out / "volume.img"
     shutil.copyfile(args.live.resolve(), live)
     ds.enable_reports(live)
-    with volume.open("xb") as file:
-        file.truncate(args.payload.stat().st_size)
-    offset = 0
-    if args.partition:
-        offset = pack(target, [volume], args.partition, 512)[0][0] * 512
+    size = 128 * 1024**2
+    if args.partition == "gap":
+        guard = out / "previous.img"
+        guard.write_bytes(b"Z" * 4096)
+        pack(target, [guard], "gpt", args.sector_size, free_mib=128)
+    elif args.partition:
+        with volume.open("xb") as file:
+            file.truncate(size)
+        pack(target, [volume], args.partition, args.sector_size)
     else:
-        volume.rename(target)
+        with target.open("xb") as file:
+            file.truncate(size + 2 * 1024**2)
     guest = SetupGuest(args, live, Path("live.qmp"), out, "live")
     try:
-        install(guest, bool(args.partition))
+        install(guest, args.partition)
     finally:
         guest.stop()
 
-    with target.open("rb") as written, args.payload.open("rb") as expected, volume.open("wb") as extracted:
+    offset = installed_offset(target, args.sector_size, args.partition, size)
+    with target.open("rb") as written, volume.open("wb") as extracted:
         written.seek(offset)
         if written.read(512) != b"OK-SYSTEM-1\0".ljust(512, b"\0"):
             raise RuntimeError("missing commit sector")
         written.seek(offset)
-        size = args.payload.stat().st_size
         for position in range(0, size, 65536):
             block = written.read(min(65536, size - position))
-            original = expected.read(len(block))
-            skip = 512 if not position else 0
-            if not block or block[skip:] != original[skip:]:
-                raise RuntimeError(f"installed data differ at block offset {position}")
+            if not block:
+                raise RuntimeError("short installed volume")
             extracted.write(block)
+    verify(args.payload, volume)
     subprocess.run(["e2fsck", "-fn", volume], check=True)
     ds.enable_reports(volume)
     with target.open("r+b") as disk, volume.open("rb") as source:

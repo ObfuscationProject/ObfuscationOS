@@ -165,6 +165,8 @@ local function define_app(name, login)
             add_includedirs(path.join(project, "lib", "netproto", "include"))
             add_files(path.join(project, "apps", "setupd", "protocol.c"),
                       path.join(project, "apps", "setupd", "install.c"),
+                      path.join(project, "apps", "setupd", "partition.c"),
+                      path.join(project, "apps", "setupd", "volume.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"),
                       path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "init", "native_control_client.c"),

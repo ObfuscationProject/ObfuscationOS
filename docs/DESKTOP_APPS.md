@@ -25,6 +25,8 @@ Its pages and first-start screens share `apps/gui/installer`. The window
 runs as the live user. Only `setupd` opens the raw installation targets.
 The fixed local protocol has no caller-supplied paths or write offsets.
 Installation requires a fresh list ticket and the exact displayed name.
+Review focuses the confirmation field. Until the name matches, the install
+button is disabled and skipped by Tab. Free space creates a GPT partition.
 On the installed image only the greeter can save first-start choices.
 
 ## Processes
