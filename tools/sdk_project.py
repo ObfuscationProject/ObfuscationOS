@@ -20,8 +20,10 @@ TEMPLATES = ("console", "window", "window-cpp", "port")
 BUILTINS = {"cd", "exit", "echo", "help", "jobs", "fg", "bg"}
 COMPILER_HEADERS = {"stddef.h", "stdarg.h", "stdbool.h", "stdalign.h", "stdatomic.h", "limits.h",
                     "float.h", "iso646.h", "stdnoreturn.h", "stdint.h", "varargs.h"}
-LICENSE = re.compile(r"(?:MIT|ISC|X11|Zlib|BSD-[23]-Clause|Apache-2\.0|MPL-2\.0|Unlicense|0BSD|"
-                     r"A?GPL-[23]\.0-(?:only|or-later)|LGPL-(?:2\.1|3\.0)-(?:only|or-later)|LicenseRef-[\w.-]+)")
+LICENSE_ID = (r"(?:MIT|ISC|X11|Zlib|BSD-[23]-Clause|Apache-2\.0|MPL-2\.0|Unlicense|0BSD|"
+              r"blessing|Vim|PSF-2\.0|Unicode-DFS-2016|FTL|GPL-3\.0-or-later WITH GCC-exception-3\.1|"
+              r"A?GPL-[23]\.0-(?:only|or-later)|LGPL-(?:2\.1|3\.0)-(?:only|or-later)|LicenseRef-[\w.-]+)")
+LICENSE = re.compile(rf"{LICENSE_ID}(?: (?:AND|OR) {LICENSE_ID})*")
 
 
 def new(root: Path, arch: str, name: str, template: str, system: str, directory: Path) -> None:
@@ -108,8 +110,15 @@ def validate(project, arch, surface):
     if system == "recipe":
         ports = project["archives"]
         for port in ports:
-            okpkg.check_identity(port["name"], port["version"], arch, "store")
+            # Upstream identities (e.g. lua-compat-5.3 and dated PEMs) are not package filenames.
+            if (not re.fullmatch(r"[a-z0-9][a-z0-9+_.-]{0,30}", port["name"])
+                    or not re.fullmatch(r"[0-9][A-Za-z0-9+_.-]{0,63}", port["version"])
+                    or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._+-]*", port["archive"])
+                    or port.get("kind", "tar") not in ("tar", "file")
+                    or ("source_dir" in port and port.get("kind") == "file")):
+                raise ValueError("invalid upstream archive identity or kind")
         if (not ports or not Path("recipe.py").is_file() or len({p["name"] for p in ports}) != len(ports)
+                or len({p["archive"] for p in ports}) != len(ports)
                 or any(not LICENSE.fullmatch(p["license"]) or not re.fullmatch("[a-f0-9]{64}", p["sha256"]) for p in ports)
                 or any(ports[0][key] != project[key] for key in ("name", "version", "license"))):
             raise ValueError("invalid recipe, source pins or licences")
@@ -207,6 +216,10 @@ def build(root, sdk, tools, clang, project, out, archives, package):
     arch = sdk["arch"]
     name = project["name"]
     filename = okpkg.package_filename(name, project["version"])
+    inputs = {"name": name, "version": project["version"], "license": project["license"],
+              "app_json_sha256": app_sdk.digest(Path("app.json"))}
+    if project["system"] == "recipe":
+        inputs.update(recipe_sha256=app_sdk.digest(Path("recipe.py")), archives=project["archives"])
     out.mkdir(parents=True, exist_ok=True)
     commands = []
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -227,6 +240,8 @@ def build(root, sdk, tools, clang, project, out, archives, package):
             blob = pack(root, project, arch, files, temp / "stage")
             okpkg.admit_bytes("package", blob)
             record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, archives])
+            record["app_sdk"] = app_sdk.package_target(sdk)
+            record["project"] = inputs
             okpkg.check_producer(filename, blob, record)
         products = {}
         for cmd in project["exports"]:

@@ -72,6 +72,7 @@ def generate(root: Path, sdk: dict, nm: str) -> None:
                     "manifest": ["name", "version", "arch", "layout", "summary?", "dir|file|symlink*", "export*", "end"],
                     "row": "pkg name version layout filename size sha256", "signature": "ed25519 key-id signature",
                     "producer": ["sha256", "build_roots"], "layout": "store", "entries": okpkg.FILES_MAX,
+                    "app_sdk": sorted(app_sdk.package_target(sdk)),
                     "payload": okpkg.PAYLOAD_MAX, "component": okpkg.COMPONENT_MAX, "path": okpkg.PATH_MAX,
                     "manifest_bytes": okpkg.MANIFEST_MAX, "rows": okpkg.ROWS_MAX, "index_bytes": okpkg.INDEX_MAX}
     }

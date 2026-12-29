@@ -20,11 +20,17 @@ def unpack(port: dict, archives: Path, work: Path) -> Path:
     name = port["archive"]
     if Path(name).name != name or name in ("", ".."):
         raise ValueError(f"invalid archive name: {name}")
-    top = port["name"] + "-" + port["version"]
+    top = port.get("source_dir", port["name"] + "-" + port["version"])
+    if not top or Path(top).name != top or top == ".." or "\\" in top:
+        raise ValueError(f"invalid source directory: {top}")
     archive = work / name
-    shutil.copyfile(archives / name, archive)
+    with (archives / name).open("rb") as source, archive.open("xb") as output:
+        shutil.copyfileobj(source, output)
     if app_sdk.digest(archive) != port["sha256"]:
         raise ValueError(f"archive checksum mismatch: {name}")
+    if port.get("kind") == "file":
+        os.utime(archive, (app_build.SOURCE_DATE_EPOCH,) * 2)
+        return archive
     dest = work / "source"
     total = 0
     with tarfile.open(archive) as stream:

@@ -101,7 +101,7 @@ def bind(root: Path) -> dict:
         return driver
     env = os.environ
     sdk = app_sdk.admit(root, env["OK_APP_SHA256"], env["OK_APP_ARCH"], env["OK_APP_MODE"],
-                        app_sdk.INTERFACE, env.get("OK_APP_KERNEL_SHA256"))
+                        app_sdk.INTERFACE, env.get("OK_APP_KERNEL_SHA256"), env.get("OK_APP_TARGET_RELEASE"))
     clang = env.get("OK_APP_PPC_CLANG")
     driver = app_build.profile(root, sdk, Path(env["OK_APP_TOOLCHAIN"]).resolve(),
                                Path(clang) if clang else None, Path.cwd())

@@ -184,6 +184,7 @@ def run(root: Path, sdk: dict, args) -> None:
         blob = okpkg.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
         okpkg.admit_bytes("package", blob)
         record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
+        record["app_sdk"] = app_sdk.package_target(sdk)
         okpkg.check_producer(filename, blob, record)
         publish(out, filename, blob, record, {stage / "bin" / name: out / "bin" / name})
     print(f"{filename} {record['sha256']}")

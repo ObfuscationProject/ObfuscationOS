@@ -65,6 +65,13 @@ xmake is optional for this workflow.
 
 ### Existing projects
 
+For an independent repository copy `sdk/templates/repository/` from the
+export, including its hidden workflow directory. Its README describes the
+offline inputs, one-profile build and serial ten-profile build. The
+[store examples](STORE.md#external-lua-and-nano-recipes) are ready to copy
+beside the build script. A package build consumes the application SDK alone.
+The SDK producer has already checked the matching Kernel SDK.
+
 Use `oksdk new demo --template port --system cmake` and put the trusted
 existing project in `demo/upstream`. Choose `autoconf` for a release tree
 with an executable configure or `make` for a Makefile. Set `program` to the
@@ -79,8 +86,9 @@ for independent pinned archives and dependencies.
 Alternatively use the export's `cross/toolchain.cmake` with
 `-DCMAKE_TOOLCHAIN_FILE=`, `cross/meson.ini` as the Meson cross file
 (with @DIRNAME@ support), or include `cross/xmake.lua` for the okgui
-package. Use bin/ok-cc, bin/ok-c++, bin/ok-ar and bin/ok-ranlib for
-target tools. Clear PKG_CONFIG_PATH and set PKG_CONFIG_LIBDIR to the
+package. Use bin/ok-cc, bin/ok-c++, bin/ok-ar, bin/ok-ranlib, bin/ok-strip,
+bin/ok-nm, bin/ok-readelf, bin/ok-objcopy and bin/ok-objdump for target
+tools. Clear PKG_CONFIG_PATH and set PKG_CONFIG_LIBDIR to the
 absolute `cross/pkgconfig` directory for okgui and image. The wrappers
 select the same compiler, headers, startup files, link script, supplements
 and personality marker as oksdk. They verify the SDK on standalone use.
@@ -167,7 +175,7 @@ xmake build -P . -j2
 for name in hello button welcome notes pictures network gallery; do
     sdk check "build/bin/sdk-$name"
 done
-sdk pkg inspect build/repo/sdk-welcome-1.0.okpkg
+sdk pkg inspect "build/repo/sdk-welcome-1.0$(sdk pkg extension)"
 ```
 
 Verify the archive checksum **before unpacking or running any SDK code**.
@@ -235,7 +243,7 @@ follow the manual staging instructions below.
 The rule rechecks the SDK on every build. Omit `gui` for a console application.
 The target name is also the package name and exported command. Use lowercase
 letters, digits, `+`, `-` and `_`, starting with a letter or digit. Keep the
-complete `NAME-VERSION.okpkg` filename within 31 bytes.
+complete filename including the suffix from `sdk pkg extension` within 31 bytes.
 
 The rule and `sdk build` compile GUI C sources with `-std=c11` and
 `-D_POSIX_C_SOURCE=200809L`. They map absolute source directories to
@@ -316,6 +324,27 @@ interface is available independently.
 
 ## Check and sign a repository
 
+Use the SDK for the **destination** release. Its `manifest.json` field
+`target_release` matches `VERSION_ID` in the image's `/etc/os-release`.
+Set `OK_APP_TARGET_RELEASE` to the version you intend to deploy or pass
+`--target-release` to an oksdk project command. A mismatch stops the
+build. `sdk verify` prints the release alongside the application interface.
+
+To check a package made by another SDK, set the destination SDK variables
+as above. Supply the producer's original trusted private record.
+
+```sh
+oksdk check-package "$PACKAGE" --record "$PRODUCER_RECORD"
+```
+
+The host checks the package hash, producer paths, guest format and target
+identity. Older exports for the same release and application contract can
+have different hashes. See [the compatibility rule](SDK_INTERFACE.md).
+`oksdk repo build` and both SDK signing commands also check the records.
+Keep the catalogue private. Store packages and signed indexes retain their
+existing byte format. The guest enforces its architecture and signer policy
+and has no access to the private SDK records.
+
 The guest verifies the signature on `INDEX`, which binds each package's name,
 size and SHA-256. There is no separate per-package signature. To try signing
 locally with a new disposable key, run the following in the example project.
@@ -378,7 +407,7 @@ See [store launchers](PACKAGES.md#store-launcher-entries) for the declaration li
 To package extra data, stage your own directory with `bin/NAME` mode 0755,
 data files and applicable licence notices. Run `sdk check` on every program,
 then use `sdk pkg pack --name NAME --version 1.0 --layout store --arch
-"$OK_APP_ARCH" --root STAGE --export bin/NAME --out REPO/NAME-1.0.okpkg
+"$OK_APP_ARCH" --root STAGE --export bin/NAME --out "REPO/NAME-1.0$(sdk pkg extension)"
 --record RECORD --build-root BUILD`. Repeat `--build-root` for all source
 and build directories. See [PACKAGES](PACKAGES.md) for size limits,
 catalogues, key admission and installation. Welcome also includes its launcher declaration. Review the component licences and source distribution
@@ -397,7 +426,7 @@ python3 -IB /trusted/app_sdk.py --sdk "$OK_APP_SDK" --sha256 "$OK_APP_SHA256" \
 ```
 
 The same check is available as `app_sdk.admit(directory, sha256, arch, mode,
-interface, kernel_sha256=None)` with a `pathlib.Path` directory. It returns
+interface, kernel_sha256=None, target_release=None)` with a `pathlib.Path` directory. It returns
 the manifest or raises an error. Set `OK_APP_KERNEL_SHA256` or supply
 `--kernel-sha256` to require the exact Kernel SDK used for a particular image.
 No Kernel SDK files are needed on the application build machine.
@@ -412,6 +441,10 @@ No Kernel SDK files are needed on the application build machine.
   pins where applicable. Admission checks the source SHA-256 format and
   matches libgcc and libstdc++ versions to the toolchain and C++ records,
   respectively. Licence files are under `sysroot/usr/share/licenses`.
+  The `gcc` directory contains the GPL and Runtime Library Exception for
+  libgcc and the optional C++ runtime. The GCC source pin identifies the
+  corresponding upstream release. The selected archive's bytes have their
+  own hash in `files`.
   The FreeType directory must contain both `LICENSE.TXT` and `FTL.TXT`.
 - The driver and toolchain records contain ABI flags, target triple, link
   layout, compiler version and tool hashes. Admission requires the target's

@@ -428,10 +428,11 @@ jobs:
           out=build/$ARCH/debug
           qemu=qemu-system-x86_64
           if [[ $ARCH == arm32 ]]; then qemu=qemu-system-arm; fi
-          for package in build/store/packages/*.okpkg; do
+          suffix=$(python3 -IB tools/okpkg.py extension)
+          for package in build/store/packages/*"$suffix"; do
             python3 -B scripts/test_store_package.py --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
               --kernel "$out/distro/kernel.bin" --rootfs "$out/rootfs.ext4.img" --packages-build "$pkg" \
-              --package "$package" --out "build/store-gate/$(basename "$package" .okpkg)"
+              --package "$package" --out "build/store-gate/$(basename "$package" "$suffix")"
           done
       - uses: actions/upload-artifact@v4
         if: always()
@@ -541,9 +542,10 @@ jobs:
             --userland_manifest_sha256=$(pin $ports/busybox-x86_64-debug)
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
+          suffix=$(python3 -IB tools/okpkg.py extension)
           python3 -B scripts/test_python_package.py --arch x86_64 --qemu $TOOLCHAIN/bin/qemu-system-x86_64 \
             --kernel $out/distro/kernel.bin --rootfs $out/rootfs.ext4.img --packages-build $ports/packages-x86_64-debug \
-            --package $ports/python-x86_64-debug/packages/python-*.okpkg --timeout 900 --out $out/python-gate
+            --package $ports/python-x86_64-debug/packages/python-*"$suffix" --timeout 900 --out $out/python-gate
       - name: Upload port build manifests and guest receipt
         if: always()
         uses: actions/upload-artifact@v4
@@ -770,10 +772,11 @@ jobs:
           install -m 644 app-sdk/examples/app-sdk/* project/
           cd project
           xmake build -P . -j2
+          suffix=$(sdk pkg extension)
           for name in sdk-button sdk-hello sdk-welcome sdk-notes sdk-pictures sdk-network sdk-gallery; do
             sdk check "build/bin/$name"
-            sdk pkg inspect "build/repo/$name-1.0.okpkg"
-            test -s "build/records/$name-1.0.okpkg.json"
+            sdk pkg inspect "build/repo/$name-1.0$suffix"
+            test -s "build/records/$name-1.0$suffix.json"
           done
       - name: Native application model tests
         if: matrix.arch == 'x86_64'
