@@ -5,12 +5,12 @@ In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S t
 Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.	按 Ctrl+C 复制，按 Ctrl+V 粘贴。在终端中使用这两个快捷键时还要按住 Shift。
 Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.	按 Ctrl+空格键切换拼音输入法。输入拼音后按空格键选择第一个候选字。
 Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.	打开设置更改语言、壁纸或密码。使用电源菜单锁屏、注销或关机。
-On the native desktop, tap Super for the launcher. Use Super+P for the panel. Move with Tab or the arrows, choose with Enter and go back with Esc.	在原生桌面上，轻按 Super 打开启动器，按 Super+P 打开面板。用 Tab 或方向键移动，按回车键选择，按 Esc 返回。
+On the native desktop, tap Super for the launcher. Press Super+P for the panel. Move with Tab or the arrows, choose with Enter and go back with Esc. Super+L requests a lock even while a program is starting.	在原生桌面上，轻按 Super 打开启动器，按 Super+P 打开面板。用 Tab 或方向键移动，按回车键选择，按 Esc 返回。即使程序正在启动，也可按 Super+L 请求锁屏。
 Right-click a program or press Shift+F10 in the launcher to pin it. Use its panel menu to move the pin, reopen a recent file or move a window to another desktop. Click the clock for the calendar.	右键点击程序，或在启动器中按 Shift+F10，将程序固定到面板。用面板菜单调整顺序、打开最近的文件或将窗口移到其他桌面。点击时钟查看日历。
-Hold Alt and press Tab to preview windows. Shift reverses the order. Release Alt to switch or press Esc to cancel. Super+D hides and restores windows.	按住 Alt 并按 Tab 预览窗口，同时按 Shift 可反向选择。松开 Alt 切换窗口，按 Esc 取消。按 Super+D 隐藏或恢复窗口。
-Use the desktop number on the panel to switch desktops. In a window menu, choose On all desktops to keep that window visible everywhere.	点击面板上的桌面编号切换桌面。在窗口菜单中选择在所有桌面显示，窗口就会一直可见。
+Hold Alt and press Tab to preview windows. Shift reverses the order. Take as long as you need. Release Alt to switch or press Esc to cancel. Super+D restores only the windows it hid.	按住 Alt 并按 Tab 预览窗口，同时按 Shift 可反向选择。按住 Alt 可一直预览，松开 Alt 切换窗口，按 Esc 取消。按 Super+D 显示桌面，再按一次只恢复由它隐藏的窗口。
+Click the desktop number or scroll over it to switch desktops. This closes the current menu. In a window menu, choose On all desktops to keep that window visible everywhere.	点击面板上的桌面编号或在编号上滚动滚轮可切换桌面，同时关闭当前菜单。在窗口菜单中选择在所有桌面显示，窗口就会一直可见。
 Print requests a screenshot. Add Alt for the active window or Shift for an area. If a program has focus, confirm the request in the desktop prompt.	按 Print 请求截图，同时按 Alt 截取当前窗口，按 Shift 截取区域。程序有焦点时，请在桌面提示中确认。
 Super+Up maximises and Super+Down restores. Side and corner shortcuts request a size. Drag to an edge for a guide. The window service controls the final position.	按 Super+上 最大化，按 Super+下 还原。半屏和四角快捷键请求调整大小。拖到边缘可查看位置提示。最终位置由窗口服务决定。
 In Settings, open Desktop keys to set two to eight desktops, reduce motion, enlarge text or raise contrast. Reopen programs for larger text.	在设置中打开桌面与快捷键，可设置二至八个桌面、减少动态效果、放大文字或提高对比度。重新打开程序可使用大号文字。
-To change a shortcut, select its row, press Enter and type a new shortcut. The list at the end of this guide shows the bindings when you opened Help.	要更改快捷键，请选择对应行，按回车键后输入新快捷键。指南末尾列出打开帮助时的快捷键。
+To change a shortcut, select its row, press Enter and type a new shortcut. Settings warns you if the shortcut is taken or the key is unsupported. The list below shows the bindings when you opened Help.	要更改快捷键，请选择对应行，按回车键后输入新快捷键。如果快捷键已被占用或按键不受支持，设置会给出提示。下方列出打开帮助时的快捷键。
 Press Ctrl+Q to close this guide.	按 Ctrl+Q 关闭本指南。

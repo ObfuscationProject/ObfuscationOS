@@ -142,7 +142,7 @@ struct desktop
     struct sc_call call, appearance;
     char reported[SS_LOOK_SIZE];
 #ifdef OK_GUI_NATIVE
-    int control, pending, entry;
+    int control, pending, entry, lock_queued;
     dk_spaces spaces;
     dk_sheet sheet;
     gui_shortcuts keys;
@@ -150,7 +150,7 @@ struct desktop
     char document[GUI_RECENT_PATH], key_path[108];
     int key_listener, key_fd, zone, hover_x, local_switch;
     unsigned access;
-    uint32_t key_pid, hover;
+    uint32_t key_pid, hover, switch_origin;
     uint64_t hover_due, preview_due, key_due;
     struct native_fault event;
     size_t received;
@@ -227,6 +227,7 @@ static void close_popups(struct desktop* d)
 #ifdef OK_GUI_NATIVE
     close_surface(d, SURFACE_SHEET);
     d->preview_due = d->hover_due = 0;
+    d->switch_origin = d->hover = 0;
     d->zone = d->local_switch = 0;
     d->keys.super_down = 0;
 #endif
@@ -493,6 +494,17 @@ static void surface_cancel(void* user)
 
 #ifdef OK_GUI_NATIVE
 static void panel_leave(void* user);
+
+static void surface_key_cancel(void* user)
+{
+    struct surface* s = user;
+    struct desktop* d = s->desktop;
+    d->keys.super_down = 0;
+    if (s->kind == SURFACE_SHEET && d->local_switch)
+    {
+        close_popups(d);
+    }
+}
 #endif
 
 static int open_surface(struct desktop* d, int kind, const gui_layer_options* options)
@@ -501,6 +513,7 @@ static int open_surface(struct desktop* d, int kind, const gui_layer_options* op
         .draw = draw,
 #ifdef OK_GUI_NATIVE
         .leave = panel_leave,
+        .key_cancel = surface_key_cancel,
 #endif
         .key = surface_key,
         .pointer_button = surface_button,
@@ -751,9 +764,32 @@ static const char* program_id(const struct desktop* d, int entry)
                                                   : "-";
 }
 
+#ifdef OK_GUI_NATIVE
+static int launching(const struct desktop* d)
+{
+    return d->pending == NATIVE_RUN || d->pending == NATIVE_DOCUMENT;
+}
+
+static void launch_busy(struct desktop* d)
+{
+    notify(
+        d,
+        gui_text("Session", "会话"),
+        gui_text("A program is starting. Try again shortly.", "程序正在启动，请稍后重试。")
+    );
+}
+#endif
+
 static void program_failed(struct desktop* d, int entry, const char* en, const char* zh, int code)
 {
     char body[160];
+#ifdef OK_GUI_NATIVE
+    if (code == EBUSY && launching(d))
+    {
+        launch_busy(d);
+        return;
+    }
+#endif
     if (entry < 0)
     {
         return;
@@ -769,7 +805,7 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
 static int ending(const struct desktop* d)
 {
 #ifdef OK_GUI_NATIVE
-    return d->waiting || d->leaving || d->pending;
+    return d->waiting || d->leaving || d->lock_queued || (d->pending && !launching(d));
 #else
     return d->waiting || d->leaving || (d->call.fd >= 0 && d->call.request != SC_LOCK);
 #endif
@@ -778,6 +814,10 @@ static int ending(const struct desktop* d)
 #ifdef OK_GUI_NATIVE
 static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
 {
+    if (d->pending)
+    {
+        return EBUSY;
+    }
     struct native_command command = {.action = action, .shot = shot};
     if (action == NATIVE_RUN || action == NATIVE_DOCUMENT)
     {
@@ -792,7 +832,11 @@ static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
     {
         return ENOTCONN;
     }
-    ssize_t n = write(d->control, &command, sizeof(command));
+    ssize_t n;
+    do
+    {
+        n = write(d->control, &command, sizeof(command));
+    } while (n < 0 && errno == EINTR);
     if (n != sizeof(command))
     {
         if (n > 0)
@@ -985,6 +1029,11 @@ static void session_reply(struct desktop* d)
             program_failed(d, d->entry, "It did not start (error %d).", "没有启动（错误 %d）。", EIO);
         }
         gui_report("OK_DESKTOP start=%s result=%d\n", program_id(d, d->entry), reply == '+' ? 0 : EIO);
+        if (d->lock_queued)
+        {
+            d->lock_queued = 0;
+            ask_session(d, SC_LOCK);
+        }
         return;
     }
     enum sc_request request = action == NATIVE_LOCK     ? SC_LOCK
@@ -1077,6 +1126,21 @@ static void choose_power(struct desktop* d, int what)
     {
         return;
     }
+#ifdef OK_GUI_NATIVE
+    if (launching(d))
+    {
+        close_popups(d);
+        if (what == DK_LOCK)
+        {
+            d->lock_queued = 1;
+        }
+        else
+        {
+            launch_busy(d);
+        }
+        return;
+    }
+#endif
     if (what == DK_LOCK)
     {
         close_popups(d);
@@ -1175,7 +1239,8 @@ static void surface_key(void* user, const gui_key* key)
         if (action >= 0)
         {
             perform(d, action, 0);
-            if (action == GUI_SC_NEXT || action == GUI_SC_PREVIOUS)
+            if ((action == GUI_SC_NEXT || action == GUI_SC_PREVIOUS) && d->surfaces[SURFACE_SHEET].layer
+                && d->sheet.kind == DK_SWITCH)
             {
                 d->local_switch = key->mods & (GUI_MOD_SUPER | GUI_MOD_ALT | GUI_MOD_CTRL);
                 if (!d->local_switch)
@@ -1353,7 +1418,12 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
     if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE)
     {
         uint32_t id = d->visible.id[task], state = d->visible.state[task];
-        if (dk_find_task(&d->panel, id) < 0)
+#ifdef OK_GUI_NATIVE
+        int i = local_task(d, id);
+#else
+        int i = dk_find_task(&d->panel, id);
+#endif
+        if (i < 0)
         {
             return;
         }
@@ -1361,7 +1431,6 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
 #ifdef OK_GUI_NATIVE
         if (button == 0x111u)
         {
-            int i = dk_find_task(&d->panel, id);
             program_menu(d, task_entry(d, i), i, x);
             return;
         }
@@ -1534,6 +1603,13 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             int hit = dk_notice_hit(x, y);
             int previous = d->notice.pressed;
             d->notice.pressed = pressed ? hit : DK_NONE;
+#ifdef OK_GUI_NATIVE
+            if (!pressed && hit == DK_REOPEN && hit == previous && launching(d))
+            {
+                launch_busy(d);
+                break;
+            }
+#endif
             if (!pressed && hit && hit == previous
                 && !(hit == DK_REOPEN && (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)))
             {
@@ -1700,10 +1776,21 @@ static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, cons
         if (!dk_here(&d->spaces, i))
         {
             state |= DK_OTHER_DESKTOP;
+            if (dk_visibility(&d->spaces, i, state) < 0)
+            {
+                gui_shell_minimize(d->shell, id);
+            }
         }
-        else if (state & GUI_TOPLEVEL_ACTIVATED)
+        else
         {
-            d->spaces.focus[d->spaces.current] = id;
+            if (!(state & GUI_TOPLEVEL_MINIMIZED))
+            {
+                d->spaces.tasks[i].hidden = 0;
+            }
+            if (state & GUI_TOPLEVEL_ACTIVATED)
+            {
+                d->spaces.focus[d->spaces.current] = id;
+            }
         }
     }
 #endif
@@ -1729,6 +1816,14 @@ static void toplevel_done(void* user)
     struct desktop* d = user;
     d->listed = 1;
 #ifdef OK_GUI_NATIVE
+    if (d->switch_origin)
+    {
+        int current = active_task(d);
+        if (current < 0 || d->panel.tasks[current].id != d->switch_origin)
+        {
+            close_popups(d);
+        }
+    }
     if (d->shell && d->surfaces[SURFACE_PANEL].layer)
     {
         int idle = !d->overflow;
@@ -1755,7 +1850,7 @@ static void toplevel_removed(void* user, uint32_t id)
     {
         dk_spaces_remove(&d->spaces, i, id);
     }
-    if (d->surfaces[SURFACE_SHEET].layer && d->sheet.target == id)
+    if (d->surfaces[SURFACE_SHEET].layer && (d->sheet.target == id || d->switch_origin == id))
     {
         close_popups(d);
     }
@@ -2152,8 +2247,8 @@ static void tick(void* user)
     if (d->hover_due && ms >= d->hover_due)
     {
         d->hover_due = 0;
-        int index = dk_find_task(&d->panel, d->hover);
-        if (index >= 0 && dk_here(&d->spaces, index) && !ending(d))
+        int index = local_task(d, d->hover);
+        if (index >= 0 && !ending(d))
         {
             preview_task(d, index, d->hover_x, 0);
         }

@@ -90,6 +90,7 @@ typedef struct gui_layer_handlers
     gui_ui* widgets; /* content cursor hints */
 #ifdef OK_GUI_NATIVE
     void (*leave)(void* user);
+    void (*key_cancel)(void* user);
     int (*text_state)(void* user, gui_text_state* out);
     void (*text_edit)(void* user, const gui_text_edit* edit);
 #endif

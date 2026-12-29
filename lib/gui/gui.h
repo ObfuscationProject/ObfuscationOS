@@ -947,6 +947,24 @@ int gui_chrome_hit(int width, int x, int y);
     /* Also reports whether rename succeeded, even on a later sync error. */
     int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced);
 
+    /* Prepare replacement values from the current file while holding its lock. */
+    typedef struct gui_settings_view gui_settings_view;
+
+    typedef struct gui_settings_edit
+    {
+        int (*prepare)(void* context, const gui_settings_view* view);
+        void* context;
+    } gui_settings_edit;
+
+    int gui_settings_lookup(const gui_settings_view* view, const char* key, char* value, size_t capacity);
+    int gui_settings_apply(
+        const char* const* keys,
+        const char* const* values,
+        int count,
+        int* replaced,
+        const gui_settings_edit* edit
+    );
+
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 
     enum
@@ -1040,6 +1058,7 @@ int gui_chrome_hit(int width, int x, int y);
         int text_cursor;
         const int* capture_shortcut; /* Settings is learning a chord. */
         void (*screenshot)(void* user, int action);
+        void (*key_cancel)(void* user); /* Cancel any pending chord. */
     } gui_window_handlers;
 
     uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */

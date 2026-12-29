@@ -814,8 +814,14 @@ Select a row and press Enter. To change a binding press the new chord
 or Escape to cancel. A duplicate or unsupported key leaves the old value
 in place and displays a sentence. Reset shortcuts restores all defaults.
 The `shortcuts` setting contains one four-digit hexadecimal value per
-row, with the modifier mask above the physical key code. An invalid or
-duplicate table falls back to the defaults as a unit.
+row, with the modifier mask above an eight-bit physical key code.
+Capture and dispatch reject larger codes. An invalid or duplicate table
+falls back to the defaults as a unit.
+
+The page refreshes its rows on focus without changing the selection.
+Each accessibility toggle, desktop-count step or shortcut edit reads
+the latest value under the settings lock. Shortcut conflicts are checked
+against that table, so editing one row preserves other windows' changes.
 
 The `desktops` setting defaults to two. `access` combines reduced motion
 (1), larger text (2) and high contrast (4). Reduced motion pauses automatic

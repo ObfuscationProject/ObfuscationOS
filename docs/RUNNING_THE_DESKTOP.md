@@ -210,13 +210,13 @@ Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept 
 
 Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
 
-On the native desktop, tap Super for the launcher. Use Super+P for the panel. Move with Tab or the arrows, choose with Enter and go back with Esc.
+On the native desktop, tap Super for the launcher. Press Super+P for the panel. Move with Tab or the arrows, choose with Enter and go back with Esc. Super+L requests a lock even while a program is starting.
 
 Right-click a program or press Shift+F10 in the launcher to pin it. Use its panel menu to move the pin, reopen a recent file or move a window to another desktop. Click the clock for the calendar.
 
-Hold Alt and press Tab to preview windows. Shift reverses the order. Release Alt to switch or press Esc to cancel. Super+D hides and restores windows.
+Hold Alt and press Tab to preview windows. Shift reverses the order. Take as long as you need. Release Alt to switch or press Esc to cancel. Super+D restores only the windows it hid.
 
-Use the desktop number on the panel to switch desktops. In a window menu, choose On all desktops to keep that window visible everywhere.
+Click the desktop number or scroll over it to switch desktops. This closes the current menu. In a window menu, choose On all desktops to keep that window visible everywhere.
 
 Print requests a screenshot. Add Alt for the active window or Shift for an area. If a program has focus, confirm the request in the desktop prompt.
 
@@ -224,7 +224,7 @@ Super+Up maximises and Super+Down restores. Side and corner shortcuts request a 
 
 In Settings, open Desktop keys to set two to eight desktops, reduce motion, enlarge text or raise contrast. Reopen programs for larger text.
 
-To change a shortcut, select its row, press Enter and type a new shortcut. The list at the end of this guide shows the bindings when you opened Help.
+To change a shortcut, select its row, press Enter and type a new shortcut. Settings warns you if the shortcut is taken or the key is unsupported. The list below shows the bindings when you opened Help.
 
 Press Ctrl+Q to close this guide.
 <!-- /guide -->

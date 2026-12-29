@@ -14,9 +14,8 @@ static const char* text(const prefs_app* app, const char* en, const char* zh)
     return app->chinese ? zh : en;
 }
 
-static int save(prefs_app* app, const char* key, const char* value)
+static int save_status(prefs_app* app, int error)
 {
-    int error = app->io.save(app->io.context, key, value);
     char line[160];
     if (error == ESTALE || error == EEXIST)
     {
@@ -45,6 +44,11 @@ static int save(prefs_app* app, const char* key, const char* value)
     }
     gui_set_text(app->status, line);
     return error <= 0;
+}
+
+static int save(prefs_app* app, const char* key, const char* value)
+{
+    return save_status(app, app->io.save(app->io.context, key, value));
 }
 
 static void show_title(prefs_app* app)
@@ -141,6 +145,79 @@ static void desktop_rows(prefs_app* app)
     list->top = offset;
 }
 
+void prefs_refresh_desktop(prefs_app* app)
+{
+    gui_shortcuts_load(&app->keys);
+    app->access = gui_access_read();
+    app->desktops = gui_desktops_read();
+    desktop_rows(app);
+}
+
+struct desktop_edit
+{
+    int row, conflict;
+    unsigned chord;
+    char value[GUI_SC_COUNT * 4 + 1];
+};
+
+static int prepare_desktop(void* context, const gui_settings_view* view)
+{
+    struct desktop_edit* change = context;
+    int row = change->row;
+    if (row >= FIRST_KEY)
+    {
+        gui_shortcuts keys;
+        gui_shortcuts_read(&keys, view);
+        int conflict = gui_binding_for(&keys, change->chord);
+        if (conflict >= 0 && conflict != row - FIRST_KEY)
+        {
+            change->conflict = 1;
+            return EEXIST;
+        }
+        keys.chord[row - FIRST_KEY] = change->chord;
+        gui_shortcuts_write(&keys, change->value);
+    }
+    else if (row == DESKTOPS || row == -1)
+    {
+        int count = gui_desktops_value(view) + (row == -1 ? -1 : 1);
+        change->value[0] = '0' + (count > 8 ? 2 : count < 2 ? 8 : count);
+    }
+    else
+    {
+        change->value[0] = '0' + (gui_access_value(view) ^ (1u << row));
+    }
+    return 0;
+}
+
+static void edit_desktop(prefs_app* app, int row, unsigned chord)
+{
+    struct desktop_edit change = {.row = row, .chord = chord};
+    const char* key = row >= FIRST_KEY ? "shortcuts" : row == DESKTOPS || row == -1 ? "desktops" : "access";
+    gui_settings_edit edit = {prepare_desktop, &change};
+    int error;
+    if (app->io.edit)
+    {
+        error = app->io.edit(app->io.context, key, change.value, &edit);
+    }
+    else
+    {
+        error = prepare_desktop(&change, NULL);
+        if (!error)
+        {
+            error = app->io.save(app->io.context, key, change.value);
+        }
+    }
+    if (change.conflict)
+    {
+        gui_set_text(app->status, text(app, "Another action already uses that shortcut.", "其他操作已使用此快捷键。"));
+    }
+    else
+    {
+        save_status(app, error);
+    }
+    prefs_refresh_desktop(app);
+}
+
 static void desktop_action(gui_widget* widget, int index, void* user)
 {
     prefs_app* app = user;
@@ -154,10 +231,7 @@ static void desktop_action(gui_widget* widget, int index, void* user)
         app->options->visible = app->return_home->visible = app->defaults->visible = open;
         if (open)
         {
-            gui_shortcuts_load(&app->keys);
-            app->access = gui_access_read();
-            app->desktops = gui_desktops_read();
-            desktop_rows(app);
+            prefs_refresh_desktop(app);
         }
         gui_focus(&app->ui, open ? app->options : app->desktop);
         gui_set_text(
@@ -185,28 +259,10 @@ static void desktop_action(gui_widget* widget, int index, void* user)
         gui_set_text(app->status, text(app, "Press a shortcut or Esc to cancel.", "请按快捷键，或按 Esc 取消。"));
         return;
     }
-    else
+    else if (index >= -1)
     {
-        char value[2] = {0};
-        if (index == DESKTOPS || index == -1)
-        {
-            int count = app->desktops + (index == -1 ? -1 : 1);
-            count = count > 8 ? 2 : count < 2 ? 8 : count;
-            value[0] = '0' + count;
-            if (save(app, "desktops", value))
-            {
-                app->desktops = count;
-            }
-        }
-        else if (index >= 0)
-        {
-            unsigned access = app->access ^ (1u << index);
-            value[0] = '0' + access;
-            if (save(app, "access", value))
-            {
-                app->access = access;
-            }
-        }
+        edit_desktop(app, index, 0);
+        return;
     }
     desktop_rows(app);
 }
@@ -242,10 +298,9 @@ static void capture_key(prefs_app* app, const gui_key* key)
         gui_set_text(app->status, text(app, "Shortcut unchanged.", "快捷键未更改。"));
         return;
     }
-    int conflict = gui_binding_for(&app->keys, chord);
-    if (conflict >= 0 && conflict != index)
+    if (!chord)
     {
-        gui_set_text(app->status, text(app, "Another action already uses that shortcut.", "其他操作已使用此快捷键。"));
+        gui_set_text(app->status, text(app, "This key cannot be used for shortcuts.", "此按键不能用作快捷键。"));
         return;
     }
     if (!gui_valid_chord(chord))
@@ -256,15 +311,7 @@ static void capture_key(prefs_app* app, const gui_key* key)
         );
         return;
     }
-    gui_shortcuts next = app->keys;
-    next.chord[index] = chord;
-    char value[GUI_SC_COUNT * 4 + 1];
-    gui_shortcuts_write(&next, value);
-    if (save(app, "shortcuts", value))
-    {
-        app->keys = next;
-        desktop_rows(app);
-    }
+    edit_desktop(app, index + FIRST_KEY, chord);
 }
 #endif
 

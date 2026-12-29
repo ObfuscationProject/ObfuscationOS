@@ -4,6 +4,8 @@
 #include "desktop_keys.h"
 #include "window.h"
 
+#include <string.h>
+
 static void cancel_buttons(gui_window* window)
 {
     if (window->buttons && window->handlers.pointer_cancel)
@@ -25,14 +27,26 @@ void gui_window_preferences(gui_window* window)
     }
 }
 
+static void cancel_keys(gui_window* window)
+{
+    gui_cancel_shortcuts(&window->shortcuts, &window->switch_key);
+    if (window->handlers.key_cancel)
+    {
+        window->handlers.key_cancel(window->user);
+    }
+}
+
 static void focus(gui_window* window, int focused, uint32_t mods)
 {
     int changed = focused != window->focused;
     window->focused = focused;
     window->mods = focused ? mods : 0;
     window->press = 0;
-    window->shortcuts.super_down = 0;
-    window->switch_key = 0;
+    memset(window->consumed, 0, sizeof(window->consumed));
+    if (!changed || !focused)
+    {
+        cancel_keys(window);
+    }
     if (focused && !window->parent && !window->shell)
     {
         gui_window_preferences(window);
@@ -277,19 +291,44 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             gui_key key;
             window->mods = window->focused ? gui_window_modifiers(event->modifiers) : 0;
             gui_key_translate(value[0], window->mods, value[1], &key);
+            uint32_t* consumed = key.code < 256 ? &window->consumed[key.code] : NULL;
+            if (!key.pressed && consumed && *consumed && *consumed != event->serial)
+            {
+                gui_wipe(&key, sizeof(key));
+                break;
+            }
+            int handled = 0;
             if (event->flags & OK_WINDOW_RELEASE_CANCELLED)
             {
-                window->shortcuts.super_down = 0;
-                window->switch_key = 0;
+                cancel_keys(window);
                 key.pressed = 0;
-                if (window->parent && (key.code == 125 || key.code == 126))
+            }
+            else
+            {
+                handled = shortcut(window, &key);
+            }
+            /* A modifier release can accept a switch and still belong to the program. */
+            if (key.pressed)
+            {
+                if (consumed)
                 {
-                    break;
+                    *consumed = handled ? event->serial : 0;
+                }
+                if (handled)
+                {
+                    gui_repeat_stop(&window->repeat);
                 }
             }
-            else if (shortcut(window, &key))
+            else
             {
-                gui_repeat_stop(&window->repeat);
+                handled = consumed && *consumed;
+                if (handled)
+                {
+                    *consumed = 0;
+                }
+            }
+            if (handled || window->closing)
+            {
                 gui_wipe(&key, sizeof(key));
                 break;
             }

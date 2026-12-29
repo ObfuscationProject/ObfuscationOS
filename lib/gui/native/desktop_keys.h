@@ -41,6 +41,16 @@ static inline void gui_desktop_action(int action)
     close(fd);
 }
 
+static inline void gui_cancel_shortcuts(gui_shortcuts* keys, int* held)
+{
+    keys->super_down = 0;
+    if (*held)
+    {
+        *held = 0;
+        gui_desktop_action(GUI_SC_CANCEL);
+    }
+}
+
 static inline int gui_desktop_key(gui_shortcuts* keys, int* held, const gui_key* key)
 {
     if (*held && ((!key->pressed && !(key->mods & *held)) || (key->pressed == 1 && key->code == 1)))

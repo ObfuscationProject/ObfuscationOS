@@ -74,7 +74,11 @@ its own active mode, with aspect-preserving nearest-neighbour scaling.
 A new mapping redraws the whole mirror and bars. Later updates resample
 damaged spans. Mode changes replace the mapping. The primary vblank
 alone completes a window frame. A failed secondary present keeps full
-damage for retry. An explicit display selects only that device.
+damage for retry. The poll loop consumes the mirror deadline when it
+requests a repaint. If a missing picture prevents presentation, its
+mapping backoff determines when to try again. The mirror still needs a
+full redraw. A mode change clears the previous mapping's retry state.
+An explicit display selects only that device.
 
 The display interface exposes up to four devices. The window interface
 exposes one logical work area and reserves the layer output and scale

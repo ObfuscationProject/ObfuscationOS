@@ -392,7 +392,7 @@ static int desktop_key(struct bridge_peer* peer, struct comp_surface* root, cons
     }
     if (event->flags & OK_WINDOW_RELEASE_CANCELLED)
     {
-        peer->shortcuts.super_down = peer->switch_key = 0;
+        gui_cancel_shortcuts(&peer->shortcuts, &peer->switch_key);
         return 0;
     }
     gui_key key =
@@ -426,7 +426,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
     uint32_t ms = event->milliseconds;
     if (event->type == OK_WINDOW_EVENT_FOCUS || event->type == OK_WINDOW_EVENT_SYNC_LOST)
     {
-        peer->switch_key = peer->shortcuts.super_down = 0;
+        gui_cancel_shortcuts(&peer->shortcuts, &peer->switch_key);
         if (root && (event->type == OK_WINDOW_EVENT_SYNC_LOST || v[0]))
         {
             gui_shortcuts_load(&peer->shortcuts);

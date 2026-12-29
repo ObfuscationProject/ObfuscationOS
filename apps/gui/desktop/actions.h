@@ -57,6 +57,12 @@ static int task_entry(const struct desktop* d, int task)
     return -1;
 }
 
+static int local_task(const struct desktop* d, uint32_t id)
+{
+    int i = dk_find_task(&d->panel, id);
+    return i >= 0 && dk_here(&d->spaces, i) ? i : -1;
+}
+
 static int active_task(const struct desktop* d)
 {
     for (int i = 0; i < d->panel.task_count; ++i)
@@ -115,10 +121,11 @@ static void arrange(struct desktop* d)
 
 static void change_space(struct desktop* d, int number)
 {
-    if (number < 0 || number >= d->spaces.count)
+    if (number < 0 || number >= d->spaces.count || d->surfaces[SURFACE_CONFIRM].layer)
     {
         return;
     }
+    close_popups(d);
     d->spaces.current = number;
     d->spaces.showing = 0;
     arrange(d);
@@ -136,21 +143,14 @@ static void move_task(struct desktop* d, int i, int number)
     arrange(d);
 }
 
-static void panel_settings(struct desktop* d)
+static void read_pins(struct desktop* d, const gui_settings_view* view)
 {
-    gui_shortcuts_load(&d->keys);
-    int count = gui_desktops_read();
-    if (count != d->spaces.count)
-    {
-        dk_spaces_resize(&d->spaces, count);
-        arrange(d);
-    }
     d->panel.pin_count = 0;
     for (int i = 0; i < DK_PINS; ++i)
     {
         char key[] = "pin1", id[64] = "";
         key[3] += i;
-        if (!gui_settings_get(key, id, sizeof(id)) && i < 3)
+        if (!gui_settings_lookup(view, key, id, sizeof(id)) && i < 3)
         {
             const char* initial[] = {"terminal", "files", "settings"};
             strcpy(id, initial[i]);
@@ -159,6 +159,30 @@ static void panel_settings(struct desktop* d)
         {
             dk_pin_edit(&d->panel, id, 0);
         }
+    }
+}
+
+static void panel_settings(struct desktop* d)
+{
+    gui_shortcuts_load(&d->keys);
+    int count = gui_desktops_read();
+    if (count != d->spaces.count)
+    {
+        if (!d->surfaces[SURFACE_CONFIRM].layer)
+        {
+            close_popups(d);
+        }
+        dk_spaces_resize(&d->spaces, count);
+        arrange(d);
+    }
+    char previous[DK_PINS][sizeof(d->panel.pins[0])];
+    int old_count = d->panel.pin_count;
+    memcpy(previous, d->panel.pins, sizeof(previous));
+    read_pins(d, NULL);
+    if (d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_CHOICES
+        && (old_count != d->panel.pin_count || memcmp(previous, d->panel.pins, old_count * sizeof(previous[0]))))
+    {
+        close_popups(d);
     }
     unsigned access = gui_access_read();
     if ((access ^ d->access) & GUI_LARGE_TEXT)
@@ -175,26 +199,56 @@ static void panel_settings(struct desktop* d)
     d->access = access;
 }
 
-static void change_pin(struct desktop* d, const char* id, int step)
+struct pin_edit
 {
-    if (!dk_pin_edit(&d->panel, id, step))
+    struct desktop* desktop;
+    const char* id;
+    int step, remove;
+    const char* values[DK_PINS];
+};
+
+static int prepare_pins(void* context, const gui_settings_view* view)
+{
+    struct pin_edit* change = context;
+    struct desktop* d = change->desktop;
+    read_pins(d, view);
+    /* An earlier menu may already have made the requested change. */
+    int pinned = dk_pin_index(&d->panel, change->id) >= 0;
+    if ((change->step || pinned == change->remove) && !dk_pin_edit(&d->panel, change->id, change->step))
     {
-        notify(d, gui_text("Panel", "面板"), gui_text("The panel holds nine pins.", "面板最多可固定九个程序。"));
-        return;
+        return change->step ? ESTALE : ENOSPC;
     }
-    const char *keys[DK_PINS], *values[DK_PINS];
+    for (int i = 0; i < DK_PINS; ++i)
+    {
+        change->values[i] = i < d->panel.pin_count ? d->panel.pins[i] : "-";
+    }
+    return 0;
+}
+
+static void change_pin(struct desktop* d, const char* id, int step, int remove)
+{
+    struct pin_edit change = {.desktop = d, .id = id, .step = step, .remove = remove};
+    gui_settings_edit edit = {prepare_pins, &change};
+    const char* keys[DK_PINS];
     char names[DK_PINS][5];
     for (int i = 0; i < DK_PINS; ++i)
     {
         strcpy(names[i], "pin1");
         names[i][3] += i;
         keys[i] = names[i];
-        values[i] = i < d->panel.pin_count ? d->panel.pins[i] : "-";
     }
-    if (gui_settings_set(keys, values, DK_PINS))
+    int replaced;
+    int error = gui_settings_apply(keys, change.values, DK_PINS, &replaced, &edit);
+    if (error)
     {
-        panel_settings(d);
-        notify(d, gui_text("Panel", "面板"), gui_text("Could not save the pins.", "无法保存固定的程序。"));
+        read_pins(d, NULL);
+        notify(
+            d,
+            gui_text("Panel", "面板"),
+            error == ENOSPC && d->panel.pin_count == DK_PINS
+                ? gui_text("The panel holds nine pins.", "面板最多可固定九个程序。")
+                : gui_text("Could not save the pins.", "无法保存固定的程序。")
+        );
     }
     panel_changed(d);
 }
@@ -291,6 +345,10 @@ static void preview_task(struct desktop* d, int index, int x, int local)
     sheet_begin(d, x < 0 ? DK_SWITCH : DK_PREVIEW, task->title[0] ? task->title : task->app_id);
     d->sheet.target = task->id;
     d->local_switch = local;
+    if (x >= 0)
+    {
+        d->hover = task->id;
+    }
     show_sheet(d, x);
 }
 
@@ -326,7 +384,7 @@ static void program_menu(struct desktop* d, int entry, int index, int x)
         strcpy(s->owner, e->owner);
         row(s, LAUNCH, 0, gui_text("Open new window", "打开新窗口"));
         int pin = dk_pin_index(&d->panel, e->id);
-        row(s, PIN, 0, pin < 0 ? gui_text("Pin to panel", "固定到面板") : gui_text("Unpin", "取消固定"));
+        row(s, PIN, pin >= 0, pin < 0 ? gui_text("Pin to panel", "固定到面板") : gui_text("Unpin", "取消固定"));
         if (pin > 0)
         {
             row(s, PIN_LEFT, 0, gui_text("Move pin left", "向左移动"));
@@ -466,7 +524,7 @@ static void sheet_action(struct desktop* d, int index)
         return;
     }
     uint32_t target = s->target;
-    int task = dk_find_task(&d->panel, target);
+    int task = local_task(d, target);
     if (s->kind == DK_PREVIEW || s->kind == DK_SWITCH)
     {
         close_popups(d);
@@ -517,7 +575,7 @@ static void sheet_action(struct desktop* d, int index)
             number_program(d, choice.value, 1);
             break;
         case OPEN_TASK:
-            task = dk_find_task(&d->panel, choice.value);
+            task = local_task(d, choice.value);
             if (task >= 0)
             {
                 program_menu(d, task_entry(d, task), task, 8);
@@ -581,7 +639,7 @@ static void sheet_action(struct desktop* d, int index)
         case PIN_RIGHT:
             if (entry >= 0)
             {
-                change_pin(d, s->program, choice.action == PIN ? 0 : choice.action == PIN_LEFT ? -1 : 1);
+                change_pin(d, s->program, choice.action == PIN ? 0 : choice.action == PIN_LEFT ? -1 : 1, choice.value);
             }
             break;
         case RECENT:
@@ -597,7 +655,12 @@ static void sheet_action(struct desktop* d, int index)
             break;
         case DISMISS:
         case REOPEN:
-            if (d->fault_count && d->notice.fault)
+            if (choice.action == REOPEN && launching(d))
+            {
+                launch_busy(d);
+                break;
+            }
+            if (d->fault_count && d->notice.fault && (choice.action != REOPEN || !ending(d)))
             {
                 int first = d->faults[0];
                 --d->fault_count;
@@ -677,6 +740,11 @@ static void perform(struct desktop* d, int action, int remote)
     {
         return;
     }
+    if (action == GUI_SC_LOCK)
+    {
+        choose_power(d, DK_LOCK);
+        return;
+    }
     if (remote && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_CAPTURE)
     {
         return;
@@ -722,8 +790,7 @@ static void perform(struct desktop* d, int action, int remote)
         if (index >= 0)
         {
             preview_task(d, index, -1, !remote);
-            d->preview_due = gui_now_ms() + 5000;
-            schedule(d);
+            d->switch_origin = remote ? active : 0;
         }
         return;
     }
@@ -765,10 +832,6 @@ static void perform(struct desktop* d, int action, int remote)
     {
         d->spaces.showing = !d->spaces.showing;
         arrange(d);
-    }
-    else if (action == GUI_SC_LOCK)
-    {
-        choose_power(d, DK_LOCK);
     }
     else if (action == GUI_SC_FILES)
     {

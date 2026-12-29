@@ -1101,8 +1101,95 @@ static void desktop_keys(void)
     CHECK(w.quit);
 }
 
+static void collect_key(void* user, const gui_key* key)
+{
+    int* count = user;
+    ++count[key->pressed];
+}
+
+static void shortcut_release(void)
+{
+    int count[3] = {0};
+    gui_window w = {.focused = 1, .handlers = {.key = collect_key, .screenshot = choose_shot}, .user = count};
+    gui_shortcuts_parse(&w.shortcuts, "");
+    struct ok_window_event e = {.type = OK_WINDOW_EVENT_KEY, .serial = 8, .values = {99, 1}};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    e.values[1] = 0;
+    e.serial = 7;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    e.serial = 8;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(!count[1] && !count[0]);
+    e.values[1] = 1;
+    e.serial = 9;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    e.values[1] = 0;
+    e.flags = OK_WINDOW_RELEASE_CANCELLED;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(!count[0]);
+    for (int i = 0; i < 2; ++i)
+    {
+        e.flags = 0;
+        e.values[1] = 1;
+        native_input(&w, &e, GUI_NATIVE_NONE);
+        struct ok_window_event reset = {.type = i ? OK_WINDOW_EVENT_SYNC_LOST : OK_WINDOW_EVENT_FOCUS};
+        native_input(&w, &reset, GUI_NATIVE_NONE);
+        CHECK(!w.consumed[99]);
+        w.focused = 1;
+    }
+}
+
+static void count_cancel(void* user)
+{
+    ++*(int*)user;
+}
+
+static void cancel_keys(void)
+{
+    int cancelled = 0;
+    gui_window w = {.focused = 1, .handlers.key_cancel = count_cancel, .user = &cancelled};
+    w.client.window = WINDOW;
+    struct ok_window_event e = {.type = OK_WINDOW_EVENT_SYNC_LOST, .window = WINDOW};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(cancelled == 1 && w.focused);
+    e = (struct ok_window_event){.type = OK_WINDOW_EVENT_KEY, .values = {56, 0}, .flags = OK_WINDOW_RELEASE_CANCELLED};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(cancelled == 2);
+    e = (struct ok_window_event){.type = OK_WINDOW_EVENT_FOCUS};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(cancelled == 3 && !w.focused);
+}
+
+static void modifier_release(void)
+{
+    int count[3] = {0};
+    gui_window w = {.focused = 1, .handlers = {.key = collect_key}, .user = count};
+    gui_shortcuts_parse(&w.shortcuts, "");
+    struct ok_window_event e =
+        {.type = OK_WINDOW_EVENT_KEY, .serial = 1, .values = {56, 1}, .modifiers = OK_WINDOW_MODIFIER_ALT};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    e.values[0] = 15;
+    e.serial = 2;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(w.switch_key && count[1] == 1);
+    e.values[0] = 56;
+    e.values[1] = 0;
+    e.serial = 1;
+    e.modifiers = 0;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(!w.switch_key && count[0] == 1);
+    e.values[0] = 15;
+    e.serial = 2;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(count[0] == 1);
+}
+
 int main(void)
 {
+    unsetenv("XDG_RUNTIME_DIR");
+    shortcut_release();
+    modifier_release();
+    cancel_keys();
     desktop_keys();
     setenv("OKGUI_TRACE", "1", 1);
     CHECK(GUI_CONTENT_Y == 0 && gui_chrome_hit(80, 10, 10) == GUI_CHROME_NONE);

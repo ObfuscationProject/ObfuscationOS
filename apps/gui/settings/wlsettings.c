@@ -65,11 +65,11 @@ static void report_hex(char* out, size_t capacity, const char* text)
     gui_hex(out, text, length);
 }
 
-static int real_save(void* context, const char* key, const char* value)
+static int real_edit(void* context, const char* key, const char* value, const gui_settings_edit* edit)
 {
     (void)context;
     int replaced;
-    int error = gui_settings_set_result(&key, &value, 1, &replaced);
+    int error = gui_settings_apply(&key, &value, 1, &replaced, edit);
 #ifdef OK_GUI_NATIVE
     if (replaced && (!strcmp(key, "access") || !strcmp(key, "shortcuts")))
     {
@@ -85,6 +85,11 @@ static int real_save(void* context, const char* key, const char* value)
     }
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
+}
+
+static int real_save(void* context, const char* key, const char* value)
+{
+    return real_edit(context, key, value, NULL);
 }
 
 static void connect_display(struct app* app)
@@ -292,6 +297,20 @@ static void wheel(void* user, int x, int y, int steps)
     after_event(app);
 }
 
+#ifdef OK_GUI_NATIVE
+static void cancel_capture(void* user)
+{
+    struct app* app = user;
+    if (app->prefs.capture)
+    {
+        app->prefs.capture = 0;
+        app->prefs.keys.super_down = 0;
+        gui_set_text(app->prefs.status, gui_text("Shortcut unchanged.", "快捷键未更改。"));
+        gui_window_redraw(app->window);
+    }
+}
+#endif
+
 static void focus(void* user, int focused)
 {
     struct app* app = user;
@@ -300,10 +319,13 @@ static void focus(void* user, int focused)
         return;
     }
 #ifdef OK_GUI_NATIVE
-    if (!focused && app->prefs.capture)
+    if (focused && app->prefs.options->visible)
     {
-        app->prefs.capture = 0;
-        gui_set_text(app->prefs.status, gui_text("Shortcut unchanged.", "快捷键未更改。"));
+        prefs_refresh_desktop(&app->prefs);
+    }
+    else if (!focused)
+    {
+        cancel_capture(app);
     }
 #endif
     if (!focused && app->prefs.password_page)
@@ -392,6 +414,9 @@ int main(int argc, char** argv)
     }
     app.password.fd = -1;
     prefs_io io = {.save = real_save, .change = change_password, .sound = audio_control, .context = &app};
+#ifdef OK_GUI_NATIVE
+    io.edit = real_edit;
+#endif
     if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
@@ -420,6 +445,7 @@ int main(int argc, char** argv)
         .key = key,
 #ifdef OK_GUI_NATIVE
         .capture_shortcut = &app.prefs.capture,
+        .key_cancel = cancel_capture,
         .text_state = text_state,
         .text_edit = text_edit,
 #endif

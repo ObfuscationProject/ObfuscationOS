@@ -11,20 +11,32 @@ enum
     GUI_CONTRAST = 4
 };
 
-static inline unsigned gui_access_read(void)
+static inline unsigned gui_access_value(const gui_settings_view* view)
 {
     char text[8] = "";
-    return gui_settings_get("access", text, sizeof(text)) && strlen(text) == 1 && text[0] >= '0' && text[0] <= '7'
+    return gui_settings_lookup(view, "access", text, sizeof(text)) && strlen(text) == 1 && text[0] >= '0'
+                   && text[0] <= '7'
                ? (unsigned)(text[0] - '0')
                : 0;
 }
 
-static inline int gui_desktops_read(void)
+static inline unsigned gui_access_read(void)
+{
+    return gui_access_value(NULL);
+}
+
+static inline int gui_desktops_value(const gui_settings_view* view)
 {
     char text[8] = "";
-    return gui_settings_get("desktops", text, sizeof(text)) && strlen(text) == 1 && text[0] >= '2' && text[0] <= '8'
+    return gui_settings_lookup(view, "desktops", text, sizeof(text)) && strlen(text) == 1 && text[0] >= '2'
+                   && text[0] <= '8'
                ? text[0] - '0'
                : 2;
+}
+
+static inline int gui_desktops_read(void)
+{
+    return gui_desktops_value(NULL);
 }
 
 static inline uint32_t gui_contrast(uint32_t colour)

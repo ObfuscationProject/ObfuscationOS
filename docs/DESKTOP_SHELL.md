@@ -202,7 +202,9 @@ mute and the slider.
 
 Terminal, Files and Settings start pinned. Right-click a program in the
 launcher or press Shift+F10 on it to pin or unpin it. The program menu
-moves a pin left or right. Up to nine launcher IDs are stored as
+moves a pin left or right. The shell edits the saved order under the settings
+lock and closes an open program list when its pin order changes.
+Up to nine launcher IDs are stored as
 `pin1` through `pin9` in the user's settings. Super+1 through Super+9
 activate or start pins in order, then activate tasks on the current
 desktop. Narrow panels leave room for the task list. Super+P still lists
@@ -220,21 +222,36 @@ and Right to change desktops. Add Shift to send the active window there.
 Super+Ctrl+A toggles visibility on every desktop. The same controls are
 in the window menu. **Settings → Desktop keys** selects two to eight
 desktops. Reducing the count moves displaced windows to the last desktop.
+Removing the current desktop also ends Show Desktop.
 The shell minimises windows that are away and records which ones it hid.
 Super+D shows the desktop and restores only windows hidden by the shell.
+Restoring a window from the panel releases that claim. A later manual
+minimise survives Super+D. Changing desktops dismisses the old menus and
+previews. A click on a task from an older panel frame is ignored if the
+window now belongs elsewhere.
 The session still counts all windows for logout. Membership belongs to
 one running shell and resets on shell replacement.
 
-Super+E opens Files and Super+L requests a lock. Hold Alt and tap Tab to
-cycle through local windows, including windows on all desktops. Shift
-reverses direction. Release Alt to activate the selection or press Escape
-to cancel. Alt+F4 uses the application's normal close request, including
+Super+E opens Files and Super+L requests a lock. While a program or document
+is starting, the shell remembers a lock request from the shortcut or the
+power menu. It sends one lock after the launch reply, even on failure.
+Other desktop controls stay usable. The shell asks the user to retry a
+second launch or logout after the first reply.
+
+Hold Alt and tap Tab to cycle through local windows, including windows on
+all desktops. Shift reverses direction. The preview stays up while Alt is
+held. Release Alt to activate the selection or press Escape to cancel.
+A focus change or input cancellation ends the switch without activation. Alt+F4 uses the application's normal close request, including
 its unsaved changes prompt. Hover and switch previews use the native
 [scene](WINDOW_COMPOSITOR.md#window-previews-and-sizing). A minimised
 window without a picture still has a title.
 
 Native okgui and the optional bridge interpret the same saved
-[shortcut table](../lib/gui/shortcuts.h). A keyboard action for the
+[shortcut table](../lib/gui/shortcuts.h). Only physical codes that fit in
+eight bits can form a chord. Native clients suppress the release paired
+with a handled press by code and serial. A modifier delivered to the
+program also reaches it on release, even when it accepts a switch.
+A keyboard action for the
 shell is one byte on `$XDG_RUNTIME_DIR/keys.sock`. The shell checks the
 peer UID and compares its PID with the active task in a fresh enumeration.
 It drops incomplete requests after 250 ms. The panel requests keyboard

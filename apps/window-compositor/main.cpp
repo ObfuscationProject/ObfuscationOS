@@ -102,6 +102,17 @@ struct Mirror
     bool reset{true};
     Retry retry{};
 
+    bool take_retry(std::uint64_t now)
+    {
+        if (!retry.due || now < retry.due)
+        {
+            return false;
+        }
+        // A missing picture can postpone PRESENT beyond this poll.
+        retry.due = 0;
+        return true;
+    }
+
     void close_output()
     {
         if (fd >= 0)
@@ -116,6 +127,7 @@ struct Mirror
     {
         ok_display_info info{};
         scanout_drop(fd, &frame);
+        retry = {};
         reset = true;
         if (scanout_info(fd, &info) || scanout_map(fd, &info, info.active_mode, &frame))
         {
@@ -343,7 +355,7 @@ public:
                         repaint_ |= output.map();
                     }
                 }
-                if (output.retry.due && milliseconds() >= output.retry.due)
+                if (output.retry.due && output.take_retry(milliseconds()))
                 {
                     repaint_ = true;
                 }

@@ -29,6 +29,9 @@ typedef struct prefs_io
     enum pw_result (*change)(void* context, const gui_secret fields[3]);
     int (*sound)(enum audio_action action, const char* program, int value, struct audio_state* state);
     void* context;
+#ifdef OK_GUI_NATIVE
+    int (*edit)(void* context, const char* key, const char* value, const gui_settings_edit* edit);
+#endif
 } prefs_io;
 
 typedef struct prefs_app
@@ -64,6 +67,9 @@ typedef struct prefs_app
 
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
 void prefs_refresh_sound(prefs_app* app);
+#ifdef OK_GUI_NATIVE
+void prefs_refresh_desktop(prefs_app* app);
+#endif
 void prefs_display(prefs_app* app, const gui_display* output);
 int prefs_presented(prefs_app* app);
 void prefs_password_result(prefs_app* app, enum pw_result result);

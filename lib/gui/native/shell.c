@@ -269,6 +269,7 @@ gui_layer* gui_layer_open(
     window->handlers = (gui_window_handlers){
         .draw = handlers->draw,
         .key = handlers->key,
+        .key_cancel = handlers->key_cancel,
         .pointer_button = handlers->pointer_button,
         .pointer_motion = handlers->pointer_motion,
         .pointer_cancel = handlers->pointer_cancel,

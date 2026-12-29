@@ -39,6 +39,7 @@ static inline void dk_spaces_resize(dk_spaces* spaces, int count)
     if (spaces->current >= count)
     {
         spaces->current = count - 1;
+        spaces->showing = 0;
     }
     for (int i = 0; i < DK_MAX_TASKS; ++i)
     {
@@ -77,9 +78,8 @@ static inline int dk_visibility(dk_spaces* spaces, int i, unsigned state)
         {
             return 0;
         }
-        int was = member->hidden;
         member->hidden = hide;
-        return was ? 0 : -1;
+        return state & GUI_TOPLEVEL_MINIMIZED ? 0 : -1;
     }
     if (!member->hidden)
     {

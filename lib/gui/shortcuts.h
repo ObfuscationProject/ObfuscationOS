@@ -91,6 +91,10 @@ typedef struct gui_shortcuts
 
 static inline unsigned gui_chord(unsigned code, unsigned mods)
 {
+    if (code > 255)
+    {
+        return 0;
+    }
     if (code == 210)
     {
         code = 99;
@@ -106,7 +110,7 @@ static inline int gui_binding_for(const gui_shortcuts* keys, unsigned chord)
 {
     for (int i = 0; i < GUI_SC_COUNT; ++i)
     {
-        if (keys->chord[i] == chord)
+        if (chord && keys->chord[i] == chord)
         {
             return i;
         }
@@ -165,11 +169,16 @@ static inline void gui_shortcuts_parse(gui_shortcuts* keys, const char* value)
     }
 }
 
-static inline void gui_shortcuts_load(gui_shortcuts* keys)
+static inline void gui_shortcuts_read(gui_shortcuts* keys, const gui_settings_view* view)
 {
     char value[160] = "";
-    gui_settings_get("shortcuts", value, sizeof(value));
+    gui_settings_lookup(view, "shortcuts", value, sizeof(value));
     gui_shortcuts_parse(keys, value);
+}
+
+static inline void gui_shortcuts_load(gui_shortcuts* keys)
+{
+    gui_shortcuts_read(keys, NULL);
 }
 
 static inline void gui_shortcuts_write(const gui_shortcuts* keys, char* value)
