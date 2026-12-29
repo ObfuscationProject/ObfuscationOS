@@ -198,7 +198,8 @@ class SessiondTests(unittest.TestCase):
         self.assertNotIn('runtime error', output)
         self.assertNotIn('AddressSanitizer', output)
         for secret in ('6869', '796f', 'secret'):
-            self.assertNotIn(secret, output)
+            # Not within a longer number: a process may be called 126869.
+            self.assertNotRegex(output, rf'(?<!\d){secret}(?!\d)')
 
     # Helpers
 
