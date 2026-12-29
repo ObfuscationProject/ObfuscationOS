@@ -77,7 +77,7 @@ an external recorder to check channel order and long-running clock drift.
 ## Boundaries to join
 
 - Boot acquires `ModuleDeviceClass::block` names `usb-block0` through
-  `usb-block3` using `os.driver.block.v3` and lists them as `usb0` to
+  `usb-block3` using `os.driver.block.v4` and lists them as `usb0` to
   `usb3` behind the other disks (`modules/boot/driver_modules.cpp`). A disk
   with sectors over 512 bytes is left out, and one plugged in later has no
   name in this boot. On installed systems the [Disks bridge](../STORAGE.md#removable-media)

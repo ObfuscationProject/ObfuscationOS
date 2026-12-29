@@ -38,6 +38,12 @@ public:
         return status;
     }
 
+    // The medium is gone, and what it had not stored went with it.
+    void forget()
+    {
+        dirty_ = false;
+    }
+
     Status read(auto& device, std::size_t offset, std::span<std::byte> data)
     {
         const typename Gate::Guard guard(gate_);

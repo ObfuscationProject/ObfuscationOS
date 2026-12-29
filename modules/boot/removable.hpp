@@ -5,6 +5,8 @@
 #include "disk_facts.hpp"
 #include "recovery_transfer.hpp"
 
+extern "C" void ok_platform_console_write_char(char);
+
 namespace os::boot::media
 {
 using namespace ok::fs;
@@ -355,12 +357,15 @@ public:
     Result<FileBuffer> read(usize at, usize size) const override;
     Status write(usize at, std::span<const std::byte> data) override;
     Status sync() override;
+    Status retain() override;
+    Status release() override;
 };
 
 struct Drive
 {
     unsigned slot{};
     bool present{};
+    std::atomic<unsigned> writers{}; // Users of the raw file.
     media_info info{};
     Endpoint status{}, bytes{};
     raw::Transfer<smp::ServingGate<smp::LockRank::fs_provider>, Status> io{};
@@ -370,12 +375,85 @@ struct Drive
         return *disks.entries[slot].device;
     }
 
-    bool valid() const
+    bool allowed() const
     {
         const auto& disk = disks.entries[slot];
-        auto g = device().geometry();
-        return present && slot != disks.selected && disk.removable && disk.device != disks.root
-               && g.block_count == info.sectors && g.block_size == 512;
+        return present && slot != disks.selected && disk.removable && disk.device != disks.root;
+    }
+
+    bool valid() const
+    {
+        const auto g = device().geometry();
+        return allowed() && g.block_count && g.block_count == info.sectors && g.block_size == 512;
+    }
+
+    void introduce()
+    {
+        const auto generation = info.generation;
+        describe(disks.entries[slot], info, false);
+        info.flags |= DISK_REMOVABLE | DISK_HAS_EXFAT;
+#if !__has_include(<ok/fs/volume.hpp>)
+        info.flags |= DISK_LEGACY;
+#endif
+        info.generation = generation + 1;
+    }
+
+    // A reader keeps its name while cards change. The card that is there now is
+    // opened only when nothing can still write what was meant for the last one:
+    // no volume is mounted and nobody has the raw file.
+    void refresh()
+    {
+        auto* medium = disks.entries[slot].medium;
+        if (!medium || !allowed() || mounted == (int)slot || writers.load() || medium->check())
+        {
+            return;
+        }
+        if (io.dirty())
+        {
+            lose();
+        }
+        const auto status = medium->reopen();
+        const auto g = device().geometry();
+        if (status && g.block_size == 512 && raw::fits<usize>(g.block_count))
+        {
+            introduce();
+        }
+        else if (info.sectors)
+        {
+            info.sectors = 0;
+            ++info.generation;
+        }
+    }
+
+    void lose()
+    {
+        for (auto part : {std::string_view("OK_MEDIA_LOST disk="), disks.entries[slot].name, std::string_view("\n")})
+        {
+            for (char c : part)
+            {
+                ok_platform_console_write_char(c);
+            }
+        }
+        io.forget();
+    }
+
+    // Ask only after a failure: a disk that is still there keeps its error.
+    bool gone() const
+    {
+        return device().flush().code() == StatusCode::no_device;
+    }
+
+    void release_volume()
+    {
+        for (auto& view : views)
+        {
+            view.node = nullptr;
+        }
+        mounted = -1;
+        volume = nullptr;
+        info.owner = info.mounted = 0;
+        info.flags &= ~DISK_IN_USE;
+        ++info.generation;
     }
 
     Status command(const media_command& cmd)
@@ -390,24 +468,28 @@ struct Drive
             {
                 return Status::busy();
             }
-            if (auto st = volume->sync(); !st)
+            const auto st = volume->sync();
+            const bool lost = !st && gone();
+            if (!st && !lost)
             {
                 return st;
             }
-            for (auto& view : views)
+            release_volume();
+            if (lost)
             {
-                view.node = nullptr;
+                lose();
             }
-            mounted = -1;
-            volume = nullptr;
-            info.owner = info.mounted = 0;
-            info.flags &= ~DISK_IN_USE;
-            ++info.generation;
-            return {};
+            return lost ? Status::no_device("disk gone before its unmount") : Status{};
         }
         if (mounted == (int)slot)
         {
             return Status::busy();
+        }
+        const auto expected = info.generation;
+        refresh();
+        if (info.generation != expected || !valid())
+        {
+            return Status::no_device();
         }
         if (auto st = io.flush([&] { return device().flush(); }, true); !st)
         {
@@ -465,7 +547,7 @@ inline Metadata Endpoint::metadata() const
     return fixed(
         NodeType::regular,
         0600,
-        raw ? static_cast<usize>(snapshots[drive->slot].sectors * 512) : sizeof(media_info),
+        raw ? static_cast<usize>(drive->info.sectors * 512) : sizeof(media_info),
         2 + drive->slot * 2 + raw
     );
 }
@@ -477,7 +559,11 @@ inline Result<FileBuffer> Endpoint::read(usize at, usize size) const
     {
         return Status::busy();
     }
-    if (!drive->valid())
+    if (!raw && !at)
+    {
+        drive->refresh();
+    }
+    if (raw ? !drive->valid() : !drive->allowed())
     {
         return Status::no_device();
     }
@@ -549,6 +635,18 @@ inline Status Endpoint::write(usize at, std::span<const std::byte> data)
     return drive->io.write(drive->device(), at, data);
 }
 
+inline Status Endpoint::retain()
+{
+    drive->writers.fetch_add(raw);
+    return {};
+}
+
+inline Status Endpoint::release()
+{
+    drive->writers.fetch_sub(raw);
+    return {};
+}
+
 inline Status Endpoint::sync()
 {
     Hold lock;
@@ -584,13 +682,13 @@ inline Result<Node*> Directory::lookup_child_retained(std::string_view child)
     }
     for (auto& drive : drives)
     {
-        if (drive.present && child == drive.status.name())
+        for (auto* file : {&drive.status, &drive.bytes})
         {
-            return &drive.status;
-        }
-        if (drive.present && child == drive.bytes.name())
-        {
-            return &drive.bytes;
+            if (drive.present && child == file->name())
+            {
+                (void)file->retain();
+                return file;
+            }
         }
     }
     return Status::not_found();
@@ -618,20 +716,16 @@ inline void attach(VirtualFileSystem& vfs)
     for (unsigned i = 0; i < disks.count; i++)
     {
         const auto& disk = disks.entries[i];
+        const auto sectors = disk.device->geometry().block_count;
         if (!disk.removable || i == disks.selected || disk.device == disks.root
-            || !raw::fits<usize>(disk.device->geometry().block_count))
+            || (!raw::fits<usize>(sectors) && (sectors || !disk.medium)))
         {
             continue;
         }
         auto& drive = drives[i];
         drive.slot = i;
         drive.present = true;
-        describe(disk, drive.info, false);
-        drive.info.flags |= DISK_REMOVABLE | DISK_HAS_EXFAT;
-#if !__has_include(<ok/fs/volume.hpp>)
-        drive.info.flags |= DISK_LEGACY;
-#endif
-        drive.info.generation = 1;
+        drive.introduce();
         drive.status.drive = drive.bytes.drive = &drive;
         drive.bytes.raw = true;
         __builtin_memcpy(drive.bytes.file, ".raw00", 7);
@@ -644,35 +738,48 @@ inline void attach(VirtualFileSystem& vfs)
     }
 }
 
-inline Status drain(bool seal)
+// The first failure of a disk that is still there. It belongs to the verdict of
+// the shutdown, which seals the root all the same.
+inline constinit Status failure{};
+
+inline void fail(Status status)
+{
+    if (failure)
+    {
+        failure = status;
+    }
+}
+
+inline void drain(bool seal)
 {
     Hold lock;
     if (!lock.held)
     {
-        return Status::busy();
+        return fail(Status::busy("removable disk in use at shutdown"));
     }
     // Non-root USB devices can already be retired at the seal.
     if (volume && !seal)
     {
         if (auto st = volume->sync(); !st)
         {
-            return st;
+            auto& drive = drives[mounted];
+            drive.gone() ? drive.lose() : fail(st);
         }
     }
     for (auto& drive : drives)
     {
-        if (drive.io.dirty())
+        if (!drive.io.dirty())
         {
-            if (seal)
-            {
-                return Status::busy("removable disk write after preflight");
-            }
-            if (auto st = drive.io.flush([&] { return drive.device().flush(); }, true); !st)
-            {
-                return st;
-            }
+            continue;
+        }
+        if (seal)
+        {
+            fail(Status::busy("removable disk write after preflight"));
+        }
+        else if (auto st = drive.io.flush([&] { return drive.device().flush(); }, true); !st)
+        {
+            drive.gone() ? drive.lose() : fail(st);
         }
     }
-    return {};
 }
 } // namespace os::boot::media

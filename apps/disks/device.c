@@ -29,8 +29,9 @@ int disk_boot(const char* text, struct disk_row* rows, unsigned* count)
         if (*count == DISK_MAX
             || sscanf(text, "%27[a-zA-Z0-9_-] %u %" SCNu64 " %u %u%n", name, &logical, &sectors, &system, &part, &n)
                    != 5
-            || text[n] != '\n' || (logical != 512 && logical != 4096) || !sectors || sectors > UINT64_MAX / 512
-            || sectors % (logical / 512) || system > 1 || (!system && part) || part > PART_MAX)
+            || text[n] != '\n' || (logical != 512 && logical != 4096) || (!sectors && system)
+            || sectors > UINT64_MAX / 512 || sectors % (logical / 512) || system > 1 || (!system && part)
+            || part > PART_MAX)
         {
             return DISK_INVALID;
         }
@@ -110,7 +111,9 @@ static int facts(unsigned index, int live, struct media_info* info)
     {
         return DISK_CHANGED;
     }
-    if (info->sectors != boot[index].bytes / 512 || info->logical != boot[index].logical || info->count > PART_MAX
+    /* A live reader can hold another card than at boot, or none. */
+    if ((live ? !info->sectors || info->sectors > UINT64_MAX / 512 : info->sectors != boot[index].bytes / 512)
+        || info->logical != boot[index].logical || info->count > PART_MAX
         || memcmp(info->name, boot[index].name, sizeof(info->name)) || info->model[sizeof(info->model) - 1])
     {
         return DISK_CHANGED;
@@ -151,7 +154,7 @@ static int scan(void* context, unsigned index, struct disk* d)
     struct media_info info;
     if (facts(index, live, &info))
     {
-        if (live)
+        if (live || !root->bytes)
         {
             d->count = 0;
         }
@@ -170,6 +173,12 @@ static int scan(void* context, unsigned index, struct disk* d)
         }
         return DISK_OK;
     }
+    if (!info.sectors)
+    {
+        d->count = 0;
+        return DISK_OK;
+    }
+    root->bytes = root->length = info.sectors * 512;
     root->flags |= info.flags;
     root->errors = info.errors;
     strcpy(root->model, info.model);
@@ -275,7 +284,18 @@ static int claim(void* context, const struct disk_row* row, int* fd)
     char raw[] = "/media/.raw00";
     media_path(raw, index);
     *fd = trusted(raw, O_RDWR);
-    return *fd < 0 ? disk_error(errno) : DISK_OK;
+    if (*fd < 0)
+    {
+        return disk_error(errno);
+    }
+    /* The open file keeps out a new card, but one can have come just before. */
+    if (locate(row, &info, &index))
+    {
+        close(*fd);
+        *fd = -1;
+        return DISK_CHANGED;
+    }
+    return DISK_OK;
 }
 
 static int control(void* context, const struct disk_row* row, unsigned action, unsigned uid)
@@ -301,6 +321,10 @@ static int control(void* context, const struct disk_row* row, unsigned action, u
     const struct media_command cmd = {info.generation, row->start, row->length, action, row->part, uid, row->fs};
     ssize_t n = write(fd, &cmd, sizeof(cmd));
     error = n < 0 ? disk_error(errno) : n == sizeof(cmd) ? DISK_OK : DISK_IO;
+    if (n < 0 && errno == ENODEV && action == DISK_UNMOUNT)
+    {
+        error = DISK_LOST;
+    }
     close(fd);
     return error;
 }

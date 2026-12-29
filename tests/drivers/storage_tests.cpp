@@ -34,7 +34,7 @@ struct Function
     inline static unsigned remaining{};
     u8 number{32};
     unsigned permissions{};
-    bool window{}, refuse{};
+    bool window{}, refuse{}, gone{};
 
     ok::Status find_class(u8 base, u8 sub, u8 interface, usize index)
     {
@@ -55,7 +55,7 @@ struct Function
 
     u32 config32(unsigned offset) const
     {
-        return offset == 4 ? permissions : offset == 8 ? 0x1080200 : offset == 16 ? 0x1004 : 0;
+        return gone ? ~u32{} : offset == 4 ? permissions : offset == 8 ? 0x1080200 : offset == 16 ? 0x1004 : 0;
     }
 
     bool pending_window() const
@@ -787,7 +787,9 @@ void sata_tests()
     const auto held = io.pointer(io.address(0x100) + page, 512);
     held[0] = 0xa5;
     assert(!first.write_blocks(0, bytes) && held[0] == 0xa5);
-    assert(!first.flush() && second.flush() && !device.idle());
+    assert(first.flush().code() == StatusCode::no_device && second.flush());
+    // The disk that left has no work, and the other may hold the root.
+    assert(device.idle());
     io.wrong_serial = true;
     io.fault = Fault::error;
     assert(!second.flush() && !second.flush());
@@ -1049,6 +1051,24 @@ void module_tests()
     assert(published->stop_shutdown() && !list[0].device->flush() && !list[2].device->flush());
     assert(!queue.poll_tag(tag.value()));
     assert(accepted.rollback() && !Express::allocations);
+    // One controller is pulled and one has died. Neither stops the shutdown of
+    // the third, and the stop reaches each of them.
+    Module<Nvme<Express>> three;
+    Function::remaining = 3;
+    assert(three.probe({}) && published->activate(1));
+    list = published->disks();
+    assert(list.size() == 6);
+    auto& dead = three.controllers[1].io;
+    dead.stalled = true;
+    dead.fault = Fault::timeout;
+    assert(!list[2].device->flush() && list[2].device->flush().code() == StatusCode::no_device);
+    three.controllers[0].io.pci.gone = true;
+    assert(list[4].device->flush() && published->shutdown_capability() && published->preflight_shutdown());
+    // A controller that may still write is part of the verdict.
+    assert(!published->stop_shutdown() && three.controllers[2].io.notified && !list[4].device->flush());
+    dead.stalled = false;
+    three.controllers[0].io.pci.gone = false;
+    assert(three.rollback() && !Express::allocations);
 }
 } // namespace
 
@@ -1080,7 +1100,7 @@ ok::Status ok::native_module_publish_device(
     void* object
 )
 {
-    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v3");
+    assert(kind == ModuleDeviceClass::block && name == "nvme" && interface == "os.driver.disks.v4");
     if (reject)
     {
         return Status::fault();

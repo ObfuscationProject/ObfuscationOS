@@ -89,6 +89,7 @@ enum Peripheral : u8
     tablet,
     other,
     storage,
+    attached_scsi,
     hub
 };
 
@@ -129,15 +130,35 @@ struct Slot
 {
     bool active{};
     u8 port{};
-    Consumer control{}, interrupt{}, bulk_in{}, bulk_out{};
+    Consumer control{}, interrupt{}, bulk[9]{};
     u8 tag[4]{}, opcode{};
+    u16 wanted{}, moved{};
+    // By endpoint: halted in the controller, halted in the device, stopped.
+    u32 halted{}, stalled{}, stopped{};
+    bool streams{}, commanded{}, refused{}, readied{};
+};
+
+// How the next command of a disk goes wrong.
+enum class Trouble : u8
+{
+    none,
+    command,
+    data,
+    status,
+    status_twice,
+    garbled,
+    refused,
+    midway,
+    silent
 };
 
 struct Controller
 {
     static constexpr uptr base = 0x1000, op = base + 0x40, first_port = op + 0x400, bells = 0x3000;
     static constexpr u32 power = 1u << 9;
-    static inline bool ignore_halt{}, pull_read{}, fail_sync{};
+    static inline bool ignore_halt{}, pull_read{}, fail_sync{}, refuse_serial{};
+    static inline Trouble trouble{};
+    static inline unsigned recoveries{}, cleared{}, rebuilt{};
     static inline u16 child[3]{0, 257, 257}, changed[3]{0, 1, 1};
     static inline unsigned powered{}, resets{};
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
@@ -272,49 +293,24 @@ struct Controller
             if (value == 1)
             {
                 ++submissions;
+                CHECK(!(slots[slot].halted & 2));
+                slots[slot].stopped &= ~2u;
                 transfer(slot);
             }
             else if (kind[slots[slot].port] == storage)
             {
                 auto& s = slots[slot];
-                CHECK(value == 2 || value == 3);
-                auto* trb = (value == 2 ? s.bulk_out : s.bulk_in).take(trb_normal);
-                auto* bytes = reinterpret_cast<u8*>(little(trb->parameter));
-                const auto n = little(trb->status);
-                if (value == 2)
-                {
-                    CHECK(n == 31 && !std::memcmp(bytes, "USBC", 4));
-                    std::memcpy(s.tag, bytes + 4, 4);
-                    s.opcode = bytes[15];
-                }
-                else if (n == 13)
-                {
-                    std::memset(bytes, 0, n);
-                    std::memcpy(bytes, "USBS", 4);
-                    std::memcpy(bytes + 4, s.tag, 4);
-                    if (s.opcode == 0x35 && fail_sync)
-                    {
-                        bytes[12] = 1;
-                    }
-                }
-                else if (n == 8)
-                {
-                    CHECK(s.opcode == 0x25);
-                    std::memset(bytes, 0, n);
-                    bytes[3] = 63;
-                    bytes[6] = 2;
-                }
-                else
-                {
-                    CHECK(n == 512 && s.opcode == 0x28);
-                    std::memset(bytes, 42, n);
-                    if (pull_read)
-                    {
-                        change(s.port, empty);
-                        return;
-                    }
-                }
-                event(dma(trb), 1u << 24, (u32{slot} << 24) | (value << 16) | (trb_transfer_event << 10));
+                CHECK((value == 2 || value == 3) && !((s.halted | s.stalled) & (1u << value)));
+                s.stopped &= ~(1u << value);
+                bulk_only(slot, s, value);
+            }
+            else if (kind[slots[slot].port] == attached_scsi)
+            {
+                auto& s = slots[slot];
+                const auto dci = value & 0xffff;
+                CHECK(value >> 16 == (s.streams && dci != 2) && dci < 9 && !((s.halted | s.stalled) & (1u << dci)));
+                s.stopped &= ~(1u << dci);
+                attached(slot, s, dci);
             }
             else
             {
@@ -323,6 +319,169 @@ struct Controller
                 flush_keys(slots[slot].port);
             }
         }
+    }
+
+    static void moved(u8 slot, u32 dci, const Trb* trb, u32 code, u32 left)
+    {
+        event(dma(trb), (code << 24) | left, (u32{slot} << 24) | (dci << 16) | (trb_transfer_event << 10));
+    }
+
+    // What a command returns, always as much as fits.
+    static u32 answer(const Slot& s, u8* bytes, u32 n)
+    {
+        std::memset(bytes, 0, n);
+        switch (s.opcode)
+        {
+            case 0x12:
+                std::memcpy(bytes + 8, "Acme    Stick           ", 24);
+                return 36;
+            case 0x25:
+                bytes[3] = 63;
+                bytes[6] = 2;
+                return 8;
+            case 0x1a:
+                return 4;
+            case 3:
+                bytes[0] = 0x70;
+                bytes[2] = 3;
+                bytes[12] = 0x11;
+                return 18;
+            default:
+                CHECK(n == 512 && s.opcode == 0x28);
+                std::memset(bytes, 42, n);
+                return 512;
+        }
+    }
+
+    static void bulk_only(u8 slot, Slot& s, u32 dci)
+    {
+        auto* trb = s.bulk[dci].take(trb_normal);
+        auto* bytes = reinterpret_cast<u8*>(little(trb->parameter));
+        const auto n = little(trb->status);
+        const auto stall = [&]
+        {
+            s.halted |= 1u << dci;
+            s.stalled |= 1u << dci;
+            moved(slot, dci, trb, code_stall, n);
+        };
+        if (trouble == Trouble::silent)
+        {
+            return;
+        }
+        if (dci == 2)
+        {
+            CHECK(n == 31 && !std::memcmp(bytes, "USBC", 4));
+            std::memcpy(s.tag, bytes + 4, 4);
+            s.opcode = bytes[15];
+            s.wanted = usb::le16(bytes + 8);
+            s.moved = 0;
+            s.refused = s.opcode == 0x35 && fail_sync;
+            if (trouble == Trouble::command)
+            {
+                trouble = Trouble::none;
+                return stall();
+            }
+            return moved(slot, dci, trb, code_success, 0);
+        }
+        if (n != 13)
+        {
+            CHECK(n == s.wanted);
+            if (s.opcode == 0x28 && pull_read)
+            {
+                return change(s.port, empty);
+            }
+            if (trouble == Trouble::data && s.opcode == 0x28)
+            {
+                trouble = Trouble::none;
+                s.refused = true;
+                return stall();
+            }
+            s.moved = answer(s, bytes, n);
+            return moved(slot, dci, trb, s.moved < n ? code_short_packet : code_success, n - s.moved);
+        }
+        if (trouble == Trouble::status || trouble == Trouble::status_twice)
+        {
+            trouble = trouble == Trouble::status ? Trouble::none : Trouble::status;
+            return stall();
+        }
+        std::memset(bytes, 0, n);
+        std::memcpy(bytes, trouble == Trouble::garbled ? "?SBS" : "USBS", 4);
+        std::memcpy(bytes + 4, s.tag, 4);
+        bytes[8] = static_cast<u8>(s.wanted - s.moved);
+        bytes[9] = static_cast<u8>((s.wanted - s.moved) >> 8);
+        bytes[12] = s.refused;
+        trouble = trouble == Trouble::garbled ? Trouble::none : trouble;
+        moved(slot, dci, trb, code_success, 0);
+    }
+
+    // Command 2, status 5, data in 7 and data out 8.
+    static void attached(u8 slot, Slot& s, u32 dci)
+    {
+        if (trouble == Trouble::silent)
+        {
+            return;
+        }
+        if (dci == 2)
+        {
+            CHECK(!s.commanded);
+            auto* trb = s.bulk[2].take(trb_normal);
+            const auto* bytes = reinterpret_cast<const u8*>(little(trb->parameter));
+            CHECK(little(trb->status) == 32 && bytes[0] == 1 && bytes[3] == 1);
+            s.opcode = bytes[16];
+            s.wanted = s.opcode == 0x12   ? 36
+                       : s.opcode == 0x25 ? 8
+                       : s.opcode == 0x1a ? 192
+                       : s.opcode == 0x28 ? 512
+                                          : 0;
+            s.refused = bytes[17] || (s.opcode == 0x28 && trouble == Trouble::refused);
+            s.commanded = true;
+            s.readied = false;
+            return moved(slot, dci, trb, code_success, 0);
+        }
+        CHECK(s.commanded);
+        const auto reply = [&](std::initializer_list<u8> head, u32 length)
+        {
+            auto* trb = s.bulk[5].take(trb_normal);
+            auto* bytes = reinterpret_cast<u8*>(little(trb->parameter));
+            const auto n = little(trb->status);
+            CHECK(n >= length);
+            std::memset(bytes, 0, n);
+            std::memcpy(bytes, head.begin(), head.size());
+            moved(slot, 5, trb, code_short_packet, n - length);
+        };
+        const bool midway = s.opcode == 0x28 && trouble == Trouble::midway;
+        const bool early = s.refused && !s.streams;
+        if (!s.bulk[5].available() || (s.streams && s.wanted && !s.bulk[7].available()))
+        {
+            return;
+        }
+        if (s.wanted && !s.streams && !s.readied && !early)
+        {
+            s.readied = true;
+            return reply({6, 0, 0, 1}, 4);
+        }
+        if (s.wanted && !early && !s.bulk[7].available())
+        {
+            return;
+        }
+        s.commanded = false;
+        if (s.refused || midway)
+        {
+            trouble = Trouble::none;
+            return reply(
+                {3, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0x70, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x11},
+                34
+            );
+        }
+        if (s.wanted)
+        {
+            auto* trb = s.bulk[7].take(trb_normal);
+            const auto n = little(trb->status);
+            CHECK(n == s.wanted);
+            const auto got = answer(s, reinterpret_cast<u8*>(little(trb->parameter)), n);
+            moved(slot, 7, trb, got < n ? code_short_packet : code_success, n - got);
+        }
+        reply({3, 0, 0, 1}, 16);
     }
 
     static Consumer endpoint(const u32* words)
@@ -368,6 +527,7 @@ struct Controller
                     slot.port = route + 1;
                 }
                 CHECK(slot.port && slot.port <= 5 && kind[slot.port]);
+                slot.streams = ((little(words[8]) >> 20) & 15) == 4;
                 slot.control = endpoint(words + 16);
                 if (slot.port == delay_address)
                 {
@@ -379,9 +539,27 @@ struct Controller
             {
                 if (kind[slot.port] == storage)
                 {
-                    CHECK(little(words[1]) == 13);
-                    slot.bulk_out = endpoint(words + 24);
-                    slot.bulk_in = endpoint(words + 32);
+                    const auto dropped = little(words[0]);
+                    CHECK(little(words[1]) == 13 && (!dropped || (dropped == 12 && slot.stopped == 12)));
+                    rebuilt += dropped != 0;
+                    slot.bulk[2] = endpoint(words + 24);
+                    slot.bulk[3] = endpoint(words + 32);
+                }
+                else if (kind[slot.port] == attached_scsi)
+                {
+                    CHECK(little(words[1]) == (1 | 4 | 32 | 128 | 256));
+                    for (u32 dci : {2, 5, 7, 8})
+                    {
+                        const auto* context = words + 8 * (dci + 1);
+                        slot.bulk[dci] = endpoint(context);
+                        if (slot.streams && dci != 2)
+                        {
+                            CHECK(little(context[0]) == ((1u << 15) | (1u << 10)));
+                            const auto* streams = reinterpret_cast<const u64*>(slot.bulk[dci].next);
+                            CHECK((little(streams[2]) & 15) == 3);
+                            slot.bulk[dci] = {reinterpret_cast<Trb*>(little(streams[2]) & ~u64{15})};
+                        }
+                    }
                 }
                 else if (kind[slot.port] == hub)
                 {
@@ -391,6 +569,40 @@ struct Controller
                 else
                 {
                     slot.interrupt = endpoint(words + 32);
+                }
+            }
+            else if (type == trb_reset_endpoint || type == trb_stop_endpoint || type == trb_set_dequeue)
+            {
+                const auto dci = (little(trb->control) >> 16) & 31;
+                const auto bit = 1u << dci;
+                auto& ring = dci == 1 ? slot.control : slot.bulk[dci];
+                CHECK(dci && dci < 9 && ring.next);
+                if (type == trb_reset_endpoint)
+                {
+                    CHECK(slot.halted & bit);
+                    slot.halted &= ~bit;
+                    slot.stopped |= bit;
+                    ++recoveries;
+                }
+                else if (type == trb_stop_endpoint)
+                {
+                    CHECK(!(slot.halted & bit));
+                    result = slot.stopped & bit ? u32{code_context_state} : code_success;
+                    slot.stopped |= bit;
+                    if (ring.available())
+                    {
+                        const auto* left = ring.take(trb_normal);
+                        moved(id, dci, left, 26, little(left->status));
+                        ++recoveries;
+                    }
+                }
+                else
+                {
+                    const auto address = little(trb->parameter);
+                    const bool stream = slot.streams && dci != 2 && dci != 1;
+                    CHECK((slot.stopped & bit) && (address & 15) == (stream ? 3 : 1));
+                    CHECK(little(trb->status) == (stream ? 65536u : 0));
+                    ring = {reinterpret_cast<Trb*>(address & ~u64{15})};
                 }
             }
             else
@@ -519,6 +731,7 @@ struct Controller
                     }
                     bytes[17] = 1;
                     bytes[10] = device;
+                    bytes[16] = device == storage || device == attached_scsi ? 3 : 0;
                     break;
                 case 2:
                     if (device == storage)
@@ -529,9 +742,46 @@ struct Controller
                         std::memcpy(bytes, disk, length);
                         break;
                     }
+                    if (device == attached_scsi)
+                    {
+                        u8 disk[86]{9, 2, 0, 0, 1, 1, 0, 128, 50, 9, 4, 0, 0, 4, 8, 6, 98, 0};
+                        usize used = 18;
+                        for (u8 pipe = 1; const u8 address : {0x01, 0x82, 0x83, 0x04})
+                        {
+                            const u8 packet = slot.streams ? 4 : 2;
+                            const u8 parts[]{7, 5, address, 2, 0, packet, 0, 6, 0x30, 0, 4, 0, 0, 4, 0x24, pipe, 0};
+                            std::memcpy(disk + used, parts, 7);
+                            used += 7;
+                            if (slot.streams)
+                            {
+                                std::memcpy(disk + used, parts + 7, 6);
+                                disk[used + 3] = pipe == 1 ? 0 : 4;
+                                used += 6;
+                            }
+                            std::memcpy(disk + used, parts + 13, 4);
+                            used += 4;
+                            ++pipe;
+                        }
+                        disk[2] = static_cast<u8>(used);
+                        CHECK(length == 9 || length == used);
+                        std::memcpy(bytes, disk, length);
+                        break;
+                    }
                     CHECK(length == 9 || length == sizeof(config));
                     std::memcpy(bytes, config, length);
                     break;
+                case 3:
+                {
+                    CHECK(length == 255 && setup >> 32 == (0x409 | (255ull << 16)));
+                    if (refuse_serial)
+                    {
+                        break;
+                    }
+                    const u8 text[]{10, 3, 'S', 0, 'N', 0, '4', 0, slot.port, 0};
+                    std::memcpy(bytes, text, sizeof(text));
+                    bytes[8] += '0';
+                    break;
+                }
                 default:
                     CHECK(device == tablet && length == sizeof(pointer_descriptor));
                     ++descriptors;
@@ -543,6 +793,32 @@ struct Controller
             }
         }
         auto* status = slot.control.take(trb_status);
+        const bool serial = (setup & 0xff00ffff) == 0x03000680;
+        if (serial && refuse_serial)
+        {
+            slot.halted |= 2;
+            event(
+                dma(status) - sizeof(Trb),
+                (code_stall << 24) | 255,
+                (id << 24) | (1u << 16) | (trb_transfer_event << 10)
+            );
+            return;
+        }
+        if (serial)
+        {
+            const u32 left = 245;
+            event(
+                dma(status) - sizeof(Trb),
+                (code_short_packet << 24) | left,
+                (id << 24) | (1u << 16) | (trb_transfer_event << 10)
+            );
+        }
+        if ((setup & 0xffffffff) == 0x0102) // CLEAR_FEATURE(ENDPOINT_HALT).
+        {
+            const auto address = (setup >> 32) & 255;
+            slot.stalled &= ~(1u << ((address & 15) * 2 + (address >> 7)));
+            ++cleared;
+        }
         if (unplug_on_protocol && device == mouse && (setup & 0xffff) == 0x0b21)
         {
             change(unplug_on_protocol, empty);
@@ -1793,8 +2069,93 @@ void boot(std::string_view scenario)
             CHECK(controller.shutdown(ModuleShutdownPhase::stop));
             return;
         }
-        CHECK(!controller.shutdown(ModuleShutdownPhase::stop) && !Model::running);
-        CHECK(!controller.shutdown(ModuleShutdownPhase::stop));
+        // The host still stops, or the root would lose its seal. The disk keeps
+        // the failure for the verdict.
+        CHECK(controller.shutdown(ModuleShutdownPhase::stop) && !Model::running);
+        CHECK(controller.shutdown(ModuleShutdownPhase::stop));
+        CHECK(objects[0]->shutdown_capability());
+        CHECK(objects[1]->shutdown_capability().code() == StatusCode::io_error);
+        return;
+    }
+    if (scenario == "stall")
+    {
+        static os::drivers::BlockDriver* disk{};
+        controller.publish_ =
+            [](const NativeModuleContext&, ModuleDeviceClass, std::string_view, std::string_view, void* object)
+        {
+            disk = static_cast<os::drivers::BlockDriver*>(object);
+            return Status{};
+        };
+        Model::refuse_serial = true;
+        Model::change(1, storage);
+        CHECK(controller.initialize({}) && disk && disk->model() == "Acme Stick" && Model::recoveries == 1);
+        auto& block = disk->device();
+        const auto generation = controller.generation();
+        std::byte sector[512]{};
+
+        struct Case
+        {
+            Trouble trouble;
+            bool survives;
+            unsigned halts, resets;
+        };
+
+        for (const auto& c :
+             {Case{Trouble::data, false, 1, 0},
+              Case{Trouble::status, true, 1, 0},
+              Case{Trouble::status_twice, false, 2, 1},
+              Case{Trouble::garbled, false, 0, 1},
+              Case{Trouble::command, false, 1, 1}})
+        {
+            // Long enough to pass the end of the rings between two troubles.
+            for (unsigned n = 0; n < 20; ++n)
+            {
+                CHECK(block.read_blocks(n, sector) && sector[511] == std::byte{42});
+            }
+            Model::recoveries = Model::cleared = Model::rebuilt = 0;
+            Model::trouble = c.trouble;
+            const auto status = block.read_blocks(1, sector);
+            CHECK(status.ok() == c.survives && (status || status.code() == StatusCode::io_error));
+            CHECK(Model::recoveries == c.halts && Model::rebuilt == c.resets);
+            CHECK(Model::cleared == c.halts + 2 * c.resets && Model::trouble == Trouble::none);
+            CHECK(block.read_blocks(1, sector) && block.flush());
+        }
+        CHECK(controller.generation() == generation && Model::allocated == 1);
+        // Silence still ends the disk.
+        Model::trouble = Trouble::silent;
+        CHECK(!block.read_blocks(1, sector) && block.flush().code() == StatusCode::no_device);
+        return;
+    }
+    if (scenario == "uas" || scenario == "streams")
+    {
+        static os::drivers::BlockDriver* disk{};
+        controller.publish_ =
+            [](const NativeModuleContext&, ModuleDeviceClass, std::string_view, std::string_view, void* object)
+        {
+            disk = static_cast<os::drivers::BlockDriver*>(object);
+            return Status{};
+        };
+        Model::change(1, attached_scsi, true, scenario == "uas" ? usb::Speed::high : usb::Speed::super);
+        CHECK(controller.initialize({}) && disk && disk->model() == "Acme Stick SN41");
+        auto& block = disk->device();
+        std::byte sector[512]{};
+        for (const auto trouble : {Trouble::refused, Trouble::midway})
+        {
+            for (unsigned n = 0; n < 40; ++n)
+            {
+                CHECK(block.read_blocks(n, sector) && sector[511] == std::byte{42} && block.flush());
+            }
+            Model::recoveries = 0;
+            Model::trouble = trouble;
+            // The answer comes at once although the data never does.
+            const auto start = ticks;
+            CHECK(block.read_blocks(1, sector).code() == StatusCode::io_error);
+            CHECK(ticks - start < timeout_ns && Model::trouble == Trouble::none);
+            CHECK(Model::recoveries == (trouble == Trouble::midway || scenario == "streams"));
+        }
+        CHECK(block.read_blocks(1, sector) && block.flush() && Model::allocated == 1);
+        Model::trouble = Trouble::silent;
+        CHECK(!block.read_blocks(1, sector) && block.flush().code() == StatusCode::no_device);
         return;
     }
     if (scenario == "hub")

@@ -85,7 +85,7 @@ ok::Status ok::native_module_publish_device(
 )
 {
     assert(
-        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v3"
+        kind == ModuleDeviceClass::block && name == "virtio-blk0" && interface == "os.driver.block.v4"
         && object == &::block
     );
     return {};

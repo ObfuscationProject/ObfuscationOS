@@ -228,6 +228,65 @@ static void protocol(void)
     assert(disk_error(EROFS) == DISK_RO && disk_error(ENOSPC) == DISK_FULL && disk_error(ENODEV) == DISK_CHANGED);
 }
 
+static int table(uint8_t* boot, uint64_t capacity, uint32_t scale)
+{
+    struct setup_extent parts[SETUP_PARTS];
+    struct table_reader t = {.parts = parts, .capacity = capacity, .scale = scale};
+    int result = table_read(&t, boot);
+    assert(!result || !t.partitioned == !t.count);
+    return result ? 1 + (int)t.count : 0;
+}
+
+/* The boot code of Windows runs over the four partition entries. */
+static void whole_disk(void)
+{
+    const uint64_t total = 1 << 24;
+    uint8_t boot[512] = {0xeb, 0x58, 0x90}, bad[512];
+    memcpy(boot + 3, "MSDOS5.0", 8);
+    store32(boot + 11, 512 | 8 << 16 | 32u << 24);
+    boot[16] = 2;
+    boot[21] = 0xf8;
+    store32(boot + 32, total);
+    store32(boot + 36, 16384);
+    memcpy(boot + 82, "FAT32   ", 8);
+    static const char code[] = "\r\nRemove disks or other media.\xff\r\nDisk error\xff\r\nPress any key to restart\r\n";
+    memcpy(boot + 428, code, sizeof(code) - 1);
+    boot[510] = 0x55;
+    boot[511] = 0xaa;
+    assert(table(boot, total, 1) == 1 && table(boot, total / 8, 8) == 1);
+    assert(!table(boot, total - 1, 1));
+    const unsigned fields[] = {0, 13, 16, 21, 82};
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        memcpy(bad, boot, 512);
+        bad[fields[i]] = 3;
+        assert(!table(bad, total, 1));
+    }
+    /* A table that is sound wins over a boot sector left in front of it. */
+    memset(boot + 446, 0, 64);
+    boot[450] = 0x0c;
+    store32(boot + 454, 2048);
+    store32(boot + 458, 4096);
+    assert(table(boot, total, 1) == 2);
+
+    memset(boot, 0, 446);
+    memset(boot + 440, 0xf4, 70);
+    memcpy(
+        boot,
+        "\xeb\x76\x90"
+        "EXFAT   ",
+        11
+    );
+    store32(boot + 72, total);
+    boot[108] = 9;
+    assert(table(boot, total, 1) == 1 && !table(boot, total - 1, 1));
+    boot[108] = 12;
+    store32(boot + 72, total / 8);
+    assert(table(boot, total / 8, 8) == 1);
+    boot[40] = 1;
+    assert(!table(boot, total / 8, 8));
+}
+
 static void refusal(void)
 {
     unsigned saved = flags;
@@ -340,6 +399,7 @@ int main(int argc, char** argv)
     image = open(argv[1], O_RDWR | O_CREAT | O_EXCL, 0600);
     assert(image >= 0 && !ftruncate(image, capacity));
     frames();
+    whole_disk();
     protocol();
     assert(!run(DISK_TABLE, 0));
     assert(!scan(NULL, 0, &current) && current.count == 2);

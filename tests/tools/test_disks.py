@@ -27,7 +27,7 @@ class Disks(unittest.TestCase):
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra", "-Werror",
                             "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0", "-Wno-unused-parameter",
                             ROOT / "tests/disks/endpoints.c", *sources,
-                            "-Wl,--wrap=open,--wrap=fstat,--wrap=statvfs,--wrap=pwrite", "-o", out / "endpoints"],
+                            "-Wl,--wrap=open,--wrap=fstat,--wrap=statvfs,--wrap=pwrite,--wrap=write", "-o", out / "endpoints"],
                            check=True)
             subprocess.run([out / "endpoints"], cwd=out, check=True)
 

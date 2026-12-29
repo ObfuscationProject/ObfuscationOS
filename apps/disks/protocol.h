@@ -55,6 +55,7 @@ enum disk_result
     DISK_FULL,
     DISK_CANCELLED,
     DISK_OFFLINE,
+    DISK_LOST,
     DISK_READY,
     DISK_ROW,
     DISK_CHECKING,

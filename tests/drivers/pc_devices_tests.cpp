@@ -76,11 +76,22 @@ void descriptors()
     assert(!h.decode({ss, 11}, Speed::super, 3));
 }
 
+// One disk or card reader behind either transport. `card` selects the medium.
 struct Bus
 {
-    unsigned calls{}, pull{}, phase{};
+    unsigned calls{}, pull{}, phase{}, reads{}, writes{}, syncs{}, resets{}, pauses{};
     bool online{true}, fault{}, uas{}, streams{}, held{}, ready{};
-    u8 opcode{}, tag[4]{};
+    // How the medium and the transport misbehave.
+    unsigned card{}, becoming{}, bad_sector{~0U}, stall_data{}, stall_status{}, broken_status{};
+    bool absent{}, uncached{}, unsynced{}, protect{}, resized{};
+    Sense attention[3]{}, last{};
+    unsigned attentions{};
+    u8 media[2][32]{};
+    std::string_view serial{"UAS-7"};
+    u8 opcode{}, tag[4]{}, answer[192]{};
+    u8 lba{}, page{};
+    usize length{};
+    bool refused{};
 
     bool enter()
     {
@@ -99,15 +110,199 @@ struct Bus
         return index == 1 && generation == 42 && online;
     }
 
-    usize bulk(usize index, Endpoint ep, std::span<u8> bytes, bool stream, u64 patience)
+    bool pause()
     {
-        assert(online && index == 1);
-        // Discovery stays short. A ready disk may take its time, above all to flush.
-        assert(patience == (ready ? disk_request_ns : disk_probe_ns));
+        return ++pauses < 5;
+    }
+
+    void announce(Sense sense)
+    {
+        attention[attentions++] = sense;
+    }
+
+    void begin(const u8* cdb)
+    {
+        opcode = cdb[0];
+        page = cdb[1] ? cdb[2] : 0;
+        lba = cdb[5];
+        length = 0;
+        std::memset(answer, 0, sizeof(answer));
+        refused = false;
+        const auto refuse = [&](Sense sense)
+        {
+            last = sense;
+            refused = true;
+        };
+        const bool data = opcode == 0x28 || opcode == 0x2a;
+        length = data ? 512 : 0;
+        if (opcode == 3)
+        {
+            length = 18;
+            answer[0] = 0x70;
+            answer[2] = last.key;
+            answer[12] = last.code;
+            answer[13] = last.qualifier;
+            last = {};
+            return;
+        }
+        if (opcode == 0x12)
+        {
+            length = page ? 4 + serial.size() : 36;
+            assert(cdb[1] == 0 || (uas && page == 0x80));
+            if (page)
+            {
+                answer[1] = 0x80;
+                answer[3] = static_cast<u8>(serial.size());
+                std::memcpy(answer + 4, serial.data(), serial.size());
+            }
+            else
+            {
+                std::memcpy(answer + 8, "Acme\x01   Stick 7\xff         ", 24);
+            }
+            return;
+        }
+        if (attentions)
+        {
+            refuse(attention[0]);
+            attention[0] = attention[1];
+            attention[1] = attention[2];
+            --attentions;
+            return;
+        }
+        if (absent)
+        {
+            return refuse({2, 0x3a, 0});
+        }
+        if (becoming)
+        {
+            --becoming;
+            return refuse({2, 4, 1});
+        }
+        switch (opcode)
+        {
+            case 0:
+            case 0x1b:
+                return;
+            case 0x25:
+                length = 8;
+                answer[3] = resized ? 15 : 31;
+                answer[6] = 2;
+                return;
+            case 0x1a:
+                assert(cdb[2] == 0x3f && cdb[4] == 192);
+                length = 4;
+                answer[2] = protect ? 0x80 : 0;
+                return;
+            case 0x35:
+                ++syncs;
+                if (uncached)
+                {
+                    refuse({5, 0x20, 0});
+                }
+                else if (unsynced)
+                {
+                    refuse({5, 0x24, 0});
+                }
+                return;
+            default:
+                assert(data && lba < 32);
+                if (lba == bad_sector)
+                {
+                    return refuse({3, 0x11, 0});
+                }
+                ++(opcode == 0x28 ? reads : writes);
+        }
+    }
+
+    // Returns what moved. A refused command moves nothing.
+    usize move(Endpoint ep, std::span<u8> bytes)
+    {
+        if (refused)
+        {
+            return 0;
+        }
+        const auto n = length < bytes.size() ? length : bytes.size();
+        assert(ep.in() == (opcode != 0x2a));
+        if (opcode == 0x2a)
+        {
+            media[card][lba] = bytes[0];
+        }
+        else if (opcode == 0x28)
+        {
+            std::memset(bytes.data(), 0, n);
+            bytes[0] = media[card][lba];
+        }
+        else
+        {
+            std::memcpy(bytes.data(), answer, n);
+        }
+        return n;
+    }
+
+    // Discovery stays short. A ready disk may take its time, above all to flush.
+    bool gone(usize index, u64 patience)
+    {
+        assert(online && index == 1 && patience == (ready ? disk_request_ns : disk_probe_ns));
         if (++calls == pull)
         {
             online = false;
-            return 0;
+        }
+        return !online;
+    }
+
+    usize sense(std::span<u8> bytes)
+    {
+        bytes[0] = 3;
+        bytes[3] = fault ? 2 : 1;
+        if (!refused)
+        {
+            return 16;
+        }
+        assert(bytes.size() >= 34);
+        bytes[6] = 2;
+        bytes[15] = 18;
+        bytes[16] = 0x70;
+        bytes[18] = last.key;
+        bytes[28] = last.code;
+        bytes[29] = last.qualifier;
+        return 34;
+    }
+
+    Exchange exchange(
+        usize index,
+        Endpoint ep,
+        std::span<u8> bytes,
+        Endpoint status,
+        std::span<u8> reply,
+        bool stream,
+        u64 patience
+    )
+    {
+        assert(uas && stream == streams && phase == 2 && ep.pipe == (opcode == 0x2a ? 4 : 3) && status.pipe == 2);
+        if (gone(index, patience))
+        {
+            return {0, bulk_gone};
+        }
+        phase = 0;
+        const auto moved = move(ep, bytes);
+        return {moved, sense(reply)};
+    }
+
+    bool reset_storage(usize index, const Pipes& pipes)
+    {
+        assert(!uas && index == 1 && pipes.output.address == 1);
+        ++resets;
+        phase = 0;
+        return true;
+    }
+
+    usize moved{}, wanted{};
+
+    usize bulk(usize index, Endpoint ep, std::span<u8> bytes, bool stream, u64 patience)
+    {
+        if (gone(index, patience))
+        {
+            return bulk_gone;
         }
         if (!phase)
         {
@@ -120,15 +315,30 @@ struct Bus
             {
                 assert(!std::memcmp(bytes.data(), "USBC", 4));
                 std::memcpy(tag, bytes.data() + 4, 4);
+                wanted = bytes[8] | bytes[9] << 8;
             }
-            opcode = bytes[uas ? 16 : 15];
-            phase = opcode == 0 || opcode == 0x35 ? 3 : uas && !streams ? 1 : 2;
+            moved = 0;
+            begin(bytes.data() + (uas ? 16 : 15));
+            phase = !length           ? (refused && !uas && wanted          ? 2
+                                         : opcode == 0x1a || opcode == 0x25 ? 2
+                                                                            : 3)
+                    : uas && !streams ? 1
+                                      : 2;
+            if (uas && phase == 2 && !streams)
+            {
+                phase = 1;
+            }
             return bytes.size();
         }
         assert(stream == streams);
         if (phase == 1)
         {
             assert(ep.pipe == 2 && ep.in());
+            if (refused)
+            {
+                phase = 0;
+                return sense(bytes);
+            }
             bytes[0] = opcode == 0x2a ? 7 : 6;
             bytes[3] = 1;
             ++phase;
@@ -136,41 +346,45 @@ struct Bus
         }
         if (phase == 2)
         {
+            assert(!uas && bytes.size() == wanted);
             ++phase;
-            if (opcode == 0x25)
+            moved = move(ep, bytes);
+            // A disk that cannot supply the data halts the pipe.
+            if (stall_data)
             {
-                assert(bytes.size() == 8 && ep.in());
-                bytes[3] = 31;
-                bytes[6] = 2;
+                --stall_data;
+                moved = 0;
+                refused = true;
+                return bulk_stalled;
             }
-            else
-            {
-                assert(bytes.size() == 512);
-                if (opcode == 0x28)
-                {
-                    assert(ep.in());
-                    bytes[0] = 55;
-                }
-                else
-                {
-                    assert(opcode == 0x2a && !ep.in() && bytes[0] == 55);
-                }
-            }
-            return bytes.size();
+            return refused ? bulk_stalled : moved;
         }
         assert(ep.in());
+        if (stall_status)
+        {
+            --stall_status;
+            return bulk_stalled;
+        }
         phase = 0;
         if (uas)
         {
-            bytes[0] = 3;
-            bytes[3] = fault ? 2 : 1;
-            return 16;
+            return sense(bytes);
         }
+        std::memset(bytes.data(), 0, 13);
         std::memcpy(bytes.data(), "USBS", 4);
         std::memcpy(bytes.data() + 4, tag, 4);
+        const auto residue = wanted - moved;
+        bytes[8] = static_cast<u8>(residue);
+        bytes[9] = static_cast<u8>(residue >> 8);
+        bytes[12] = refused;
         if (fault)
         {
             bytes[8] = 1;
+        }
+        if (broken_status)
+        {
+            --broken_status;
+            bytes[0] = 0;
         }
         return 13;
     }
@@ -241,6 +455,7 @@ void disks()
             b.pull = pull;
             b.uas = p.uas;
             b.streams = p.streams;
+            b.media[0][31] = 55;
             Disk<Bus> disk;
             std::byte data[512]{};
             bool ok = b.ready = disk.probe(b, 1, 42, p);
@@ -249,13 +464,15 @@ void disks()
                 assert(disk.geometry().block_count == 32 && disk.geometry().block_size == 512);
                 assert(!disk.read_blocks(32, data) && !disk.read_blocks(~u64{}, data));
                 ok = disk.read_blocks(31, data) && data[0] == std::byte{55} && disk.write_blocks(1, data)
-                     && disk.flush() && disk.eject();
+                     && b.media[0][1] == 55 && disk.flush();
             }
             if (!pull)
             {
                 total = b.calls;
             }
             assert(ok == (!pull || pull > total));
+            // A disk that is gone by then cannot spoil the shutdown.
+            assert(!ok || (disk.eject() && disk.shutdown_capability()));
             auto calls = b.calls;
             assert(!disk.read_blocks(0, data) && !disk.write_blocks(0, data) && !disk.flush() && b.calls == calls);
         }
@@ -274,6 +491,212 @@ void disks()
         Disk<Bus> disk;
         assert(!disk.probe(b, 1, 42, p));
     }
+}
+
+Pipes pipes(unsigned mode)
+{
+    Interface f{
+        .count = static_cast<u8>(mode ? 4 : 2),
+        .kind = 8,
+        .subclass = 6,
+        .protocol = static_cast<u8>(mode ? 98 : 80)
+    };
+    f.endpoints[0] = {1, 2, 0, 1};
+    f.endpoints[1] = {130, 2, 0, 2, 0, 1};
+    f.endpoints[2] = {131, 2, 0, 3, 0, 1};
+    f.endpoints[3] = {4, 2, 0, 4, 0, 1};
+    Pipes p;
+    assert(p.select(f, mode == 2 ? Speed::super : Speed::high));
+    return p;
+}
+
+struct Reader : Bus
+{
+    Disk<Bus> disk;
+    std::byte data[512]{};
+
+    explicit Reader(unsigned mode)
+    {
+        uas = mode;
+        streams = mode == 2;
+    }
+
+    bool start(unsigned mode, std::string_view name = "SER-1")
+    {
+        return ready = disk.probe(*this, 1, 42, pipes(mode), name);
+    }
+
+    bool write(u64 at, u8 value)
+    {
+        data[0] = std::byte{value};
+        return disk.write_blocks(at, data).ok();
+    }
+
+    ok::StatusCode flush()
+    {
+        return disk.flush().code();
+    }
+};
+
+// What was meant for one card must never reach the next.
+void cards(unsigned mode)
+{
+    using Code = ok::StatusCode;
+    // The reader notices the exchange either as a change or as a missing card.
+    for (unsigned gap = 0; gap < 3; ++gap)
+    {
+        Reader b(mode);
+        assert(b.start(mode) && b.write(5, 0xa1));
+        b.media[1][5] = 0x55;
+        b.card = 1;
+        if (gap)
+        {
+            b.absent = true;
+            assert(!(gap == 1 ? b.write(5, 0xa2) : b.disk.check().ok()));
+            b.absent = false;
+        }
+        b.announce({6, 0x28, 0});
+        for (unsigned n = 0; n < 3; ++n)
+        {
+            const auto status = b.disk.write_blocks(5, b.data);
+            assert(status.code() == Code::no_device);
+        }
+        assert(b.flush() == Code::no_device && b.disk.check().code() == Code::no_device);
+        assert(!b.disk.read_blocks(5, b.data) && b.writes == 1 && b.media[1][5] == 0x55);
+        // Only the caller that let go of the old card opens the new one.
+        b.resized = true;
+        assert(b.disk.reopen() && b.disk.check() && b.disk.geometry().block_count == 16);
+        assert(b.disk.read_blocks(5, b.data) && b.data[0] == std::byte{0x55} && b.write(5, 0xa3));
+        assert(b.media[0][5] == 0xa1 && b.media[1][5] == 0xa3);
+    }
+    // A reset alone keeps the medium, also in the middle of a write.
+    for (const Sense reset : {Sense{6, 0x29, 0}, Sense{6, 0x29, 1}, Sense{6, 0x2a, 1}})
+    {
+        Reader b(mode);
+        assert(b.start(mode));
+        b.announce(reset);
+        b.announce(reset);
+        assert(b.write(5, 0x11) && b.media[0][5] == 0x11 && b.disk.flush() && b.disk.check());
+        // Power left the slot while the card was exchanged: both are reported.
+        b.announce(reset);
+        b.announce({6, 0x28, 0});
+        assert(!b.write(5, 0x12) && !b.write(5, 0x12) && b.media[0][5] == 0x11);
+        Reader other(mode);
+        assert(other.start(mode));
+        other.announce(reset);
+        other.resized = true;
+        assert(!other.write(5, 0x12) && !other.write(5, 0x12) && !other.writes);
+        Reader endless(mode);
+        assert(endless.start(mode));
+        endless.announce(reset);
+        endless.announce(reset);
+        endless.announce(reset);
+        assert(endless.write(5, 0x13) && endless.writes == 1);
+    }
+    // Not ready for a while is no loss, and the gate stays free meanwhile.
+    {
+        Reader b(mode);
+        assert(b.start(mode));
+        b.becoming = 3;
+        for (unsigned n = 0; n < 3; ++n)
+        {
+            assert(b.disk.write_blocks(5, b.data).code() == Code::busy && !b.held);
+        }
+        assert(b.write(5, 0x21) && b.writes == 1);
+        b.becoming = 1;
+        assert(b.disk.write_blocks(5, b.data).code() == Code::busy);
+        b.announce({6, 0x28, 0});
+        assert(!b.write(5, 0x22) && !b.write(5, 0x22) && b.media[0][5] == 0x21);
+    }
+    // An empty reader is there from the start, and its first card opens.
+    {
+        Reader b(mode);
+        b.absent = true;
+        assert(b.start(mode) && !b.disk.geometry().block_count && b.disk.geometry().block_size == 512);
+        assert(b.disk.check().code() == Code::no_device && b.disk.reopen().code() == Code::no_device);
+        assert(!b.disk.read_blocks(0, b.data) && !b.write(0, 1));
+        b.absent = false;
+        b.announce({6, 0x28, 0});
+        b.becoming = 1;
+        assert(b.disk.reopen().code() == Code::no_device);
+        assert(b.disk.reopen() && b.disk.geometry().block_count == 32 && b.write(0, 1));
+        // The slot is empty again when the machine goes down.
+        b.absent = true;
+        assert(b.disk.eject() && b.disk.shutdown_capability() && b.writes == 1);
+    }
+    // The boot waits for a disk that spins up.
+    {
+        Reader b(mode);
+        b.becoming = 3;
+        assert(b.start(mode) && b.pauses == 3 && b.disk.geometry().block_count == 32);
+        Reader slow(mode);
+        slow.becoming = ~0U;
+        assert(slow.start(mode) && slow.pauses == 5 && !slow.disk.geometry().block_count);
+        slow.becoming = 0;
+        assert(slow.disk.reopen() && slow.write(1, 1));
+    }
+}
+
+void caches(unsigned mode)
+{
+    Reader b(mode);
+    b.uncached = true;
+    assert(b.start(mode) && b.write(1, 1) && b.disk.flush() && b.disk.flush() && b.syncs == 1);
+    assert(b.disk.eject() && b.disk.shutdown_capability());
+    // Any other refusal can hide data that never reached the medium.
+    Reader bad(mode);
+    bad.unsynced = true;
+    assert(bad.start(mode) && bad.write(1, 1));
+    assert(bad.flush() == ok::StatusCode::io_error && bad.flush() == ok::StatusCode::io_error && bad.syncs == 2);
+    // The verdict of the shutdown still learns of it.
+    assert(!bad.disk.eject() && !bad.disk.shutdown_capability());
+}
+
+void sectors(unsigned mode)
+{
+    Reader b(mode);
+    assert(b.start(mode));
+    b.bad_sector = 7;
+    assert(b.disk.read_blocks(7, b.data).code() == ok::StatusCode::io_error);
+    assert(b.disk.write_blocks(7, b.data).code() == ok::StatusCode::io_error);
+    assert(b.write(8, 3) && b.disk.read_blocks(8, b.data) && b.data[0] == std::byte{3} && b.disk.flush());
+    assert(!b.resets);
+    if (mode)
+    {
+        return;
+    }
+    b.stall_status = 1;
+    assert(b.write(9, 4) && !b.resets && b.media[0][9] == 4);
+    b.stall_data = 1;
+    assert(!b.disk.read_blocks(9, b.data) && !b.resets && b.disk.read_blocks(9, b.data));
+    b.stall_status = 2;
+    assert(!b.write(9, 5) && b.resets == 1 && b.write(9, 5));
+    b.broken_status = 1;
+    assert(!b.write(9, 6) && b.resets == 2 && b.write(9, 6) && b.disk.flush());
+}
+
+void names(unsigned mode)
+{
+    Reader a(mode), c(mode);
+    c.serial = "UAS-8";
+    assert(a.start(mode, "SER-1") && c.start(mode, "SER-2"));
+    assert(a.disk.model() == (mode ? "Acme? Stick 7? UAS-7" : "Acme? Stick 7? SER-1"));
+    assert(a.disk.model() != c.disk.model());
+    // Zeros or blanks are no serial number, so the USB descriptor names the disk.
+    Reader blank(mode);
+    blank.serial = "    ";
+    assert(blank.start(mode) && blank.disk.model() == "Acme? Stick 7? SER-1");
+    Reader wide(mode);
+    wide.serial = {};
+    assert(wide.start(mode, "0123456789012345678901234567890123456789XYZ"));
+    assert(wide.disk.model().size() == 40 && wide.disk.model().ends_with("789XYZ"));
+    Reader locked(mode);
+    locked.protect = true;
+    assert(locked.start(mode) && !locked.disk.geometry().writable);
+    assert(locked.disk.write_blocks(1, locked.data).code() == ok::StatusCode::denied && !locked.writes);
+    assert(locked.disk.read_blocks(1, locked.data) && locked.disk.flush() && !locked.syncs);
+    locked.absent = true;
+    assert(locked.flush() == ok::StatusCode::no_device);
 }
 
 void streaming()
@@ -431,6 +854,13 @@ int main()
 {
     descriptors();
     disks();
+    for (unsigned mode = 0; mode < 3; ++mode)
+    {
+        cards(mode);
+        caches(mode);
+        sectors(mode);
+        names(mode);
+    }
     streaming();
     codec();
 }

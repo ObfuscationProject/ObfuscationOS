@@ -417,9 +417,9 @@ int dd_disks(struct dd_snapshot* snapshot, const char* text, size_t size)
         struct dd_entry disk = {.kind = DD_DISK};
         if (end == size || at != end || !name_ok(field[0], length[0], DD_PATH)
             || decimal(field[1], length[1], 4096, &disk.logical_bytes)
-            || (disk.logical_bytes != 512 && disk.logical_bytes != 4096) || length[2] > 20 || field[2][0] == '0'
-            || length[3] != 1 || (field[3][0] != '0' && field[3][0] != '1')
-            || decimal(field[4], length[4], 128, &disk.partition))
+            || (disk.logical_bytes != 512 && disk.logical_bytes != 4096) || length[2] > 20
+            || (field[2][0] == '0' && (length[2] > 1 || field[3][0] != '0')) || length[3] != 1
+            || (field[3][0] != '0' && field[3][0] != '1') || decimal(field[4], length[4], 128, &disk.partition))
         {
             goto invalid;
         }
