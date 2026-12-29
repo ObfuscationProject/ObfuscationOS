@@ -261,11 +261,24 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     if {k: v for k, v in replay["rows"].items() if v["text"]} != \
             {k: v for k, v in summary["screen"].items() if v["text"]}:
         raise AssertionError("the reference's screen differs from the terminal's report")
-    session.type("exit\n")
+    # A job that keeps the terminal open does not keep the window.
+    session.type("sleep 60 &\nexit\n")
     session.until(lambda t: "OK_TERM child=exited status=0" in t, "the shell's exit")
     code = session.finish()
     if code != 0 or "OK_COMPOSITOR exit=0 client_exit=0" not in session.text():
         raise AssertionError(f"terminal session ended with {code}")
+    # A program that ignores the hangup does not either, once the user confirmed.
+    stubborn = Session(work / "stubborn", compositor, [str(tools["bin"] / "wlterm"), "--font-dir", str(tools["fonts"]),
+                                                       "--", "/bin/sh", "-c", "trap '' HUP; echo deaf; sleep 20"], env)
+    stubborn.until(lambda t: any(r["text"] == "deaf" for r in ds.terminal_script(t)[1]["screen"].values()),
+                   "the program that ignores SIGHUP")
+    stubborn.settle()
+    stubborn.tap("q", "ctrl", "shift")
+    stubborn.settle()
+    stubborn.tap("q", "ctrl", "shift")
+    stubborn.until(lambda t: "OK_TERM child=left" in t, "the terminal leaving")
+    if stubborn.finish() != 0:
+        raise AssertionError("the terminal failed after leaving its program")
     digests = {frame["digest"] for frame in summary["frames"]}
     return {"frames": replay["frames"], "pty_bytes": summary["pty_bytes"], "cjk_row": first,
             "compositor": ds.compositor_matches(session.text(), digests)}

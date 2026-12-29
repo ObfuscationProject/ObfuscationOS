@@ -16,6 +16,8 @@
 
 static int set_message(files_app* app, const char* message)
 {
+    /* Any other text takes the question off the screen, and its answer with it. */
+    app->confirm_delete = -1;
     if (app->quit_after_write)
     {
         message = gui_text(
@@ -43,6 +45,29 @@ static int compare(const void* left, const void* right)
         return b->directory - a->directory;
     }
     return strcmp(a->name, b->name);
+}
+
+/* Nothing was begun and nothing is left to retry: no reason to keep the window. */
+static int refused_cleanly(int error)
+{
+    switch (error)
+    {
+        case EACCES:
+        case EBUSY:
+        case EEXIST:
+        case EINVAL:
+        case EISDIR:
+        case ENAMETOOLONG:
+        case ENOENT:
+        case ENOTDIR:
+        case ENOTEMPTY:
+        case EOPNOTSUPP:
+        case EPERM:
+        case EROFS:
+            return 1;
+        default:
+            return 0;
+    }
 }
 
 static files_entry* selected(files_app* app)
@@ -468,7 +493,20 @@ static void list_action(gui_widget* widget, int index, void* user)
 static void path_action(gui_widget* widget, int index, void* user)
 {
     (void)index;
-    files_chdir(user, widget->text);
+    files_app* app = user;
+    char path[FILES_PATH_MAX];
+    if (!*widget->text || widget->text[0] == '/')
+    {
+        files_chdir(app, widget->text);
+    }
+    else if (files_join(path, sizeof(path), app->cwd, widget->text))
+    {
+        set_message(app, gui_text("Path too long", "路径太长"));
+    }
+    else
+    {
+        files_chdir(app, path);
+    }
 }
 
 static void up_action(gui_widget* widget, int index, void* user)
@@ -569,7 +607,7 @@ void files_request_quit(files_app* app)
         set_message(app, "");
         return;
     }
-    if (app->write_error)
+    if (app->write_error && !refused_cleanly(app->write_error))
     {
         set_message(
             app,
@@ -637,6 +675,10 @@ void files_key(files_app* app, const gui_key* key)
                 app->quit_after_write = 0;
                 set_message(app, gui_text("Working...", "正在处理…"));
                 return;
+            }
+            if (app->confirm_delete >= 0)
+            {
+                set_message(app, "");
             }
             gui_focus(&app->ui, app->list);
             return;

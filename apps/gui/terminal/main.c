@@ -68,7 +68,9 @@ struct terminal
     term_picture picture;
     unsigned long long requested_bytes;
     int master;
-    pid_t child;
+    pid_t child; /* 0 before it starts, -1 once it has been reaped */
+    int child_status, finished;
+    int leaving; /* the user confirmed closing: polls left for the program to end */
     /* The kernel ends a field when its program hides the line or gives the
      * terminal away. Converted text goes to that field or nowhere. */
     int windows;
@@ -98,6 +100,13 @@ struct terminal
     size_t row_report_length;
     int failed;
 };
+
+/* The timer that waits for a program runs every 50 ms. */
+#define LEAVE_POLLS 40
+/* Reads of the output a program left behind, 2 KiB each. */
+#define LAST_READS 256
+
+static int child_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
@@ -669,6 +678,23 @@ static void close_request(void* user)
     }
 }
 
+static void hangup(struct terminal* terminal);
+
+/* Background programs may keep the terminal's other side open, and a program
+ * may ignore the signal: neither keeps the window. */
+static void leave(struct terminal* terminal)
+{
+    if (terminal->child > 0)
+    {
+        kill(terminal->child, SIGHUP);
+    }
+    terminal->leaving = LEAVE_POLLS;
+    if (terminal->master >= 0)
+    {
+        hangup(terminal);
+    }
+}
+
 static int confirm_close(struct terminal* terminal, const gui_key* key)
 {
     const unsigned mods = key->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL | GUI_MOD_ALT);
@@ -692,10 +718,7 @@ static int confirm_close(struct terminal* terminal, const gui_key* key)
         {
             return 1;
         }
-        if (terminal->child > 0)
-        {
-            kill(terminal->child, SIGHUP);
-        }
+        leave(terminal);
     }
     terminal->asking = 0;
     gui_window_redraw(terminal->window);
@@ -733,26 +756,44 @@ static void key(void* user, const gui_key* key_event)
     }
 }
 
+/* Whether the program has ended; its status is kept. */
+static int collect_child(struct terminal* terminal)
+{
+    if (terminal->child > 0)
+    {
+        int status = 0;
+        pid_t done = waitpid(terminal->child, &status, WNOHANG);
+        if (!done || (done < 0 && errno == EINTR))
+        {
+            return 0;
+        }
+        terminal->child = -1;
+        terminal->child_status = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    }
+    return terminal->child < 0;
+}
+
 static void reap_child(void* user)
 {
     struct terminal* terminal = user;
-    if (terminal->master >= 0 || terminal->child <= 0)
+    if (terminal->master >= 0 || !terminal->child || terminal->finished)
     {
         return;
     }
-    int status = 0;
-    pid_t done = waitpid(terminal->child, &status, WNOHANG);
-    if (!done || (done < 0 && errno == EINTR))
+    if (!collect_child(terminal))
     {
-        return;
+        if (!terminal->leaving || --terminal->leaving)
+        {
+            return;
+        }
+        gui_message("OK_TERM child=left pid=%d\n", (int)terminal->child);
     }
-    terminal->child = -1;
+    else if (terminal->child_status || gui_reporting())
+    {
+        gui_message("OK_TERM child=exited status=%d\n", terminal->child_status);
+    }
+    terminal->finished = 1;
     gui_window_set_timer(terminal->window, 0);
-    int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    if (code || gui_reporting())
-    {
-        gui_message("OK_TERM child=exited status=%d\n", code);
-    }
     gui_window_quit(terminal->window, 0);
 }
 
@@ -782,9 +823,51 @@ static void timer(void* user)
     }
 }
 
+static void ready(void* user, int fd, short revents);
+
+static void child_signal(int number)
+{
+    (void)number;
+    int saved = errno;
+    (void)!write(child_pipe[1], "", 1);
+    errno = saved;
+}
+
+/* The shell ended. Its last output is read; a background program that still
+ * holds the terminal would otherwise keep the window for good. */
+static void child_ended(struct terminal* terminal)
+{
+    char bytes[16];
+    while (read(child_pipe[0], bytes, sizeof(bytes)) > 0)
+    {
+    }
+    if (!collect_child(terminal))
+    {
+        return;
+    }
+    for (int turn = 0; turn < LAST_READS && terminal->master >= 0; ++turn)
+    {
+        struct pollfd output = {.fd = terminal->master, .events = POLLIN};
+        if (poll(&output, 1, 0) <= 0)
+        {
+            break;
+        }
+        ready(terminal, terminal->master, output.revents);
+    }
+    if (terminal->master >= 0)
+    {
+        hangup(terminal);
+    }
+}
+
 static void ready(void* user, int fd, short revents)
 {
     struct terminal* terminal = user;
+    if (fd == child_pipe[0])
+    {
+        child_ended(terminal);
+        return;
+    }
     if (fd != terminal->master)
     {
         return;
@@ -986,6 +1069,11 @@ static pid_t spawn(struct terminal* terminal, char** program)
     {
         return fail("TIOCSWINSZ"), -1;
     }
+    struct sigaction ended = {.sa_handler = child_signal, .sa_flags = SA_RESTART | SA_NOCLDSTOP};
+    if (pipe2(child_pipe, O_CLOEXEC | O_NONBLOCK) || sigaction(SIGCHLD, &ended, NULL))
+    {
+        return fail("SIGCHLD"), -1;
+    }
     pid_t child = fork();
     if (child < 0)
     {
@@ -1152,7 +1240,8 @@ int main(int argc, char** argv)
     {
         return 1;
     }
-    if (gui_window_watch(terminal.window, terminal.master, POLLIN))
+    if (gui_window_watch(terminal.window, terminal.master, POLLIN)
+        || gui_window_watch(terminal.window, child_pipe[0], POLLIN))
     {
         return fail("watch");
     }

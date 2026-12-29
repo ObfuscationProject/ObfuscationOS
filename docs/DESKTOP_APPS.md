@@ -74,7 +74,8 @@ Esc cancels the close and leaves the work running. Once this wait was
 announced, Ctrl+Shift+Q forces termination for as long as work is
 outstanding, even after a refused key and without any memory left. It can
 lose the pending change and leave a temporary file. A failed write keeps
-the window open.
+the window open. In Files a refusal that began nothing (no permission, the
+name exists, a folder that is not empty) does not.
 
 Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
 including a queued save. While the display remains available, a failed
@@ -224,7 +225,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   checks for child exit with `waitpid(WNOHANG)`.
 - With a live child, Close or Ctrl+Shift+Q shows a warning. Only a new
   Ctrl+Shift+Q after the full instruction has been drawn and its frame
-  completed sends SIGHUP. Ctrl+Q alone goes to the program: it is the line
+  completed sends SIGHUP and hangs up. The window ends with the program, or
+  two seconds later if that ignores the signal. When the program ends by
+  itself its last output is read, and the window closes even if a background
+  job still holds the terminal. Ctrl+Q alone goes to the program: it is the line
   discipline's resume character after Ctrl+S. Escape cancels without sending a byte.
   On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,

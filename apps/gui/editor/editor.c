@@ -383,7 +383,8 @@ static void change(editor* ed, int kind, size_t from, size_t to, const char* tex
         refuse(ed, gui_text("Out of memory", "内存不足"));
         return;
     }
-    if (!ed->dirty && !ed->pending)
+    /* The edit withdraws a question that waits for a second key. */
+    if (!ed->pending && (!ed->dirty || ed->quit_armed || ed->open_armed[0]))
     {
         set_message(ed, "");
     }
@@ -1324,7 +1325,7 @@ static void loaded(void* context, int start_error)
     }
     ed->caret = ed->press_from = ed->press_to = 0;
     ed->marked = 0;
-    ed->dirty = 0;
+    ed->dirty = ed->write_error = 0;
     forget_changes(ed);
     set_message(ed, message);
     update_status(ed);

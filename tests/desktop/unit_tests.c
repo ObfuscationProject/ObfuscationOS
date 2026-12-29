@@ -1147,6 +1147,17 @@ static void test_save_status(gui_fontset* fonts)
     fs.fail_save = ESTALE;
     editor_save(&ed);
     CHECK(ed.dirty && ed.write_error == ESTALE && strstr(ed.status->text, "conflict"));
+    /* Typing withdraws the question and its text. */
+    editor_request_quit(&ed);
+    CHECK(!ed.quit && strstr(ed.status->text, "Unsaved"));
+    type(&ed, "c");
+    CHECK(!strstr(ed.status->text, "Unsaved"));
+    /* The failure belonged to the document that was given up. */
+    editor_open(&ed, "note");
+    editor_open(&ed, "note");
+    CHECK(!ed.dirty && !ed.write_error);
+    editor_request_quit(&ed);
+    CHECK(ed.quit);
     editor_free(&ed);
 }
 
@@ -1653,6 +1664,21 @@ static void test_files(gui_fontset* fonts)
     files_key(&app, &repeat);
     CHECK(app.confirm_delete == app.list->selected && tree.count == before);
     gui_focus(&app.ui, app.list);
+    /* Whatever replaces the question withdraws it: opening, a refusal, Esc. */
+    press_mod(&app, 107, 0); /* End: a file */
+    press_mod(&app, 111, 0);
+    CHECK(app.confirm_delete == app.list->selected && !app.entries[app.list->selected].directory);
+    press_mod(&app, 28, 0);
+    CHECK(strstr(app.message, "in the editor") && app.confirm_delete == -1);
+    press_mod(&app, 111, 0);
+    CHECK(strstr(app.message, "Press Delete again") && tree.count == before);
+    gui_set_text(app.name_entry, app.entries[app.list->selected].name);
+    press_mod(&app, 60, 0);
+    CHECK(!strcmp(app.message, "The new name is the same") && app.confirm_delete == -1);
+    press_mod(&app, 111, 0);
+    CHECK(strstr(app.message, "Press Delete again") && tree.count == before);
+    press_mod(&app, 1, 0);
+    CHECK(!*app.message && app.confirm_delete == -1);
     press_mod(&app, 103, 0);
     press_mod(&app, 108, 0);
     press_mod(&app, 111, 0);
@@ -1676,6 +1702,17 @@ static void test_files(gui_fontset* fonts)
     uint32_t digest = gui_canvas_digest(&canvas);
     files_draw(&app, &canvas);
     CHECK(digest == gui_canvas_digest(&canvas));
+    /* A path without a slash starts at the folder on the screen. */
+    files_chdir(&app, "/root");
+    gui_set_text(app.path_entry, "docs");
+    gui_focus(&app.ui, app.path_entry);
+    press_mod(&app, 28, 0);
+    CHECK(!strcmp(app.cwd, "/root/docs"));
+    /* A refusal leaves nothing to retry; a write that failed does. */
+    app.write_error = EIO;
+    press_mod(&app, 16, GUI_MOD_CTRL);
+    CHECK(!app.quit && strstr(app.message, "Write failed"));
+    app.write_error = EACCES;
     press_mod(&app, 16, GUI_MOD_CTRL);
     CHECK(app.quit);
     free(pixels);
