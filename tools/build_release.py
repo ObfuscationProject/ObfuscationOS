@@ -47,6 +47,8 @@ def pinned(archives: Path, pin: dict) -> bytes:
 
 
 def licences(archives: Path, records: dict) -> dict[str, bytes]:
+    from build_neovim import NOTICES as neovim_notices, notice_bytes
+
     found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
     for name in protocols(records):
         found[f"wlroots/{name}.txt"] = copyright_text((ROOT / "protocols" / name).read_bytes(), name)
@@ -61,6 +63,8 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             found[f"{name}/LICENSE"] = (ROOT / "ports" / name / "LICENSE").read_bytes()
             continue
         required = set(PROTOCOLS.get(name, ()))
+        embedded = {path: key for key, path in neovim_notices.items() if key.startswith(name + "/")}
+        required.update(embedded)
         if name == SOFTFP:
             required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
             required.update(SOFTFP_SOURCES)
@@ -85,7 +89,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
                     raise SystemExit(f"empty notice: {member.name}")
                 required.discard(relative)
                 key = f"{name}/{Path(relative).name}"
-                if name == SOFTFP and relative in SOFTFP_SOURCES:
+                if relative in embedded:
+                    found[embedded[relative]] = notice_bytes(relative, content)
+                elif name == SOFTFP and relative in SOFTFP_SOURCES:
                     header, end, _ = content.partition(b"*/")
                     if not header.startswith(b"/*") or not end or b"Copyright" not in header:
                         raise SystemExit(f"missing GCC notice: {relative}")

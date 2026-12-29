@@ -25,6 +25,28 @@ KERNEL, SYSTEM = "a" * 40, "b" * 40
 
 
 class SourceTests(unittest.TestCase):
+    def test_neovim_vendored_notices(self):
+        from build_neovim import NOTICES
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "neovim.tar.gz"
+            expected = {}
+            with tarfile.open(path, "w:gz") as archive:
+                for key, source in NOTICES.items():
+                    if not key.startswith("neovim/"):
+                        continue
+                    data = expected[key] = f"notice {key}".encode()
+                    if source.endswith(".c"):
+                        expected[key] = b"/* Permission is hereby granted " + data + b" */\n"
+                        data = expected[key] + b"int omitted;\n"
+                    entry = tarfile.TarInfo("neovim-1/" + source)
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+            pin = {"archive": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            notices = release.licences(path.parent, {"neovim": pin})
+            for key, data in expected.items():
+                self.assertEqual(notices[key], data)
+
     @unittest.skipUnless(shutil.which("git") and (ROOT / ".git").exists(), "needs a Git checkout")
     def test_snapshot_exports_head_without_local_edits(self):
         with tempfile.TemporaryDirectory() as directory:

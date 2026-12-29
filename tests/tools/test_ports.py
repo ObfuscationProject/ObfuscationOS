@@ -35,9 +35,13 @@ class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
         self.assertEqual(sorted(loaded), [
-            "busybox", "cacert", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libxkbcommon", "lua",
-            "mbedtls", "musl", "nano", "ncurses", "noto-sans", "noto-sans-mono-cjk", "pixman", "python", "sqlite",
-            "unihan", "vim", "wayland", "wayland-protocols", "xkeyboard-config", "zlib"])
+            "busybox", "cacert", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libuv", "libxkbcommon",
+            "lua", "lua-compat-5.3", "lua51", "luv",
+            "mbedtls", "musl", "nano", "ncurses", "neovim", "noto-sans",
+            "noto-sans-mono-cjk", "pixman", "python", "sqlite",
+            "tree-sitter", "tree-sitter-c", "tree-sitter-diff", "tree-sitter-lua", "tree-sitter-markdown",
+            "tree-sitter-query", "tree-sitter-vim", "tree-sitter-vimdoc", "unihan", "utf8proc", "vim",
+            "wayland", "wayland-protocols", "xkeyboard-config", "zlib"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["vim"]), ["musl", "ncurses", "vim"])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])

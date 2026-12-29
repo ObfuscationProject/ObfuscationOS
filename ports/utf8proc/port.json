@@ -1,0 +1,18 @@
+{
+  "name": "utf8proc",
+  "version": "2.12.0",
+  "archive": "utf8proc-v2.12.0.tar.gz",
+  "url": "https://github.com/juliastrings/utf8proc/archive/v2.12.0.tar.gz",
+  "sha256": "f564011d38b2888d583d510b08e69ffa15aa117155db1b9b49ef1dfe1fa25111",
+  "license": "MIT AND Unicode-DFS-2016",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

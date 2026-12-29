@@ -231,6 +231,33 @@ class PackageSeed(unittest.TestCase):
                 del item[field]
                 package_seed.inspect(repo, public, ARCH, records)
 
+    def test_neovim_recipe_and_embedded_notices(self):
+        import build_neovim
+
+        descriptors = ports.load()
+        names = ports.order(descriptors, ["neovim"])
+        version = descriptors["neovim"]["version"]
+        secret = bytes(range(32))
+        public = [okpkg.public_key(secret).hex()]
+        files = {"share/licenses/" + name: "notice " + name
+                 for name in (*build_neovim.NOTICES, "musl/COPYRIGHT")}
+        repo = build_repo(self.base / "repo", secret, 7, {version: {"files": files}}, "neovim")
+        package = repo / okpkg.package_filename("neovim", version)
+        with self.assertRaisesRegex(ValueError, "builder archives"):
+            producer(package, *(name for name in names if name != "lua51"))
+        item = producer(package, *names)
+        records = {"track": "test", "minimum_abi": "1", "packages": {package.name: item}}
+        sources = package_seed.inspect(repo, public, ARCH, records)["sources"]
+        self.assertEqual(sources["ports"], sorted(names))
+        for path in (*build_neovim.INPUTS, *build_neovim.PORT.glob("patches/*.patch")):
+            self.assertIn(path.relative_to(package_seed.ROOT).as_posix(), sources["inputs"])
+        with patch.dict(item["notices"], {"neovim/xdiff": "0" * 64}), self.assertRaisesRegex(
+                ValueError, "notices differ from package"):
+            package_seed.inspect(repo, public, ARCH, records)
+        with patch.dict(item["notices"]), self.assertRaisesRegex(ValueError, "missing package notice"):
+            del item["notices"]["tree-sitter-lua/LICENSE"]
+            package_seed.inspect(repo, public, ARCH, records)
+
     def test_bridge_recipe_tracks_the_builder(self):
         package = self.base / "wayland-bridge-1.0.okpkg"
         package.write_bytes(b"bridge")

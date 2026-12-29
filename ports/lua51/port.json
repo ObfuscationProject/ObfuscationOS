@@ -1,0 +1,18 @@
+{
+  "name": "lua51",
+  "version": "5.1.5",
+  "archive": "lua-lua-5.1.5.tar.gz",
+  "url": "https://www.lua.org/ftp/lua-5.1.5.tar.gz",
+  "sha256": "2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "planned",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_store.py"
+  },
+  "notes": "Static Neovim store package. Pins follow Neovim 0.13.0 cmake.deps/deps.txt."
+}

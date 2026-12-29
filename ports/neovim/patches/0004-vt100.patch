@@ -1,0 +1,15 @@
+The vt100 console cannot answer the background query. Select upstream's
+slow-terminal startup before the first query, which precedes user config.
+
+--- a/src/nvim/option.c
++++ b/src/nvim/option.c
+@@ -411,7 +411,8 @@
+ 
+   // Allow disabling ttyfast during startup to disable features such as
+   // automatic background detection over slow connections.
+-  if (os_env_exists("NVIM_NOTTYFAST", false)) {
++  const char *term = os_getenv_noalloc("TERM");
++  if (os_env_exists("NVIM_NOTTYFAST", false) || (term && strequal(term, "vt100"))) {
+     set_option_value_give_err(kOptTtyfast, BOOLEAN_OBJ(false), 0);
+   }
+ 

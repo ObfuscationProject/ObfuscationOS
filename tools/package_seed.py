@@ -59,6 +59,8 @@ def recipe(filename: str, descriptors: dict) -> dict:
     """Bind each shipped package identity to its builder and static inputs."""
     if filename == okpkg.package_filename("python", descriptors["python"]["version"]):
         builder, license, direct = "build_python", descriptors["python"]["license"], ["python"]
+    elif filename == okpkg.package_filename("neovim", descriptors["neovim"]["version"]):
+        builder, license, direct = "build_store", descriptors["neovim"]["license"], ["neovim"]
     elif filename == "wayland-bridge-1.0.okpkg":
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
@@ -77,17 +79,26 @@ def recipe(filename: str, descriptors: dict) -> dict:
             notices[f"{name}/{Path(path).name}.txt"] = None
     if "python" in closure:
         notices.update(dict.fromkeys(PYTHON_NOTICES))
+    if "neovim" in closure:
+        from build_neovim import NOTICES as neovim_notices
+        notices.update(dict.fromkeys(neovim_notices))
+        notices["musl/COPYRIGHT"] = None
     return {"recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
-def embedded_notices(blob: bytes) -> dict:
+def embedded_notices(blob: bytes, package: str) -> dict:
     entries = {e["path"]: e["data"] for e in okpkg.parse(blob)["entries"] if e["kind"] == "file"}
     result = {}
-    for name, leaf in PYTHON_NOTICES.items():
-        data = entries.get("share/licenses/python/" + leaf, b"")
+    if package == "neovim":
+        from build_neovim import NOTICES as neovim_notices
+        paths = {key: key for key in (*neovim_notices, "musl/COPYRIGHT")}
+    else:
+        paths = {key: "python/" + leaf for key, leaf in PYTHON_NOTICES.items()}
+    for name, leaf in paths.items():
+        data = entries.get("share/licenses/" + leaf, b"")
         if not data.strip():
-            raise ValueError(f"missing Python package notice: {leaf}")
+            raise ValueError(f"missing {package} package notice: {leaf}")
         result[name] = hashlib.sha256(data).hexdigest()
     return result
 
@@ -99,8 +110,9 @@ def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=N
     item = recipe(package.name, ports.load())
     if item["ports"] != archives:
         raise ValueError(f"builder archives differ from recipe for {package.name}")
-    if "python" in archives:
-        item["notices"].update(embedded_notices(blob))
+    for name in ("python", "neovim"):
+        if name in archives:
+            item["notices"].update(embedded_notices(blob, name))
     for name in archives:
         for path in PROTOCOLS.get(name, ()):
             if not trees or name not in trees:
@@ -137,6 +149,10 @@ def source_inventory(catalogue: dict) -> dict:
             raise ValueError(f"package source inventory differs from builder for {filename}")
         names.update(item["ports"])
         inputs.add(ROOT / item["recipe"])
+    if "neovim" in names:
+        from build_neovim import INPUTS
+        inputs.update(INPUTS)
+        inputs.add(ROOT / "tools/build_python.py")
     for name in names:
         port = descriptors[name]
         if (not re.fullmatch("[0-9a-f]{64}", port["sha256"]) or not port["archive"] or not port["version"]
@@ -171,10 +187,10 @@ def inspect(repo: Path, trusted: list[str], arch: str, catalogue: dict) -> dict:
     public = {name: {k: v for k, v in item.items() if k != "build_roots"} for name, item in packages.items()}
     sources = source_inventory({**catalogue, "packages": public})
     for row in rows:
-        if row["name"] == "python":
-            notices = embedded_notices((repo / row["file"]).read_bytes())
+        if row["name"] in ("python", "neovim"):
+            notices = embedded_notices((repo / row["file"]).read_bytes(), row["name"])
             if any(packages[row["file"]]["notices"][k] != v for k, v in notices.items()):
-                raise ValueError("Python notices differ from package")
+                raise ValueError(f"{row['name']} notices differ from package")
     return {"serial": int(index[2][7:]), "signer": signer, "index_sha256": ports.digest(repo / "INDEX"),
             "fingerprints": fingerprints, "sources": sources,
             "build_roots": {name: item["build_roots"] for name, item in packages.items()}}

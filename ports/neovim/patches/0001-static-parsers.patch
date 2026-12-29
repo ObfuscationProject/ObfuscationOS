@@ -1,0 +1,30 @@
+Use the upstream static parser registry on musl without enabling the Emscripten platform.
+
+--- a/src/static_ts_registry.c
++++ b/src/static_ts_registry.c
+@@ -1,4 +1,4 @@
+-#ifdef __EMSCRIPTEN__
++#if defined(__EMSCRIPTEN__) || defined(NVIM_STATIC_PARSERS)
+ #include <stddef.h>
+ #include <string.h>
+ 
+--- a/src/nvim/lua/treesitter.c
++++ b/src/nvim/lua/treesitter.c
+@@ -42,7 +42,7 @@
+ #define TS_META_QUERYCURSOR "treesitter_querycursor"
+ #define TS_META_QUERYMATCH "treesitter_querymatch"
+ 
+-#ifdef __EMSCRIPTEN__
++#if defined(__EMSCRIPTEN__) || defined(NVIM_STATIC_PARSERS)
+ extern const TSLanguage *nvim_ts_get_parser(const char *lang);
+ #endif
+ 
+@@ -137,7 +137,7 @@
+ static const TSLanguage *load_language_from_object(lua_State *L, const char *path,
+                                                    const char *lang_name, const char *symbol)
+ {
+-#ifdef __EMSCRIPTEN__
++#if defined(__EMSCRIPTEN__) || defined(NVIM_STATIC_PARSERS)
+   const TSLanguage *static_lang = nvim_ts_get_parser(symbol);
+   if (static_lang != NULL) {
+     return static_lang;
