@@ -42,6 +42,13 @@ static int model_lstat(const char* path, struct stat* info);
 
 static unsigned checks;
 static uint64_t now = 1000;
+static unsigned audio_checks;
+
+void session_audio_activate(uint32_t uid)
+{
+    CHECK(served && session.shown && !session.locked && !session.asked && users.fd >= 0 && uid == session.uid);
+    ++audio_checks;
+}
 
 /* The kernel. */
 static struct ok_window_desktops kernel;
@@ -415,6 +422,9 @@ static int shell_up(uint32_t id, pid_t* pid)
     CHECK(!dt_event(now, 600, &m)); /* no picture yet */
     CHECK(!request(CP_STATUS, 0, 0, 1).ready);
     struct ok_window_desktop_info* d = find(dt_desktop());
+    session.ready = 1;
+    CHECK(!request(CP_STATUS, 0, 0, 1).ready);
+    session.ready = 0;
     d->flags |= OK_WINDOW_DESKTOP_READY;
     d->shell_pid = (uint32_t)*pid;
     event(OK_WINDOW_EVENT_DESKTOPS_CHANGED, 0);
@@ -468,6 +478,21 @@ static void test_session(void)
     uint32_t update[3];
     CHECK(read(owner_fd, update, sizeof(update)) == sizeof(update));
     CHECK(update[0] == 1 && update[1] == dt_desktop() && update[2] == 1000);
+    CHECK(audio_checks == 1);
+    close(owner_fd);
+    owner_fd = -1;
+    step(&launch);
+    now += USERS_RETRY_MS;
+    step(&launch);
+    CHECK(read(owner_fd, update, sizeof(update)) == sizeof(update) && audio_checks == 2);
+    step(&launch);
+    CHECK(audio_checks == 2);
+    close(owner_fd);
+    owner_fd = -1;
+    step(0);
+    now += USERS_RETRY_MS;
+    step(0);
+    CHECK(audio_checks == 2);
 
     struct ok_window_desktop_info* shown = find(dt_desktop());
     CHECK(screenshot_channel() < 0);

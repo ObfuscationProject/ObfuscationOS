@@ -1,4 +1,5 @@
 /* The service routes physical keys. The program owns translation and repeat. */
+#include "../../audio/audio.h"
 #include "window.h"
 
 #include <stdlib.h>
@@ -137,7 +138,7 @@ static void button(gui_window* window, const struct ok_window_event* event)
 
 void native_key(gui_window* window, const gui_key* key)
 {
-    if (window->handlers.key)
+    if (!audio_key(key->code, key->pressed) && window->handlers.key)
     {
         window->handlers.key(window->user, key);
     }

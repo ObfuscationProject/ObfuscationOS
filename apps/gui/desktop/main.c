@@ -16,12 +16,13 @@
  *   OK_DESKTOP ready output=WxH entries=N skipped=N session=N
  *   OK_DESKTOP skip=FILE
  *   OK_DESKTOP frame=F surface=NAME size=WxH digest=0x... locale=L style=S STATE
- *   OK_DESKTOP open=menu|power|confirm|notice / close=...
+ *   OK_DESKTOP open=menu|power|volume|confirm|notice / close=...
  *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S
  *   OK_DESKTOP request=lock|logout|reboot|shutdown result=ok|CODE
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../../../lib/audio/protocol.h"
 #include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
@@ -67,10 +68,12 @@ enum
     SURFACE_POWER,
     SURFACE_CONFIRM,
     SURFACE_NOTICE,
+    SURFACE_VOLUME,
     SURFACES
 };
 
-static const char* const surface_names[SURFACES] = {"background", "panel", "menu", "power", "confirm", "notice"};
+static const char* const surface_names[SURFACES] =
+    {"background", "panel", "menu", "power", "confirm", "notice", "volume"};
 
 struct desktop;
 
@@ -115,6 +118,7 @@ struct desktop
     uint64_t close_deadline;
     int leaving; /* sessiond granted a log out, restart or shut down */
     uint64_t notice_due;
+    int sliding;
     int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
     const char *sessiond, *net_path;
@@ -197,7 +201,39 @@ static void close_popups(struct desktop* d)
     close_surface(d, SURFACE_MENU);
     close_surface(d, SURFACE_POWER);
     close_surface(d, SURFACE_CONFIRM);
+    close_surface(d, SURFACE_VOLUME);
+    d->sliding = 0;
     set_open(d, DK_HIT_NONE);
+}
+
+static int sound_granted(void)
+{
+    struct stat st;
+    return getenv(AUDIO_CHANNEL) && !stat(AUDIO_GRANT, &st);
+}
+
+static void sound(struct desktop* d, enum audio_action action, int value)
+{
+    struct audio_state state = {0};
+    int available = sound_granted() && !audio_control(action, NULL, value, &state);
+    if (available != d->panel.sound || state.master.volume != d->panel.volume || state.master.muted != d->panel.muted)
+    {
+        d->panel.sound = available;
+        d->panel.volume = state.master.volume;
+        d->panel.muted = state.master.muted;
+        panel_changed(d);
+        if (d->surfaces[SURFACE_VOLUME].layer)
+        {
+            if (!available)
+            {
+                close_popups(d);
+            }
+            else
+            {
+                gui_layer_redraw(d->surfaces[SURFACE_VOLUME].layer);
+            }
+        }
+    }
 }
 
 static void describe(struct surface* s, char* out, size_t capacity)
@@ -207,6 +243,9 @@ static void describe(struct surface* s, char* out, size_t capacity)
     {
         case SURFACE_BACKGROUND:
             snprintf(out, capacity, "wallpaper=%d", d->wallpaper);
+            break;
+        case SURFACE_VOLUME:
+            snprintf(out, capacity, "volume=%d muted=%d", d->panel.volume, d->panel.muted);
             break;
         case SURFACE_PANEL:
             dk_panel_describe(&d->panel, out, capacity);
@@ -260,6 +299,9 @@ static void draw(void* user, gui_canvas* canvas)
     {
         case SURFACE_BACKGROUND:
             gui_wallpaper_draw(canvas, d->wallpaper, d->fonts.data);
+            break;
+        case SURFACE_VOLUME:
+            dk_volume_draw(d->panel.volume, d->panel.muted, &d->fonts, canvas);
             break;
         case SURFACE_PANEL:
             d->panel.width = canvas->width;
@@ -371,6 +413,10 @@ static void surface_closed(void* user)
 static void surface_cancel(void* user)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_VOLUME)
+    {
+        s->desktop->sliding = 0;
+    }
     if (s->kind == SURFACE_NOTICE && s->layer && s->desktop->notice.pressed)
     {
         s->desktop->notice.pressed = DK_NONE;
@@ -433,6 +479,13 @@ static void open_popup(struct desktop* d, int kind)
         dk_menu_size(&d->menu, &options.width, &options.height);
         set_open(d, DK_HIT_MENU);
     }
+    else if (kind == SURFACE_VOLUME)
+    {
+        options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT;
+        options.width = 240;
+        options.height = 90;
+        set_open(d, DK_HIT_SOUND);
+    }
     else if (kind == SURFACE_POWER)
     {
         d->power.selected = 0;
@@ -467,7 +520,10 @@ static void open_notice(struct desktop* d)
         .top = OK_THEME_PANEL_HEIGHT + 16
     };
     dk_notice_size(&d->notice, &d->fonts, &options.width, &options.height);
-    open_surface(d, SURFACE_NOTICE, &options);
+    if (!open_surface(d, SURFACE_NOTICE, &options))
+    {
+        sound(d, AUDIO_NOTICE, 0);
+    }
 }
 
 static void notify(struct desktop* d, const char* title, const char* body)
@@ -936,6 +992,22 @@ static void surface_key(void* user, const gui_key* key)
         }
     }
 #endif
+    if (s->kind == SURFACE_VOLUME && key->pressed)
+    {
+        if (key->sym == GUI_KEY_ESCAPE)
+        {
+            close_popups(d);
+        }
+        else if (key->sym == GUI_KEY_ENTER && key->pressed == 1)
+        {
+            sound(d, AUDIO_MUTE, -1);
+        }
+        else if (key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT)
+        {
+            sound(d, AUDIO_STEP, key->sym == GUI_KEY_LEFT ? -5 : 5);
+        }
+        return;
+    }
     if (s->kind == SURFACE_MENU)
     {
         int before = d->menu.selected, result = dk_menu_key(&d->menu, key);
@@ -1054,6 +1126,11 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         }
         return;
     }
+    if (hit == DK_HIT_SOUND && button == 0x112u)
+    {
+        sound(d, AUDIO_MUTE, -1);
+        return;
+    }
     if (button != 0x110u)
     {
         return;
@@ -1078,6 +1155,13 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
             dk_panel_scroll(&d->panel, &d->fonts, 1);
             panel_changed(d);
             break;
+        case DK_HIT_SOUND:
+            sound(d, AUDIO_GET, 0);
+            if (d->panel.sound && open != DK_HIT_SOUND)
+            {
+                open_popup(d, SURFACE_VOLUME);
+            }
+            break;
         case DK_HIT_NET:
             net_notice(d);
             break;
@@ -1099,6 +1183,21 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
     }
     switch (s->kind)
     {
+        case SURFACE_VOLUME:
+            if (button == 0x110u)
+            {
+                int value = dk_volume_hit(x, y);
+                d->sliding = pressed && value >= 0;
+                if (d->sliding)
+                {
+                    sound(d, AUDIO_VOLUME, value);
+                }
+                else if (pressed && value == -2)
+                {
+                    sound(d, AUDIO_MUTE, -1);
+                }
+            }
+            break;
         case SURFACE_PANEL:
             panel_button(d, x, y, button, pressed);
             break;
@@ -1169,6 +1268,15 @@ static void surface_motion(void* user, int x, int y)
 {
     struct surface* s = user;
     struct desktop* d = s->desktop;
+    if (s->kind == SURFACE_VOLUME && d->sliding)
+    {
+        int level = x <= 18 ? 0 : x >= 218 ? 100 : (x - 18) / 2;
+        if (level != d->panel.volume)
+        {
+            sound(d, AUDIO_VOLUME, level);
+        }
+        return;
+    }
     int hit = -1, *selected = NULL;
     if (s->kind == SURFACE_MENU)
     {
@@ -1189,9 +1297,18 @@ static void surface_motion(void* user, int x, int y)
 
 static void surface_wheel(void* user, int x, int y, int steps)
 {
-    (void)x, (void)y;
     struct surface* s = user;
     struct desktop* d = s->desktop;
+    int task;
+    if (s->kind == SURFACE_VOLUME
+        || (s->kind == SURFACE_PANEL && dk_layout_hit(d->visible.layout, x, y, &task) == DK_HIT_SOUND))
+    {
+        if (steps)
+        {
+            sound(d, AUDIO_STEP, steps > 0 ? -5 : 5);
+        }
+        return;
+    }
     if (s->kind == SURFACE_PANEL)
     {
         int first = d->panel.first;
@@ -1567,6 +1684,7 @@ static void tick(void* user)
     if (ms >= d->refresh_due)
     {
         d->refresh_due = ms + (settings_open(d) ? SETTINGS_REFRESH_MS : REFRESH_MS);
+        sound(d, AUDIO_GET, 0);
         read_settings(d);
         report_appearance(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];

@@ -1,4 +1,5 @@
 #include <ok/syscall.h>
+#include "../../lib/audio/protocol.h"
 #include "../gui/session/shot.h"
 #include "../login/home.h"
 #include "../login/system_users.h"
@@ -18,15 +19,20 @@
 #define SIGPIPE 13
 #endif
 
-void pr_close_from(int keep, int other)
+static void close_except(int keep, int other, int audio)
 {
     for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
-        if (fd != keep && fd != other)
+        if (fd != keep && fd != other && fd != audio)
         {
             close(fd);
         }
     }
+}
+
+void pr_close_from(int keep, int other)
+{
+    close_except(keep, other, -1);
 }
 
 /* Children */
@@ -75,8 +81,8 @@ static int become(uint32_t uid, uint32_t gid)
 
 struct environment
 {
-    char text[13][160];
-    char* list[14];
+    char text[14][160];
+    char* list[15];
     unsigned count;
 };
 
@@ -177,7 +183,7 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
         child_failed(l->program, "stdin");
     }
     /* No program has both. */
-    pr_close_from(launch_pipe, l->listen_fd ? l->listen_fd : l->shot_fd);
+    close_except(launch_pipe, l->listen_fd ? l->listen_fd : l->shot_fd, l->audio_fd);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -213,6 +219,15 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "XDG_RUNTIME_DIR", runtime);
 #ifdef SESSIOND_NATIVE
     set(&e, "OK_DESKTOP", l->display);
+    if (l->audio_fd >= 3 && !l->mode)
+    {
+        if (fcntl(l->audio_fd, F_SETFD, 0) < 0)
+        {
+            child_failed(l->program, "audio");
+        }
+        number(digits, (uint32_t)l->audio_fd);
+        set(&e, AUDIO_CHANNEL, digits);
+    }
     if (l->wayland)
     {
         set(&e, "WAYLAND_DISPLAY", l->wayland);

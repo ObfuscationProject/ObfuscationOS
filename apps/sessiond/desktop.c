@@ -7,6 +7,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "audio.h"
 #include "fault.h"
 #include "launch.h"
 
@@ -751,6 +752,11 @@ static void users_step(uint64_t now)
     }
     users.fd = fd;
     users.desktop = session.desktop;
+    /* Losing the previous compositor's seat also revoked playback. */
+    if (served && !session.locked)
+    {
+        session_audio_activate(session.uid);
+    }
 }
 
 static void number(char* out, uint32_t value)
@@ -967,7 +973,8 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             m->active = session.id;
             m->sessions = session.id != 0;
             m->locked = session.asked;
-            m->ready = session.ready;
+            /* A timed status reply can also grant playback. */
+            m->ready = session.ready && session.shown;
             return 1;
     }
     return failed(m, "unknown");

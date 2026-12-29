@@ -101,7 +101,8 @@ enum dk_hit
     DK_HIT_IM,
     DK_HIT_NET,
     DK_HIT_CLOCK,
-    DK_HIT_POWER
+    DK_HIT_POWER,
+    DK_HIT_SOUND
 };
 
 typedef struct dk_panel
@@ -111,15 +112,16 @@ typedef struct dk_panel
     int task_count, first; /* the first task shown when they do not all fit */
     struct tm now;
     int net;
+    int sound, volume, muted;
     char im[16]; /* the input method's label, "": none */
-    int open;    /* DK_HIT_MENU or DK_HIT_POWER while its popup is shown */
+    int open;    /* The panel hit whose popup is shown */
 } dk_panel;
 
 struct dk_layout
 {
     int width, menu_width;
     int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
-    int im_x, net_x, clock_x, clock_width, power_x;
+    int im_x, sound_x, net_x, clock_x, clock_width, power_x;
 };
 
 struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts);
@@ -164,6 +166,9 @@ enum dk_power
     DK_SHUTDOWN,
     DK_POWERS
 };
+
+void dk_volume_draw(int volume, int muted, const dk_fonts* fonts, gui_canvas* canvas);
+int dk_volume_hit(int x, int y);
 
 typedef struct dk_powermenu
 {

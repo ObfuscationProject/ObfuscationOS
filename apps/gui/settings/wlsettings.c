@@ -45,7 +45,7 @@ struct app
     int drawn_password;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
-    int on_display_page;
+    int on_display_page, on_sound_page;
     unsigned char secret_keys[32]; /* pressed on the password page and still down */
 };
 
@@ -104,7 +104,20 @@ static void password_done(struct app* app, enum pw_result result)
 
 static void timeout(void* user)
 {
-    password_done(user, PW_UNCERTAIN);
+    struct app* app = user;
+    if (app->prefs.sound_page)
+    {
+        prefs_refresh_sound(&app->prefs);
+        if (app->prefs.ui.dirty)
+        {
+            gui_window_redraw(app->window);
+        }
+        gui_window_set_timer(app->window, 500);
+    }
+    else if (app->prefs.waiting)
+    {
+        password_done(user, PW_UNCERTAIN);
+    }
 }
 
 static enum pw_result change_password(void* context, const gui_secret fields[3])
@@ -132,6 +145,11 @@ static void after_event(struct app* app)
         connect_display(app);
     }
     app->on_display_page = app->prefs.display_page;
+    if (app->on_sound_page != app->prefs.sound_page)
+    {
+        app->on_sound_page = app->prefs.sound_page;
+        gui_window_set_timer(app->window, app->on_sound_page ? 500 : 0);
+    }
     if (app->prefs.retitled)
     {
         app->prefs.retitled = 0;
@@ -255,7 +273,7 @@ static void ready(void* user, int fd, short events)
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
-    if (app->prefs.display_page)
+    if (app->prefs.display_page || app->prefs.sound_page)
     {
         gui_ui_wheel(&app->prefs.ui, x, y, steps);
     }
@@ -355,7 +373,7 @@ int main(int argc, char** argv)
         return fail("fonts");
     }
     app.password.fd = -1;
-    prefs_io io = {.save = real_save, .change = change_password, .context = &app};
+    prefs_io io = {.save = real_save, .change = change_password, .sound = audio_control, .context = &app};
     if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;

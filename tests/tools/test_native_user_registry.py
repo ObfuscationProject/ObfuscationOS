@@ -147,7 +147,7 @@ class NativeUsersTests(unittest.TestCase):
         header = (ROOT / 'apps/login/system_users.h').read_text()
         system = {name.lower(): int(number) for name, number in
                   re.findall(r'OK_SYSTEM_([A-Z]+)_UID = (\d+)', header)}
-        self.assertEqual(system, {'display': 71, 'greeter': 72})
+        self.assertEqual(system, {'display': 71, 'greeter': 72, 'audio': 73})
         sys.path.insert(0, str(ROOT / 'tools'))
         import stage_rootfs
         passwd = {fields[0]: fields[2:4] for fields in (line.split(':') for line in stage_rootfs.PASSWD.splitlines())}

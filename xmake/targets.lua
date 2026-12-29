@@ -149,7 +149,8 @@ local function define_app(name, login)
                       path.join(project, "apps", "init", "native_control_client.c"))
             if desktop_native then
                 add_defines("SESSIOND_NATIVE=1")
-                add_files(path.join(project, "apps", "sessiond", "desktop.c"))
+                add_files(path.join(project, "apps", "sessiond", "desktop.c"),
+                          path.join(project, "apps", "sessiond", "audio.c"))
             end
             for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
                 add_files(path.join(project, "apps", "login", source .. ".c"))

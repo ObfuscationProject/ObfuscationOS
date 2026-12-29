@@ -756,6 +756,15 @@ The core (`prefs.c`) is pure. The replay markers include
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
 
+**Sound** shows the native mixer's output format and active programs.
+Select Master or a program and use the five-point buttons or mute.
+When the selected program exits, the selection clears. Choose another
+row before adjusting the level or mute again.
+Mute preserves the level. Test sound respects master volume and mute
+even when notices are disabled. The controls refresh every half second
+and are disabled when playback is unavailable. The [mixer](qualification/DESKTOP_AUDIO.md)
+saves sound preferences separately for each user.
+
 **Password** opens three masked fields for the current password and the
 new password twice. Enter advances or submits. Escape goes back. Leaving
 the page, losing focus or submitting clears the fields. The window waits

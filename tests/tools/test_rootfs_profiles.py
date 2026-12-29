@@ -135,11 +135,12 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertEqual((out / "bin" / name).read_bytes(), b"okcrt session-stand-in")
             self.assertEqual(stat.S_IMODE((out / "bin" / name).stat().st_mode), 0o755)
         services = (out / "etc/services.conf").read_bytes()
-        # No network programs in this tree, so no netd; everything else as configured.
+        # Stand-ins supply neither the network tools nor the native mixer.
+        self.assertNotIn(b"service audiod", services)
         self.assertNotIn(b"service netd", services)
         self.assertFalse((out / "etc/resolv.conf").is_symlink())
         self.assertIn(b"service compositor notify /bin/compositor sessiond 71 71\n", services)
-        self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 1)
+        self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 2)
         self.assertEqual((out / "etc/devd.conf").read_bytes(), (ROOT / "config/devd-desktop.conf").read_bytes())
         self.assertEqual(stat.S_IMODE((out / "var/log/system.log").stat().st_mode), 0o600)
         self.assertIn("The desktop is on the display", (out / "etc/issue").read_text())

@@ -138,6 +138,15 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
         }
         dk_power_draw(&power, &fonts, canvas);
     }
+    else if (!strcmp(surface, "volume"))
+    {
+        int level, muted;
+        if (sscanf(state, "volume=%d muted=%d", &level, &muted) != 2 || level < 0 || level > 100)
+        {
+            return -1;
+        }
+        dk_volume_draw(level, muted, &fonts, canvas);
+    }
     else if (!strcmp(surface, "confirm"))
     {
         static dk_confirm confirm;
@@ -259,7 +268,8 @@ int main(int argc, char** argv)
         }
         else if (!strcmp(word, "places"))
         {
-            static const char* const kinds[] = {"none", "menu", "task", "close", "more", "im", "net", "clock", "power"};
+            static const char* const kinds[] =
+                {"none", "menu", "task", "close", "more", "im", "net", "clock", "power", "sound"};
             int start = 0, task, next_task;
             enum dk_hit hit = dk_panel_hit(&panel, &fonts, 0, 10, &task);
             for (int x = 1; x <= panel.width; ++x)

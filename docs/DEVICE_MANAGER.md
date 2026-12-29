@@ -81,8 +81,9 @@ and defer readiness until a later scan succeeds. Absent devices and refusals
 on unrelated nodes do not hold up startup. Policy attempts are recorded as
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
 The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,
-`/dev/input/event*`), which it creates `root:root` 0600; other device nodes
-are fixed and a rule for one is recorded as refused. The graphical image's
+`/dev/input/event*`) and assign the optional playback node `/dev/audio0`
+to `audio` (73). These nodes start as `root:root` 0600. The mixer keeps
+mode 0600. A missing output does not delay the graphical session. The graphical image's
 policy is `config/devd-desktop.conf` ([SEAT_SESSION](SEAT_SESSION.md)). `load` lines call the kernel
 loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail errno=E`.
 
@@ -106,7 +107,7 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
   module/device enumeration call (`OK_SYS_MODULE_INFO(slot, out)` in the
   style of `OK_SYS_MOUNT_INFO`), so devd need not poll and can see driver
   modules and devices that have no node.
-- chmod/chown on device nodes other than the seat's (`DeviceFileSystem` nodes
+- chmod/chown on device nodes other than seat and playback nodes (`DeviceFileSystem` nodes
   return "device nodes are fixed"), and on the nodes a module adds, which keep
   the mode the module chose.
 - The device number in the native stat record (`ok_stat_v2`, st_rdev).

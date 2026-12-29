@@ -193,8 +193,15 @@ sessiond replaces the shell and retains the programs it launched.
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
-  (`OKPANEL1`, hidden without an engine); the network (`/run/netd/state`,
+  (`OKPANEL1`, hidden without an engine), the speaker, the network (`/run/netd/state`,
   with an interface lookup if unavailable); date and time; the power button.
+- **Speaker** shows a disabled icon without an active mixer. Click to
+  open the volume slider, middle-click to toggle mute or scroll over it
+  for five-point steps. In the popup use Left/Right, Enter for mute
+  and Escape to close. The native toolkit also handles volume down,
+  volume up and mute keys in the focused window. Window v3 sends these
+  keys to the focused client, so other toolkits may handle them differently.
+  The panel refreshes from the mixer every half second.
 - **Launcher**: the entries of `/usr/share/applications` in their order, by
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries. **Help** opens the
@@ -208,7 +215,8 @@ sessiond replaces the shell and retains the programs it launched.
   never ends the session. Confirmation requires a fresh key press or a
   completed click. Losing the pointer or keyboard focus cancels a held
   button without activating it.
-- **Notices** appear at the top right without taking focus. A failed
+- **Notices** appear at the top right without taking focus. Their short
+  sound can be switched off in **Settings → Sound**. A failed
   launch or refused request stays for six seconds. A fault stays until
   the user chooses Open again or Close. Open again uses the launcher
   entry. Close dismisses just that message. Each program has at most
