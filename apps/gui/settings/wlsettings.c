@@ -137,6 +137,47 @@ static void password_done(struct app* app, enum pw_result result)
     gui_window_redraw(app->window);
 }
 
+static void network_status6(gui_widget* status, const char* key, const char* value)
+{
+    if (!strcmp(key, "manual6"))
+    {
+        const char* message = !strcmp(value, "unsupported")
+                                  ? gui_text("Manual IPv6 unavailable", "不支持手动 IPv6 地址")
+                              : !strcmp(value, "pending")   ? gui_text("Checking IPv6 address", "正在检查 IPv6 地址")
+                              : !strcmp(value, "duplicate") ? gui_text("Duplicate IPv6 address", "IPv6 地址冲突")
+                              : !strcmp(value, "applied")   ? gui_text("Manual IPv6 applied", "已应用手动 IPv6 设置")
+                                                            : gui_text("Manual IPv6 failed", "手动 IPv6 设置失败");
+        gui_list_add(status, message);
+    }
+    else if (!strcmp(key, "controls6"))
+    {
+        gui_list_add(status, gui_text("Live IPv6 controls unavailable", "不支持即时更改 IPv6 设置"));
+    }
+    else if (!strcmp(key, "error6"))
+    {
+        char row[128];
+        snprintf(row, sizeof(row), "%s   %.80s", gui_text("IPv6 error", "IPv6 错误"), value);
+        gui_list_add(status, row);
+    }
+    else if (!strcmp(key, "ipv6"))
+    {
+        gui_list_add(
+            status,
+            !strcmp(value, "off")    ? gui_text("IPv6 off", "IPv6 已关闭")
+            : !strcmp(value, "auto") ? gui_text("IPv6 automatic", "IPv6 自动")
+                                     : gui_text("IPv6 on", "IPv6 已开启")
+        );
+    }
+    else if (!strcmp(key, "temporary"))
+    {
+        gui_list_add(
+            status,
+            !strcmp(value, "yes") ? gui_text("Privacy addresses on", "临时地址已开启")
+                                  : gui_text("Privacy addresses off", "临时地址已关闭")
+        );
+    }
+}
+
 static void network_read(void* context, prefs_network* policy, gui_widget* status)
 {
     (void)context;
@@ -203,10 +244,7 @@ static void network_read(void* context, prefs_network* policy, gui_widget* statu
                 snprintf(row, sizeof(row), "%s   %.80s", label, value);
                 gui_list_add(status, row);
             }
-            if (!strcmp(line, "manual6"))
-            {
-                gui_list_add(status, gui_text("Manual IPv6 unavailable", "不支持手动 IPv6 地址"));
-            }
+            network_status6(status, line, value);
             if (!strcmp(line, "temporary6"))
             {
                 gui_list_add(status, gui_text("  Temporary address", "  临时地址"));

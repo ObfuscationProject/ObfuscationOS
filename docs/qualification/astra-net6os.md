@@ -1,6 +1,6 @@
-# Astra 4 network services and Settings
+# Network services and Settings
 
-The distribution consumes a matching exported SDK. Module ABI 107 alone
+The distribution consumes a matching exported SDK. Module ABI 108 alone
 does not identify the layout of the paired kernel's network objects.
 Rebuild the SDK and distribution together. The older SDK and kernels
 remain useful for the compatibility checks below.
@@ -38,19 +38,28 @@ The runtime DNS selector points to manual.conf or lease.conf in /run/netd.
 Lease changes refresh lease.conf while preserving the manual selection.
 
 In an OS_NET_DHCP image the boot extension reads the root-owned policy.
-Restart after changing IPv6 mode or privacy. Auto and On both enable
-the kernel's SLAAC and DAD. Off disables IPv6 on the Ethernet interface
-at boot and excludes IPv6 DNS servers from the generated list immediately.
-The temporary IID hook is optional in the SDK. When enabled, the boot
-entropy driver supplies up to 32 random identifiers so the network
-callback never waits for the device. Without entropy or after exhaustion
-the callback defers further generation. Stable addresses remain available.
+With the Astra 5 IPv6 controls, netd also applies changes at runtime under
+`/proc/sys/net/ipv6/conf/eth0`. Auto and On enable IPv6 and router
+advertisements. Privacy requests `use_tempaddr=2` to prefer temporary
+addresses. Off withdraws the manual entries, disables IPv6 and excludes
+IPv6 DNS servers from the generated list. Saved entries return when
+re-enabled. An unavailable entropy source can prevent privacy activation.
 
-**Kernel limit.** The paired kernel only accepts IPv4 address and route
-changes. Its IPv6 route socket supports dumps. Manual IPv6 address and
-router values are validated and saved for editing. Settings explains
-the limitation and netd reports `manual6 unsupported`. Neither value
-is shown as active based on the saved file. IPv6 DNS works independently.
+On link up netd compares the saved address, prefix and router with the
+kernel dumps and its per-boot ownership file `/run/netd/owned6`. The file
+survives service restarts. Clearing the manual fields removes the managed
+entries. Advertised routes and independently assigned addresses remain.
+The manual default uses metric 100. With a manual address, the router
+waits for duplicate address detection (DAD). The running service checks
+again on subsequent publications. A one-shot run can exit during DAD.
+
+The Status tab shows usable addresses and observed routers. In
+`/run/netd/state`, `manual6 pending` means the change awaits confirmation,
+`duplicate` means DAD failed and `applied` confirms the requested entries.
+Operation failures include `error6` with the operation and errno. A save
+confirms the file change only. Older kernels report `controls6 unsupported`
+and `manual6 unsupported` for manual entries. They still use the boot
+policy for IPv6 and privacy. IPv6 DNS works independently.
 
 ## Lease and resolver behavior
 
@@ -121,7 +130,10 @@ The gate checks both address families, a TCP handshake, an RDNSS
 withdrawal and a subsequent lookup through the DHCP server.
 
 Also run the existing DHCP, loss and supervised gates with the matching
-fixtures. In a desktop guest check both locales, authorization denial,
+fixtures. In a desktop guest try a /64 and a /128, a duplicate address, a
+router replacement, a service restart, clearing both fields and a live
+Off/On cycle. Check the dumps, DAD traffic and router preference. Test a
+privacy request with and without entropy. Check both locales, authorization denial,
 saving and reboot, temporary address DAD and rotation, link down/up,
 router and DNS expiry, IPv6-only and IPv4-only reachability and a
 blackholed first family. On an older kernel verify DHCP without the

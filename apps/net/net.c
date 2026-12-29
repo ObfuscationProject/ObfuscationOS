@@ -56,6 +56,12 @@ const char* net_errno_name(int error)
     {
         case 0:
             return "0";
+        case EPROTO:
+            return "EPROTO";
+        case ENOTTY:
+            return "ENOTTY";
+        case ENODEV:
+            return "ENODEV";
         case EPERM:
             return "EPERM";
         case ENOENT:
@@ -552,6 +558,11 @@ static int parse_dump6(
     struct net6_snapshot* out
 )
 {
+    int all = kind == NET6_ADDR_ALL;
+    if (all)
+    {
+        kind = NET6_ADDR;
+    }
     size_t count = 0;
     out->count = 0;
     while (length >= 16)
@@ -674,7 +685,7 @@ static int parse_dump6(
         {
             return -1;
         }
-        if (device == index && r.lifetime && !(r.flags & (64 | 8)))
+        if (device == index && r.lifetime && (all || !(r.flags & (64 | 8))))
         {
             if (count == 16)
             {
@@ -703,7 +714,7 @@ int net_dump6(enum net6_dump kind, unsigned index, struct net6_snapshot* out)
         uint16_t type, flags;
         uint32_t seq, pid;
         uint8_t family, padding[11];
-    } request = {sizeof(request), (uint16_t)kind, 0x301, 1, 0, AF_INET6, {0}};
+    } request = {sizeof(request), (uint16_t)(kind == NET6_ADDR_ALL ? NET6_ADDR : kind), 0x301, 1, 0, AF_INET6, {0}};
 
     struct
     {
@@ -719,6 +730,10 @@ int net_dump6(enum net6_dump kind, unsigned index, struct net6_snapshot* out)
         if (got > 0)
         {
             result = parse_dump6(kind, index, request.seq, reply, (size_t)got, out);
+            if (result < 0)
+            {
+                errno = EPROTO;
+            }
         }
     }
     close(fd);

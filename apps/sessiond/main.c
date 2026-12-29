@@ -45,10 +45,10 @@
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
 #include "../setupd/media.h"
-#include "sessiond.h"
-#ifndef SESSIOND_NATIVE
 #include "fault.h"
-#endif
+#include "sessiond.h"
+
+struct fault_queue fault_log = {.fd = -1};
 
 #include <errno.h>
 #include <fcntl.h>
@@ -2647,6 +2647,11 @@ static uint64_t power_due(void)
     {
         return power.drain_by;
     }
+    uint64_t flush_by = power.drain_by - POWER_DRAIN_MS + FAULT_DRAIN_MS;
+    if (fault_log.count && power.next < flush_by)
+    {
+        return flush_by;
+    }
     return power.next;
 }
 
@@ -2816,6 +2821,10 @@ static int wait_timeout(void)
         timeout = poll_until(timeout, now, power_due());
         timeout = poll_until(timeout, now, power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS);
     }
+    if (fault_log.count)
+    {
+        timeout = poll_until(timeout, now, fault_log.resume ? fault_log.resume : fault_log.due);
+    }
     return timeout;
 }
 
@@ -2943,9 +2952,9 @@ int main(int argc, char** argv, char** environment)
     for (;;)
     {
 #ifdef SESSIOND_NATIVE
-        struct pollfd wait[8 + PR_SESSIONS + CLIENTS + DT_POLLS];
+        struct pollfd wait[9 + PR_SESSIONS + CLIENTS + DT_POLLS];
 #else
-        struct pollfd wait[8 + PR_SESSIONS + CLIENTS];
+        struct pollfd wait[9 + PR_SESSIONS + CLIENTS];
 #endif
         struct client* owner[CLIENTS];
         unsigned count = 0;
@@ -2995,6 +3004,8 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = fd, .events = POLLIN};
             }
         }
+        const unsigned log_at = used;
+        used += fault_poll(wait + used);
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
@@ -3023,6 +3034,11 @@ int main(int argc, char** argv, char** environment)
         {
             perror("sessiond: poll");
             return 1;
+        }
+        if (fault_log.count)
+        {
+            refresh_time();
+            fault_step(now, events > 0 && log_at < first ? wait[log_at].revents : 0);
         }
         power_step();
         expire_control();

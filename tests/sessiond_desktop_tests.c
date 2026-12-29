@@ -304,12 +304,23 @@ int ok_listen(int fd, int backlog)
 /* The compositor's list of owners. */
 static int pending_fd = -1, shot_peer = -1, owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
 
+struct fault_queue fault_log = {.fd = -1};
 static int log_peer = -1;
+static int log_busy;
+
+ssize_t st_receive(int fd, void* data, size_t size)
+{
+    return read(fd, data, size);
+}
 
 int st_connect_to(const char* path)
 {
     int pair[2];
     CHECK(!strcmp(path, LG_PATH));
+    if (log_busy)
+    {
+        return refuse(EAGAIN);
+    }
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     CHECK(log_peer < 0);
     log_peer = pair[1];
@@ -456,11 +467,19 @@ static void logged(void)
     unsigned char frame[LG_FRAME];
     size_t size;
     const char expected[] = "desktop fault app=editor signal=11";
+    CHECK(log_peer < 0 && fault_log.count == 1);
+    fault_step(now, 0);
+    struct pollfd fd;
+    CHECK(fault_poll(&fd) && fd.events == POLLIN);
     ssize_t n = read(log_peer, frame, sizeof(frame));
     CHECK(n > 0 && lg_request(frame, (size_t)n, &size) == 1);
     CHECK(size == sizeof(expected) - 1 && !memcmp(frame + LG_HEADER, expected, size));
+    CHECK(write(log_peer, "OKL1 OK 0000000000000001\n", 25) == 25);
     close(log_peer);
     log_peer = -1;
+    CHECK(poll(&fd, 1, 0) == 1);
+    fault_step(now, fd.revents);
+    CHECK(!fault_log.count && !fault_poll(&fd));
 }
 
 static void notified(int fd)
@@ -590,9 +609,20 @@ static void test_session(void)
         who.shot = 0;
     }
     CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
-    logged();
+    log_busy = 1;
+    fault_step(now, 0);
     step(&launch);
     notified(channel);
+    CHECK(log_peer < 0 && fault_log.count == 1);
+    log_busy = 0;
+    now += FAULT_RETRY_MS;
+    fault_step(now, 0);
+    CHECK(log_peer >= 0);
+    close(log_peer);
+    log_peer = -1;
+    fault_step(now, POLLHUP);
+    now += FAULT_RETRY_MS;
+    logged();
     const int quiet[] = {0, 1 << 8, 139 << 8, SIGINT, SIGHUP, SIGTERM, SIGKILL, SIGPIPE};
     for (unsigned i = 0; i < sizeof(quiet) / sizeof(quiet[0]); ++i)
     {

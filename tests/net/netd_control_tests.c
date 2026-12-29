@@ -147,7 +147,8 @@ static int wait_client(int fd, short events, uint64_t until, short* out)
 #define netcfg_set_up(name, up) 0
 #define netcfg_clear_address(name) (view.have_address = 0)
 #define netcfg_route(add, dst, prefix, address, metric, name) ((void)(dst), (void)(name), 0)
-#define net_read_file(path, bytes, cap, size) profile(bytes, size)
+#define net_read_file(path, bytes, cap, size)                                                                          \
+    (!strcmp(path, NET_CONFIG_PATH) ? profile(bytes, size) : (errno = ENOENT, -1))
 #define net_write_file(path, bytes, size) record(path, bytes)
 #define mkdir(path, mode) 0
 #define symlink(target, path) 0

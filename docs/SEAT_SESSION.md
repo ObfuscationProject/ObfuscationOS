@@ -266,7 +266,7 @@ Further registrations return `busy`. One slot stays available for the desktop.
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
 | `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
-| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` on submission to logd |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` when queued by sessiond |
 | `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
@@ -413,8 +413,14 @@ screenshot. Unlock registers the user again.
 Both backends use sessiond to submit a short record to logd, for example
 `desktop fault app=files signal=11`. On Wayland the shell reaps its own
 children and reports faults via `FAULT`. The service checks the leader's
-credentials, launcher ID syntax and signal. Submission is nonblocking
-and best effort. A missing or busy logger cannot hold up the desktop.
+credentials, launcher ID syntax and signal. The poll loop drains a shared
+16-record FIFO without waiting for disk. It retries failed connections and
+incomplete sends after 100 ms. Only a valid OKL1 sequence acknowledges
+storage. After a full send, a missing or invalid reply allows one replay
+and thus at most one duplicate. A second failure counts as unconfirmed.
+The next record carries `dropped=N` for overflow and unconfirmed records,
+cleared on acknowledgement. Shutdown allows up to 1.5 seconds for logging
+within the existing drain period before asking PID 1 to stop services.
 
 ### Wayland lifecycle
 

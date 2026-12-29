@@ -85,6 +85,8 @@ class RootfsProfileTests(unittest.TestCase):
         (self.project / "config").mkdir(parents=True)
         (self.project / "config/services.conf").write_bytes(b"OK_SERVICE_MANIFEST 1\nservice console simple /bin/oksh -\n")
         (self.project / "config/hosts").write_bytes(b"127.0.0.1 localhost\n")
+        for name in ("services", "protocols"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
         (self.project / "tests/userland").mkdir(parents=True)
         for script in stage.USERLAND_SCRIPTS:
             (self.project / "tests/userland" / script).write_text("echo " + script + "\n")
@@ -112,7 +114,8 @@ class RootfsProfileTests(unittest.TestCase):
             out = self.run_stage(profile, "--profile", profile)
             self.assertEqual(sorted(os.listdir(out / "bin")), sorted(app for app in stage.APPS if app != "init"))
             self.assertFalse((out / "rescue").exists())
-            self.assertFalse((out / "etc/passwd").exists())
+            for name in ("passwd", "services", "protocols"):
+                self.assertFalse((out / "etc" / name).exists())
             self.assertTrue((out / "bin/notes").is_file())
             self.assertFalse((out / "usr/share/vim").exists())
 
@@ -260,11 +263,33 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertEqual(stat.S_IMODE((out / "usr/share" / name).stat().st_mode), 0o644, name)
         self.assertFalse((out / "usr/share/vim/plugin/netrwPlugin.vim").exists())
 
+    def check_network_databases(self, out):
+        for name, expected in (
+            ("services", {"ssh": {"22/tcp"}, "www": {"80/tcp"}, "domain": {"53/tcp", "53/udp"},
+                          "ntp": {"123/udp"}, "https": {"443/tcp", "443/udp"}, "submission": {"587/tcp"}}),
+            ("protocols", {"icmp": {"1"}, "tcp": {"6"}, "udp": {"17"}, "ipv6": {"41"},
+                           "ipv6-icmp": {"58"}, "icmpv6": {"58"}, "sctp": {"132"}}),
+        ):
+            path = out / "etc" / name
+            self.assertEqual(path.stat().st_mode, stat.S_IFREG | 0o644)
+            self.assertEqual(path.read_bytes(), (ROOT / "config" / name).read_bytes())
+            entries = {}
+            for line in path.read_text(encoding="ascii").splitlines():
+                if not line or line.startswith("#"):
+                    continue
+                primary, value, *aliases = line.split()
+                self.assertRegex(value, r"^[0-9]+/(tcp|udp)$" if name == "services" else r"^[0-9]+$")
+                for key in (primary, *aliases):
+                    entries.setdefault(key, set()).add(value)
+            for key, values in expected.items():
+                self.assertEqual(entries[key], values)
+
     def test_full_profile_makes_musl_applets_the_default_bin(self):
         build, sha = userland_build(self.work)
         out = self.run_stage("full-userland", "--userland-build", str(build), "--userland-manifest-sha256", sha,
                              "--arch", "x86_64")
         self.check_vim(out)
+        self.check_network_databases(out)
         self.assertEqual((out / "bin/busybox").read_bytes(), static_elf())
         self.assertEqual(stat.S_IMODE((out / "bin/busybox").stat().st_mode), 0o755)
         for applet in ("cat", "ls", "sh", "["):
@@ -433,6 +458,7 @@ int main() {
         self.assertEqual((out / "usr/share/licenses/busybox/NOTICES").read_bytes(),
                          (ROOT / "ports/busybox/NOTICES").read_bytes())
         self.check_vim(out)
+        self.check_network_databases(out)
         self.assertFalse((out / "usr/share/busybox").exists())
         self.assertFalse((out / "usr/share/userland-tests").exists())
 

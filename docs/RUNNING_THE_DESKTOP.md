@@ -359,8 +359,8 @@ Settings > Network lists addresses, routers and DNS. Save with admin
 password for all users. Blank IPv4 uses DHCP. Include /prefix for fixed
 IP, e.g. 192.0.2.8/24. Manual DNS overrides auto.
 
-IPv6 Auto/On uses router advertisements. Restart for IPv6 or temporary IP
-changes. Manual IPv6 and router are saved only.
+IPv6 Auto/On accepts router advertisements. Check Status for manual IPv6
+and privacy changes or errors.
 
 8 / Sound
 

@@ -130,6 +130,10 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
     for relative, text in (("etc/passwd", PASSWD), ("etc/group", GROUP)):
         (out / relative).write_text(text, encoding="ascii")
         (out / relative).chmod(0o644)
+    for database in ("services", "protocols"):
+        target = out / "etc" / database
+        shutil.copyfile(project / "config" / database, target)
+        target.chmod(0o644)
     licenses = out / "usr/share/licenses" / name
     licenses.mkdir()
     licenses.chmod(0o755)

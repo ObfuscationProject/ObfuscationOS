@@ -600,23 +600,7 @@ int lg_exchange(const unsigned char* payload, size_t size, uint64_t* sequence)
                 {
                     goto done;
                 }
-                if (used != 25 || memcmp(response, "OKL1 OK ", 8) || response[24] != '\n')
-                {
-                    errno = EIO;
-                    goto done;
-                }
-                uint64_t value = 0;
-                for (unsigned i = 8; i < 24; ++i)
-                {
-                    unsigned char c = response[i];
-                    int n = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
-                    if (n < 0)
-                    {
-                        errno = EIO;
-                        goto done;
-                    }
-                    value = (value << 4) | (unsigned)n;
-                }
+                uint64_t value = lg_ack(response, used);
                 if (!value)
                 {
                     errno = EIO;
