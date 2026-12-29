@@ -236,7 +236,8 @@ def recipe_files():
         "tools/build_pace.py", "tools/build_libstdcxx.py", "tools/build_python.py", "tools/build_shared_musl_tests.py",
         "tools/release_paths.py", "tools/static_elf.py", "tools/ports.py", "tools/package_seed.py", "tools/okpkg.py",
         "tests/musl/shared/cxx_crt.c", "tests/musl/shared/ppc_eabi.c", "ports/cacert/NOTICE",
-        "ports/python/runtime.c", "ports/libstdcxx/i386-alltypes.h", "ports/openssl/obfuscation.conf", "tests/pace/guest.cpp", "tests/pace/queue_model.cpp")}
+        "ports/python/runtime.c", "ports/libstdcxx/i386-alltypes.h", "ports/openssl/obfuscation.conf",
+        "tests/pace/guest.cpp", "tests/pace/fairness.hpp", "tests/pace/queue_model.cpp")}
 
 
 def write_sdk(sdk, path, roots=()):
@@ -285,7 +286,7 @@ def package(out, sdk, sources, licenses, arch, version, profile, archives, direc
     (tree / "bin/pace-get").symlink_to("paced")
     # A compressed byte stream can contain accidental drive paths in OKPKG's text audit.
     archive = out / "sdk.tar.xz"
-    write_sdk(sdk, archive, [out, *directories])
+    write_sdk(sdk, archive, [out, *directories, *package_seed.profile_roots(profile)])
     encoded = tree / "share/pace/sdk.tar.xz.b64"
     encoded.write_bytes(base64.b64encode(archive.read_bytes()))
     encoded.chmod(0o644)

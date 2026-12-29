@@ -1,4 +1,5 @@
-Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifiable until the SDK ships.
+Map socket operations to the ObfuscationOS queue and keep its backend names local.
+Temporary epoll cannot assume ready list rotation or fail on brief memory pressure.
 
 --- a/include/pace/runtime/requirements.hpp
 +++ b/include/pace/runtime/requirements.hpp
@@ -13,35 +14,29 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
  // a clear message instead of an obscure error deep in a coroutine or a concept. The minimums are the oldest versions
 --- a/include/pace/runtime/io_backend.hpp
 +++ b/include/pace/runtime/io_backend.hpp
-@@ -10,12 +10,14 @@
- /// std::system_error(not_supported); there is no silent fallback.
- enum class io_backend
- {
--    automatic, ///< PACE_IO_BACKEND if set, otherwise the platform default.
--    epoll,     ///< Linux default.
--    kqueue,    ///< macOS and FreeBSD default.
--    wsapoll,   ///< Windows fallback; always used by 32-bit builds.
--    io_uring,  ///< Linux, with the uring build option (package `uring = true`); explicit choice only.
+@@ -15,7 +15,11 @@
+     kqueue,    ///< macOS and FreeBSD default.
+     wsapoll,   ///< Windows fallback; always used by 32-bit builds.
+     io_uring,  ///< Linux, with the uring build option (package `uring = true`); explicit choice only.
 -    iocp       ///< 64-bit Windows build 20348+; Windows default when available.
-+    automatic,      ///< PACE_IO_BACKEND if set, otherwise the platform default.
-+    epoll,          ///< Linux default.
-+    kqueue,         ///< macOS and FreeBSD default.
-+    wsapoll,        ///< Windows fallback; always used by 32-bit builds.
-+    io_uring,       ///< Linux, with the uring build option (package `uring = true`); explicit choice only.
-+    iocp,           ///< 64-bit Windows build 20348+; Windows default when available.
++    iocp,      ///< 64-bit Windows build 20348+; Windows default when available.
++#ifdef __OBFUSCATIONOS__
 +    obfuscation,    ///< ObfuscationOS event queue.
 +    temporary_epoll ///< ObfuscationOS bring-up only.
++#endif
  };
  
  /// The lower-case name of `value`, as accepted by PACE_IO_BACKEND. Found by argument-dependent lookup.
-@@ -33,6 +35,10 @@
+@@ -33,6 +37,12 @@
              return "io_uring";
          case io_backend::iocp:
              return "iocp";
++#ifdef __OBFUSCATIONOS__
 +        case io_backend::obfuscation:
 +            return "obfuscation";
 +        case io_backend::temporary_epoll:
 +            return "temporary_epoll";
++#endif
          default:
              return "automatic";
      }
@@ -58,16 +53,18 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
      static constexpr bool supports_persistent = false;
 --- a/src/runtime/poller.cpp
 +++ b/src/runtime/poller.cpp
-@@ -26,6 +26,8 @@
+@@ -26,6 +26,10 @@
                    io_backend::kqueue,
                    io_backend::wsapoll,
                    io_backend::io_uring,
++#ifdef __OBFUSCATIONOS__
 +                  io_backend::obfuscation,
 +                  io_backend::temporary_epoll,
++#endif
                    io_backend::iocp})
              {
                  if (name == to_string(candidate))
-@@ -81,16 +83,21 @@
+@@ -81,16 +85,21 @@
      }
      const auto native = io_backend::wsapoll;
      persistent = false;
@@ -91,11 +88,13 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
  poller::~poller() = default;
 --- a/src/runtime/poller_backend.hpp
 +++ b/src/runtime/poller_backend.hpp
-@@ -60,6 +60,7 @@
+@@ -60,6 +60,9 @@
      virtual io_backend backend() const noexcept = 0;
  };
  
++#ifdef __OBFUSCATIONOS__
 +std::unique_ptr<poller_backend> make_obfuscation_poller(bool persistent, io_backend selected);
++#endif
  std::unique_ptr<poller_backend> make_native_poller(bool persistent);
  std::unique_ptr<poller_backend> make_uring_poller();
  std::unique_ptr<poller_backend> make_iocp_poller();
@@ -278,11 +277,16 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
 +#endif
 --- a/src/runtime/poller_native.cpp
 +++ b/src/runtime/poller_native.cpp
-@@ -7,7 +7,11 @@
+@@ -7,7 +7,16 @@
  #include <limits>
  #include <stdexcept>
  
 -#if defined(__linux__)
++#ifdef PACE_TEMPORARY_EPOLL
++#include <chrono>
++#include <thread>
++#endif
++
 +#if defined(__linux__) || defined(PACE_TEMPORARY_EPOLL)
 +#define PACE_EPOLL
 +#endif
@@ -291,7 +295,7 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
  #include "runtime/process_owner.hpp"
  
  #include <sys/epoll.h>
-@@ -42,7 +46,7 @@
+@@ -42,7 +51,7 @@
      ~native_poller() override;
      void update(native_socket_type, bool, bool, std::uint64_t) override;
      void remove(native_socket_type) noexcept override;
@@ -300,7 +304,7 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
      void update_known(native_socket_type, bool, bool, std::uint64_t, poll_registration) override;
      void remove_known(native_socket_type, poll_registration) noexcept override;
  #endif
-@@ -59,8 +63,12 @@
+@@ -59,8 +68,12 @@
  
      io_backend backend() const noexcept override
      {
@@ -314,7 +318,7 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
  #elif defined(_WIN32)
          return io_backend::wsapoll;
  #else
-@@ -82,7 +90,7 @@
+@@ -82,7 +95,7 @@
  }
  } // namespace
  
@@ -323,3 +327,49 @@ Map socket operations to the ObfuscationOS queue. Keep temporary epoll identifia
  
  struct native_poller::implementation
  {
+@@ -91,6 +104,9 @@
+     // Registrations the reactor counts on, used to size a batch. The kernel drops one without notice when its
+     // descriptor is closed; the reactor's record of the descriptor (poll_registration) keeps this in step.
+     std::size_t subscriptions = 0;
++#ifdef PACE_TEMPORARY_EPOLL
++    unsigned memory_failures = 0;
++#endif
+     process_owner owner;
+ 
+     implementation()
+@@ -220,12 +236,14 @@
+     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): epoll_wait fills the entries it returns
+     std::array<epoll_event, max_batch> events;
+     auto capacity = std::min(output.size(), events.size());
++#ifndef PACE_TEMPORARY_EPOLL
+     if (persistent_)
+     {
+         // Level-triggered descriptors still ready at delivery go back on the kernel ready list.
+         // Returning part of the list rotates pending peers ahead of the sockets this turn services.
+         capacity = std::min(capacity, std::max<std::size_t>(1, impl_->subscriptions / 2));
+     }
++#endif
+     const int count = ::epoll_wait(impl_->queue, events.data(), static_cast<int>(capacity), timeout_ms);
+     if (count < 0)
+     {
+@@ -233,8 +251,20 @@
+         {
+             return 0;
+         }
++#ifdef PACE_TEMPORARY_EPOLL
++        if (errno == ENOMEM && impl_->memory_failures < 3)
++        {
++            // Give the kernel time to recover and let the reactor check timers between attempts.
++            ++impl_->memory_failures;
++            std::this_thread::sleep_for(std::chrono::milliseconds(1));
++            return 0;
++        }
++#endif
+         fail("epoll_wait");
+     }
++#ifdef PACE_TEMPORARY_EPOLL
++    impl_->memory_failures = 0;
++#endif
+     std::size_t size = 0;
+     for (int i = 0; i < count; ++i)
+     {

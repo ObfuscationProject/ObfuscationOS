@@ -1,4 +1,5 @@
 // Network fixtures run only in a disposable guest. No test key goes in the store.
+#include "fairness.hpp"
 #include "support/pace_test.hpp"
 
 #include <chrono>
@@ -45,6 +46,22 @@ task<void> clients(pace::io_context& io, pace::tcp::endpoint endpoint)
     io.stop();
 }
 
+task<void> fairness(pace::io_context& io, std::vector<pace::tcp::stream>& sockets)
+{
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    for (unsigned i = 0; i <= busy_readers; ++i)
+    {
+        auto client = co_await pace::tcp::connect(listener.local_endpoint(), {.context = &io});
+        sockets.emplace_back(co_await listener.accept());
+        co_await pace::write(client, reader_data(i == busy_readers));
+        sockets.emplace_back(std::move(client));
+    }
+    for (unsigned i = 0; i <= busy_readers; ++i)
+    {
+        io.spawn(serve_reader(io, sockets[2 * i].native_handle(), i == busy_readers));
+    }
+}
+
 task<void> ws_server(pace::tcp::listener& listener)
 {
     auto ws = co_await pace::websocket::accept(co_await listener.accept());
@@ -88,6 +105,14 @@ TEST_CASE("OS backend")
     CHECK(io.backend() == pace::io_backend::temporary_epoll);
     CHECK(pace::local::peer_credentials_supported());
     CHECK_THROWS_AS(pace::io_context{pace::io_backend::obfuscation}, std::system_error);
+}
+
+TEST_CASE("OS reactor fairness")
+{
+    pace::io_context io;
+    std::vector<pace::tcp::stream> sockets;
+    io.spawn(fairness(io, sockets));
+    io.run();
 }
 
 TEST_CASE("OS echo")

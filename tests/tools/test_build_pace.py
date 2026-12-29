@@ -92,7 +92,6 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
         out = self.work
         sdk = out / "sdk"
         sdk.mkdir()
-        (sdk / "pace.flags").write_text("test")
         (out / "paced").write_bytes(b"program")
         sample = out / "apps/paced"
         (sample / "public").mkdir(parents=True)
@@ -101,9 +100,21 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
         ca = out / "roots"
         ca.write_bytes(b"CA")
         sources = {"pace": out, "cacert": ca}
+        roots = [Path("/opt/build") / name for name in ("musl", "libstdcxx", "toolchain")]
+        profile = {"prefix_maps": [f"-ffile-prefix-map={root}=/build/{i}" for i, root in enumerate(roots)]}
         with patch.object(ports, "load", return_value=self.ports):
+            for root in roots:
+                with self.subTest(root=root):
+                    trial = out / root.name
+                    trial.mkdir()
+                    (trial / "paced").write_bytes(b"program")
+                    (sdk / "pace.flags").write_text(f"-I{root}/include")
+                    with self.assertRaisesRegex(ValueError, "build directory path"):
+                        pace.package(trial, sdk, sources, dict.fromkeys(package_seed.PACE_NOTICES, ca),
+                                     "mips", self.port["version"], profile, self.pins, [out])
+            (sdk / "pace.flags").write_text("test")
             record = pace.package(out, sdk, sources, dict.fromkeys(package_seed.PACE_NOTICES, ca),
-                                  "mips", self.port["version"], {"prefix_maps": []}, self.pins, [out])
+                                  "mips", self.port["version"], profile, self.pins, [out])
             path = out / record["file"]
             entries = {e["path"]: e for e in guest.admit(path, "mips")["entries"]}
             self.assertEqual(entries["bin/pace-get"]["target"], "paced")
@@ -162,8 +173,19 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
         directories = [Path(path) for path in os.environ["PACE_ARCHIVES"].split(os.pathsep)]
         source = pace.unpack(self.port, directories, self.work)
         self.assertEqual(self.credit(source), 1)
+        windows = self.preprocess(source / "src/net/net.cpp", "_WIN32")
         pace.apply_series(source, self.port, pace.Log(self.work / "patch.log", [], ports.clean_env()))
         self.assertEqual(self.credit(source), 0)
+        self.assertEqual(self.preprocess(source / "src/net/net.cpp", "_WIN32"), windows)
+        for platform in ("__linux__", "__APPLE__", "__FreeBSD__", "_WIN32"):
+            for file in ("include/pace/runtime/io_backend.hpp", "src/runtime/poller.cpp"):
+                with self.subTest(platform=platform, file=file):
+                    selected = self.preprocess(source / file, platform)
+                    self.assertNotIn("obfuscation", selected)
+                    self.assertNotIn("temporary_epoll", selected)
+        if sys.platform == "linux":
+            self.client_output(source)
+            self.epoll_model(source)
         selected = [(source / "src" / module / (name + ".cpp")).resolve()
                     for module, names in pace.MODULES.items() for name in names.split()]
         expected = [path for module in [*pace.MODULES, "gateway"] for path in (source / "src" / module).rglob("*.cpp")]
@@ -174,6 +196,44 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
         self.assertIn(b"Select only one PACE platform", result.stderr)
         for name in ("openssl", "tomlplusplus", "doctest", "zlib", "cacert"):
             pace.unpack(self.ports[name], directories, self.work)
+
+    def preprocess(self, path, platform):
+        # Select the platform branches without requiring foreign system headers.
+        code = "\n".join(line for line in path.read_text().splitlines()
+                         if not line.startswith(("#include", "#pragma once")))
+        return subprocess.check_output(["g++", "-E", "-P", "-x", "c++", "-U__linux__", "-D" + platform, "-"],
+                                       input=code, text=True)
+
+    def client_output(self, source):
+        # Exercise the client's buffered write without needing a listener.
+        text = (source / "examples/tutorial_http_client.cpp").read_text()
+        output = text[text.index("    std::cout << response.body"):text.index("    client.close();")]
+        program = self.work / "output"
+        code = """#include <iostream>
+#include <stdexcept>
+int main() try
+{
+    struct { const char* body = "body"; } response;
+""" + output + "} catch (const std::exception&) { return 1; }"
+        subprocess.run(["g++", "-std=c++20", "-x", "c++", "-", "-o", program], input=code, text=True, check=True)
+        self.assertEqual(subprocess.check_output([program]), b"body")
+        with open("/dev/full", "wb") as full:
+            self.assertEqual(subprocess.run([program], stdout=full).returncode, 1)
+        reader, writer = os.pipe()
+        os.close(reader)
+        with os.fdopen(writer, "wb") as pipe:
+            self.assertEqual(subprocess.run([program], stdout=pipe, restore_signals=False).returncode, 1)
+
+    def epoll_model(self, source):
+        runtime = "cancellation io_context io_context_cancellation io_context_io io_context_timers remote " \
+                  "poller poller_iocp poller_native poller_obfuscation poller_uring"
+        files = [source / "src/runtime" / (name + ".cpp") for name in runtime.split()]
+        program = self.work / "epoll-model"
+        subprocess.run(["g++", "-std=c++20", "-pthread", *pace.PLATFORM, "-DPACE_TEMPORARY_EPOLL",
+                        "-I", source / "include", "-I", source / "src", *files, ROOT / "tests/pace/epoll_model.cpp",
+                        "-Wl,--wrap=epoll_wait", "-o", program], check=True)
+        subprocess.run([program], check=True, timeout=10)
+        subprocess.run([program, "errors"], check=True, timeout=10)
 
     def credit(self, source):
         # Execute the actual slice selection with ILP32 narrowing on a 64-bit host.
