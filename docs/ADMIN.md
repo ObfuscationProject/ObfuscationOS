@@ -81,6 +81,16 @@ working directory, the terminal type and the arguments, then `EXIT`. The log
 gets `OK_ADMIN event=authenticate|refused|ended` with the caller's UID, never
 the command or the password.
 
+[Package Manager](DESKTOP_APPS.md#wlpkg-appsguipackages) uses AUTH and RUN
+for one reviewed change. It checks the service peer is UID 0 before sending
+the password. A masked field accepts direct keys only. Losing focus clears
+the field, and submission wipes it and the encoded request. The window
+reports no keys or password frames. RUN names `/bin/pkg` with fixed options
+and package selections. Repair uses `/bin/pkg --records recover` after the
+same review and password check. The client resumes partial RUN writes
+when the socket is writable. The private terminal only receives a stop request.
+No shell or password argument is involved.
+
 Settings and `passwd` use a separate one-request exchange on that socket.
 `PASSWD` has no account selector. The worker looks up the peer UID and checks
 the current password. Only a UID 0 peer may use `RESET` with a name. In

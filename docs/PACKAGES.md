@@ -16,6 +16,7 @@ that produces store packages and private producer records.
 | --- | --- | --- |
 | Format reference, signing, repository index | `tools/okpkg.py` | host |
 | Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
+| Package Manager window `wlpkg` | `apps/gui/packages` (static musl) | desktop |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
 | Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
@@ -102,6 +103,59 @@ manifest, 23-byte version, 24-byte export and 31-byte archive filename
 limits. Indexes hold at most 128 rows and 32 KiB. Indexing and verification
 require a host C compiler and run the existing C parsers on every archive
 and index before signing or admitting a snapshot.
+
+## Store launcher entries
+
+A windowed application can add one or more regular files under
+`share/applications` in its staged store tree. For example, put the executable
+in `bin/draw` and save this UTF-8 text as `share/applications/paint.desktop`.
+
+```text
+ID=paint
+EXEC=/usr/pkg/bin/draw --window
+NAME_EN=Canvas
+NAME_ZH=画布
+ORDER=95
+APP_ID=org.example.paint
+ICON=share/icons/paint.png
+```
+
+Put the PNG in `share/icons/paint.png`, or use a built-in such as
+`ICON=editor`. Pack the directory and include the result in the signed
+repository as usual.
+
+```sh
+python3 tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
+  --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1.okpkg"
+```
+
+- The declaration is at most 4096 bytes. Use one `KEY=VALUE` per line,
+  LF separators, optional blank lines and comments starting with `#`.
+  Repeated, unknown or empty fields are errors. Use printable ASCII
+  outside the two labels and comments.
+- `ID` matches the file stem, 1–23 lowercase ASCII letters, digits or
+  hyphens. `ORDER` is one to three digits. Entries sort by number then ID.
+- `EXEC` starts with the exact public path of this package's exported
+  command. Up to 14 arguments may follow, separated by single spaces,
+  with 255 bytes total. The desktop passes the words directly, without
+  quoting, expansion or a shell.
+- Both labels are required, up to 95 UTF-8 bytes each without control
+  characters or leading or trailing spaces. Use `NAME_EN` and `NAME_ZH`
+  instead of the image registry's `NAME_KEY`. Optional `APP_ID` gives the
+  window identifier for the panel, up to 63 bytes.
+- Optional `ICON` defaults to `app`. Use a name from `lib/gui/icons.c` or
+  a regular file under `share/icons/` in the same tree. PNGs are limited
+  to 32 KiB and 64 by 64 pixels. Make the declaration and picture readable
+  by everyone and their directories searchable, for example 0644 and 0755.
+
+These files use the ordinary OKPKG 1 manifest, hashes and payload. No
+new flags or registration step are needed. Packing checks the declaration,
+export and picture with the hosted parser. The installer checks the signed
+files and the export without decoding images. Before publishing a generation,
+including a rollback, it refuses a launcher ID owned by the image or another
+active package. An inactive previous generation reserves no IDs. A package
+may keep its own IDs across updates. The shell reads the active generation
+and decodes pictures as the desktop user. See [Desktop shell](DESKTOP_SHELL.md).
 
 ## Repository and trust
 
@@ -209,7 +263,7 @@ The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
 Use `-r DIR` for an explicit local repository. The first remote update
 requires an operator-supplied HTTP directory. No server is built in.
 
-Anyone may run `search`, `list`, `info` and `verify`. The rest changes the
+Anyone may run `search`, `list`, `info`, `verify` and `--records catalog`. The rest changes the
 system and is the administrator's: in the terminal of an ordinary account put
 [`admin`](ADMIN.md) in front, as in `admin pkg install tool`.
 
@@ -277,6 +331,47 @@ leaves the prior snapshot or the new one. Recovery clears unselected cache
 directories, including partial transfers. Never reuse a serial for different
 index contents. A newer serial also retires older offline repositories.
 HTTP offers no privacy or availability guarantee. Use only public packages.
+
+## Desktop records
+
+`pkg --records catalog` reads installed manifests and the latest store
+version per name in the selected signed index. It never downloads.
+A missing or rejected index leaves installed rows usable. The product
+image includes `/etc/pkg/licenses`, one manifest SHA-256 and producer
+licence per line, regenerated from the admitted seed at release checks.
+Only an exact manifest match gets that label. Other packages may
+provide notice paths under `share/licenses/`. OKPKG 1 indexes contain
+neither descriptions nor exports. Uncached rows show their indexed
+size and the remaining fields become available after download.
+After verification, downloaded archives are published with mode 0644.
+A refresh also sets this mode when carrying a verified archive into the
+new snapshot, so desktop readers can see cached details and sizes.
+
+- `OK_PKG_ITEM` gives kind (installed, system, install, upgrade, current or
+  newer), name, version, opaque token, size, download, entries, summary and
+  license. Text fields summary and license are hex or `-` when absent.
+  Installed sizes count payload bytes. Available sizes count archive bytes.
+  The space estimate adds the archive size for the new tree and any download
+  for the cache. Block rounding and filesystem overhead are extra.
+- Following `OK_PKG_ADD` records give one command or notice path each.
+  `OK_PKG_SOURCE` gives the download and staging bounds for an online
+  index refresh when an origin is configured. A usable listing requires
+  both `OK_PKG_END state=complete` and a successful exit.
+- `pkg --records apply install TOKEN`, `apply remove TOKEN` and
+  `apply upgrade TOKEN...` recheck each selection with the writer lock.
+  The token binds the installed version and, for new content, its signed
+  archive hash and permission to download. A changed selection requires a
+  new review. A batch uses one transaction per package and skips anything
+  absent from the review. `apply update index` refreshes the saved origin.
+  These commands require the same administrator rights as their CLI forms.
+- `OK_PKG_PROGRESS` identifies the phase and package. `OK_PKG op=...`
+  records completion. `OK_PKG_ERROR reason=...` reports refusals. Sending
+  `q` on standard input requests a stop before the next transaction or
+  index publication. A transfer can finish and leave its verified bytes in
+  the cache. A launcher ID conflict reports `reason=launcher`.
+  A pending change makes the catalogue report `reason=recover`. Repair
+  requests `pkg --records recover` through the same administrator service.
+  Automatic `op=recover` records do not count toward a batch.
 
 ## Store and transactions
 

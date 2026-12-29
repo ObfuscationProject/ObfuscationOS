@@ -29,6 +29,8 @@
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
+ *   packages WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, sample HEX per record, select STATUS and frames
+ * or
  *   calc WIDTH HEIGHT FONT_SIZE TITLE_HEX, language N, input, clipboard results and frames
  * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
@@ -43,6 +45,7 @@
  * window. Exit status 1 when a frame differs.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "../../apps/gui/packages/packages.h"
 #include "../../apps/gui/screenshot/shot.h"
 #include "calc.h"
 #include "editor.h"
@@ -1042,6 +1045,41 @@ static void replay_ask(void* context)
     (void)context;
 }
 
+static const char* package_description(void* state)
+{
+    struct packages* p = state;
+    return p->page == READING ? "reading" : "browse";
+}
+
+static int run_packages(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    gui_chrome chrome;
+    struct packages p;
+    if (open_app(script->lines[0], "packages", font_dir, &width, &height, &fonts, &chrome)
+        || packages_init(&p, &chrome))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &p,
+        .ui = &p.ui,
+        .chrome = &chrome,
+        .draw = packages_draw,
+        .key = packages_key,
+        .button = packages_button,
+        .wheel = packages_wheel,
+        .sample = packages_record,
+        .select = packages_finish,
+        .describe = package_description
+    };
+    int failures = replay_events(script, &target, width, height, "packages");
+    packages_free(&p);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
+
 static const char* calc_description(void* state)
 {
     calculator* calc = state;
@@ -1594,6 +1632,7 @@ int main(int argc, char** argv)
                  : !strncmp(script.lines[0], "editor ", 7)      ? run_editor(&script, argv[2])
                  : !strncmp(script.lines[0], "viewer ", 7)      ? run_viewer(&script, argv[2])
                  : !strncmp(script.lines[0], "files ", 6)       ? run_files(&script, argv[2])
+                 : !strncmp(script.lines[0], "packages ", 9)    ? run_packages(&script, argv[2])
                  : !strncmp(script.lines[0], "calc ", 5)        ? run_calc(&script, argv[2])
                  : !strncmp(script.lines[0], "logs ", 5)        ? run_logs(&script, argv[2])
                  : !strncmp(script.lines[0], "screenshot ", 11) ? run_shot(&script, argv[2])

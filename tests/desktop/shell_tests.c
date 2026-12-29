@@ -280,10 +280,12 @@ static void test_entries(const char* directory)
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
     CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
-    int screenshot = 0, calculators = 0, viewers = 0;
+    int screenshot = 0, calculators = 0, viewers = 0, packages = 0;
     for (int index = 0; index < count; ++index)
     {
         screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
+        packages += !strcmp(all[index].id, "pkg") && !strcmp(all[index].exec, "/bin/wlpkg")
+                    && !strcmp(all[index].name_key, "pkg") && !strcmp(all[index].icon, "pkg");
         calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
         viewers += !strcmp(all[index].id, "viewer") && !strncmp(all[index].exec, "/bin/wlviewer ", 14);
         CHECK(gui_icon_find(all[index].icon) >= 0);
@@ -293,6 +295,7 @@ static void test_entries(const char* directory)
     CHECK(screenshot == 1);
     CHECK(calculators == 1);
     CHECK(viewers == 1);
+    CHECK(packages == 1);
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
@@ -1000,6 +1003,17 @@ static void test_panel(const gui_font_data* data, const char* directory)
     menu.count = 7;
     dk_menu_size(&menu, &width, &height);
     CHECK(dk_menu_hit(&menu, 20, height - 30) == 6 && dk_menu_hit(&menu, width - 30, height - 30) == -1);
+    menu.count = 128;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(width + 8 <= 640 && height + OK_THEME_PANEL_HEIGHT + 6 <= 480);
+    gui_key end = press(107, 0), page_up = press(104, 0), page_down = press(109, 0);
+    CHECK(!dk_menu_key(&menu, &end) && menu.selected == 127 && dk_menu_hit(&menu, 140, 22) == 127);
+    CHECK(dk_menu_hit(&menu, 260, 22) < 0 && dk_menu_hit(&menu, 20, height - 30) < 0);
+    CHECK(!dk_menu_key(&menu, &page_up) && menu.selected == 117);
+    CHECK(!dk_menu_key(&menu, &page_down) && menu.selected == 126);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, 20, height - 30)) && menu.selected == 117);
+    CHECK(dk_menu_page(&menu, dk_menu_pager(&menu, width - 30, height - 30)) && menu.selected == 126);
+    CHECK(!dk_menu_page(&menu, 1));
     dk_powermenu power = {0};
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);

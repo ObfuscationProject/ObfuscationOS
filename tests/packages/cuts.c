@@ -76,7 +76,10 @@ int __wrap_open(const char* path, int flags, ...)
         errno = ENAMETOOLONG;
         return -1;
     }
-    if (getenv("PKG_UNPRIVILEGED") && strstr(path, "/var/pkg/.lock"))
+    struct stat st;
+    if (getenv("PKG_UNPRIVILEGED")
+        && (strstr(path, "/var/pkg/.lock")
+            || (!(flags & O_CREAT) && !stat(path, &st) && S_ISREG(st.st_mode) && !(st.st_mode & S_IROTH))))
     {
         errno = EACCES;
         return -1;

@@ -106,6 +106,7 @@ struct desktop
     dk_fonts fonts;
     dk_entry entries[DK_MAX_ENTRIES];
     int entry_count;
+    const char* store_root;
     struct surface surfaces[SURFACES];
     int wallpaper;
     dk_panel panel;
@@ -326,7 +327,7 @@ static void draw(void* user, gui_canvas* canvas)
             if (d->notice.fault)
             {
                 const dk_entry* entry = &d->entries[d->faults[0]];
-                snprintf(d->notice.title, sizeof(d->notice.title), "%s", gui_display_name(entry->name_key, entry->id));
+                snprintf(d->notice.title, sizeof(d->notice.title), "%s", dk_entry_name(entry));
                 snprintf(
                     d->notice.body,
                     sizeof(d->notice.body),
@@ -461,6 +462,104 @@ static int open_surface(struct desktop* d, int kind, const gui_layer_options* op
     return 0;
 }
 
+static int same_entries(const struct desktop* d, const dk_entry* entries, int count)
+{
+    if (count != d->entry_count)
+    {
+        return 0;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        const dk_entry *a = &d->entries[i], *b = &entries[i];
+        if (memcmp(a, b, offsetof(dk_entry, pixels))
+            || (a->pixels && memcmp(a->pixels, b->pixels, a->width * a->height * sizeof(*a->pixels))))
+        {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* A command or crash notice may outlive a change in menu order. */
+static int moved(const struct desktop* d, int old, const dk_entry* entries, int count)
+{
+    if (old < 0 || old >= d->entry_count)
+    {
+        return old;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        if (!strcmp(d->entries[old].id, entries[i].id) && !strcmp(d->entries[old].owner, entries[i].owner))
+        {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int refresh_entries(struct desktop* d)
+{
+    if (!d->store_root)
+    {
+        return 0;
+    }
+    dk_entry* entries = malloc(sizeof(d->entries));
+    if (!entries)
+    {
+        return 0;
+    }
+    int count = 0;
+    for (int i = 0; i < d->entry_count; ++i)
+    {
+        if (!d->entries[i].owner[0])
+        {
+            entries[count++] = d->entries[i];
+        }
+    }
+    count = dk_store_load(d->store_root, entries, count, DK_MAX_ENTRIES);
+    if (same_entries(d, entries, count))
+    {
+        dk_entries_free(entries, count);
+        free(entries);
+        return 0;
+    }
+#ifdef OK_GUI_NATIVE
+    if (d->pending == NATIVE_RUN)
+    {
+        d->entry = moved(d, d->entry, entries, count);
+    }
+#else
+    for (int i = 0; i < d->programs.count; ++i)
+    {
+        pg_child* child = &d->programs.children[i];
+        child->entry = moved(d, child->entry, entries, count);
+    }
+#endif
+    int kept = 0;
+    for (int i = 0; i < d->fault_count; ++i)
+    {
+        int next = moved(d, d->faults[i], entries, count);
+        if (next >= 0)
+        {
+            d->faults[kept++] = next;
+        }
+    }
+    d->fault_count = kept;
+    if (d->notice.fault)
+    {
+        close_surface(d, SURFACE_NOTICE);
+    }
+    int selected = moved(d, d->menu.selected, entries, count);
+    dk_entries_free(d->entries, d->entry_count);
+    memcpy(d->entries, entries, (size_t)count * sizeof(*entries));
+    free(entries);
+    d->entry_count = count;
+    d->menu =
+        (dk_menu){.entries = d->entries, .count = count, .selected = selected >= 0 && selected < count ? selected : 0};
+    panel_changed(d);
+    return 1;
+}
+
 static void open_popup(struct desktop* d, int kind)
 {
     gui_layer_options options = {
@@ -474,6 +573,7 @@ static void open_popup(struct desktop* d, int kind)
     close_popups(d);
     if (kind == SURFACE_MENU)
     {
+        refresh_entries(d);
         d->menu = (dk_menu){.entries = d->entries, .count = d->entry_count};
         options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT;
         dk_menu_size(&d->menu, &options.width, &options.height);
@@ -588,8 +688,7 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
     snprintf(body, sizeof(body), gui_names_locale() == GUI_LOCALE_ZH ? zh : en, code);
     notify(
         d,
-        entry == INPUT_METHOD_ENTRY ? gui_text("Input method", "输入法")
-                                    : gui_display_name(d->entries[entry].name_key, d->entries[entry].id),
+        entry == INPUT_METHOD_ENTRY ? gui_text("Input method", "输入法") : dk_entry_name(&d->entries[entry]),
         body
     );
 }
@@ -639,6 +738,11 @@ static void start_program(struct desktop* d, int entry)
 {
     if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
     {
+        return;
+    }
+    if (entry != INPUT_METHOD_ENTRY && !dk_entry_active(d->store_root, &d->entries[entry]))
+    {
+        program_failed(d, entry, "The package changed. Reopen the launcher.", "软件包已更改，请重新打开启动器。", 0);
         return;
     }
 #ifdef OK_GUI_NATIVE
@@ -1203,9 +1307,17 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             break;
         case SURFACE_MENU:
             /* On the release, so the press never lands on the new window. */
-            if (button == 0x110u && !pressed && dk_menu_hit(&d->menu, x, y) >= 0)
+            if (button == 0x110u && !pressed)
             {
-                menu_open_entry(d, dk_menu_hit(&d->menu, x, y));
+                int hit = dk_menu_hit(&d->menu, x, y);
+                if (hit >= 0)
+                {
+                    menu_open_entry(d, hit);
+                }
+                else if (dk_menu_page(&d->menu, dk_menu_pager(&d->menu, x, y)))
+                {
+                    gui_layer_redraw(s->layer);
+                }
             }
             break;
         case SURFACE_POWER:
@@ -1300,6 +1412,14 @@ static void surface_wheel(void* user, int x, int y, int steps)
     struct surface* s = user;
     struct desktop* d = s->desktop;
     int task;
+    if (s->kind == SURFACE_MENU && steps)
+    {
+        if (dk_menu_page(&d->menu, steps > 0 ? 1 : -1))
+        {
+            gui_layer_redraw(s->layer);
+        }
+        return;
+    }
     if (s->kind == SURFACE_VOLUME
         || (s->kind == SURFACE_PANEL && dk_layout_hit(d->visible.layout, x, y, &task) == DK_HIT_SOUND))
     {
@@ -1689,6 +1809,20 @@ static void tick(void* user)
         report_appearance(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         read_net(d);
+        struct surface* menu = &d->surfaces[SURFACE_MENU];
+        if (menu->layer && refresh_entries(d))
+        {
+            int width, height;
+            dk_menu_size(&d->menu, &width, &height);
+            if (height != menu->height)
+            {
+                open_popup(d, SURFACE_MENU);
+            }
+            else
+            {
+                gui_layer_redraw(menu->layer);
+            }
+        }
         if (background->layer && !background->shown)
         {
             gui_layer_redraw(background->layer); /* there may be room for it by now */
@@ -1875,6 +2009,11 @@ int main(int argc, char** argv)
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;
     d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
+    if (!strcmp(entries, DK_ENTRIES_DIR))
+    {
+        d.store_root = "";
+        refresh_entries(&d);
+    }
 #ifdef OK_GUI_SERVER_FRAME
     d.input_method = NULL; /* sessiond starts it */
     im_listen(&d);
@@ -1952,6 +2091,7 @@ int main(int argc, char** argv)
     {
         free(d.surfaces[index].state);
     }
+    dk_entries_free(d.entries, d.entry_count);
     dk_fonts_close(&d.fonts);
     gui_font_data_free(fonts);
     if (status || gui_reporting())

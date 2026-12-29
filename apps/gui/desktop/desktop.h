@@ -17,7 +17,7 @@
 #include <time.h>
 
 #define DK_MAX_TASKS 256
-#define DK_MAX_ENTRIES 32
+#define DK_MAX_ENTRIES 512
 #define DK_ENTRIES_DIR "/usr/share/applications"
 #define DK_LINE 24576 /* a described frame: every task's strings in hex */
 
@@ -27,6 +27,10 @@ typedef struct dk_entry
 {
     char id[32], exec[256], name_key[32], app_id[64], icon[24];
     int order;
+    char owner[25], version[24], command[25], en[96], zh[96];
+    uint64_t device, inode;
+    unsigned width, height;
+    uint32_t* pixels;
 } dk_entry;
 
 /* One file's text; `stem` is its name without .desktop. 0, or -1 when the
@@ -41,6 +45,11 @@ int dk_entries_load(
     int* skipped,
     void (*report)(const char* file)
 );
+const char* dk_entry_name(const dk_entry* entry);
+int dk_entry_active(const char* root, const dk_entry* entry);
+int dk_store_load(const char* root, dk_entry* entries, int count, int capacity);
+void dk_entries_free(dk_entry* entries, int count);
+int dk_entry_order(const void* a, const void* b);
 /* EXEC split at its spaces into argv (in `buffer`), NULL-terminated. */
 int dk_entry_argv(const dk_entry* entry, char* buffer, size_t size, char** argv, int capacity);
 
@@ -153,6 +162,8 @@ typedef struct dk_menu
 } dk_menu;
 
 void dk_menu_size(const dk_menu* menu, int* width, int* height);
+int dk_menu_page(dk_menu* menu, int step);
+int dk_menu_pager(const dk_menu* menu, int x, int y);
 int dk_menu_hit(const dk_menu* menu, int x, int y); /* an entry or -1 */
 /* Moves the selection; 1: open the selected entry, -1: close, 0: neither. */
 int dk_menu_key(dk_menu* menu, const gui_key* key);

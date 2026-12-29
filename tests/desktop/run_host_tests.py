@@ -27,6 +27,7 @@ tests and the reference renderer with the host compilers
              bracketed paste, and undo removes a paste; every frame of both
              replayed; then a 300 KB document crosses from the editor to the
              terminal byte for byte, and a paste too large is refused;
+  packages   catalogue, review, admin exchange and opening frames;
   calc       decimal comparisons, input, clipboard and history, then frame replay;
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
@@ -334,6 +335,17 @@ def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: P
     if replay["status"] != 0 or replay["mismatched"] or code != 0:
         raise AssertionError(f"editor replay or exit failed ({code}): {replay['output']}")
     return {"frames": replay["frames"], "io": summary["io"], "events": summary["events"], "checkpoints": checkpoints}
+
+
+def scenario_packages(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    session = Session(work, compositor, [str(tools["bin"] / "wlpkg"), "--font-dir", str(tools["fonts"])], env)
+    session.until(lambda t: " browse=1 " in t, "package list or unavailable message")
+    result = app_checkpoint(session, tools, "OK_PACKAGES", "packages")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_PACKAGES exit=0" in t, "package manager exit")
+    if session.finish() or re.search(r"^OK_PACKAGES .*key=", session.text(), re.M):
+        raise AssertionError("package manager failed or reported keys")
+    return result
 
 
 def scenario_calc(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
@@ -1177,6 +1189,7 @@ def main() -> int:
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
+        run([str(tools["bin"] / "packages_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
@@ -1227,6 +1240,7 @@ def main() -> int:
         compositor = out / "compositor/stage/bin/compositor"
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, tools, env)
+        result["results"]["packages"] = scenario_packages(out / "packages", compositor, tools, env)
         result["results"]["calc"] = scenario_calc(out / "calc", compositor, tools, env)
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
@@ -1237,7 +1251,8 @@ def main() -> int:
         chinese = out / "chinese.conf"
         chinese.write_text("locale = zh\n")
         for name, scenario in (("calc", scenario_calc), ("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs),
-                               ("screenshot", scenario_screenshot), ("viewer", scenario_viewer)):
+                               ("screenshot", scenario_screenshot), ("viewer", scenario_viewer),
+                               ("packages", scenario_packages)):
             result["results"][f"{name}-zh"] = scenario(out / f"{name}-zh", compositor, tools,
                                                        dict(env, OKGUI_SETTINGS=str(chinese)))
             if not all(" language=1 " in path.read_text(errors="replace")

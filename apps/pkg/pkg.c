@@ -2,6 +2,7 @@
  *
  *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION] | update | search [TEXT]
  *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] upgrade [NAME]
+ *   pkg --records catalog | apply install|upgrade|remove TOKEN... | apply update index
  *   pkg [-R ROOT] rollback NAME
  *   pkg [-R ROOT] remove NAME
  *   pkg [-R ROOT] list | info NAME | verify [NAME] | recover
@@ -36,6 +37,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/random.h>
 #include <sys/stat.h>
@@ -66,6 +68,9 @@ static const char* repository;
 static const char* key_directory = "/etc/pkg/keys";
 static const char* fault_step;
 static int records; /* --records: one line of KEY=VALUE for each result, for programs */
+
+static int catalog, applying, allow_download;
+static const char* reason;
 
 static struct okpkg_manifest manifest_new;
 static struct okpkg_manifest manifest_old;
@@ -132,14 +137,41 @@ static void out(const char* format, ...)
     va_end(args);
 }
 
+static int complaint(const char* format, va_list args)
+{
+    emit(STDERR_FILENO, "pkg: error: ", format, args);
+    (void)!write(STDERR_FILENO, "\n", 1);
+    return -1;
+}
+
 static int error(const char* format, ...)
 {
     va_list args;
     va_start(args, format);
-    emit(STDERR_FILENO, "pkg: error: ", format, args);
+    int result = complaint(format, args);
     va_end(args);
-    (void)!write(STDERR_FILENO, "\n", 1);
-    return -1;
+    return result;
+}
+
+static int refuse(const char* code, const char* format, ...)
+{
+    reason = code;
+    va_list args;
+    va_start(args, format);
+    int result = complaint(format, args);
+    va_end(args);
+    return result;
+}
+
+static int stop_requested(void)
+{
+    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+    char byte;
+    if (applying && poll(&input, 1, 0) > 0 && (input.revents & POLLIN) && read(input.fd, &byte, 1) == 1 && byte == 'q')
+    {
+        return refuse("cancel", "stopped before the next transaction");
+    }
+    return 0;
 }
 
 static int rpath(char* result, const char* format, ...);
@@ -848,7 +880,7 @@ static int download(const char* name, char* file, uint64_t size, const uint8_t* 
         || make_directories("/var/pkg/cache/incoming")
         || net_download(url, 0, 60, 600 + size / 1024, file, hash, size, hash != NULL))
     {
-        return error("download failed: %s", name);
+        return refuse("network", "download failed: %s", name);
     }
     return 0;
 }
@@ -1086,7 +1118,7 @@ static int carry_archives(uint32_t seen, char* destination)
         const int intact = data != NULL;
         free(data);
         /* A second name needs no room for a second copy. */
-        if (intact && (directories(destination, CREATE) || link(source, target)))
+        if (intact && (directories(destination, CREATE) || chmod(source, 0644) || link(source, target)))
         {
             return error("cannot retain %s: %s", row->file, strerror(errno));
         }
@@ -1121,14 +1153,14 @@ static int load_index(int refresh)
     if (!sig)
     {
         free(index);
-        return error("read %s: %s", path, strerror(errno));
+        return refuse("signature", "read %s: %s", path, strerror(errno));
     }
     int status = okpkg_parse_signature((char*)sig, sig_size, key_id, signature);
     free(sig);
     if (status)
     {
         free(index);
-        return error("malformed index signature");
+        return refuse("signature", "malformed index signature");
     }
     char key_name[24];
     okpkg_format(key_name, sizeof(key_name), "%s.pub", key_id);
@@ -1141,7 +1173,7 @@ static int load_index(int refresh)
     if (!key)
     {
         free(index);
-        return error("index signed by untrusted key %s", key_id);
+        return refuse("signature", "index signed by untrusted key %s", key_id);
     }
     status = key_size < 64 || okpkg_parse_hex((char*)key, 64, public_key)
              || (key_size > 64 && !(key_size == 65 && key[64] == '\n'));
@@ -1150,12 +1182,12 @@ static int load_index(int refresh)
     if (status || strcmp(expected, key_id))
     {
         free(index);
-        return error("trusted key %s is malformed", key_id);
+        return refuse("signature", "trusted key %s is malformed", key_id);
     }
     if (okpkg_ed25519_verify(signature, index, index_size, public_key))
     {
         free(index);
-        return error("index signature does not verify");
+        return refuse("signature", "index signature does not verify");
     }
     sha256(index, index_size, index_hash);
     status = okpkg_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
@@ -1320,6 +1352,18 @@ static int fetch(
     int remote = *origin && !data;
     if (remote)
     {
+        if (catalog)
+        {
+            return 1; /* A listing never downloads a missing archive. */
+        }
+        if (applying)
+        {
+            if (!allow_download)
+            {
+                return refuse("changed", "archive no longer cached");
+            }
+            out("OK_PKG_PROGRESS phase=download name=%s\n", row->name);
+        }
         if (check_space(row->size, 2) || download(row->file, incoming, row->size, row->sha256))
         {
             return -1;
@@ -1328,7 +1372,7 @@ static int fetch(
     }
     if (!data)
     {
-        return error("%s missing or differs from the signed index (size or SHA-256)", row->file);
+        return refuse("archive", "%s missing or differs from the signed index (size or SHA-256)", row->file);
     }
     if (okpkg_parse_package(data, (size_t)row->size, manifest, payload, text_offset, text_size, err, sizeof(err)))
     {
@@ -1346,7 +1390,7 @@ static int fetch(
         free(data);
         return -1;
     }
-    if (remote && (rename(incoming, path) || commit()))
+    if (remote && (chmod(incoming, 0644) || rename(incoming, path) || commit()))
     {
         free(data);
         return error("cannot cache %s", row->file);
@@ -1383,6 +1427,47 @@ static int current_link(const char* name, const char* which, char* version, size
     return 0;
 }
 
+/* The signed index has no descriptions. Use the archive only after the
+ * usual checks, and the producer label only for its exact manifest. */
+static char* licenses;
+static char installed_license[121];
+
+static void hex_text(char* result, const uint8_t* bytes, size_t size)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < size; ++i)
+    {
+        *result++ = digits[bytes[i] >> 4];
+        *result++ = digits[bytes[i] & 15];
+    }
+    *result = 0;
+}
+
+static void license_for(char label[121], const uint8_t* text, size_t size)
+{
+    uint8_t digest[32];
+    char key[65];
+    *label = 0;
+    sha256(text, size, digest);
+    hex_text(key, digest, sizeof(digest));
+    for (const char* at = licenses; at && *at;)
+    {
+        const char* end = strchr(at, '\n');
+        if (!end)
+        {
+            break;
+        }
+        if (end - at > 65 && end - at <= 185 && at[64] == ' ' && !memcmp(at, key, 64))
+        {
+            size_t length = (size_t)(end - at) - 65;
+            memcpy(label, at + 65, length);
+            label[length] = 0;
+            return;
+        }
+        at = end + 1;
+    }
+}
+
 static int load_installed(const char* name, const char* version, struct okpkg_manifest* manifest)
 {
     char path[PATH_CAPACITY], err[160];
@@ -1400,6 +1485,10 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     if (!text)
     {
         return error("read %s: %s", path, strerror(errno));
+    }
+    if (catalog)
+    {
+        license_for(installed_license, text, size);
     }
     int status = okpkg_decode_manifest((char*)text, size, manifest, err, sizeof(err));
     free(text);
@@ -1479,6 +1568,86 @@ static int check_export_directory(enum directory_action action)
     }
     free_names(&entries);
     return 0;
+}
+
+static int for_each_installed(int (*visit)(const char* name, void* context), void* context);
+
+static int launcher_owner(const char* name, void* context)
+{
+    const struct okpkg_manifest* incoming = context;
+    char cur[32];
+    if (!strcmp(name, incoming->name))
+    {
+        return 0;
+    }
+    if (current_link(name, "cur", cur, sizeof(cur)))
+    {
+        return -1;
+    }
+    if (!strcmp(cur, "-"))
+    {
+        return 0;
+    }
+    if (load_installed(name, cur, &manifest_old))
+    {
+        return -1;
+    }
+    for (size_t i = 0; i < manifest_old.count; ++i)
+    {
+        const char* path = manifest_old.entries[i].path;
+        const char* file = okpkg_launcher_file(path);
+        if (file)
+        {
+            for (size_t j = 0; j < incoming->count; ++j)
+            {
+                if (!strcmp(incoming->entries[j].path, path))
+                {
+                    return refuse("launcher", "launcher %s already belongs to package %s", file, name);
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+/* The writer lock covers the check through publication of cur. */
+static int check_launchers(struct okpkg_manifest* incoming, int rollback)
+{
+    int any = 0;
+    for (size_t i = 0; i < incoming->count; ++i)
+    {
+        const struct okpkg_entry* e = &incoming->entries[i];
+        const char* file = okpkg_launcher_file(e->path);
+        if (!file)
+        {
+            continue;
+        }
+        any = 1;
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/usr/share/applications/%s", file) || !lstat(path, &st) || errno != ENOENT)
+        {
+            return refuse("launcher", "launcher %s conflicts with the system image", file);
+        }
+        if (rollback)
+        {
+            size_t size;
+            struct okpkg_launcher app;
+            if (e->kind != OKPKG_FILE || e->size > OKPKG_LAUNCHER_MAX
+                || rpath(path, "/var/pkg/store/%s/%s/files/%s", incoming->name, incoming->version, e->path))
+            {
+                return error("invalid launcher %s", file);
+            }
+            uint8_t* bytes = read_file(path, OKPKG_LAUNCHER_MAX, &size);
+            int bad = !bytes || size != e->size || okpkg_parse_launcher(incoming, e, bytes, &app);
+            free(bytes);
+            if (bad)
+            {
+                return error("invalid launcher or export: %s", file);
+            }
+        }
+    }
+    return any ? for_each_installed(launcher_owner, incoming) : 0;
 }
 
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
@@ -2324,7 +2493,7 @@ static int check_space(uint64_t bytes, size_t nodes)
     }
     if (fs.f_bavail < bytes / fs.f_frsize + nodes + 16 || fs.f_favail < nodes + 16)
     {
-        return error("insufficient free blocks or inodes");
+        return refuse("space", "insufficient free blocks or inodes");
     }
     return 0;
 }
@@ -2343,7 +2512,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     }
     if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
     {
-        return error("%s %s is older than the installed %s; use rollback", name, row->version, cur);
+        return refuse("newer", "%s %s is older than the installed %s; use rollback", name, row->version, cur);
     }
     if (upgrade_only && !strcmp(cur, "-"))
     {
@@ -2354,6 +2523,11 @@ static int install(const char* name, const char* version, int upgrade_only)
     size_t text_offset, text_size;
     if (fetch(row, &manifest_new, &blob, &payload, &text_offset, &text_size))
     {
+        return -1;
+    }
+    if (stop_requested() || check_launchers(&manifest_new, 0))
+    {
+        free(blob);
         return -1;
     }
     if (!strcmp(row->version, cur))
@@ -2374,6 +2548,10 @@ static int install(const char* name, const char* version, int upgrade_only)
             out("%s %s is already installed.\n", name, cur);
         }
         return 0;
+    }
+    if (applying)
+    {
+        out("OK_PKG_PROGRESS phase=commit name=%s\n", name);
     }
     if (check_export_conflicts(&manifest_new) || publish_cache())
     {
@@ -2550,7 +2728,7 @@ static int command_rollback(const char* name)
         return error("%s has no previous version to roll back to", name);
     }
     if (load_installed(name, prev, &manifest_new) || check_activation(&manifest_new) || verify_generation(&manifest_new)
-        || check_export_conflicts(&manifest_new))
+        || check_launchers(&manifest_new, 1) || check_export_conflicts(&manifest_new))
     {
         return -1;
     }
@@ -2617,6 +2795,45 @@ static int command_remove(const char* name)
     return 0;
 }
 
+static void describe(
+    const char* kind,
+    const char* name,
+    const char* version,
+    const char* token,
+    const struct okpkg_manifest* m,
+    const char* label,
+    size_t bytes,
+    size_t download
+)
+{
+    char summary[241], license[241];
+    const char* text = m ? m->summary : "";
+    hex_text(summary, (const uint8_t*)text, strlen(text));
+    hex_text(license, (const uint8_t*)label, strlen(label));
+    out("OK_PKG_ITEM kind=%s name=%s version=%s token=%s size=%zu download=%zu entries=%zu summary=%s license=%s\n",
+        kind,
+        name,
+        version,
+        token,
+        bytes,
+        download,
+        m ? m->count : 0,
+        *summary ? summary : "-",
+        *license ? license : "-");
+    for (size_t i = 0; m && i < m->count; ++i)
+    {
+        const struct okpkg_entry* entry = &m->entries[i];
+        if (entry->exported)
+        {
+            out("OK_PKG_ADD command=%s\n", entry->path + 4);
+        }
+        if (!*label && entry->kind == OKPKG_FILE && !strncmp(entry->path, "share/licenses/", 15))
+        {
+            out("OK_PKG_ADD notice=%s\n", entry->path);
+        }
+    }
+}
+
 static int list_one(const char* name, void* context)
 {
     (void)context;
@@ -2627,7 +2844,27 @@ static int list_one(const char* name, void* context)
     }
     if (strcmp(cur, "-"))
     {
-        if (records)
+        if (catalog)
+        {
+            char token[64];
+            okpkg_format(token, sizeof(token), "%s=%s", name, cur);
+            int bad = load_installed(name, cur, &manifest_old);
+            if (bad)
+            {
+                out("OK_PKG_ERROR reason=manifest\n");
+            }
+            describe(
+                "installed",
+                name,
+                cur,
+                token,
+                bad ? NULL : &manifest_old,
+                bad ? "" : installed_license,
+                bad ? 0 : (size_t)manifest_old.payload,
+                0
+            );
+        }
+        else if (records)
         {
             out("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
         }
@@ -2674,7 +2911,21 @@ static int list_system(void)
         }
         else
         {
-            if (records)
+            if (catalog)
+            {
+                license_for(installed_license, text, size);
+                describe(
+                    "system",
+                    manifest_old.name,
+                    manifest_old.version,
+                    "-",
+                    &manifest_old,
+                    installed_license,
+                    (size_t)manifest_old.payload,
+                    0
+                );
+            }
+            else if (records)
             {
                 out("OK_PKG_LIST name=%s version=%s previous=- layout=system\n",
                     manifest_old.name,
@@ -2696,6 +2947,140 @@ static int command_list(void)
     if (list_system() || for_each_installed(list_one, NULL))
     {
         return -1;
+    }
+    return 0;
+}
+
+static int command_catalog(void)
+{
+    if (repository && !strncmp(repository, "http://", 7))
+    {
+        return error("run update before catalog");
+    }
+    char path[PATH_CAPACITY];
+    size_t size;
+    if (!rpath(path, "/etc/pkg/licenses"))
+    {
+        licenses = (char*)read_file(path, OKPKG_INDEX_MAX, &size);
+    }
+    if (command_list())
+    {
+        return -1;
+    }
+    int failed = load_index(0);
+    if (*origin)
+    {
+        out("OK_PKG_SOURCE download=%u space=%u\n", OKPKG_INDEX_MAX + 512u, 2u * OKPKG_INDEX_MAX + 1024u);
+    }
+    if (failed)
+    {
+        /* Installed packages remain usable without a repository. */
+        out("OK_PKG_ERROR reason=%s\n", reason ? reason : "index");
+        return 0;
+    }
+    for (size_t i = 0; i < index_loaded.count; ++i)
+    {
+        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        if (find_row(row->name, NULL, OKPKG_LAYOUT_STORE) != row)
+        {
+            continue;
+        }
+        char cur[32], hash[65], token[128], label[121] = "";
+        if (current_link(row->name, "cur", cur, sizeof(cur)))
+        {
+            return -1;
+        }
+        int order = !strcmp(cur, "-") ? 1 : okpkg_version_compare(row->version, cur);
+        uint8_t* blob = NULL;
+        const uint8_t* payload;
+        size_t offset, length;
+        int remote = fetch(row, &manifest_new, &blob, &payload, &offset, &length);
+        if (remote < 0)
+        {
+            out("OK_PKG_ERROR reason=archive\n");
+            continue;
+        }
+        if (!remote)
+        {
+            license_for(label, blob + offset, length);
+            free(blob);
+        }
+        const char* kind = !strcmp(cur, "-") ? "install" : order > 0 ? "upgrade" : order < 0 ? "newer" : "current";
+        hex_text(hash, row->sha256, sizeof(row->sha256));
+        okpkg_format(token, sizeof(token), "%s=%s:%d:%s", row->name, cur, remote, hash);
+        describe(
+            kind,
+            row->name,
+            row->version,
+            token,
+            remote ? NULL : &manifest_new,
+            label,
+            (size_t)row->size,
+            remote ? (size_t)row->size : 0
+        );
+    }
+    return 0;
+}
+
+/* Recheck the reviewed versions and bytes under the writer lock. An
+ * upgrade batch contains just the rows the user saw. */
+static int command_apply(const char* op, int count, char** specs)
+{
+    int remove = !strcmp(op, "remove"), upgrade = !strcmp(op, "upgrade");
+    if ((!remove && !upgrade && strcmp(op, "install")) || (!upgrade && count != 1) || count > (int)OKPKG_INDEX_ROWS_MAX
+        || (repository && !strncmp(repository, "http://", 7)))
+    {
+        return error("invalid package request");
+    }
+    if (!remove && load_index(0))
+    {
+        return -1;
+    }
+    for (int i = 0; i < count; ++i)
+    {
+        char* name = specs[i];
+        char* expected = strchr(name, '=');
+        if (!expected)
+        {
+            return error("missing package version");
+        }
+        *expected++ = 0;
+        char cur[32];
+        if (okpkg_check_name(name) || current_link(name, "cur", cur, sizeof(cur)) || stop_requested())
+        {
+            return -1;
+        }
+        if (remove)
+        {
+            if (strcmp(expected, cur))
+            {
+                return refuse("changed", "installed version changed");
+            }
+            out("OK_PKG_PROGRESS phase=commit name=%s\n", name);
+            return command_remove(name);
+        }
+        const struct okpkg_index_row* row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+        char hash[65], check[104];
+        if (!row || (upgrade ? !strcmp(cur, "-") : strcmp(cur, "-")))
+        {
+            return refuse("changed", "package selection changed");
+        }
+        if (upgrade && okpkg_version_compare(row->version, cur) <= 0)
+        {
+            return refuse("newer", "already up to date");
+        }
+        hex_text(hash, row->sha256, sizeof(row->sha256));
+        allow_download = strstr(expected, ":1:") != NULL;
+        okpkg_format(check, sizeof(check), "%s:%d:%s", cur, allow_download, hash);
+        if (strcmp(expected, check))
+        {
+            return refuse("changed", "package selection changed");
+        }
+        out("OK_PKG_PROGRESS phase=check name=%s\n", name);
+        if (install(name, row->version, upgrade))
+        {
+            return -1;
+        }
     }
     return 0;
 }
@@ -3216,6 +3601,7 @@ static int usage(void)
     static const char text[] =
         "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--records] [--fault STEP] COMMAND\n"
         "  update | search [TEXT] | install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
+        "  --records catalog | --records apply install|upgrade|remove TOKEN... | apply update index\n"
         "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
     (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
     return 2;
@@ -3295,7 +3681,9 @@ int main(int argc, char** argv)
     const char* command = argv[i++];
     int rest = argc - i;
     char** args = argv + i;
-    int reader = !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
+    catalog = records && !strcmp(command, "catalog") && !rest;
+    applying = records && !strcmp(command, "apply") && rest >= 2;
+    int reader = catalog || !strcmp(command, "search") || !strcmp(command, "list") || !strcmp(command, "info")
                  || !strcmp(command, "verify");
     if (!strcmp(command, "format"))
     {
@@ -3317,6 +3705,15 @@ int main(int argc, char** argv)
     if (lock_packages(reader))
     {
         error("cannot lock package state: %s", strerror(errno));
+        if (catalog || applying)
+        {
+            if (view.check)
+            {
+                finish_read();
+                view.check = 0;
+            }
+            out("OK_PKG_ERROR reason=busy\n");
+        }
         return 1;
     }
     if (reader)
@@ -3325,12 +3722,29 @@ int main(int argc, char** argv)
         int pending;
         if (read_transaction(&t, &pending) || pending)
         {
+            if (catalog)
+            {
+                out("OK_PKG_ERROR reason=recover\n");
+                if (view.check)
+                {
+                    finish_read();
+                }
+            }
             error("run pkg recover before reading package state");
             return 1;
         }
     }
     int status;
-    if (!strcmp(command, "search") && rest <= 1)
+    if (catalog)
+    {
+        status = command_catalog();
+        free(licenses);
+        if (!status)
+        {
+            out("OK_PKG_END state=complete\n");
+        }
+    }
+    else if (!strcmp(command, "search") && rest <= 1)
     {
         status = search(rest ? args[0] : "");
     }
@@ -3362,9 +3776,17 @@ int main(int argc, char** argv)
     {
         status = -1;
     }
-    else if (!strcmp(command, "update") && !rest)
+    else if (
+        (!strcmp(command, "update") && !rest)
+        || (applying && rest == 2 && !strcmp(args[0], "update") && !strcmp(args[1], "index") && !repository)
+    )
     {
-        status = load_index(1) || publish_cache() || store_serial(index_loaded.serial);
+        if (applying)
+        {
+            out("OK_PKG_PROGRESS phase=download name=INDEX\n");
+        }
+        status = stop_requested() || load_index(1) || stop_requested() || publish_cache()
+                 || store_serial(index_loaded.serial);
         if (!status)
         {
             if (records)
@@ -3376,6 +3798,10 @@ int main(int argc, char** argv)
                 out("The package list is up to date.\n");
             }
         }
+    }
+    else if (applying)
+    {
+        status = command_apply(args[0], rest - 1, args + 1);
     }
     else if (!strcmp(command, "install") && rest == 1)
     {
@@ -3405,6 +3831,10 @@ int main(int argc, char** argv)
     else
     {
         return usage();
+    }
+    if (applying && status)
+    {
+        out("OK_PKG_ERROR reason=%s\n", reason ? reason : "failed");
     }
     if (view.check && finish_read())
     {

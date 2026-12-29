@@ -10,6 +10,7 @@
 #define gui_shell_dismissed_press test_dismissed
 #define gui_shell_watch test_watch
 #define sc_start test_start
+#include "../../lib/netproto/include/netproto/netproto.h"
 #include "desktop.h"
 
 #include <assert.h>
@@ -494,6 +495,156 @@ static void faults(struct desktop* d)
     d->entry_count = 0;
 }
 
+static void fixture_file(FILE* info, const char* path, unsigned mode, const void* data, size_t size)
+{
+    char name[160], hex[65];
+    snprintf(name, sizeof(name), "files/%s", path);
+    FILE* file = fopen(name, "wb");
+    assert(file && fwrite(data, 1, size, file) == size && !fclose(file) && !chmod(name, mode));
+    struct np_sha256 hash;
+    uint8_t digest[32];
+    np_sha256_init(&hash);
+    np_sha256_update(&hash, data, size);
+    np_sha256_final(&hash, digest);
+    gui_hex(hex, digest, 32);
+    fprintf(info, "file %s %04o %zu %s\n", path, mode, size, hex);
+}
+
+static void generation(int version)
+{
+    static const unsigned char png[] = {137, 80, 78,  71, 13, 10,  26,  10, 0,  0,  0,  13,  73,  72, 68,  82, 0,   0,
+                                        0,   1,  0,   0,  0,  1,   8,   2,  0,  0,  0,  144, 119, 83, 222, 0,  0,   0,
+                                        12,  73, 68,  65, 84, 120, 156, 99, 16, 50, 9,  3,   0,   0,  248, 0,  157, 204,
+                                        106, 33, 120, 0,  0,  0,   0,   73, 69, 78, 68, 174, 66,  96, 130};
+    char name[12], entry[300];
+    snprintf(name, sizeof(name), "%d", version);
+    assert(!mkdir(name, 0755) && !chdir(name));
+    const char* dirs[] = {"files", "files/bin", "files/share", "files/share/applications", "files/share/icons"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
+    {
+        assert(!mkdir(dirs[i], 0755));
+    }
+    FILE* info = fopen("info", "w");
+    assert(info);
+    fprintf(info, "name paint\nversion %d\narch x86_64\nlayout store\ndir bin 0755\n", version);
+    if (version == 1)
+    {
+        fixture_file(info, "bin/draw", 0755, "run", 3);
+    }
+    else
+    {
+        assert(!symlink("real", "files/bin/draw"));
+        fprintf(info, "symlink bin/draw real\n");
+        fixture_file(info, "bin/real", 0755, "run", 3);
+    }
+    fprintf(info, "dir share 0755\ndir share/applications 0755\n");
+    fixture_file(info, "share/applications/bad.desktop", 0644, "bad", 3);
+    snprintf(
+        entry,
+        sizeof(entry),
+        "ID=paint\nNAME_EN=Canvas %d\nNAME_ZH=画布\nORDER=%d\n"
+        "EXEC=/usr/pkg/bin/draw -v\nICON=%s\n",
+        version,
+        version == 1 ? 80 : 10,
+        version == 1 ? "share/icons/paint.png" : "editor"
+    );
+    fixture_file(info, "share/applications/paint.desktop", 0644, entry, strlen(entry));
+    fprintf(info, "dir share/icons 0755\n");
+    fixture_file(info, "share/icons/paint.png", 0644, png, sizeof(png));
+    fprintf(info, "export bin/draw\nend\n");
+    assert(!fclose(info) && !chdir(".."));
+}
+
+static void store_menu(struct desktop* d)
+{
+    char root[] = "store-XXXXXX";
+    assert(mkdtemp(root) && !chdir(root));
+    const char* dirs[] = {"var", "var/pkg", "var/pkg/store", "var/pkg/store/paint", "usr", "usr/pkg", "usr/pkg/bin"};
+    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); ++i)
+    {
+        assert(!mkdir(dirs[i], 0755));
+    }
+    assert(!chdir("var/pkg/store/paint"));
+    generation(1);
+    generation(2);
+    assert(!chdir("../../../.."));
+    const char *cur = "var/pkg/store/paint/cur", *link = "usr/pkg/bin/draw";
+    const char* target = "../../../var/pkg/store/paint/cur/files/bin/draw";
+    d->session = 0;
+    d->store_root = ".";
+    d->entry_count = 1;
+    d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit", .order = 50, .icon = "editor"};
+    assert(!refresh_entries(d));
+    assert(!symlink("1", cur) && !symlink(target, link));
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && d->menu.count == 2 && !refresh_entries(d));
+    dk_entry* app = &d->entries[1];
+    assert(!strcmp(app->id, "paint") && !strcmp(app->exec, "/usr/pkg/bin/draw -v"));
+    assert(app->pixels && app->width == 1 && app->height == 1);
+    assert(!gui_names_parse("paint\tapp\t墨\tInk\t编辑器\tText Editor\n"));
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
+    assert(!strcmp(dk_entry_name(app), "Canvas 1"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    assert(!strcmp(dk_entry_name(app), "画布"));
+    int width, height;
+    dk_menu_size(&d->menu, &width, &height);
+    static uint32_t pixels[640 * 480];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, width, height, width);
+    dk_menu_draw(&d->menu, &d->fonts, &canvas);
+    assert(pixels[56 * width + 184] == 0x123456);
+#ifdef OK_GUI_NATIVE
+    int ctl[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ctl));
+    d->control = ctl[0];
+    start_program(d, 1);
+    struct native_command command;
+    assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
+    assert(
+        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v")
+    );
+    assert(write(ctl[1], "+", 1) == 1);
+    session_reply(d);
+    close(ctl[0]);
+    close(ctl[1]);
+#endif
+    d->menu.selected = 1;
+    d->faults[0] = 1;
+    d->fault_count = 1;
+    assert(!unlink(cur) && !symlink("2", cur) && !dk_entry_active(".", app));
+    d->surfaces[SURFACE_MENU].height = height;
+    ms += REFRESH_MS;
+    tick(d);
+    assert(d->entry_count == 2 && d->faults[0] == 0 && d->menu.selected == 0);
+    assert(!strcmp(d->entries[0].en, "Canvas 2") && !strcmp(d->entries[0].icon, "editor"));
+    assert(!unlink(cur) && !symlink("1", cur) && refresh_entries(d));
+    assert(d->menu.selected == 1 && d->faults[0] == 1 && app->pixels);
+    assert(!unlink(link) && !symlink("../../../var/pkg/store/paint/1/files/bin/draw", link));
+    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1 && !d->fault_count);
+    assert(!unlink(link) && !symlink(target, link) && refresh_entries(d));
+    const char* program = "var/pkg/store/paint/1/files/bin/draw";
+    assert(!rename(program, "saved") && !symlink("../../../2/files/bin/real", program));
+    assert(!access(link, X_OK) && !dk_entry_active(".", app));
+    assert(refresh_entries(d) && d->entry_count == 1);
+    assert(!unlink(program) && !rename("saved", program) && refresh_entries(d));
+    assert(!unlink("var/pkg/store/paint/1/files/share/icons/paint.png"));
+    assert(refresh_entries(d) && d->entry_count == 1);
+    assert(!unlink(cur) && !symlink("2", cur) && refresh_entries(d));
+    assert(!unlink(cur) && refresh_entries(d) && d->entry_count == 1);
+    assert(!strcmp(d->entries[0].id, "editor"));
+    struct surface* menu = &d->surfaces[SURFACE_MENU];
+    d->menu.count = 128;
+    dk_menu_size(&d->menu, &width, &height);
+    surface_button(menu, width - 30, height - 30, 0x110, 0);
+    assert(d->menu.selected == 9);
+    surface_wheel(menu, 30, 30, -1);
+    assert(!d->menu.selected);
+    close_popups(d);
+    d->store_root = NULL;
+    d->entry_count = 0;
+    assert(!chdir(".."));
+}
+
 static void startup(void)
 {
     start_channel("G", 0);
@@ -571,6 +722,7 @@ int main(int argc, char** argv)
     assert(reports == 3 && d->appearance.fd < 0);
     idle(d);
     faults(d);
+    store_menu(d);
     panel_click(d);
     leave(d);
     dk_fonts_close(&d->fonts);
