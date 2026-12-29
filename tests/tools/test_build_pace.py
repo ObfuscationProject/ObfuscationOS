@@ -129,7 +129,7 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
                                             {"track": "dev", "minimum_abi": "1", "packages": {path.name: item}})
                 self.assertEqual(seed["sources"]["ports"], sorted(self.pins))
                 with patch.dict(item["notices"], {"pace/LICENSE": "0" * 64}):
-                    with self.assertRaisesRegex(ValueError, "notices differ"):
+                    with self.assertRaisesRegex(ValueError, "producer differs from package recipe"):
                         package_seed.inspect(path.parent, [public.hex()], "mips",
                                              {"track": "dev", "minimum_abi": "1", "packages": {path.name: item}})
             item.pop("build_roots")

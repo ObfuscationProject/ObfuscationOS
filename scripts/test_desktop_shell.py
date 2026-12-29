@@ -176,6 +176,9 @@ def terminal(g: Guest) -> None:
     g.type("echo $OK_SESSION_ID-$((6*7))-$(id -u)$PWD", "terminal")
     g.tap("ret")
     g.expect(r"^OK_TERM row=\d+ text=(?:3[0-9])+2d3432" + f"-1000/home/{USER}".encode().hex() + r"(?:20)* ", "the command's output")
+    g.type("if stty -echo; then reset; echo $?-$(id -un)-$(id -gn); fi\n", "terminal")
+    g.expect(r"^OK_TERM row=\d+ text=" + f"0-{USER}-{USER}".encode().hex() + r"(?:20)* ",
+             "terminal reset and ordinary account names")
     g.press_panel("task", 0)
     g.until_tasks(lambda tasks: tasks[0][1] == 2, "the minimised terminal")
     g.press_panel("task", 0)
@@ -193,6 +196,27 @@ def launch(g: Guest, name: str) -> None:
         g.tap("tab")
     g.tap("ret")
     g.expect(rf"^OK_DESKTOP start={name}(?: pid=\d+)? result=0", f"{name} started", starts + 1)
+
+
+def help_copy(g: Guest) -> None:
+    heading = b"Desktop quick guide"
+    launch(g, "help")
+    g.expect(r"^OK_EDIT io=load path=" + b"/usr/share/desktop-apps/guide-en.txt".hex() + " result=0 ", "Help")
+    g.quiet()
+    g.tap("end", "shift")
+    g.chord("c", "ctrl")
+    g.expect(rf"^OK_EDIT copy bytes={len(heading)} .*result=0", "the guide heading copied")
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "Help closed")
+    launch(g, "editor")
+    g.expect(r"^OK_EDIT ready ", "a fresh editor", 2)
+    g.expect(r"^OK_EDIT io=load ", "the editor's document", 2)
+    g.quiet()
+    g.chord("v", "ctrl")
+    g.expect(r"^OK_EDIT ev=\d+ paste=" + heading.hex() + " ", "paste after closing Help")
+    g.chord("z", "ctrl")
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "the editor closed")
 
 
 def settings(g: Guest) -> None:
@@ -281,7 +305,7 @@ def log_out(g: Guest) -> None:
     login = r"mode=login message=none .*users=2 .* locale=0 style=0 wallpaper=0 "
     before = g.count(login)
     power(g, 1, "log out", True)
-    g.expect(r"^OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
+    g.expect(r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime=", "the end of the session")
     g.expect(login, "the login screen", before + 1)
     g.screen("login", {"greeter": (0, 0)}, [f"users {ADMINISTRATOR},{USER}", "dots 0 0"])
 
@@ -339,7 +363,7 @@ def main() -> int:
         try:
             guest = Guest(args, disk, Path(directory) / "qmp.sock", out)
             result["command"] = guest.command
-            for step in (account, lambda g: desktop(g, 1), terminal, settings, files, lock, log_out, shut_down):
+            for step in (account, lambda g: desktop(g, 1), terminal, help_copy, settings, files, lock, log_out, shut_down):
                 started = time.monotonic()
                 step(guest)
                 result.setdefault("seconds", []).append(round(time.monotonic() - started, 1))

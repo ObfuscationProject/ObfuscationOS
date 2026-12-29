@@ -587,9 +587,15 @@ def scenario_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> 
     second, edit = check_reference("clip-editor", ds.editor_script, session, tools, where.editor)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    back = work / "after-close.txt"
+    session.type(f"cat > {back}\n")
+    session.settle()
+    into_terminal(3)
+    session.type("\n")
+    session.tap("d", "ctrl")
     session.type("exit\n")
-    if session.finish() != 0:
-        raise AssertionError("the clipboard session failed")
+    if session.finish() != 0 or back.read_bytes() != content + b"\n":
+        raise AssertionError("paste after closing the editor failed")
     return {"terminal_frames": first["frames"], "editor_frames": second["frames"], "editor_events": edit["events"],
             "pastes": [item.decode() for item in expected], "large": large_clipboard(work, compositor, tools, env)}
 

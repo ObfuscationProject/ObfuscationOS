@@ -20,6 +20,9 @@ static int line_height(const editor* ed)
 
 static void set_message(editor* ed, const char* message)
 {
+    ed->new_armed = ed->replace_armed = 0;
+    gui_document_close(ed->replacement);
+    ed->replacement = NULL;
     ed->quit_armed = 0;
     ed->open_armed[0] = 0;
     if (ed->quit_after_save)
@@ -406,7 +409,7 @@ static void splice(editor* ed, size_t from, size_t to, const char* text, size_t 
     /* A drag still held selects from the caret on: the text of its press moved. */
     ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
-    ed->quit_armed = 0;
+    ed->quit_armed = ed->new_armed = 0;
     ed->open_armed[0] = 0;
 }
 
@@ -435,7 +438,7 @@ static void change(editor* ed, int kind, size_t from, size_t to, const char* tex
         return;
     }
     /* The edit withdraws a question that waits for a second key. */
-    if (!ed->pending && (!ed->dirty || ed->quit_armed || ed->open_armed[0]))
+    if (!ed->pending && (!ed->dirty || ed->quit_armed || ed->open_armed[0] || ed->new_armed || ed->replace_armed))
     {
         set_message(ed, "");
     }
@@ -1376,6 +1379,25 @@ static void apply_input(editor* ed)
     ed->applying = 0;
 }
 
+static void remember_folder(editor* ed)
+{
+    const char* slash = strrchr(ed->path, '/');
+    if (!slash)
+    {
+        strcpy(ed->folder, "./");
+        return;
+    }
+    size_t length = (size_t)(slash + 1 - ed->path);
+    memcpy(ed->folder, ed->path, length);
+    ed->folder[length] = 0;
+}
+
+static void path_mode(editor* ed, int save_as)
+{
+    ed->save_as = save_as;
+    gui_set_text(ed->open_button, save_as ? gui_text("Save", "保存") : gui_text("Open", "打开"));
+}
+
 static void loaded(void* context, int start_error)
 {
     editor* ed = context;
@@ -1401,7 +1423,7 @@ static void loaded(void* context, int start_error)
         update_status(ed);
         return;
     }
-    int missing = error == ENOENT && strcmp(copy, ed->path);
+    int missing = error == ENOENT && (!*copy || strcmp(copy, ed->path));
     if (missing)
     {
         error = 0;
@@ -1425,7 +1447,7 @@ static void loaded(void* context, int start_error)
         }
     }
     int keep_path = strcmp(ed->path_before, ed->path_entry->text);
-    if (!error && !keep_path && gui_set_text(ed->path_entry, copy))
+    if (!error && !keep_path && gui_set_text(ed->path_entry, *copy ? copy : ed->folder))
     {
         error = ENOMEM;
     }
@@ -1457,6 +1479,11 @@ static void loaded(void* context, int start_error)
     gui_document_close(ed->target);
     ed->target = ed->request.target;
     strcpy(ed->path, copy);
+    if (*copy)
+    {
+        remember_folder(ed);
+    }
+    path_mode(ed, 0);
     if (!keep_path)
     {
         ed->path_entry->caret = ed->path_entry->length;
@@ -1554,6 +1581,30 @@ void editor_open(editor* ed, const char* path)
     gui_io_submit(ed->io.queue, (gui_io_work){run_file, loaded, ed});
 }
 
+static void new_document(editor* ed)
+{
+    if (busy(ed))
+    {
+        return;
+    }
+    if (ed->dirty && !ed->new_armed)
+    {
+        set_message(ed, gui_text("Unsaved changes: New again to discard", "有未保存的修改：再次新建以放弃"));
+        ed->new_armed = !update_status(ed);
+        ed->quit_shown = ed->quit_warning++;
+        return;
+    }
+    if (ed->new_armed && ed->quit_shown != ed->quit_warning)
+    {
+        return;
+    }
+    ed->request = (editor_request){.error = ENOENT};
+    snprintf(ed->path_before, sizeof(ed->path_before), "%s", ed->path_entry->text);
+    ed->edited_during_load = 0;
+    ed->refused[0] = 0;
+    loaded(ed, 0);
+}
+
 static void saved(void* context, int start_error)
 {
     editor* ed = context;
@@ -1565,6 +1616,34 @@ static void saved(void* context, int start_error)
     }
     ed->request.data = NULL;
     char message[sizeof(ed->message)];
+    if (ed->request.save_as)
+    {
+        if (error == EEXIST && !ed->request.confirmed && !strcmp(ed->request.path, ed->path_entry->text))
+        {
+            ed->quit_after_save = 0;
+            set_message(ed, gui_text("File exists. Enter replaces it, Esc cancels", "文件已存在。回车替换，Esc 取消"));
+            ed->replacement = ed->request.target;
+            ed->replace_revision = ed->ui.revision;
+            ed->replace_armed = !update_status(ed);
+            ed->quit_shown = ed->quit_warning++;
+            apply_input(ed);
+            return;
+        }
+        if (!error)
+        {
+            gui_document_close(ed->target);
+            ed->target = ed->request.target;
+            strcpy(ed->path, ed->request.path);
+            remember_folder(ed);
+            path_mode(ed, 0);
+            gui_set_text(ed->path_entry, ed->path);
+            gui_focus(&ed->ui, ed->text);
+        }
+        else
+        {
+            gui_document_close(ed->request.target);
+        }
+    }
     if (error == 0)
     {
         ed->saved_at = ed->saving_at;
@@ -1638,7 +1717,7 @@ static void start_save(editor* ed)
 static void queue_save(editor* ed, uint64_t number)
 {
     ed->sealed = 1;
-    if (!ed->path[0])
+    if (!ed->path[0] && !ed->save_as)
     {
         ed->write_error = ENOENT;
         refuse(ed, gui_text("Open a document before saving", "请先打开文档"));
@@ -1648,7 +1727,21 @@ static void queue_save(editor* ed, uint64_t number)
     free(ed->queued.data);
     ed->queued =
         (editor_request){.save = 1, .number = number, .length = ed->length, .data = copy_bytes(ed->data, ed->length)};
-    strcpy(ed->queued.path, ed->path);
+    if (ed->save_as)
+    {
+        ed->queued.save_as = 1;
+        strcpy(ed->queued.path, ed->path_entry->text);
+        if (ed->replace_armed && ed->replace_revision == ed->ui.revision)
+        {
+            ed->queued.confirmed = 1;
+            ed->queued.target = ed->replacement;
+            ed->replacement = NULL;
+        }
+    }
+    else
+    {
+        strcpy(ed->queued.path, ed->path);
+    }
     ed->queued_at = ed->change_at;
     if (ed->io.queue.submit)
     {
@@ -1657,8 +1750,49 @@ static void queue_save(editor* ed, uint64_t number)
     }
 }
 
+static void save_as(editor* ed)
+{
+    if (busy(ed))
+    {
+        return;
+    }
+    if (gui_set_text(ed->path_entry, ed->folder))
+    {
+        refuse(ed, gui_text("Out of memory", "内存不足"));
+        return;
+    }
+    path_mode(ed, 1);
+    ed->path_entry->caret = ed->path_entry->length;
+    gui_focus(&ed->ui, ed->path_entry);
+    set_message(ed, gui_text("Save as: enter a name or Esc to cancel", "另存为：输入文件名，Esc 取消"));
+    update_status(ed);
+}
+
 void editor_save(editor* ed)
 {
+    if (ed->save_as)
+    {
+        if (busy(ed))
+        {
+            return;
+        }
+        size_t length = ed->path_entry->length;
+        if (!length || length >= sizeof(ed->path) || ed->path_entry->text[length - 1] == '/')
+        {
+            set_message(ed, gui_text("Invalid path", "无效路径"));
+            update_status(ed);
+            return;
+        }
+        if (ed->replace_armed && ed->quit_shown != ed->quit_warning)
+        {
+            return;
+        }
+    }
+    else if (!ed->path[0] && !ed->pending)
+    {
+        save_as(ed);
+        return;
+    }
     submit(ed, (struct editor_input){.operation = SAVE, .number = ++ed->requested});
 }
 
@@ -1897,6 +2031,14 @@ static void menu_action(gui_widget* widget, int index, void* user)
     }
     else if (index == 5)
     {
+        save_as(ed);
+    }
+    else if (index == 6)
+    {
+        new_document(ed);
+    }
+    else if (index == 7)
+    {
         editor_request_quit(ed);
     }
     else
@@ -1909,7 +2051,11 @@ static void open_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
     editor* ed = user;
-    if (ed->path_entry->length)
+    if (ed->save_as)
+    {
+        editor_save(ed);
+    }
+    else if (ed->path_entry->length)
     {
         editor_open(ed, ed->path_entry->text);
     }
@@ -1942,6 +2088,8 @@ int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor
         || gui_list_add(ed->menu, gui_text("Find        Ctrl+F", "查找        Ctrl+F"))
         || gui_list_add(ed->menu, gui_text("Replace     Ctrl+H", "替换        Ctrl+H"))
         || gui_list_add(ed->menu, gui_text("Go to line  Ctrl+G", "转到行      Ctrl+G"))
+        || gui_list_add(ed->menu, gui_text("Save As  Ctrl+Shift+S", "另存为  Ctrl+Shift+S"))
+        || gui_list_add(ed->menu, gui_text("New         Ctrl+N", "新建        Ctrl+N"))
         || gui_list_add(ed->menu, gui_text("Quit        Ctrl+Q", "退出        Ctrl+Q"))
         || gui_find_init(&ed->find, &ed->ui, left, TOOLBAR, right - left, GUI_REPLACE, find_action, ed))
     {
@@ -1967,6 +2115,7 @@ int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor
 
 void editor_free(editor* ed)
 {
+    gui_document_close(ed->replacement);
     gui_document_close(ed->target);
     gui_find_free(&ed->find);
     gui_ui_free(&ed->ui);
@@ -2007,6 +2156,16 @@ void editor_key(editor* ed, const gui_key* key)
     {
         return;
     }
+    if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1 && ed->ui.menu_open < 0 && !ed->pending
+        && (ed->save_as || ed->new_armed))
+    {
+        path_mode(ed, 0);
+        gui_set_text(ed->path_entry, ed->path);
+        gui_focus(&ed->ui, ed->text);
+        set_message(ed, "");
+        update_status(ed);
+        return;
+    }
     if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1
         && (ed->quit_after_save || ed->quit_armed || ed->first_input || ed->refused[0]))
     {
@@ -2039,8 +2198,17 @@ void editor_key(editor* ed, const gui_key* key)
             case 'G':
                 show_find(ed, GUI_LINE);
                 return;
+            case 'n':
+            case 'N':
+                new_document(ed);
+                return;
             case 's':
             case 'S':
+                if (key->mods & GUI_MOD_SHIFT)
+                {
+                    save_as(ed);
+                    return;
+                }
                 editor_save(ed);
                 return;
             case 'q':
@@ -2054,6 +2222,16 @@ void editor_key(editor* ed, const gui_key* key)
                 return;
             case 'o':
             case 'O':
+                if (ed->save_as)
+                {
+                    if (busy(ed))
+                    {
+                        return;
+                    }
+                    path_mode(ed, 0);
+                    set_message(ed, "");
+                    update_status(ed);
+                }
                 gui_focus(&ed->ui, ed->path_entry);
                 return;
             default:
@@ -2123,8 +2301,9 @@ void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
     {
         return;
     }
-    int local = !ed->find.mode && gui_focused(&ed->ui) == ed->text && ed->ui.menu_open < 0
-                && !(key->mods & GUI_MOD_CTRL) && key->sym != GUI_KEY_F10 && key->sym != GUI_KEY_TAB;
+    int local = !ed->save_as && !ed->new_armed && !ed->find.mode && gui_focused(&ed->ui) == ed->text
+                && ed->ui.menu_open < 0 && !(key->mods & GUI_MOD_CTRL) && key->sym != GUI_KEY_F10
+                && key->sym != GUI_KEY_TAB;
     const int w = ed->width, h = ed->height, offset = ed->text->offset, extent = ed->text->content_height;
     char status[200];
     snprintf(status, sizeof(status), "%s", ed->status->text);

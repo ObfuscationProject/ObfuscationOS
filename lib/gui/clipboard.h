@@ -48,6 +48,7 @@ struct gui_clip;
 
 /* `paste` gets every answer (gui.h, handlers.paste), always from the loop. */
 struct gui_clip* gui_clip_new(void (*paste)(void* context, const char* text, size_t length, int error), void* context);
+void gui_clip_finish_copy(struct gui_clip* clip, struct wl_display* display);
 void gui_clip_free(struct gui_clip* clip);
 /* The compositor's wl_data_device_manager, then the seat. */
 void gui_clip_bind(struct gui_clip* clip, struct wl_registry* registry, uint32_t name, uint32_t version);

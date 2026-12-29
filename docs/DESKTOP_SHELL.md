@@ -197,7 +197,8 @@ sessiond replaces the shell and retains the programs it launched.
   with an interface lookup if unavailable); date and time; the power button.
 - **Launcher**: the entries of `/usr/share/applications` in their order, by
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
-  in the contract; `apps/gui/entries` holds the entries.
+  in the contract; `apps/gui/entries` holds the entries. **Help** opens the
+  [quick guide](RUNNING_THE_DESKTOP.md#quick-guide) in English or Chinese.
   With a native menu focused, Print, Alt+Print and Shift+Print close the
   menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
   for the screen, active window or rectangle. Confirmation dialogs ignore
@@ -300,7 +301,9 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   power on in QEMU, with the real sessiond: the first account, login, the
   launcher, the terminal, Settings (names, language and wallpaper), Files in the
   chosen language, lock, a refused and a right password, log out, login, shut
-  down. The frames are replayed by the hosted reference and the file system is
+  down. The native x86_64 CI job runs this gate separately. It also checks
+  `stty`, `reset`, user and group names and a paste after closing Help.
+  The frames are replayed by the hosted reference and the file system is
   checked at the end. It waits for a menu's first frame before it sends keys:
   a key that comes before the menu has the keyboard does not reach the menu.
 

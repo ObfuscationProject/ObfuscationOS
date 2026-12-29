@@ -660,6 +660,32 @@ void gui_clip_wait(struct gui_clip* clip, struct wl_display* display)
     }
 }
 
+/* Copy and Close may be in the same dispatch. Give the compositor its send request
+ * after the input proxies are gone, then drain large copies with a fixed deadline. */
+void gui_clip_finish_copy(struct gui_clip* clip, struct wl_display* display)
+{
+    if (!clip || !clip->source || wl_display_roundtrip(display) < 0)
+    {
+        return;
+    }
+    int64_t deadline = now_ms() + GUI_CLIPBOARD_TIMEOUT_MS;
+    for (int i = 0; i < GUI_CLIP_SENDS; ++i)
+    {
+        struct sending* sending = &clip->sends[i];
+        while (sending->fd >= 0)
+        {
+            struct pollfd fd = {.fd = sending->fd, .events = POLLOUT};
+            int timeout = -1;
+            lower(&timeout, deadline, now_ms());
+            if (!timeout || poll(&fd, 1, timeout) <= 0)
+            {
+                return;
+            }
+            feed(sending);
+        }
+    }
+}
+
 void gui_clip_free(struct gui_clip* clip)
 {
     if (!clip)

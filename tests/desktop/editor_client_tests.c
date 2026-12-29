@@ -13,6 +13,7 @@
 #include "../../apps/gui/editor/main.c"
 #undef main
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <assert.h>
@@ -362,6 +363,77 @@ static void test_shutdown(char* fonts)
     }
 }
 
+static void press(editor* ed, unsigned code, unsigned mods)
+{
+    gui_key down;
+    gui_key_translate(code, mods, 1, &down);
+    editor_key(ed, &down);
+}
+
+static void test_save_as(gui_fontset* fonts)
+{
+    static editor ed;
+    editor_io io = {.load = real_load, .save = real_save, .context = &ed};
+    assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    assert(!mkdir("drafts", 0700));
+    assert(!gui_durable_create("drafts/note", "old", 3));
+    assert(!gui_durable_create("drafts/other", "keep", 4));
+    assert(!chmod("drafts/other", 0750));
+    assert(!symlink("other", "drafts/link"));
+    editor_open(&ed, "drafts/note");
+    press(&ed, 30, 0);
+    press(&ed, 31, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    assert(ed.save_as && !strcmp(ed.path_entry->text, "drafts/"));
+    gui_set_text(ed.path_entry, "drafts/link");
+    press(&ed, 28, 0);
+    assert(ed.replace_armed && ed.dirty && !strcmp(ed.path, "drafts/note"));
+    press(&ed, 28, 0);
+    assert(ed.replace_armed); /* The prompt has not appeared. */
+    ed.quit_shown = ed.quit_warning;
+    assert(!unlink("drafts/link") && !symlink("note", "drafts/link"));
+    press(&ed, 28, 0);
+    assert(ed.dirty && ed.write_error == ESTALE && !strcmp(ed.path, "drafts/note"));
+    assert(!unlink("drafts/link") && !symlink("other", "drafts/link"));
+    press(&ed, 28, 0);
+    assert(ed.replace_armed);
+    ed.quit_shown = ed.quit_warning;
+    press(&ed, 28, 0);
+    assert(!ed.dirty && !ed.save_as && !strcmp(ed.path, "drafts/link"));
+    struct stat st;
+    assert(!lstat("drafts/link", &st) && S_ISLNK(st.st_mode));
+    assert(!stat("drafts/other", &st) && (st.st_mode & 07777) == 0750);
+    char* text;
+    size_t length;
+    assert(!gui_read_file("drafts/other", 32, &text, &length) && !strcmp(text, "aold"));
+    free(text);
+    assert(!gui_read_file("drafts/note", 32, &text, &length) && !strcmp(text, "old"));
+    free(text);
+    press(&ed, 30, 0);
+    press(&ed, 49, GUI_MOD_CTRL);
+    assert(ed.dirty && ed.length == 5);
+    press(&ed, 49, GUI_MOD_CTRL);
+    assert(ed.dirty && ed.new_armed);
+    ed.quit_shown = ed.quit_warning;
+    press(&ed, 49, GUI_MOD_CTRL);
+    assert(!ed.length && !ed.dirty && !ed.path[0] && !ed.change_count);
+    press(&ed, 30, 0);
+    press(&ed, 31, GUI_MOD_CTRL);
+    assert(ed.save_as && !strcmp(ed.path_entry->text, "drafts/"));
+    press(&ed, 1, 0);
+    assert(!ed.save_as && ed.dirty);
+    press(&ed, 31, GUI_MOD_CTRL);
+    gui_set_text(ed.path_entry, "drafts/fresh");
+    press(&ed, 28, 0);
+    assert(!ed.dirty && !strcmp(ed.path, "drafts/fresh"));
+    press(&ed, 30, 0);
+    editor_save(&ed);
+    assert(!gui_read_file("drafts/fresh", 32, &text, &length) && !strcmp(text, "aa"));
+    free(text);
+    editor_free(&ed);
+    assert(!unlink("drafts/fresh") && !unlink("drafts/link") && !unlink("drafts/other") && !unlink("drafts/note"));
+    assert(!rmdir("drafts"));
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -448,6 +520,7 @@ int main(int argc, char** argv)
     assert(app.ed.quit && exits == 2);
     free(pixels);
     editor_free(&app.ed);
+    test_save_as(fonts);
     test_slow_io(fonts);
     test_shutdown(argv[1]);
     test_signal_fallback();

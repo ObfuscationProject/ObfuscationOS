@@ -990,11 +990,12 @@ void gui_window_close(gui_window* window)
     {
         wl_compositor_destroy(window->compositor);
     }
-    gui_clip_free(window->clip);
     if (window->registry)
     {
         wl_registry_destroy(window->registry);
     }
+    gui_clip_finish_copy(window->clip, window->display);
+    gui_clip_free(window->clip);
     if (window->display)
     {
         wl_display_roundtrip(window->display);

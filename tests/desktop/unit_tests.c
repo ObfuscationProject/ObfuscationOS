@@ -142,6 +142,12 @@ static void test_vt_basic(void)
         "c"
     );
     CHECK(term.cursor_visible && term.x == 0 && term.y == 0 && !strcmp(row(&term, 0), ""));
+    feed(&term, "primary\033[?1049h\033[?25l\033[?2004h\033[31malt\033Punfinished");
+    feed(&term, "\033c");
+    CHECK(!term.alternate_active && term.cursor_visible && !term.bracketed_paste && term.fg == VT_DEFAULT);
+    CHECK(!term.x && !term.y && !strcmp(row(&term, 0), ""));
+    feed(&term, "again\033(\033c");
+    CHECK(!term.x && !strcmp(row(&term, 0), ""));
     vt_free(&term);
 }
 
@@ -1634,6 +1640,10 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.name_entry->text, "notes.txt"));
     press_mod(&app, 28, 0);
     CHECK(!strcmp(tree.opened, "/root/notes.txt") && strstr(app.message, "in the editor"));
+    strcpy(app.entries[2].name, "notes.bin");
+    press_mod(&app, 28, 0);
+    CHECK(!strcmp(tree.opened, "/root/notes.txt") && strstr(app.message, "No program"));
+    strcpy(app.entries[2].name, "notes.txt");
     /* Copy to the name field's text. */
     gui_set_text(app.name_entry, "copy.txt");
     press_mod(&app, 63, 0); /* F5 */

@@ -47,6 +47,7 @@ import json
 import shutil
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,6 +146,8 @@ CXX_SHIM = ROOT / "tools/desktop/cxx"
 # libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
 RUNTIME = {"mips64": [ROOT / "tools/desktop/runtime/popcount.c"]}
 FONTSUBSET = ROOT / "tools/desktop/fontsubset.c"
+GUIDE = ROOT / "docs/RUNNING_THE_DESKTOP.md"
+GUIDE_ZH = ROOT / "apps/gui/editor/guide.zh.tsv"
 SAMPLES = ROOT / "apps/gui/samples"
 HOST_TESTS = [ROOT / "tests/desktop/unit_tests.c"]
 REFERENCE = ROOT / "tests/desktop/reference.c"
@@ -435,6 +438,7 @@ def launcher_files() -> list[Path]:
         "calc",
         "editor",
         "files",
+        "help",
         "logs",
         "screenshot",
         "settings",
@@ -459,14 +463,14 @@ def source_hashes(native: bool = False) -> dict:
                  *CALC_CORE, CALC_MAIN,
                  *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
-                 NAMES, *ports.tree_files(SAMPLES), *launcher_files(), *ports.tree_files(CXX_SHIM),
+                 NAMES, *ports.tree_files(SAMPLES), *launcher_files(), GUIDE, GUIDE_ZH, *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
                  ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
         return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
     files = [*VIEWER_CORE, VIEWER_MAIN, IMAGE_PROBE, *IMAGE, *SHOT_CORE, SHOT_MAIN, *CALC_CORE, CALC_MAIN, CALC_TEST, *GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *ADMIN, *ADMIN_HEADERS, PASSWD_MAIN, *PASSWD_CLIENT, *PASSWD_HEADERS, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
-             *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), NAMES, *HEADERS, FONTSUBSET,
+             *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *launcher_files(), GUIDE, GUIDE_ZH, NAMES, *HEADERS, FONTSUBSET,
              *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
              *ports.tree_files(SAMPLES), *HOST_TESTS, ROOT / "tests/desktop/layer_client_tests.c", REFERENCE, *SHELL_TESTS, *LEAVE_TESTS, *IME_TESTS, wl.OK_SHELL,
@@ -576,6 +580,18 @@ def check_components(stage: Path) -> None:
             raise ValueError(f"staged name longer than {COMPONENT_LIMIT} bytes: {path.relative_to(stage)}")
 
 
+def guide_pages() -> dict[str, str]:
+    source = GUIDE.read_text(encoding="utf-8")
+    _, start, body = source.partition("<!-- guide -->")
+    body, end, _ = body.partition("<!-- /guide -->")
+    paragraphs = [" ".join(p.split()) for p in body.strip().split("\n\n")]
+    translations = dict(row.split("\t") for row in GUIDE_ZH.read_text(encoding="utf-8").splitlines())
+    if not start or not end or set(paragraphs) != translations.keys():
+        raise ValueError("desktop guide and translation differ")
+    return {"guide-en.txt": "\n\n".join(textwrap.fill(p, 52) for p in paragraphs) + "\n",
+            "guide-zh.txt": "\n\n".join(textwrap.fill(translations[p], 26) for p in paragraphs) + "\n"}
+
+
 def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict:
     """Fills stage/share; returns what the pinyin dictionary was made of."""
     share = out / "stage/share"
@@ -591,6 +607,8 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
         for source in (launcher_files() if directory == ENTRIES else ports.tree_files(directory)):
             shutil.copyfile(source, share / destination / source.name)
     (share / "okgui").mkdir()
+    for name, page in guide_pages().items():
+        (share / "desktop-apps" / name).write_text(page, encoding="utf-8")
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
     data, summary = pinyin_dict.build(archives)
     (share / "okgui/pinyin.dat").write_bytes(data)

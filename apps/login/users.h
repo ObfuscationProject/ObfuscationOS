@@ -28,6 +28,8 @@ struct ok_users
  * format policy; operation validation also excludes the actual administrator. */
 int ok_users_parse(const void* data, size_t size, struct ok_users* output);
 int ok_users_encode(const struct ok_users* users, void* output, size_t capacity);
+/* Format a validated, published registry for libc lookups. */
+size_t ok_users_names(const struct ok_users* users, unsigned char output[OK_USERS_FILE_MAX], int group);
 int ok_users_validate(const struct ok_users* users, const char* administrator);
 int ok_users_find(const struct ok_users* users, const char* name, size_t size);
 int ok_users_next_uid(const struct ok_users* users, uint32_t* uid);

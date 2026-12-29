@@ -512,14 +512,15 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
   `wl_keyboard.enter`, and when it changes. An offer dies when its source is
   replaced or gone, or its client loses the focus; receiving from a dead
   offer, or a type the source did not offer, gives end of file.
-- `receive` passes the client's descriptor to the source and closes the
-  compositor's copy. The compositor never reads or writes the data, so a
-  source that stalls or dies delays only the client waiting for it; clients
-  need their own deadline (okgui: 5 s without data).
+- While the owner lives, `receive` passes the client's descriptor to it.
+  The compositor also requests the first supported plain text or PNG type
+  on copy. It keeps up to 1 MiB for the session and offers that type again
+  when the owner exits. The snapshot and subsequent sends use nonblocking
+  pipes with a five-second deadline. An empty, timed-out or oversized copy
+  has no fallback. Replacing or clearing the selection drops the old bytes.
 - `comp_selection_withhold()` hides it while the session is locked: existing
   offers die, none is made, and a client cannot set a new one.
 - `start_drag` cancels its source at once: an aborted drag for the client.
-- Not kept after its owner exits: there is no clipboard manager yet.
 
 An input region change updates focus under a stationary pointer. An
 ungrabbed press checks focus again. A transparent interior passes through

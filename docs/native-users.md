@@ -108,6 +108,19 @@ in neither registry. Ordinary UIDs start at 1000, so the allocator cannot
 return them and a registry record cannot name them; both names are refused for
 new accounts.
 
+After publishing or confirming `users.db`, the lock holder refreshes
+`/etc/passwd` and `/etc/group` for libc and programs such as `ls`, `id`,
+`ps` and Python's `pwd`. Only the committed registry contributes ordinary
+names. Each has its own primary group, `/home/NAME` and `/bin/sh`. The
+password field is always `x`. The three fixed names keep their system
+identities even on older disks with a conflicting name.
+
+Each changed file is written separately, synced and renamed at mode 0644.
+Readers may see different generations across the two files during an
+addition. A failed refresh leaves authentication and the committed change
+intact. A later ordinary login retries both files. Edits to these derived
+files are overwritten and never grant login or change credentials.
+
 ## Desktop password changes
 
 Settings and `passwd` send the current and new passwords to `admind` after
