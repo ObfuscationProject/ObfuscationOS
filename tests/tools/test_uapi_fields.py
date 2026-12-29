@@ -79,7 +79,7 @@ class UapiFieldsTests(unittest.TestCase):
         self.assertEqual(values['OK_SYS_CHILD_EVENTS'], 1036)
         self.assertEqual(values['OK_NATIVE_CHILD_EVENTS_VERSION'], 1)
         self.assertEqual([values['OK_UAPI_VERSION_' + component] for component in ('MAJOR', 'MINOR', 'PATCH')],
-                         [0, 23, 0])
+                         [0, 24, 0])
         self.assertEqual([values[name] for name in ('OK_SYS_PTY_PAIR', 'OK_NATIVE_PTY_PAIR_VERSION',
                          'OK_NATIVE_PTY_NONBLOCK', 'OK_NATIVE_PTY_CLOEXEC')], [1035, 1, 0x0800, 0x080000])
         result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/check_uapi.py'),
