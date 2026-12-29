@@ -257,7 +257,9 @@ static void net_line(dk_net* net, const char* line, size_t length)
     {
         net->address[0] = 0;
     }
-    net->state = !strcmp(net->link, "down") ? DK_NET_OFF : *net->address || *net->address6 ? DK_NET_UP : DK_NET_WAIT;
+    net->state = !strcmp(net->link, "down") || !strcmp(net->link, "unplugged") ? DK_NET_OFF
+                 : *net->address || *net->address6                             ? DK_NET_UP
+                                                                               : DK_NET_WAIT;
 }
 
 void dk_net_parse(const char* text, dk_net* out)
