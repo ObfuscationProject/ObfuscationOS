@@ -292,6 +292,13 @@ int main(void)
         if (i == 1)
         {
             assert(view.records[0].flags == 33 && view.records[0].lifetime == 800);
+            for (unsigned flags = 64; flags <= 72; flags += 8)
+            {
+                bytes[18] = (uint8_t)flags;
+                assert(!parse_dump6(NET6_ADDR, 1, 1, bytes, n, &view) && !view.count);
+                assert(!parse_dump6(NET6_ADDR_ALL, 1, 1, bytes, n, &view) && view.count == 1);
+                assert(view.records[0].flags == flags);
+            }
         }
         if (i == 2)
         {

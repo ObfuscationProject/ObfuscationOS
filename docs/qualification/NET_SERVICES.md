@@ -7,8 +7,15 @@ half is [NET_PROBE](NET_PROBE.md) and kernel
 `docs/qualification/NET_CORE.md`.
 
 For current behavior and the dual-stack guest scenario see
-[Astra 4 network services](astra-net6os.md). The ABI 83 and 84 results
+[network services and Settings](astra-net6os.md). The ABI 83 and 84 results
 below are historical.
+
+Full and release images with the musl userland include `/etc/services`
+and `/etc/protocols` alongside `/etc/passwd`. The files in `config/` select
+common names from the IANA [service](https://www.iana.org/assignments/service-names-port-numbers/)
+and [protocol](https://www.iana.org/assignments/protocol-numbers/) registries
+and include conventional aliases. They are independent of PID 1's
+`/etc/services.conf`.
 
 ## Programs
 
@@ -17,7 +24,7 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 
 | Program | Does |
 | --- | --- |
-| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf` with the system override in `/etc/net.user`. Configures IPv4 through DHCP or a static policy. Probes leases, declines conflicts, renews at T1 and rebinds at T2. Publishes both families in `/run/netd/state` and DNS servers in `/run/netd/resolv.conf`. `-1` exits after configuration and `-n N` after N renewals. |
+| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf` with the system override in `/etc/net.user`. Configures IPv4 through DHCP or a static policy. Probes leases, declines conflicts, renews at T1 and rebinds at T2. Applies saved IPv6 addresses, routers and privacy settings on supported kernels. Publishes both families in `/run/netd/state` and DNS servers in `/run/netd/resolv.conf`. `-1` exits after configuration and `-n N` after N renewals. |
 | `resolve [-4\|-6] [-s SERVER] NAME...` | Checks literals and hosts before DNS. Queries A and AAAA concurrently over IPv4 and IPv6. Refreshes advertised recursive servers and orders destinations using RFC 6724. Reports CNAME chains, NXDOMAIN and NODATA. |
 | `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
 | `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | Shows link attributes, IPv4, IPv6 addresses and flags, advertised routes and recursive servers with remaining lifetimes. Changes through interface ioctls require root and apply to IPv4 addresses and routes or link state. Older kernels retain the UDP source address fallback. |

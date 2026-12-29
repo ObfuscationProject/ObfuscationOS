@@ -86,6 +86,7 @@ long net_udp_exchange(
 /* The Linux route socket returns a complete dump per receive. */
 enum net6_dump
 {
+    NET6_ADDR_ALL, /* include tentative and duplicate addresses for netd */
     NET6_ADDR = 22,
     NET6_ROUTE = 26,
     NET6_RDNSS = 68

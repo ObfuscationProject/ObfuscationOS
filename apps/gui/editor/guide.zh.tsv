@@ -55,7 +55,7 @@ Settings > System: arrows then press Enter. Tab moves. Apply lasts until restart
 Choose DHCP, fixed IPv4/prefix (optional gateway) or IPv4 DNS (blank resets). Fixed stops DHCP. Reopen to check.	选 DHCP、固定 IPv4/前缀（网关可选）或 IPv4 DNS（留空重置）。固定会停 DHCP。重开核对。
 Time: minutes east of UTC. Sync now checks once. Storage shows usage, About hardware and licences.	时间用 UTC 以东分钟。立即同步一次。存储看用量，关于看硬件和许可。
 Settings > Network lists addresses, routers and DNS. Save with admin password for all users. Blank IPv4 uses DHCP. Include /prefix for fixed IP, e.g. 192.0.2.8/24. Manual DNS overrides auto.	设置中网络列地址、路由和 DNS。输管理员口令为全机保存。IPv4 留空用 DHCP，固定需带 /前缀。手动 DNS 优先。
-IPv6 Auto/On uses router advertisements. Restart for IPv6 or temporary IP changes. Manual IPv6 and router are saved only.	IPv6 自动或开启用路由通告。改 IPv6 或临时地址需重启。手动 IPv6 和路由只保存。
+IPv6 Auto/On accepts router advertisements. Check Status for manual IPv6 and privacy changes or errors.	IPv6 自动或开启时接收路由通告。在状态页查看手动 IPv6 和隐私设置的更改或错误。
 8 / Sound	8 / 声音
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.	设置中选声音、总音量。用 -5%、+5%、静音切换和测试声音。
 If unavailable check sound was enabled at startup.	无声音时检查启动时是否启用。

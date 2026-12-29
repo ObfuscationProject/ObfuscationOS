@@ -1040,21 +1040,17 @@ static void write_changed(const char* path, const struct np_text* text, char* pr
     }
 }
 
+#include "netd6.h"
+
 static void ipv6_state(const struct config* config, struct np_text* s, struct net6_snapshot* dns)
 {
     unsigned index = (unsigned)kernel_view.index;
     struct net6_snapshot dump;
-    np_text_str(s, "\nipv6 ");
-    np_text_str(s, config->ipv6);
-    np_text_str(s, config->temporary ? "\ntemporary yes" : "\ntemporary no");
-    if (config->address6[0] || config->gateway6[0])
-    {
-        np_text_str(s, "\nmanual6 unsupported");
-    }
     if (kernel_error || !kernel_view.up)
     {
         return;
     }
+    apply_policy6(config, index, s);
     net_dump6(NET6_ADDR, index, &dump);
     for (int link = 0; link <= 1; link++)
     {

@@ -390,10 +390,10 @@ void prefs_network_result(prefs_app* app, int status)
     gui_set_text(
         app->status,
         app->saving_network ? text(app, "Saving…", "正在保存…")
-        : !status ? text(app, "Saved. Restart for IPv6 and privacy changes.", "已保存。重启后应用 IPv6 和隐私设置。")
-        : status == 2 ? text(app, "Check addresses, prefixes and routers.", "请检查地址、前缀和路由器。")
-        : status == 3 ? text(app, "Wrong administrator password.", "管理员口令不正确。")
-                      : text(app, "Save unconfirmed. Check network settings.", "保存未确认。请检查网络设置。")
+        : !status           ? text(app, "Saved. Check Status for changes.", "已保存。请查看状态。")
+        : status == 2       ? text(app, "Check addresses, prefixes and routers.", "请检查地址、前缀和路由器。")
+        : status == 3       ? text(app, "Wrong administrator password.", "管理员口令不正确。")
+                            : text(app, "Save unconfirmed. Check network settings.", "保存未确认。请检查网络设置。")
     );
 }
 
@@ -459,7 +459,7 @@ static void network_action(gui_widget* w, int index, void* user)
         !open               ? text(app, "Changes save at once.", "改动会立即保存。")
         : index == NET_IPV4 ? text(app, "Leave the address blank for DHCP.", "地址留空使用 DHCP。")
         : index == NET_IPV6
-            ? text(app, "Manual IPv6 address and router are stored only.", "手动 IPv6 地址和路由器仅保存。")
+            ? text(app, "Include /prefix. Clear manual entries for Auto.", "地址需带前缀长度。清空手动设置可自动配置。")
         : index == NET_SAVE ? text(app, "Applies to all users.", "设置对所有用户生效。")
                             : text(app, "Edit IPv4 or IPv6, then choose Save.", "编辑 IPv4 或 IPv6 后选择保存。")
     );

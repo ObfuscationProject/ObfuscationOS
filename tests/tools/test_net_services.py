@@ -294,6 +294,13 @@ class NetprotoHosted(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("cc"), "host C compiler required")
 class NetcfgHosted(unittest.TestCase):
+    def test_netd_ipv6(self):
+        with tempfile.TemporaryDirectory(prefix="netd6-") as temp:
+            binary = Path(temp) / "netd6"
+            subprocess.run(["cc", *FLAGS, *SOURCES, "-ffunction-sections", "-Wl,--gc-sections",
+                            ROOT / "tests/net/netd6_tests.c", "-o", binary], check=True)
+            subprocess.run([binary], cwd=temp, check=True, timeout=8)
+
     def test_policy_file(self):
         with tempfile.TemporaryDirectory(prefix="net-policy-") as temp:
             binary = Path(temp) / "net-policy"

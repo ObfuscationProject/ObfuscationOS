@@ -293,6 +293,18 @@ static void test_network_layout(void)
     assert(app->values[0]->visible && !app->mode->visible);
     prefs_key(app, &(gui_key){.sym = GUI_KEY_RIGHT, .pressed = 1});
     assert(app->mode->visible && app->temporary->visible);
+    assert(!strstr(app->status->text, "stored only"));
+    gui_widget* list = app->net_status;
+    network_status6(list, "manual6", "pending");
+    network_status6(list, "manual6", "duplicate");
+    network_status6(list, "manual6", "applied");
+    network_status6(list, "manual6", "unsupported");
+    network_status6(list, "error6", "SIOCADDRT=ENETUNREACH 101");
+    network_status6(list, "temporary", "yes");
+    assert(list->item_count == 6);
+    assert(strstr(list->items[0], "Checking") && strstr(list->items[1], "Duplicate"));
+    assert(strstr(list->items[2], "applied") && strstr(list->items[3], "unavailable"));
+    assert(strstr(list->items[4], "SIOCADDRT=ENETUNREACH") && strstr(list->items[5], "on"));
     assert(app->values[2]->y + app->values[2]->height < app->cancel->y);
     prefs_free(app);
 }
