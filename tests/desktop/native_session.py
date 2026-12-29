@@ -44,6 +44,7 @@ def main():
                         *gui, "-lm", "-Wl,--wrap=ioctl,--wrap=open,--wrap=poll,--wrap=__poll_chk", "-o", model], cwd=ROOT, check=True)
         subprocess.run([model], check=True, timeout=10)
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
+                   "wlshot": desktop.SHOT_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
                    "pinyin": desktop.native_ime.ENGINE[0]}

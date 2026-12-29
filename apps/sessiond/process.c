@@ -1,4 +1,5 @@
 #include <ok/syscall.h>
+#include "../gui/session/shot.h"
 #include "../login/home.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
@@ -175,7 +176,7 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(launch_pipe, -1);
+    pr_close_from(launch_pipe, l->shot_fd);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -228,6 +229,15 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
         }
         number(digits, (uint32_t)launch_pipe);
         set(&e, l->channel, digits);
+    }
+    if (l->shot_fd >= 3)
+    {
+        if (fcntl(l->shot_fd, F_SETFD, 0) < 0)
+        {
+            child_failed(l->program, "screenshot");
+        }
+        number(digits, (uint32_t)l->shot_fd);
+        set(&e, SHOT_CHANNEL, digits);
     }
     if (l->mode)
     {

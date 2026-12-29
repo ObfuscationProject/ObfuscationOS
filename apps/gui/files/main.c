@@ -1,7 +1,7 @@
 /*
  * wlfiles: the desktop file manager (WT3.3), a Wayland client on okgui.
  *
- *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]
+ *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] [DIRECTORY]
  *
  * Lists a directory (folders first), opens folders, opens files in the editor
  * (a separate wledit process on the same compositor), copies a file to the
@@ -458,7 +458,7 @@ int main(int argc, char** argv)
     static struct app app;
     gui_best_effort_messages();
     int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
-    const char *font_dir = NULL, *path = "/";
+    const char *font_dir = NULL, *path = "/", *selection = NULL;
     app.editor = "/bin/wledit";
     for (int index = 1; index < argc; ++index)
     {
@@ -477,6 +477,10 @@ int main(int argc, char** argv)
         {
             font_dir = argv[++index];
         }
+        else if (!strcmp(argv[index], "--select") && index + 1 < argc)
+        {
+            selection = argv[++index];
+        }
         else if (!strcmp(argv[index], "--editor") && index + 1 < argc)
         {
             app.editor = argv[++index];
@@ -489,7 +493,8 @@ int main(int argc, char** argv)
         {
             fprintf(
                 stderr,
-                "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]\n"
+                "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] "
+                "[DIRECTORY]\n"
             );
             return 2;
         }
@@ -566,7 +571,7 @@ int main(int argc, char** argv)
         return fail("signals");
     }
     app.files.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
-    files_chdir(&app.files, path);
+    files_reveal(&app.files, path, selection);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     const int ended = status && errno == ENXIO; /* the desktop, not this program */

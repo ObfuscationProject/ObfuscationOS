@@ -12,6 +12,7 @@ First boot
              administrator, root, is made with the same password
   network    the panel shows the network up and the machine's clock (QEMU's
              RTC runs --clock-offset ahead of the host)
+  screenshot  the chooser against its reference, then a native PNG in Files and on disk
   administrator  `admin` in the terminal: a wrong password, then the right one;
              the command's exit status; a root shell; a client that is ended
              restores its terminal and takes its command along
@@ -346,6 +347,37 @@ def window_picture(g: Guest, name: str, program: str) -> tuple[str, Path]:
         if g.since(f"{program} ready").count(f"{program} frame=") == report.count(f"{program} frame="):
             return report, dump
     raise RuntimeError(f"{name}: {program} never stopped drawing")
+
+
+def screenshot(g: Guest) -> dict:
+    """Compare the chooser, then save the whole native desktop and reveal the file."""
+    started(g, "screenshot", "OK_SHOT")
+    g.move(g.mode[0] // 2, 5)
+    report, dump = window_picture(g, "screenshot", "OK_SHOT")
+    script, _ = ds.app_script(report, "OK_SHOT")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "chooser")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"chooser reference replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "screenshot")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("the screenshot chooser differs from the reference")
+    if not g.native():
+        closed(g, "OK_SHOT")
+        return {"frames": replay["frames"]}
+    g.tap("ret")
+    saved = g.expect_since("OK_SHOT ready", r"^OK_SHOT saved=(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d(?:-\d+)?\.png) "
+                           r"width=(\d+) height=(\d+) copied=([01])$", "the whole screen saved")
+    if tuple(map(int, saved.group(2, 3))) != tuple(g.mode):
+        raise RuntimeError("the PNG dimensions differ from the screen mode")
+    g.expect_since("OK_SHOT ready", r"^OK_SHOT notice", "the saved name on screen")
+    g.until_tasks(lambda tasks: ("org.obfuscationos.screenshot", 1) in tasks, "the focused save notice")
+    g.tap("ret")
+    name = saved[1]
+    g.expect_since("OK_SHOT ready", rf"^OK_FILES io=list .* result=0 .*data=.*{name.encode().hex()}",
+                   "the new PNG in Pictures")
+    g.until_tasks(lambda tasks: tasks == [("org.obfuscationos.files", 1)], "Files in front")
+    closed(g, "OK_FILES")
+    return {"frames": replay["frames"], "picture": name, "copied": int(saved[4])}
 
 
 def editor_window(g: Guest, name: str) -> dict:
@@ -711,12 +743,16 @@ def main() -> int:
             step("account", gate.account)
             step("desktop", lambda g: gate.desktop(g, 1))
             step("network", network)
+            step("screenshot", screenshot)
             if args.arch not in NO_RTC:
                 step("clock", lambda g: {"shown": clock(g, g.offset)})
             for name, action in (("administrator", administrator), ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
                                  ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
                 step(name, action)
             finish("boot1")
+            name = result["steps"]["screenshot"].get("picture")
+            if name and not on_disk(disk, f"/home/{USER}/Pictures/{name}").startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("the PNG did not survive shutdown")
             if on_disk(disk, f"/home/{USER}/payload.bin") != guest.peer.payload:
                 raise RuntimeError("the fetched file on the disk is not the server's")
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")

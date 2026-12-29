@@ -3,6 +3,11 @@
 Accepted by the project owner on 2026-12-22. Steps 1–3 are implemented. Step 4
 targets window interface version 3. See decision [0011](../decisions/0011-native-window-protocol.md).
 
+The [Screenshot handoff](../WINDOW_COMPOSITOR.md#screenshots) uses the
+existing native compositor and session manager. Interface v3 lacks a
+global Print press with modifiers delivered to a trusted desktop role.
+The shortcuts are local to the focused shell menus and chooser.
+
 ## Goal
 
 ```text

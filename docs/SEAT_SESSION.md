@@ -327,7 +327,10 @@ follow the same state machine for both.
   its TERM and KILL like any session's.
 
 The shell asks for lock, log out and power over its start channel, and only
-the shell sessiond started has one.
+the shell sessiond started has one. Its Screenshot launch gets a
+[one-use compositor stream](WINDOW_COMPOSITOR.md#screenshots) after a
+fresh desktop check. Lock withdraws the compositor owner registration,
+including any delayed screenshot. Unlock registers the user again.
 
 ### Wayland lifecycle
 

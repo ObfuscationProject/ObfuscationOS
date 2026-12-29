@@ -61,6 +61,7 @@ struct pr_launch
     const char* user; /* the greeter's: whose session is locked, or 0 */
     /* Native windows: `display` is the number of a desktop. */
     char* const* arguments; /* 0: the program alone */
+    int shot_fd;            /* private compositor grant, zero for other programs */
     const char* channel;    /* the variable that names the inherited channel; 0: it closes at exec */
 };
 

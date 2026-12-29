@@ -858,6 +858,8 @@ int gui_chrome_hit(int width, int x, int y);
     /* Publish only into a vacant name. Moves are within one directory; a folder
      * needs a kernel that refuses an occupied name while it renames (EOPNOTSUPP). */
     int gui_durable_create(const char* path, const void* data, size_t length);
+    /* A new 0600 file in a pinned directory. */
+    int gui_private_create_at(int directory, const char* leaf, const void* data, size_t length);
     int gui_move_file(const char* from, const char* to);
     /* One name made or taken away, on the disk when they return. */
     int gui_make_directory(const char* path);

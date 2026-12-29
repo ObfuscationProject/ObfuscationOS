@@ -27,6 +27,7 @@ import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 import desktop_session as ds  # noqa: E402
 import ports  # noqa: E402
+import stage_rootfs  # noqa: E402
 
 
 class PinTests(unittest.TestCase):
@@ -284,6 +285,34 @@ class AdmissionTests(unittest.TestCase):
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+
+    def test_screenshot_staging(self):
+        for backend, programs in (("native", build_desktop.NATIVE_PROGRAMS), ("wayland", build_desktop.PROGRAMS)):
+            self.assertIn("wlshot", programs)
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmp:
+                build = Path(tmp)
+                args = SimpleNamespace(desktop_build=build, compositor_build=build, desktop_backend=backend, objcopy="strip-test")
+                out = build / "out"
+                (out / "bin").mkdir(parents=True)
+                files = {}
+                builds = {"compositor": None, "desktop": {"programs": ["wlshot"], "files": files}}
+                with self.assertRaisesRegex(SystemExit, "Screenshot"):
+                    stage_rootfs.stage_desktop(out, args, builds)
+                for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/share/applications/screenshot.desktop",
+                                    (build_desktop.ENTRIES / "screenshot.desktop").read_bytes())):
+                    target = build / name
+                    target.parent.mkdir(parents=True)
+                    target.write_bytes(data)
+                    files[name] = hashlib.sha256(data).hexdigest()
+                compositor = "stage/bin/" + stage_rootfs.COMPOSITORS[backend]
+                (build / compositor).write_bytes((build / "stage/bin/wlshot").read_bytes())
+                builds["compositor"] = {"files": {compositor: files["stage/bin/wlshot"]}}
+                with patch.object(stage_rootfs.subprocess, "run",
+                                  side_effect=lambda cmd, check: shutil.copyfile(cmd[-2], cmd[-1])):
+                    stage_rootfs.stage_desktop(out, args, builds)
+                self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
+                self.assertEqual((out / "bin/wlshot").stat().st_mode & 0o777, 0o755)
 
     def test_input_inventory_is_exact(self):
         for edit in ("missing", "extra", "stale"):
@@ -601,6 +630,7 @@ class RegistryTests(unittest.TestCase):
         ids = [entry[0] for entry in entries]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
+                         "screenshot",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         kinds = {entry[0]: entry[1] for entry in entries}
@@ -670,6 +700,16 @@ class RegistryTests(unittest.TestCase):
                 text = path.read_text(encoding="utf-8", errors="replace")
                 found += [f"{path.relative_to(ROOT)}: {word}" for word in REMOVED_NAMES if word in text]
         self.assertEqual(found, [])
+
+    def test_screenshot_script(self):
+        text = ("OK_SHOT ready window=472x244 font=15 chooser=1 language=1 title=e688aae59bbe\n"
+                "OK_SHOT ev=1 key=106 mods=0 pressed=1\n"
+                "OK_SHOT frame=1 events=1 mode=1 delay=0 focus=1 digest=0x12345678\n"
+                "OK_SHOT saved=picture.png width=1920 height=1080 copied=0\n")
+        script, summary = ds.app_script(text, "OK_SHOT")
+        self.assertEqual(script, ["screenshot 472 244 15 e688aae59bbe", "language 1",
+                                  "key 106 0 1", "frame 1 1 12345678 1"])
+        self.assertEqual(summary["frames"][0]["state"], "mode=1 delay=0")
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"

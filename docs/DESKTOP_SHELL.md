@@ -193,6 +193,10 @@ in the service's session across replacement of the shell.
 - **Launcher**: the entries of `/usr/share/applications` in their order, by
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries.
+  With a native menu focused, Print, Alt+Print and Shift+Print close the
+  menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
+  for the screen, active window or rectangle. Confirmation dialogs ignore
+  these shortcuts.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
   how many windows are open when known, and keep the focus on Cancel, so a bare Enter
   never ends the session. Confirmation requires a fresh key press or a

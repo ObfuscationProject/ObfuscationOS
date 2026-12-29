@@ -138,7 +138,7 @@ console switches to the login prompt automatically.
    lower left switches the screen between English and Chinese. The language of
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
-   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs and Screenshot. Click an entry or
    choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
@@ -158,6 +158,22 @@ console switches to the login prompt automatically.
 Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The login and lock screens use the system's: change its
 language with `admin desktop-settings locale zh` (or `en`).
+
+### Screenshots
+
+On the native desktop, open **Screenshot** (截图) from the launcher. Choose
+Whole screen, Active window or Rectangle and optionally In 3 seconds.
+Click Capture or press Enter. With the launcher or chooser focused, Print
+takes the screen immediately, Alt+Print takes the active window and
+Shift+Print starts a rectangle. These keys cannot reach the shell while an
+ordinary application has focus. Capture is unavailable at login, on the
+lock screen and in the Wayland build.
+
+Drag on the preview or use arrows to move and Shift+arrows to resize.
+Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.
+The message names the PNG in `~/Pictures`. Choose **Show in Files** to
+locate it. When automatic copy needs a new press, choose **Copy PNG**.
+The clipboard holds images up to 1 MiB.
 
 ## The administrator
 
@@ -196,5 +212,8 @@ accounts yet.
 
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
 [DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
-`scripts/test_desktop_workflow.py` does everything on this page by itself, on
-all ten architectures ([results](qualification/DESKTOP_SESSION.md)).
+`scripts/test_desktop_workflow.py` exercises the desktop on all ten
+architectures. Its Screenshot step compares the chooser against the
+reference. On native windows it also checks a whole-screen save, Show in
+Files and the PNG on disk after shutdown. Check the shortcuts, window
+crop, delay, lock and rectangle controls separately.

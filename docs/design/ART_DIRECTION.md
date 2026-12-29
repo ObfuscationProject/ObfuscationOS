@@ -158,6 +158,7 @@ Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
   | editor | the last line is broken |
   | files | a closed eye on the folder |
   | tasks | a checklist with a cinnabar ✗ |
+  | screenshot | a smiling eye inside a viewfinder |
   | logs | a speech bubble with a "z" |
   | pkg | a box with a cinnabar medical cross |
   | shutdown | a power symbol with a cinnabar stem |

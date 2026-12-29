@@ -143,6 +143,9 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
 def stage_desktop(out: Path, args, builds: dict) -> None:
     """Strip the remaining symbols from the verified desktop programs and
     stage their data under /usr/share (docs/DESKTOP_APPS.md)."""
+    desktop = builds["desktop"]
+    if desktop and "wlshot" in desktop["programs"] and "stage/share/applications/screenshot.desktop" not in desktop["files"]:
+        raise SystemExit("desktop image lacks the Screenshot launcher")
     # objcopy must read the very bytes we verified, even during a concurrent rebuild.
     with tempfile.TemporaryDirectory() as directory:
         for component in ("compositor", "desktop"):

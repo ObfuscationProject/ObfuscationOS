@@ -38,6 +38,7 @@ SOURCES = [APP / name for name in ("main.cpp", "scene.cpp", "pictures.cpp", "tit
 HEADERS = [APP / name for name in ("broker.hpp", "canvas.hpp", "controls.hpp", "cursors.hpp", "pictures.hpp", "scene.hpp", "titles.hpp", "utf8.hpp")]
 BROKER = [ROOT / "apps/seat/seat_protocol.c"]
 PROBE = ROOT / "tests/window_compositor/probe.c"
+HEADERS += [APP / "screenshot.hpp", ROOT / "apps/gui/session/shot.h"]
 PROBE_SOURCES = [PROBE, ROOT / "lib/gui/canvas.c"]
 PROBE_HEADERS = [PROBE.with_name("limits.h"), ROOT / "lib/gui/native.h", ROOT / "lib/gui/gui.h"]
 THEME = ROOT / "lib/gui/theme.h"
