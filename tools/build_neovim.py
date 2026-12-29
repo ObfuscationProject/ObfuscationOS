@@ -132,6 +132,9 @@ def generate(b, source, lua, lua_sources, modules):
 
 
 def neovim(b, source, **deps):
+    # Generators must not load host site modules or a user's init script.
+    b.log.env.pop("LUA_INIT", None)
+    b.log.env.update(LUA_PATH="", LUA_CPATH="")
     out, src = b.out, source / "src"
     lua = deps["lua51"] / "src"
     lua_sources = [p for p in sorted(lua.glob("*.c")) if p.stem not in ("lua", "luac", "print")]
@@ -176,7 +179,7 @@ def neovim(b, source, **deps):
     if b.profile["arch"] in RUNTIME_ARCHES:
         compile_group("runtime", [RUNTIME])
     program = b.program("nvim", objects)
-    return package_files(out, source, deps, program)
+    return package_files(out, source, program)
 
 
 # The producer and seed verifier use the same public names for the embedded notices.
@@ -230,7 +233,7 @@ def notice_bytes(relative, data):
     return data
 
 
-def package_files(out, source, deps, program):
+def package_files(out, source, program):
     runtime = source / "runtime"
     files = help_files(out, runtime)
     for pattern in RUNTIME_FILES.split():
@@ -249,12 +252,4 @@ def package_files(out, source, deps, program):
         marker.write_text(f"tree_sitter_{lang}\n")
         files["parser/" + marker.name] = marker
     result = {"share/nvim/runtime/" + name: path for name, path in files.items()}
-    roots = {**deps, "neovim": source}
-    for name, relative in NOTICES.items():
-        path = roots[name.split("/")[0]] / relative
-        if relative.endswith(".c"):
-            data = notice_bytes(relative, path.read_bytes())
-            path = out / Path(name).name
-            path.write_bytes(data)
-        result["share/licenses/" + name] = path
     return {**result, "bin/nvim": program}

@@ -432,6 +432,7 @@ def producer_record(blob: bytes, roots) -> dict:
 
 
 def check_producer(name: str, blob: bytes, record: dict) -> None:
+    from package_seed import check_embedded_recipe
     from release_paths import check_paths
     roots = record.get("build_roots") if isinstance(record, dict) else None
     if not isinstance(roots, list) or not roots or any(
@@ -440,6 +441,7 @@ def check_producer(name: str, blob: bytes, record: dict) -> None:
         raise ValueError(f"missing or invalid producer build roots for {name}")
     if record.get("sha256") != hashlib.sha256(blob).hexdigest():
         raise ValueError(f"producer hash differs for {name}")
+    check_embedded_recipe(name, blob, record)
     try:
         check_paths(name, blob, roots)
     except SystemExit as error:

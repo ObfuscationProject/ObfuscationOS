@@ -28,6 +28,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
 from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import release_records as records  # noqa: E402
+import build_store  # noqa: E402
 from package_seed import NOTICES, PROTOCOLS, copyright_text  # noqa: E402
 from release_paths import check_paths  # noqa: E402
 from release_records import (ARCHES, EPOCH, PREFIX, SOFTFP, VERSION, checked, check_record, commit, digest,
@@ -47,13 +48,22 @@ def pinned(archives: Path, pin: dict) -> bytes:
 
 
 def licences(archives: Path, records: dict) -> dict[str, bytes]:
-    from build_neovim import NOTICES as neovim_notices, notice_bytes
-
     found = {"ObfuscationOS/LICENSE": (ROOT / "LICENSE").read_bytes()}
+    upstream = {}
+    for package, recipe in build_store.RECIPES.items():
+        for key, source in recipe.notices.items():
+            port = key.split("/")[0]
+            if isinstance(source, Path):
+                if package in records or port in records:
+                    found[key] = build_store.notice_bytes(key, source.read_bytes())
+            else:
+                upstream.setdefault(port, {})[source] = key
     for name in protocols(records):
         found[f"wlroots/{name}.txt"] = copyright_text((ROOT / "protocols" / name).read_bytes(), name)
     for name, pin in records.items():
         data = pinned(archives, pin)
+        if name == "cacert":
+            continue  # The pinned PEM has a separate notice in the OS tree.
         if name in NOTICES:
             notice = (ROOT / "ports" / name / "NOTICES").read_bytes()
             if not notice.strip():
@@ -63,8 +73,8 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             found[f"{name}/LICENSE"] = (ROOT / "ports" / name / "LICENSE").read_bytes()
             continue
         required = set(PROTOCOLS.get(name, ()))
-        embedded = {path: key for key, path in neovim_notices.items() if key.startswith(name + "/")}
-        required.update(embedded)
+        store = upstream.get(name, {})
+        required.update(store)
         if name == SOFTFP:
             required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
             required.update(SOFTFP_SOURCES)
@@ -89,8 +99,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
                     raise SystemExit(f"empty notice: {member.name}")
                 required.discard(relative)
                 key = f"{name}/{Path(relative).name}"
-                if relative in embedded:
-                    found[embedded[relative]] = notice_bytes(relative, content)
+                if relative in store:
+                    key = store[relative]
+                    found[key] = build_store.notice_bytes(key, content)
                 elif name == SOFTFP and relative in SOFTFP_SOURCES:
                     header, end, _ = content.partition(b"*/")
                     if not header.startswith(b"/*") or not end or b"Copyright" not in header:

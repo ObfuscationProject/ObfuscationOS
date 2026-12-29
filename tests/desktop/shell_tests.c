@@ -285,7 +285,7 @@ static void test_entries(const char* directory)
     {
         screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
         calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
-        viewers += !strcmp(all[index].id, "viewer") && !strcmp(all[index].exec, "/bin/wlviewer");
+        viewers += !strcmp(all[index].id, "viewer") && !strncmp(all[index].exec, "/bin/wlviewer ", 14);
         CHECK(gui_icon_find(all[index].icon) >= 0);
         CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
         CHECK(!index || all[index].order >= all[index - 1].order);
@@ -988,13 +988,13 @@ static void test_panel(const gui_font_data* data, const char* directory)
     gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
     CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
     CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
-    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == (count > 7 ? 7 : 4));
+    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
     CHECK(dk_menu_key(&menu, &enter) == 1 && dk_menu_key(&menu, &escape) == -1);
     int width, height;
     dk_menu_size(&menu, &width, &height);
     CHECK(
-        dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == (count % 3 ? -1 : count - 1)
-        && dk_menu_hit(&menu, 20, height - 30) == (count - 1) / 3 * 3 && dk_menu_hit(&menu, 2, 2) == -1
+        dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == 5
+        && dk_menu_hit(&menu, 20, height - 30) == 3 && dk_menu_hit(&menu, 2, 2) == -1
         && dk_menu_hit(&menu, 20, height) == -1
     );
     menu.count = 7;

@@ -39,8 +39,9 @@ checks the profile, sources, inventory and static executable and signs a
 separate `/srv/bridge` repository with the fixture key. These arguments
 cannot be combined with product keys. Neither route preinstalls the bridge.
 
-Additional static programs for the store, including Neovim 0.13.0 and
-its guest checks, are in [STORE](STORE.md).
+The [store builder](STORE.md) packages SQLite, Lua, GNU nano, Neovim and
+Mbed TLS with `https-fetch`. Use `--name all` to build them together for
+one profile.
 
 ## Package format
 
@@ -141,7 +142,10 @@ srv/repo2/
 Use the builder's `package.producer` object from each local `manifest.json`
 as the value under the exact package filename. The greet fixture builder
 records it under `packages.greet-VERSION.producer`. Assemble the catalogue
-outside the repository. For example, for a single Python package run
+outside the repository. For the optional store set, `tools/build_store.py
+--name all --track "$TRACK" --minimum-abi "$MIN_ABI"` produces the complete
+`catalogue.json` next to `packages/`. To include Python or the bridge, add
+their files and producer records before indexing. For a single Python package run
 
 ```sh
 python3 - "$PYTHON_BUILD/manifest.json" "$CATALOGUE" "$TRACK" "$MIN_ABI" <<'PYTHON'
@@ -159,15 +163,13 @@ Each producer records the package SHA-256, recipe and recipe hash, licence,
 port archive hashes including static dependencies, notice hashes and local
 `build_roots`. Admission compares these with the reviewed recipe in
 `tools/package_seed.py` and this revision's port descriptors. Python needs
-musl, Python and zlib. Neovim uses the `tools/build_store.py` producer
-and the complete `tools/ports.py order neovim` list, including Lua 5.1
-and the parser sources. The public inventory also covers the Neovim
-helper, ordered patches, ABI shim and compiler support code. Admission
-checks the embedded notices under `share/licenses` against the producer.
-Release assembly checks those hashes against the pinned archives.
-The Wayland bridge needs musl and the compositor builder's six ports.
-A new product recipe needs a corresponding inventory
-check. Old catalogues with a single notice or an empty port list fail.
+musl, Python and zlib. The Wayland bridge needs musl and the compositor
+builder's six ports. The [store recipes](STORE.md#add-a-package) include
+musl and the named port, plus ncurses for nano, cacert for Mbed TLS and the
+complete `tools/ports.py order neovim` list for Neovim. The public inventory
+covers the Neovim helper, its ordered patches, ABI shim and compiler support
+code. Use the exact descriptor versions. Old catalogues with a single notice
+or an empty port list fail.
 
 Place only the packages for one architecture in a new directory. Make the
 index, transfer the repository and private catalogue to the signing host,
@@ -180,7 +182,10 @@ python3 tools/okpkg.py verify --repo "$REPO" --pub "$KEY/signing.pub"
 ```
 
 Signing checks each package against its producer hash and scans the bytes
-for build paths. The signature covers INDEX. Transfer the catalogue from
+for build paths. For the optional store set it also checks the exact
+recipe, licence, dependency pins and embedded notice hashes. A standalone
+hash-and-roots record cannot substitute for these records. The signature
+covers INDEX. Transfer the catalogue from
 the trusted producer separately and retain it privately for admission.
 For a standalone repository, `okpkg.py pack --record FILE` writes the hash
 and roots needed for signing. Repeat `--build-root DIR` for source and build

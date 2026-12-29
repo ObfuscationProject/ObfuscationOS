@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -19,7 +20,9 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 import build_vim  # noqa: E402
 import build_neovim as nvim  # noqa: E402
 import build_store as store  # noqa: E402
+import build_release as release  # noqa: E402
 import okpkg  # noqa: E402
+import package_seed  # noqa: E402
 import ports  # noqa: E402
 import test_store_package as guest  # noqa: E402
 
@@ -38,15 +41,19 @@ class StoreTests(unittest.TestCase):
         notice = self.work / "sysroot/usr/share/licenses/musl/COPYRIGHT"
         notice.parent.mkdir(parents=True)
         notice.write_text("musl")
-        self.sysroot = {"mode": "release", "tool_sha256": {"gcc": "compiler"}}
+        self.archive("musl", {"COPYRIGHT": "musl"})
+        self.args.name = "sqlite"
+        self.sysroot = {"mode": "release", "tool_sha256": {"gcc": "compiler"},
+                        "archive_sha256": self.ports["musl"]["sha256"]}
         tools = {"linux_target": "x86_64-linux-musl", "bindir": "/usr/bin", "triple": "x86_64-linux-gnu",
                  "tool_sha256": {"gcc": "compiler"}}
-        profile = {"arch": "x86_64", "mode": "release", "elf_abi_version": 0}
+        profile = {"arch": "x86_64", "mode": "release", "elf_abi_version": 0,
+                   "prefix_maps": [f"-ffile-prefix-map={self.out}=/usr/src/build"]}
         init = store.Build.__init__
 
         def hosted(builder, out, profile, prefix, cc, log):
             log.env["PATH"] = os.environ["PATH"]
-            init(builder, out, profile, "", ["gcc", "-no-pie"], log)
+            init(builder, out, profile, "", ["gcc", "-no-pie", *profile["prefix_maps"]], log)
 
         for mock in (patch.object(ports, "load", return_value=self.ports),
                      patch.object(store, "admit_musl_build", return_value=self.sysroot),
@@ -76,6 +83,13 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(manifest["executed"])
         path = self.out / manifest["package"]["file"]
         self.assertEqual(ports.digest(path), manifest["package"]["sha256"])
+        producer = manifest["package"]["producer"]
+        self.assertEqual(producer["ports"], manifest["archives"])
+        self.assertEqual(producer["recipe_sha256"], ports.digest(ROOT / "tools/build_store.py"))
+        self.assertEqual(set(producer["build_roots"]), {str(self.out), str(self.work)})
+        okpkg.check_producer(path.name, path.read_bytes(), producer)
+        notices = release.licences(self.work, {name: self.ports[name] for name in producer["ports"]})
+        release.package_notices({"packages": {path.name: producer}}, notices)
         secret = bytes(range(32))
         okpkg.write_index(path.parent, self.args.arch, 1, secret)
         rows = okpkg.verify_repo(path.parent, okpkg.public_key(secret))
@@ -242,19 +256,31 @@ class StoreTests(unittest.TestCase):
                 if editor.poll() is None:
                     editor.kill()
 
-    def test_sqlite(self):
+    def sqlite_sources(self):
         self.archive("sqlite", {
-            "sqlite3.h": "/* The author disclaims copyright */\nint answer(void);",
+            "sqlite3.h": "/* The author disclaims copyright */\n/* file:/home/fred/data.db */\nint answer(void);",
             "sqlite3ext.h": "extension",
             "sqlite3.c": "#ifndef SQLITE_OMIT_LOAD_EXTENSION\n#error loader\n#endif\nint answer(void){return 42;}",
             "shell.c": '#include "sqlite3.h"\nint main(void){return answer()!=42;}'})
+
+    def test_sqlite(self):
+        self.sqlite_sources()
         files = self.checked()
         self.assertTrue(files["lib/libsqlite3.a"]["data"].startswith(b"!<arch>"))
         self.assertEqual(files["include/sqlite3ext.h"]["data"], b"extension")
+        self.assertIn(b"file:/var/db/data.db", files["include/sqlite3.h"]["data"])
         self.assertIn(b"disclaims copyright", files["share/licenses/sqlite/NOTICE"]["data"])
         subprocess.run([self.out / "tree/bin/sqlite3"], check=True)
 
-    def test_lua(self):
+    def test_sqlite_rejects_wrong_musl_pin_and_truncated_notice(self):
+        self.sqlite_sources()
+        self.sysroot["archive_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "builder archives"):
+            store.build(self.args)
+        with self.assertRaisesRegex(ValueError, "public domain notice"):
+            store.sqlite_notice(b"/* disclaims copyright")
+
+    def lua_sources(self):
         main = '#include "lua.h"\nint main(void){return answer()!=42;}'
         self.archive("lua", {
             "src/lua.c": main, "src/luac.c": main, "src/lua.h": "int answer(void);",
@@ -262,12 +288,30 @@ class StoreTests(unittest.TestCase):
                           "int answer(void){return 42;}",
             "src/lauxlib.h": "", "src/lualib.h": "", "src/luaconf.h": "", "src/lua.hpp": "",
             "doc/readme.html": "MIT"})
+
+    def test_lua(self):
+        self.lua_sources()
         files = self.checked()
         self.assertEqual(files["share/licenses/lua/readme.html"]["data"], b"MIT")
         library = self.out / "tree/lib/liblua.a"
         self.assertEqual(subprocess.check_output(["ar", "t", library]), b"lapi.o\n")
         for program in ("lua", "luac"):
             subprocess.run([self.out / "tree/bin" / program], check=True)
+
+    def test_package_notice_must_match_even_with_a_new_hash(self):
+        self.lua_sources()
+        item = store.build(self.args)["package"]
+        package = self.out / item["file"]
+        # Change the packaged readme and refresh the envelope hash only.
+        tree = self.out / "tree"
+        readme = tree / "share/licenses/lua/readme.html"
+        for data in (b"unrelated", b""):
+            readme.write_bytes(data)
+            blob = okpkg.pack("lua", self.ports["lua"]["version"], self.args.arch, "store", tree,
+                              item["exports"], store.RECIPES["lua"].summary)
+            updated = {**item["producer"], "sha256": hashlib.sha256(blob).hexdigest()}
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                okpkg.check_producer(package.name, blob, updated)
 
     def ncurses(self, terminfo):
         self.archive("ncurses", {"configure": r"""#!/bin/sh
@@ -296,15 +340,20 @@ SH
 esac
 """.replace("@TERMINFO@", terminfo), "misc/terminfo.src": "", "COPYING": "X11"})
 
-    def test_nano(self):
+    def nano_sources(self):
         self.ncurses("/var/pkg/store/nano/cur/files/share/terminfo")
         self.archive("nano", {"configure": r"""#!/bin/sh
 set -eu
-mkdir src
-echo "int main(void){return 0;}" > main.c
-echo "CC=$CC" > Makefile
-printf 'all:\n\t$(CC) -static main.c $(CURSES_LIB) -o src/nano\n' >> Makefile
+echo "$*" | grep -q -- '--disable-maintainer-mode'
+mkdir lib src
+printf 'all:\n\t@touch ready\n' > lib/Makefile
+printf '#ifdef __linux__\n#error Linux VT headers unavailable\n#endif\nint main(void){return 0;}\n' > src/main.c
+echo "CC=$CC" > src/Makefile
+printf 'all: ../lib/ready\n\ttest -f "$(LIBS)"\n\t$(CC) $(CPPFLAGS) -static main.c $(LIBS) -o nano\n' >> src/Makefile
 """, "COPYING": "GPL", "AUTHORS": "authors"})
+
+    def test_nano(self):
+        self.nano_sources()
         files = self.checked()
         self.assertEqual(files["share/licenses/nano/COPYING"]["data"], b"GPL")
         self.assertEqual(files["share/licenses/ncurses/COPYING"]["data"], b"X11")
@@ -374,7 +423,7 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
             store.build(self.args)
         self.assertFalse((self.out / "cc").exists())
 
-    def test_https_fetch(self):
+    def tls_sources(self):
         port = self.ports["cacert"]
         bundle = self.work / port["archive"]
         bundle.write_bytes(b"model roots")
@@ -387,6 +436,10 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
             "include/mbedtls/entropy.h": "#include MBEDTLS_USER_CONFIG_FILE\n#define MBEDTLS_ERR_ENTROPY_SOURCE_FAILED -1",
             "include/mbedtls/ssl.h": (ROOT / "tests/store/tls_model.h").read_text(),
             "include/psa/crypto.h": "", "LICENSE": "Apache", "3rdparty/component/LICENSE": "component"})
+
+    def test_https_fetch(self):
+        self.tls_sources()
+        bundle = self.work / self.ports["cacert"]["archive"]
         files = self.checked()
         self.assertEqual(files["share/cacert.pem"]["data"], bundle.read_bytes())
         self.assertEqual(files["share/licenses/mbedtls/LICENSE"]["data"], b"Apache")
@@ -424,6 +477,93 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
             self.assertFalse(list(self.work.glob("body.*")))
         run(url, output, REPLY=eof, NOTIFY="1")
         self.assertEqual(output.read_bytes(), b"body")
+
+    def test_signed_store_and_release_sources(self):
+        self.sqlite_sources()
+        self.lua_sources()
+        self.nano_sources()
+        self.tls_sources()
+        # Neovim has no model sources. Its own tests cover the recipe.
+        recipes = patch.dict(store.RECIPES)
+        recipes.start()
+        self.addCleanup(recipes.stop)
+        del store.RECIPES["neovim"]
+        self.args.name, self.args.track, self.args.minimum_abi = "all", "test", "test-1"
+        report = store.build_all(self.args)
+        self.assertEqual(report, json.loads((self.out / "report.json").read_bytes()))
+        self.assertEqual(report["status"], "built-not-executed")
+        self.assertEqual(set(report["packages"]), set(store.RECIPES))
+        self.assertNotIn("build_roots", json.dumps(report))
+        repo = self.out / "packages"
+        path = self.out / "catalogue.json"
+        catalogue = json.loads(path.read_bytes())
+        packages = catalogue["packages"]
+        public = okpkg.keygen(self.work / "key")
+        policy = self.work / "keys.json"
+        policy.write_text(json.dumps({"primary": [hashlib.sha256(public).hexdigest()], "rotation": []}))
+        okpkg.unsigned_index(repo, self.args.arch, 9)
+        key = self.work / "key/signing.key"
+        for filename, item in packages.items():
+            blob = (repo / filename).read_bytes()
+            info = okpkg.parse(blob)
+            name = info["name"]
+            self.assertEqual(item["license"], self.ports[name]["license"])
+            self.assertEqual(set(item["ports"]), set(ports.order(self.ports, [name])))
+            self.assertEqual(item["sha256"], report["packages"][name]["sha256"])
+            for field in ("recipe", "recipe_sha256", "license", "ports", "notices", "build_roots", "sha256"):
+                with self.subTest(name=name, missing=field), patch.dict(item), self.assertRaises(ValueError):
+                    del item[field]
+                    okpkg.check_producer(filename, blob, item)
+            for field in ("recipe", "recipe_sha256", "license"):
+                with self.subTest(name=name, wrong=field), patch.dict(item, {field: "wrong"}), self.assertRaises(ValueError):
+                    okpkg.check_producer(filename, blob, item)
+            for field in ("notices", "ports"):
+                for entry in item[field]:
+                    with self.subTest(name=name, wrong=entry), patch.dict(item[field], {entry: "0" * 64}), \
+                            self.assertRaises(ValueError):
+                        okpkg.check_producer(filename, blob, item)
+            self.assertIn("musl/COPYRIGHT", item["notices"])
+        sqlite = okpkg.package_filename("sqlite", self.ports["sqlite"]["version"])
+        with patch.dict(packages), self.assertRaises(ValueError):
+            del packages[sqlite]
+            path.write_text(json.dumps(catalogue))
+            okpkg.sign_index(repo, key, path)
+        self.assertFalse((repo / "INDEX.sig").exists())
+        path.write_text(json.dumps(catalogue))
+        okpkg.sign_index(repo, key, path)
+        with patch.object(package_seed, "KEYS", policy):
+            seed = package_seed.stage(repo, self.work / "stage", [public.hex()], self.args.arch, path)
+            with patch.dict(packages[sqlite]["notices"], {"sqlite/NOTICE": "0" * 64}), self.assertRaises(ValueError):
+                package_seed.inspect(repo, [public.hex()], self.args.arch, catalogue)
+        sources = seed["sources"]
+        self.assertNotIn("build_roots", json.dumps(sources))
+        self.assertIn("apps/https-fetch/main.c", sources["inputs"])
+        self.assertEqual(set(sources["ports"]), {"musl", "sqlite", "lua", "nano", "ncurses", "mbedtls", "cacert"})
+        self.assertLessEqual(set(sources["ports"]), set(release.pins(sources["ports"], backend="native")))
+        pins = {name: self.ports[name] for name in sources["ports"]}
+        notices = release.licences(self.work, pins)
+        combined = release.package_notices(sources["catalogue"], notices)
+        self.assertEqual(set(combined), {f"packages/{filename}.txt" for filename in packages})
+        for name in ("sqlite/NOTICE", "lua/readme.html", "nano/AUTHORS", "nano/COPYING", "ncurses/COPYING",
+                     "mbedtls/LICENSE", "cacert/NOTICE", "https-fetch/LICENSE", "musl/COPYRIGHT"):
+            with self.subTest(name=name), patch.dict(notices, {name: b"wrong"}), self.assertRaises(SystemExit):
+                release.package_notices(sources["catalogue"], notices)
+        with patch.object(release, "git_archive", return_value=b"export"):
+            members = release.source_files({"kernel": "a" * 40, "os": "b" * 40}, ROOT, self.work, pins)
+        for pin in pins.values():
+            self.assertEqual(release.sha(members["ports/" + pin["archive"]]), pin["sha256"])
+        (self.work / pins["cacert"]["archive"]).write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "source pin"):
+            release.licences(self.work, pins)
+
+    def test_all_reports_failure_without_catalogue(self):
+        self.args.track, self.args.minimum_abi = "test", "test-1"
+        with self.assertRaises(FileNotFoundError):
+            store.build_all(self.args)
+        report = json.loads((self.out / "report.json").read_bytes())
+        self.assertEqual(report["status"], "build-failed")
+        self.assertIn("failure", report)
+        self.assertFalse((self.out / "catalogue.json").exists())
 
     def test_bad_archive_records_failure_before_compiling(self):
         self.archive("sqlite", {}).write_bytes(b"changed")

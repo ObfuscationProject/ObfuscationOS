@@ -80,6 +80,13 @@ checks this digest even when several versions share all source inputs.
 The source tar includes the pinned archives with their notices and the OS
 export with its reviewed notices. Python's licence, third-party notices and
 zlib licence must match the package copies.
+For the full [optional store](STORE.md), keep the pinned sqlite, lua,
+nano, ncurses, mbedtls and cacert inputs in `$A` alongside musl. The seed
+determines which of these enter the common source tar. Release packaging
+checks the SQLite header notice, Lua readme, nano COPYING and AUTHORS,
+ncurses COPYING, Mbed TLS LICENSE and musl COPYRIGHT against the pinned
+archives. It checks the CA bundle as a PEM file and takes its notice from
+`ports/cacert/NOTICE`. The HTTPS client ships the OS licence.
 SOURCES.txt lists the packages and LICENSES/packages holds their notices.
 Use the real desktop session without fixtures or
 startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.

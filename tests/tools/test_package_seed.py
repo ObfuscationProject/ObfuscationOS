@@ -252,9 +252,9 @@ class PackageSeed(unittest.TestCase):
         for path in (*build_neovim.INPUTS, *build_neovim.PORT.glob("patches/*.patch")):
             self.assertIn(path.relative_to(package_seed.ROOT).as_posix(), sources["inputs"])
         with patch.dict(item["notices"], {"neovim/xdiff": "0" * 64}), self.assertRaisesRegex(
-                ValueError, "notices differ from package"):
+                ValueError, "producer differs from package recipe"):
             package_seed.inspect(repo, public, ARCH, records)
-        with patch.dict(item["notices"]), self.assertRaisesRegex(ValueError, "missing package notice"):
+        with patch.dict(item["notices"]), self.assertRaisesRegex(ValueError, "producer differs from package recipe"):
             del item["notices"]["tree-sitter-lua/LICENSE"]
             package_seed.inspect(repo, public, ARCH, records)
 

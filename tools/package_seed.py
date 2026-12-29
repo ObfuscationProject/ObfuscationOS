@@ -55,12 +55,26 @@ def copyright_text(xml: bytes, name: str) -> bytes:
     return ("\n".join(block.text.strip() for block in blocks) + "\n").encode()
 
 
-def recipe(filename: str, descriptors: dict) -> dict:
+def store_name(filename: str) -> str | None:
+    from build_store import RECIPES
+    for name in RECIPES:
+        prefix = name + "-"
+        if filename.startswith(prefix) and okpkg.VERSION.fullmatch(filename[len(prefix):].removesuffix(".okpkg")):
+            return name
+    return None
+
+
+def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
     """Bind each shipped package identity to its builder and static inputs."""
-    if filename == okpkg.package_filename("python", descriptors["python"]["version"]):
+    from build_store import RECIPES
+    store = store_name(filename)
+    embedded = {}
+    if store and filename == okpkg.package_filename(store, descriptors[store]["version"]):
+        builder, license, direct = "build_store", descriptors[store]["license"], [store]
+        embedded = {name: name for name in (*RECIPES[store].notices, "musl/COPYRIGHT")}
+    elif filename == okpkg.package_filename("python", descriptors["python"]["version"]):
         builder, license, direct = "build_python", descriptors["python"]["license"], ["python"]
-    elif filename == okpkg.package_filename("neovim", descriptors["neovim"]["version"]):
-        builder, license, direct = "build_store", descriptors["neovim"]["license"], ["neovim"]
+        embedded = {name: "python/" + leaf for name, leaf in PYTHON_NOTICES.items()}
     elif filename == "wayland-bridge-1.0.okpkg":
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
@@ -77,42 +91,45 @@ def recipe(filename: str, descriptors: dict) -> dict:
         # Upstream notice hashes come from the builder and are checked against the pinned archives.
         for path in PROTOCOLS.get(name, ()):
             notices[f"{name}/{Path(path).name}.txt"] = None
-    if "python" in closure:
-        notices.update(dict.fromkeys(PYTHON_NOTICES))
-    if "neovim" in closure:
-        from build_neovim import NOTICES as neovim_notices
-        notices.update(dict.fromkeys(neovim_notices))
-        notices["musl/COPYRIGHT"] = None
+    notices.update(dict.fromkeys(embedded))
+    if store:
+        for name, source in RECIPES[store].notices.items():
+            if isinstance(source, Path):
+                notices[name] = ports.digest(source)
+    if embedded and blob is not None:
+        for name, value in embedded_notices(blob, embedded).items():
+            if notices[name] is not None and notices[name] != value:
+                raise ValueError(f"changed package notice: {name}")
+            notices[name] = value
     return {"recipe": recipe_path, "recipe_sha256": ports.digest(ROOT / recipe_path), "license": license,
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
-def embedded_notices(blob: bytes, package: str) -> dict:
+def embedded_notices(blob: bytes, paths: dict) -> dict:
     entries = {e["path"]: e["data"] for e in okpkg.parse(blob)["entries"] if e["kind"] == "file"}
     result = {}
-    if package == "neovim":
-        from build_neovim import NOTICES as neovim_notices
-        paths = {key: key for key in (*neovim_notices, "musl/COPYRIGHT")}
-    else:
-        paths = {key: "python/" + leaf for key, leaf in PYTHON_NOTICES.items()}
     for name, leaf in paths.items():
         data = entries.get("share/licenses/" + leaf, b"")
         if not data.strip():
-            raise ValueError(f"missing {package} package notice: {leaf}")
+            raise ValueError(f"missing package notice: {leaf}")
         result[name] = hashlib.sha256(data).hexdigest()
     return result
+
+
+def check_embedded_recipe(filename: str, blob: bytes, record: dict) -> None:
+    if store_name(filename) or (filename.startswith("python-") and "recipe" in record):
+        expected = recipe(filename, ports.load(), blob)
+        if record != {**expected, "sha256": record["sha256"], "build_roots": record["build_roots"]}:
+            raise ValueError(f"producer differs from package recipe for {filename}")
 
 
 def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=None) -> dict:
     roots = [flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0] for flag in profile["prefix_maps"]]
     roots.extend(Path(path).parent for path in profile.get("supplements", []))
     blob = package.read_bytes()
-    item = recipe(package.name, ports.load())
+    item = recipe(package.name, ports.load(), blob)
     if item["ports"] != archives:
         raise ValueError(f"builder archives differ from recipe for {package.name}")
-    for name in ("python", "neovim"):
-        if name in archives:
-            item["notices"].update(embedded_notices(blob, name))
     for name in archives:
         for path in PROTOCOLS.get(name, ()):
             if not trees or name not in trees:
@@ -149,10 +166,10 @@ def source_inventory(catalogue: dict) -> dict:
             raise ValueError(f"package source inventory differs from builder for {filename}")
         names.update(item["ports"])
         inputs.add(ROOT / item["recipe"])
-    if "neovim" in names:
-        from build_neovim import INPUTS
-        inputs.update(INPUTS)
-        inputs.add(ROOT / "tools/build_python.py")
+        store = store_name(filename)
+        if store:
+            from build_store import RECIPES
+            inputs.update((ROOT / "tools/build_python.py", *RECIPES[store].inputs))
     for name in names:
         port = descriptors[name]
         if (not re.fullmatch("[0-9a-f]{64}", port["sha256"]) or not port["archive"] or not port["version"]
@@ -164,6 +181,12 @@ def source_inventory(catalogue: dict) -> dict:
         if build.get("builder"):
             inputs.add(ROOT / build["builder"])
     return {"catalogue": catalogue, "ports": sorted(names), "inputs": ports.source_hashes(inputs, names)}
+
+
+def public_catalogue(catalogue: dict) -> dict:
+    public = {name: {k: v for k, v in item.items() if k != "build_roots"}
+              for name, item in catalogue["packages"].items()}
+    return {**catalogue, "packages": public}
 
 
 def inspect(repo: Path, trusted: list[str], arch: str, catalogue: dict) -> dict:
@@ -184,13 +207,7 @@ def inspect(repo: Path, trusted: list[str], arch: str, catalogue: dict) -> dict:
     files = {row["file"] for row in rows}
     if {p.name for p in repo.iterdir()} != files | {"INDEX", "INDEX.sig"}:
         raise ValueError("unexpected seed inventory")
-    public = {name: {k: v for k, v in item.items() if k != "build_roots"} for name, item in packages.items()}
-    sources = source_inventory({**catalogue, "packages": public})
-    for row in rows:
-        if row["name"] in ("python", "neovim"):
-            notices = embedded_notices((repo / row["file"]).read_bytes(), row["name"])
-            if any(packages[row["file"]]["notices"][k] != v for k, v in notices.items()):
-                raise ValueError(f"{row['name']} notices differ from package")
+    sources = source_inventory(public_catalogue(catalogue))
     return {"serial": int(index[2][7:]), "signer": signer, "index_sha256": ports.digest(repo / "INDEX"),
             "fingerprints": fingerprints, "sources": sources,
             "build_roots": {name: item["build_roots"] for name, item in packages.items()}}
