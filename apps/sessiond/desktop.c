@@ -31,6 +31,7 @@ enum
     BACKOFF_MS = 250,
     BACKOFF_CAP_MS = 8000,
     STABLE_MS = 10000,
+    BRIDGE_FAILURES = 5,
     RETRY_MS = 50,
     USERS_RETRY_MS = 1000,
     APPLICATIONS = 64,
@@ -87,7 +88,8 @@ static struct
     uint64_t inode;
 } listener = {.fd = -1};
 
-static int changed; /* GET_DESKTOPS has something new */
+static unsigned bridge_failures; /* runs in a row that ended badly right after the start */
+static int changed;              /* GET_DESKTOPS has something new */
 static int no_engine;
 static int served; /* dt_step() may start what the session lacks */
 
@@ -99,6 +101,7 @@ static struct
     struct application* child;
     unsigned action; /* waits for the session machine */
     int start_fd;    /* the exec channel of the program it asked for, -1: none */
+    uint64_t deadline;
 } ask = {.start_fd = -1};
 
 static struct
@@ -342,6 +345,8 @@ static void application_exit(pid_t pid, int status)
     }
 }
 
+static void unlisten(void);
+
 int dt_exited(pid_t pid, int status, uint64_t now)
 {
     struct program* p = pid == shell.pid     ? &shell
@@ -368,6 +373,16 @@ int dt_exited(pid_t pid, int status, uint64_t now)
     if (now - p->started >= STABLE_MS)
     {
         p->backoff = 0;
+    }
+    if (p == &bridge)
+    {
+        bridge_failures = status && now - p->started < STABLE_MS ? bridge_failures + 1 : 0;
+        if (bridge_failures == BRIDGE_FAILURES)
+        {
+            /* Its package is gone or broken. A client is better refused than left waiting. */
+            report("bridge-closed", p->name, "failures", bridge_failures);
+            unlisten();
+        }
     }
     unsigned wait = (unsigned)BACKOFF_MS << p->backoff;
     if (wait < BACKOFF_CAP_MS)
@@ -480,7 +495,7 @@ static void answer(int accepted)
 }
 
 /* The words of an entry, separated by single spaces. */
-static int run(const struct pr_launch* like)
+static int run(const struct pr_launch* like, uint64_t now)
 {
     char *words[ARGUMENTS + 1], *at = ask.message.exec;
     unsigned count = 0;
@@ -536,26 +551,32 @@ static int run(const struct pr_launch* like)
             app->pid = pid;
             strcpy(app->id, id);
             ask.child = app;
+            ask.deadline = now + START_MS;
             return 0;
         }
     }
     return -1;
 }
 
-static void listen_to_shell(const struct pr_launch* like)
+static void listen_to_shell(const struct pr_launch* like, uint64_t now)
 {
     if (ask.start_fd >= 0)
     {
         /* The channel closes with the exec. A byte before that is a failure. */
         char byte;
         ssize_t count = read(ask.start_fd, &byte, 1);
-        if (count < 0 && (errno == EAGAIN || errno == EINTR))
+        const int waits = count < 0 && (errno == EAGAIN || errno == EINTR);
+        if (waits && now < ask.deadline)
         {
             return;
         }
         close(ask.start_fd);
         ask.start_fd = -1;
-        if (count)
+        if (waits)
+        {
+            kill(ask.child->pid, SIGKILL); /* its slot goes with its exit */
+        }
+        else if (count)
         {
             ask.child->pid = 0;
         }
@@ -583,7 +604,7 @@ static void listen_to_shell(const struct pr_launch* like)
     switch (ask.message.action)
     {
         case NATIVE_RUN:
-            if (run(like) < 0)
+            if (run(like, now) < 0)
             {
                 answer(0);
             }
@@ -839,6 +860,7 @@ int dt_request(enum cp_request request, uint32_t id, uint32_t uid, uint64_t now,
             session.uid = uid;
             session.desktop = desktop;
             shell.backoff = engine.backoff = bridge.backoff = 0;
+            bridge_failures = 0;
             shell.next = engine.next = bridge.next = 0;
             number(m->display, desktop);
             return 1;
@@ -993,8 +1015,8 @@ int dt_step(uint64_t now, const struct pr_launch* like)
     }
     if (shell.phase == SERVING)
     {
-        listen_to_shell(like);
-        while (like && !session.asked && shell.phase == SERVING && session.pending && ask.start_fd < 0)
+        listen_to_shell(like, now);
+        while (like && !session.asked && shell.phase == SERVING && session.pending && ask.start_fd < 0 && !ask.action)
         {
             const size_t size = sizeof(session.faults[0]);
             ssize_t n = st_send(shell.fd, session.faults, size);
@@ -1094,6 +1116,10 @@ int dt_timeout(int timeout, uint64_t now)
         {
             timeout = poll_until(timeout, now, engine.next);
         }
+    }
+    if (ask.start_fd >= 0)
+    {
+        timeout = poll_until(timeout, now, ask.deadline);
     }
     if (session.shown && !session.asked)
     {

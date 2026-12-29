@@ -30,6 +30,11 @@ const char* pw_message(enum pw_result result)
             return gui_text("No such account.", "没有此账户。");
         case PW_ACCOUNTS:
             return gui_text("Cannot save. Sign in again first.", "无法保存。请先重新登录。");
+        case PW_INTERRUPTED:
+            return gui_text(
+                "An account's interrupted change waits for its login.",
+                "有账户的口令更改中断，须由该账户登录完成。"
+            );
         case PW_UNCERTAIN:
             return gui_text("Save unconfirmed. Try the new password at login.", "保存未确认。登录时请尝试新口令。");
         default:
@@ -125,9 +130,10 @@ enum pw_result pw_read(struct pw_call* call)
     {
         return PW_UNCERTAIN;
     }
-    return !strcmp(m.code, "denied")     ? PW_DENIED
-           : !strcmp(m.code, "accounts") ? PW_ACCOUNTS
-           : !strcmp(m.code, "unknown")  ? PW_UNKNOWN
-           : !strcmp(m.code, "policy")   ? PW_POLICY
-                                         : PW_FAILED;
+    return !strcmp(m.code, "denied")        ? PW_DENIED
+           : !strcmp(m.code, "accounts")    ? PW_ACCOUNTS
+           : !strcmp(m.code, "interrupted") ? PW_INTERRUPTED
+           : !strcmp(m.code, "unknown")     ? PW_UNKNOWN
+           : !strcmp(m.code, "policy")      ? PW_POLICY
+                                            : PW_FAILED;
 }

@@ -44,7 +44,9 @@ static int parse_url(const char* text, struct np_url* url)
 static int dial(const struct np_url* url, uint64_t deadline)
 {
     struct net_resolution resolved;
-    if (net_resolve(url->host, 0, NULL, &resolved))
+    /* Half the time at most: an address without time to connect is of no use. */
+    const uint64_t now = net_now_ms(), half = now + (deadline > now ? (deadline - now) / 2 : 0);
+    if (net_resolve_until(url->host, 0, NULL, half, &resolved))
     {
         return -1;
     }

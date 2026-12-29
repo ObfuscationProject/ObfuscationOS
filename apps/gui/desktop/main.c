@@ -1183,6 +1183,18 @@ static void surface_wheel(void* user, int x, int y, int steps)
     }
 }
 
+static int settings_open(const struct desktop* d)
+{
+    for (int i = 0; i < d->panel.task_count; ++i)
+    {
+        if (!strcmp(d->panel.tasks[i].app_id, "org.obfuscationos.settings"))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, const char* app_id, const char* title)
 {
     (void)pid;
@@ -1496,18 +1508,6 @@ static void report_appearance(struct desktop* d)
     }
 }
 
-static int settings_open(const struct desktop* d)
-{
-    for (int i = 0; i < d->panel.task_count; ++i)
-    {
-        if (!strcmp(d->panel.tasks[i].app_id, "org.obfuscationos.settings"))
-        {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 static void schedule(struct desktop* d)
 {
     uint64_t now = gui_now_ms();
@@ -1788,7 +1788,9 @@ int main(int argc, char** argv)
 #else
     int programs = 0;
     /* The windows can be gone before the answer that said so was read. */
-    if (d.pending && d.control >= 0)
+    struct pollfd reply = {.fd = d.control, .events = POLLIN};
+    /* Notices of crashed programs may be queued before it, each read in two parts. */
+    for (int left = 66; left && d.pending && d.control >= 0 && poll(&reply, 1, 0) > 0; --left)
     {
         session_reply(&d);
     }

@@ -19,7 +19,9 @@ import ports
 import stage_rootfs
 
 
-PROFILE = {"prefix_maps": ["-ffile-prefix-map=/opt/ci/repo-build-17=/usr/src/build"]}
+# In two pieces: the source archive of a release is searched for this very path.
+BUILD_ROOT = "/opt/ci/" + "repo-build-17"
+PROFILE = {"prefix_maps": [f"-ffile-prefix-map={BUILD_ROOT}=/usr/src/build"]}
 
 
 def producer(path, *names):
@@ -127,7 +129,8 @@ class PackageSeed(unittest.TestCase):
             okpkg.read_public(secret)
         args = SimpleNamespace(out=out, arch=ARCH, mode="release", seed=repo, catalogue=catalogue,
                                musl_build=self.base, toolchain=self.base, ppc_clang=None,
-                               softfp_build=None, softfp_manifest_sha256=None)
+                               softfp_build=None, softfp_manifest_sha256=None, bridge_build=None,
+                               bridge_manifest_sha256=None)
         tools = {"mode": "release", "tool_sha256": {"gcc": "compiler"}}
         with patch("build_musl_probe.admit_musl_build", return_value=tools), \
                 patch.object(ports, "fallback_toolchain", return_value=tools), \
@@ -185,7 +188,7 @@ class PackageSeed(unittest.TestCase):
         key.write_text(secret.hex())
         public = [okpkg.public_key(secret).hex()]
         repo = build_repo(self.base / "repo", secret, 7, {"1.0": {
-            "files": {"share/source": b"data\0/opt/ci/repo-build-17/hello.c\0"}}})
+            "files": {"share/source": f"data\0{BUILD_ROOT}/hello.c\0".encode()}}})
         package = repo / "greet-1.0.okpkg"
         item = producer(package)
         catalogue = self.base / "catalogue.json"
@@ -270,8 +273,7 @@ class PackageSeed(unittest.TestCase):
                 self.assertEqual(result["exports"], ["bin/wayland-bridge"])
                 catalogue = {"track": "test", "minimum_abi": "test-1", "packages": {package.name: manifest["package"]["producer"]}}
                 seed = package_seed.inspect(repo, [okpkg.public_key(secret).hex()], arch, catalogue)
-                self.assertEqual(set(seed["sources"]["ports"]), {"musl", "wayland", "wayland-protocols",
-                                                                 "pixman", "libxkbcommon", "xkeyboard-config"})
+                self.assertEqual(set(seed["sources"]["ports"]), {"musl", *wl.PORT_NAMES})
                 package.write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "differs"):
                     build_packages.bridge_repository(stage, build, pin, arch, "debug", secret)

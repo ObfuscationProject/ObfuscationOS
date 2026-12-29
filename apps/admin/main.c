@@ -431,7 +431,7 @@ static int finish(int master, const struct ad_message* m)
     return state < 0 ? fail("the output cannot be written") : m->kind == AD_EXIT ? (int)m->value : refused(m);
 }
 
-static int relay(int fd, int master)
+static int relay(int fd, int master, int lines)
 {
     char input[512];
     size_t used = 0, sent = 0;
@@ -482,7 +482,14 @@ static int relay(int fd, int master)
         }
         if (!used && wait[2].revents)
         {
-            const ssize_t count = read(STDIN_FILENO, input, sizeof(input));
+            ssize_t count = read(STDIN_FILENO, input, sizeof(input) - 1);
+            /* The outer terminal took the Ctrl+D that ended this input: the command needs its own. */
+            if (lines
+                && ((!count && !(wait[2].revents & (POLLHUP | POLLERR)))
+                    || (count > 0 && count < (ssize_t)sizeof(input) - 1 && !strchr("\n\3", input[count - 1]))))
+            {
+                input[count++] = 4;
+            }
             if (count <= 0 && !(count < 0 && (errno == EINTR || errno == EAGAIN)))
             {
                 return fail("the terminal is gone");
@@ -504,7 +511,8 @@ static int run(char** arguments)
     const int number = terminal_make(&master, *arguments != NULL);
     struct termios raw = outer;
     cfmakeraw(&raw);
-    if (*arguments && (!strcmp(*arguments, "passwd") || !strcmp(*arguments, "/bin/passwd")))
+    const int lines = *arguments && (!strcmp(*arguments, "passwd") || !strcmp(*arguments, "/bin/passwd"));
+    if (lines)
     {
         /* The input method sees only this outer terminal. Keep its lines hidden. */
         raw.c_lflag |= ICANON;
@@ -522,7 +530,7 @@ static int run(char** arguments)
         return fail("the terminal cannot be used");
     }
     status = start(fd, number, arguments);
-    return status ? status : relay(fd, master);
+    return status ? status : relay(fd, master, lines);
 }
 
 int main(int argc, char** argv)

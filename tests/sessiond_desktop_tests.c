@@ -550,6 +550,29 @@ static void test_session(void)
     step(&launch);
     CHECK(heard(channel) == '+');
     notified(channel);
+    /* One that never gets to its program does not hold up the shell for good. */
+    command(channel, NATIVE_RUN, "/bin/wledit");
+    CHECK(!heard(channel) && dt_timeout(-1, now) == START_MS);
+    now += START_MS;
+    killed = 0;
+    step(&launch);
+    CHECK(heard(channel) == '-' && killed == 1 && last_killed == child.pid);
+    CHECK(!dt_exited(child.pid, SIGKILL, now) && log_peer < 0);
+    close(child.far);
+    /* A notice does not come between a request and its answer. */
+    command(channel, NATIVE_RUN, "/bin/wledit");
+    close(child.far);
+    step(&launch);
+    CHECK(heard(channel) == '+');
+    command(channel, NATIVE_LOGOUT, "");
+    CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
+    logged();
+    step(&launch);
+    CHECK(!heard(channel) && dt_command() == NATIVE_LOGOUT);
+    dt_reply(0);
+    CHECK(heard(channel) == '-');
+    step(&launch);
+    notified(channel);
     static const char* const bad[] =
         {"", "wledit", "/bin/a  b", "/bin/a ", "/a 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"};
     before = starts;
@@ -792,14 +815,28 @@ static void test_bridge(void)
         }
         step(&user);
         CHECK(starts == before);
-        CHECK(dt_exited(bridge.pid, now) && dt_shell() == leader && role[0].pid == (uint32_t)leader);
+        CHECK(dt_exited(bridge.pid, 0, now) && dt_shell() == leader && role[0].pid == (uint32_t)leader);
         step(&user);
         CHECK(!watching(fd) && dt_timeout(-1, now) == (BACKOFF_MS << i));
         now += BACKOFF_MS << i;
     }
     step(&user);
     CHECK(watching(fd) && starts == before && fcntl(fd, F_GETFD) == FD_CLOEXEC);
-    CHECK(dt_exited(leader, now));
+    /* The package was removed: the listener closes instead of keeping the client waiting. */
+    say(pending, 'C');
+    for (int i = 0; i < BRIDGE_FAILURES; ++i)
+    {
+        CHECK(dt_wayland());
+        now += BACKOFF_CAP_MS;
+        step(&user);
+        CHECK(bridge.pid > 0);
+        collect(bridge.pid);
+        (void)heard(pending);
+        say(pending, 'C');
+        CHECK(dt_exited(bridge.pid, 127, now));
+    }
+    CHECK(!dt_wayland() && fcntl(fd, F_GETFD) < 0);
+    CHECK(dt_exited(leader, 0, now));
     close(pair[1]);
     request(CP_END, 3, 0, 1);
     close(pending);

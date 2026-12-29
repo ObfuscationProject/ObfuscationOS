@@ -16,6 +16,11 @@ enum
 static struct ok_account_store admin = {.directory = -1};
 static struct ok_users_store users = {.directory = -1};
 
+enum
+{
+    INTERRUPTED = -2 /* a change that only its account's login can finish */
+};
+
 static void release(struct ok_account_lock* lock)
 {
     (void)ok_users_store_close(&users);
@@ -27,10 +32,21 @@ static void release(struct ok_account_lock* lock)
 static int select_user(struct ok_account_lock* lock, uint32_t uid, const char* name, struct ok_user* user)
 {
     if (ok_account_lock(lock, LOCK_MS) < 0 || ok_account_store_open(&admin) < 0
-        || admin.account.state != OK_ACCOUNT_ACTIVE || admin.recovering
-        || ok_users_store_open(&users, admin.account.name) < 0 || users.recovering)
+        || admin.account.state != OK_ACCOUNT_ACTIVE)
     {
         return -1;
+    }
+    if (admin.recovering)
+    {
+        return INTERRUPTED;
+    }
+    if (ok_users_store_open(&users, admin.account.name) < 0)
+    {
+        return -1;
+    }
+    if (users.recovering)
+    {
+        return INTERRUPTED;
     }
     for (uint32_t i = 0; i < users.users.count; ++i)
     {
@@ -66,6 +82,7 @@ static const char* rotate(uint32_t uid, const struct ad_message* m)
     release(&lock);
     if (known < 0)
     {
+        error = known == INTERRUPTED ? "interrupted" : error;
         goto done;
     }
     /* Only a root peer can reset by name. admin has already authenticated it. */

@@ -575,7 +575,13 @@ static void load_resolv(struct np_resolv_conf* conf)
 }
 
 /* One record type against every server, `attempts` rounds (resolv.conf(5)). */
-static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_conf* conf, struct net_resolution* out)
+static int dns_lookup(
+    const char* name,
+    uint16_t type,
+    const struct np_resolv_conf* conf,
+    uint64_t deadline,
+    struct net_resolution* out
+)
 {
     uint8_t request[NP_DNS_MESSAGE_MAX], reply[NP_DNS_MESSAGE_MAX];
     struct dns_query query;
@@ -586,6 +592,13 @@ static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_co
     {
         for (size_t s = 0; s < conf->count; ++s)
         {
+            const uint64_t now = net_now_ms();
+            if (now >= deadline)
+            {
+                out->error = ETIMEDOUT;
+                return -1;
+            }
+            const uint64_t left = deadline - now, limit = (uint64_t)conf->timeout_s * 1000;
             query.id = (uint16_t)net_random32();
             int size = np_dns_query_build(query.id, name, type, request, sizeof(request));
             if (size < 0)
@@ -600,7 +613,7 @@ static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_co
                 (size_t)size,
                 reply,
                 sizeof(reply),
-                conf->timeout_s * 1000,
+                (unsigned)(left < limit ? left : limit),
                 1,
                 dns_accept,
                 &query
@@ -638,6 +651,17 @@ static int dns_lookup(const char* name, uint16_t type, const struct np_resolv_co
 }
 
 int net_resolve(const char* name, unsigned family, const struct np_address* server, struct net_resolution* out)
+{
+    return net_resolve_until(name, family, server, UINT64_MAX, out);
+}
+
+int net_resolve_until(
+    const char* name,
+    unsigned family,
+    const struct np_address* server,
+    uint64_t deadline,
+    struct net_resolution* out
+)
 {
     static char hosts[64 * 1024];
     memset(out, 0, sizeof(*out));
@@ -686,13 +710,13 @@ int net_resolve(const char* name, unsigned family, const struct np_address* serv
     int failed = 0;
     if (family != 6)
     {
-        failed |= dns_lookup(name, NP_DNS_A, &conf, out) < 0;
+        failed |= dns_lookup(name, NP_DNS_A, &conf, deadline, out) < 0;
     }
     if (family != 4 && out->status != NP_DNS_NXDOMAIN)
     {
         size_t before = out->count;
         enum np_dns_status first = out->status;
-        int result = dns_lookup(name, NP_DNS_AAAA, &conf, out);
+        int result = dns_lookup(name, NP_DNS_AAAA, &conf, deadline, out);
         if (family == 6)
         {
             failed = result < 0;

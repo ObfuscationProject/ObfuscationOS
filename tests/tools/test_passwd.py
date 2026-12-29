@@ -136,19 +136,19 @@ class PasswordWorker(unittest.TestCase):
         pending = stage.read_bytes()
         salt = bytes.fromhex(pending.splitlines()[4].split()[4].decode())
         self.assertEqual(pending, registry(record(salt=salt, verifier=verifier(b"after", salt)), BOB))
-        self.request(1000, change(b"another"), "accounts")
-        self.request(0, b"RESET name=alice new=62", "accounts")
+        self.request(1000, change(b"another"), "interrupted")
+        self.request(0, b"RESET name=alice new=62", "interrupted")
         self.assertEqual(stage.read_bytes(), pending)
         self.assertEqual(self.users.read_bytes(), self.original)
 
     def test_interrupted_admin_and_addition(self):
         stage = self.etc / ".users.next"
         self.put(stage, registry(record(verifier=verifier(b"before")), BOB, record(b"eve", 1003)))
-        self.request(1000, change(b"after"), "accounts")
+        self.request(1000, change(b"after"), "interrupted")
         stage.unlink()
         self.request(0, b"RESET name=chief new=62", "uncertain", "interrupted")
         self.assertEqual(self.admin.read_bytes(), self.administrator)
-        self.request(1000, change(b"after"), "accounts")
+        self.request(1000, change(b"after"), "interrupted")
         self.assertTrue((self.etc / ".accounts.next").exists())
         self.assertEqual(self.users.read_bytes(), self.original)
 
