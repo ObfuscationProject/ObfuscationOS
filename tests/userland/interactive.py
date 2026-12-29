@@ -72,6 +72,17 @@ class Session:
         prefix, _, self.output = self.output.partition(token)
         return prefix
 
+    def repeat(self, keys, token):
+        """Asks again until the answer is there."""
+        for _ in range(10):
+            self.send(keys)
+            deadline = time.monotonic() + 0.5
+            while select.select([self.master], [], [], max(0, deadline - time.monotonic()))[0]:
+                self.output += os.read(self.master, 4096)
+                if token in self.output:
+                    return self.expect(token)
+        self.fail(token)
+
     def fail(self, token):
         raise AssertionError(f"missing {token!r} in {self.output[-512:]!r}")
 
@@ -395,8 +406,8 @@ class Interactive(unittest.TestCase):
             self.assertEqual(len(swaps), 1)
             self.assertEqual(swaps[0].stat().st_mode & 0o777, 0o600)
             termios.tcsetwinsize(vi.master, (18, 60))
-            vi.send(":echo &lines * &columns\r")
-            vi.expect(b"1080")
+            # Vim takes the new size when its input is idle: keys already there are read first.
+            vi.repeat(":echo &lines * &columns\r", b"1080")
             vi.exit(":wq\r")
             self.assertEqual(info.stat().st_mode & 0o777, 0o600)
             self.assertFalse(swaps[0].exists())
