@@ -27,6 +27,7 @@
 #include "../../../lib/image/image.h"
 #include "filejob.h"
 #include "files.h"
+#include "filewatch.h"
 #include "gui.h"
 
 #include <errno.h>
@@ -55,6 +56,8 @@ struct app
     int drawn_focus;
     files_app files;
     gui_file_job job;
+    gui_file_watch watch;
+    int delay, rescan;
     gui_window* window;
     const char *editor, *viewer, *font_dir;
     unsigned events, drawn_events;
@@ -310,7 +313,7 @@ static void after_event(struct app* app)
     {
         gui_window_quit(app->window, app->files.write_error != 0);
     }
-    else if (app->files.ui.dirty)
+    else if (app->files.ui.dirty || (app->rescan && !app->files.pending))
     {
         gui_window_redraw(app->window);
     }
@@ -385,12 +388,32 @@ static void report_completion(void* user)
 
 static void close_request(void* user);
 
+static void watch_directory(void* user, const char* path)
+{
+    struct app* app = user;
+    app->delay = app->rescan = 0;
+    gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 0);
+    gui_watch_start(&app->watch, app->window, path, 1, GUI_WATCH_ENTRIES);
+}
+
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
     if (gui_file_exit_requested(fd))
     {
         close_request(app);
+        return;
+    }
+    if (fd >= 0 && fd == app->watch.fd)
+    {
+        if (gui_watch_read(&app->watch, events))
+        {
+            /* One scan covers the entire burst, even if the queue overflowed.
+             * Reattach before reading, so a hidden window needs no more wakes. */
+            gui_watch_stop(&app->watch, app->window);
+            app->delay = gui_exit_pipe[0] < 0 ? 3 : 1;
+            gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 300);
+        }
         return;
     }
     if (gui_file_finished(&app->job, fd, events))
@@ -402,7 +425,17 @@ static void ready(void* user, int fd, short events)
 
 static void timer(void* user)
 {
+    struct app* app = user;
     ready(user, -1, 0);
+    if (app->delay && !--app->delay)
+    {
+        if (gui_exit_pipe[0] >= 0)
+        {
+            gui_window_set_timer(app->window, 0);
+        }
+        app->rescan = 1;
+        gui_window_redraw(app->window);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -545,6 +578,13 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         app->drawn_focus,
         digest
     );
+    /* Both compositors withhold frames from hidden windows and locked sessions. */
+    if (app->rescan && !app->files.pending && !app->files.quit)
+    {
+        gui_report("OK_FILES ev=%u refresh\n", ++app->events);
+        files_refresh(&app->files);
+        after_event(app);
+    }
 }
 
 static void close_request(void* user)
@@ -622,7 +662,9 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
+    app.watch.fd = -1;
     files_io io = {
+        .watch = watch_directory,
         .list = real_list,
         .copy = real_copy,
         .rename = real_rename,
@@ -701,6 +743,7 @@ int main(int argc, char** argv)
     {
         status = app.files.write_error != 0;
     }
+    gui_watch_stop(&app.watch, app.window);
     gui_file_stop(&app.job);
     gui_window_close(app.window);
     files_free(&app.files);

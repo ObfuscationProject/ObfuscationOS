@@ -27,6 +27,12 @@ static void linked_document(void)
     assert(!lstat("sub/document", &status) && S_ISLNK(status.st_mode));
     assert(!gui_read_file("note", 32, &data, &length) && !strcmp(data, "again"));
     free(data);
+    assert(!gui_document_changed(doc, "link"));
+    assert(!truncate("note", 2) && gui_document_changed(doc, "link"));
+    assert(gui_document_save(doc, "link", "lost", 4) == ESTALE);
+    gui_document_close(doc);
+    assert(!gui_document_open(&doc, "link", 32, &data, &length));
+    free(data);
     assert(!link("note", "other"));
     assert(!unlink("link") && !symlink("other", "link"));
     assert(gui_document_save(doc, "link", "lost", 4) == ESTALE);

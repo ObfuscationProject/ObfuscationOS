@@ -33,6 +33,7 @@ typedef struct files_io
     /* Probe on the worker, launch the selected application after the join. */
     int (*probe)(const char* path);
     int (*open)(void* context, const char* path);
+    void (*watch)(void* context, const char* directory);
     void* context;
     gui_io_queue queue;
 } files_io;
@@ -53,7 +54,7 @@ typedef struct files_request
 {
     enum files_operation operation;
     char cwd[FILES_PATH_MAX], from[FILES_PATH_MAX], to[FILES_PATH_MAX], name[FILES_NAME_MAX];
-    int directory, error, list_error, refresh;
+    int directory, error, list_error, refresh, automatic;
     files_entry* entries;
     size_t count;
 } files_request;
@@ -82,6 +83,7 @@ typedef struct files_app
 int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const files_io* io, int width, int height);
 void files_free(files_app* app);
 void files_reveal(files_app* app, const char* path, const char* name);
+void files_refresh(files_app* app);
 void files_chdir(files_app* app, const char* path);
 int files_writing(const files_app* app);
 void files_request_quit(files_app* app);

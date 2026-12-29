@@ -173,6 +173,12 @@ hold for your account. The lock screen follows those choices. The login
 screen uses the system settings. Change its language with
 `admin desktop-settings locale zh` (or `en`).
 
+On watched folders, Files updates the list as other programs work, and
+Picture Viewer shows a replacement picture automatically. Text Editor
+reloads a changed file if you have no unsaved edits. Otherwise choose
+**Reload** with Ctrl+R or **Keep mine** with Ctrl+K. If you keep your
+version, confirm before saving over the other program’s changes.
+
 ## Edit a file in Terminal or at the console
 
 Type `vim hello.txt` and press Enter. Press **i** to insert text, then
@@ -261,7 +267,8 @@ loading the list, choose Repair and confirm with the administrator’s
 password to finish or undo that change.
 
 Run installed commands by name in Terminal. Packages that declare launcher
-entries also appear in the menu. Reopen the menu to see changes immediately.
+entries also appear in the menu. The open menu updates automatically.
+If file notifications are unavailable, reopen it for an immediate check.
 
 ### Calculator
 

@@ -355,17 +355,24 @@ int gui_document_open_private(gui_document** out, const char* path, size_t limit
     return document_open(out, path, limit, data, length, 1);
 }
 
+int gui_document_changed(const gui_document* doc, const char* path)
+{
+    struct stat current;
+    if (doc->pin < 0)
+    {
+        return !lstat(path, &current) || errno != ENOENT;
+    }
+    const struct stat* old = &doc->identity;
+    return stat(path, &current) || !same_file(old, &current)
+           || (!doc->private
+               && (old->st_size != current.st_size || old->st_mtim.tv_sec != current.st_mtim.tv_sec
+                   || old->st_mtim.tv_nsec != current.st_mtim.tv_nsec));
+}
+
 static int check_path(const gui_document* doc, const char* path)
 {
     struct stat current, parent;
-    if (doc->pin < 0)
-    {
-        if (!lstat(path, &current) || errno != ENOENT)
-        {
-            return ESTALE;
-        }
-    }
-    else if (stat(path, &current) || !same_file(&doc->identity, &current))
+    if (gui_document_changed(doc, path))
     {
         return ESTALE;
     }

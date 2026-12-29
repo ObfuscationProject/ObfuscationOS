@@ -32,6 +32,7 @@
 #else
 #include "programs.h"
 #endif
+#include "filewatch.h"
 #include "shell.h"
 
 #include <errno.h>
@@ -100,6 +101,14 @@ struct panel_picture
     uint32_t id[DK_MAX_TASKS], state[DK_MAX_TASKS];
 };
 
+enum
+{
+    SYSTEM_SETTINGS,
+    USER_SETTINGS,
+    STORE,
+    WATCH_COUNT
+};
+
 struct desktop
 {
     gui_shell* shell;
@@ -138,6 +147,7 @@ struct desktop
     char im_path[108], im_line[96];
     size_t im_used;
     struct file_stamp settings[2];
+    gui_file_watch watches[WATCH_COUNT];
     struct file_stamp net_stamp;
     uint64_t refresh_due, minute_due;
     int popup_was; /* the popup a press on the panel just dismissed */
@@ -1714,15 +1724,8 @@ static int stamp_changed(struct file_stamp* stamp, const char* path)
     return changed;
 }
 
-static void read_settings(struct desktop* d)
+static void apply_settings(struct desktop* d)
 {
-    /* Both, always: a skipped stat would report the same change again. */
-    int system = stamp_changed(&d->settings[0], GUI_SETTINGS);
-    int own = stamp_changed(&d->settings[1], gui_settings_path());
-    if (!system && !own)
-    {
-        return;
-    }
     char name[32] = "";
     gui_names_load(NULL, NULL);
     gui_settings_get("wallpaper", name, sizeof(name));
@@ -1743,6 +1746,77 @@ static void read_settings(struct desktop* d)
         {
             gui_layer_redraw(d->surfaces[kind].layer);
         }
+    }
+}
+
+static void stop_watch(struct desktop* d, gui_file_watch* watch)
+{
+    if (watch->fd >= 0)
+    {
+        gui_shell_unwatch(d->shell, watch->fd);
+        close(watch->fd);
+        watch->fd = -1;
+    }
+}
+
+static void watch_file(struct desktop* d, int index, const char* path)
+{
+    gui_file_watch* watch = &d->watches[index];
+    if (gui_watch_open(watch, path, 0, GUI_WATCH_ENTRIES) && gui_shell_watch(d->shell, watch->fd, POLLIN))
+    {
+        close(watch->fd);
+        watch->fd = -1;
+    }
+}
+
+static void watch_store(struct desktop* d)
+{
+    /* pkg clears its transaction after switching cur and settling exports. */
+    char path[512];
+    if (snprintf(path, sizeof(path), "%s/var/pkg/txn", d->store_root) < (int)sizeof(path))
+    {
+        watch_file(d, STORE, path);
+    }
+}
+
+static void refresh_menu(struct desktop* d)
+{
+    struct surface* menu = &d->surfaces[SURFACE_MENU];
+    if (refresh_entries(d) && menu->layer)
+    {
+        int width, height;
+        dk_menu_size(&d->menu, &width, &height);
+        if (height != menu->height)
+        {
+            open_popup(d, SURFACE_MENU);
+        }
+        else
+        {
+            gui_layer_redraw(menu->layer);
+        }
+    }
+}
+
+static void read_settings(struct desktop* d)
+{
+    const char* own = gui_settings_path();
+    int changed = 0;
+    for (int i = SYSTEM_SETTINGS; i <= USER_SETTINGS; i++)
+    {
+        if (d->watches[i].fd >= 0 || (i == SYSTEM_SETTINGS && (getenv("OKGUI_SETTINGS") || !strcmp(own, GUI_SETTINGS))))
+        {
+            continue;
+        }
+        const char* path = i == SYSTEM_SETTINGS ? GUI_SETTINGS : own;
+        if (stamp_changed(&d->settings[i], path))
+        {
+            changed = 1;
+            watch_file(d, i, path);
+        }
+    }
+    if (changed)
+    {
+        apply_settings(d);
     }
 }
 
@@ -1817,19 +1891,9 @@ static void tick(void* user)
         report_appearance(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         read_net(d);
-        struct surface* menu = &d->surfaces[SURFACE_MENU];
-        if (menu->layer && refresh_entries(d))
+        if (d->store_root && d->watches[STORE].fd < 0 && d->surfaces[SURFACE_MENU].layer)
         {
-            int width, height;
-            dk_menu_size(&d->menu, &width, &height);
-            if (height != menu->height)
-            {
-                open_popup(d, SURFACE_MENU);
-            }
-            else
-            {
-                gui_layer_redraw(menu->layer);
-            }
+            refresh_menu(d);
         }
         if (background->layer && !background->shown)
         {
@@ -1846,8 +1910,38 @@ static void tick(void* user)
 
 static void ready(void* user, int fd, short revents)
 {
-    (void)revents;
     struct desktop* d = user;
+    for (int i = 0; i < WATCH_COUNT; ++i)
+    {
+        gui_file_watch* watch = &d->watches[i];
+        if (fd != watch->fd)
+        {
+            continue;
+        }
+        unsigned changes = gui_watch_read(watch, revents);
+        if (changes & (GUI_WATCH_LOST | IN_Q_OVERFLOW))
+        {
+            stop_watch(d, watch);
+            if (i == STORE)
+            {
+                watch_store(d);
+            }
+            else
+            {
+                watch_file(d, i, i == SYSTEM_SETTINGS ? GUI_SETTINGS : gui_settings_path());
+            }
+        }
+        if (changes && i == STORE)
+        {
+            refresh_menu(d);
+        }
+        else if (changes)
+        {
+            apply_settings(d);
+            report_appearance(d);
+        }
+        return;
+    }
     if (fd == signal_pipe[0])
     {
         char numbers[32];
@@ -1947,6 +2041,10 @@ int main(int argc, char** argv)
 {
     static struct desktop d;
     const char *font_dir = NULL, *entries = DK_ENTRIES_DIR, *session = getenv("OK_SESSION_ID");
+    for (int i = 0; i < WATCH_COUNT; ++i)
+    {
+        d.watches[i].fd = -1;
+    }
     d.sessiond = SC_PATH;
     d.net_path = "/run/netd/state";
     d.input_method = INPUT_METHOD;
@@ -2020,6 +2118,7 @@ int main(int argc, char** argv)
     if (!strcmp(entries, DK_ENTRIES_DIR))
     {
         d.store_root = "";
+        watch_store(&d);
         refresh_entries(&d);
     }
 #ifdef OK_GUI_SERVER_FRAME
@@ -2093,6 +2192,10 @@ int main(int argc, char** argv)
     if (d.surfaces[SURFACE_CONFIRM].layer)
     {
         dk_confirm_close(&d.confirm);
+    }
+    for (int i = 0; i < WATCH_COUNT; ++i)
+    {
+        stop_watch(&d, &d.watches[i]);
     }
     gui_shell_close(d.shell);
     for (int index = 0; index < SURFACES; ++index)

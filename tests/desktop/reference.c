@@ -35,6 +35,7 @@
  * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
+ * A "refresh" event starts a new listing or checks the open document.
  * With "async", file work waits for "complete", counted like input.
  * A frame can precede the first file result.
  *
@@ -784,6 +785,16 @@ static int replay_events(
             else if (sscanf(line, "button %u %d %d %d", &button, &pressed, &x, &y) == 4)
             {
                 target->button(target->state, x, y, button, pressed);
+                ++events;
+            }
+            else if (target->ed && !strcmp(line, "refresh"))
+            {
+                editor_disk_changed(target->ed);
+                ++events;
+            }
+            else if (target->files && !strcmp(line, "refresh"))
+            {
+                files_refresh(target->files);
                 ++events;
             }
             else if (target->replay && !strcmp(line, "complete"))

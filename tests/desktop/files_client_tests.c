@@ -1,5 +1,6 @@
 /* Check the displayed rows against the files that commands would use. */
 #define main files_main
+#define gui_window_set_timer set_timer
 #define gui_window_watch watch_fd
 #define gui_window_unwatch unwatch_fd
 #define gui_window_quit quit_window
@@ -12,7 +13,12 @@
 #undef main
 #include <assert.h>
 
-static int refuse_row, exits;
+static int refuse_row, exits, interval;
+
+void set_timer(gui_window* window, int ms)
+{
+    interval = ms;
+}
 
 int watch_fd(gui_window* window, int fd, short events)
 {
@@ -58,10 +64,75 @@ static void finish(struct app* app)
     ready(app, p.fd, p.revents);
 }
 
+static void changed_directory(struct app* app)
+{
+    struct pollfd p = {.fd = app->watch.fd, .events = POLLIN};
+    assert(poll(&p, 1, 1000) == 1);
+    ready(app, p.fd, p.revents);
+    assert(!app->files.pending && interval == 300);
+    timer(app);
+    /* Even after the timer, wait for the compositor to show the window. */
+    assert(!app->files.pending && !interval);
+    presented(app, 1, 0);
+    assert(app->files.pending);
+    finish(app);
+    presented(app, 2, 0);
+    assert(!app->files.pending);
+}
+
+static void test_changes(struct app* app)
+{
+    files_app* f = &app->files;
+    assert(f->count == 3);
+    for (int i = 0; i < 24; ++i)
+    {
+        char path[32];
+        snprintf(path, sizeof(path), "rows/x%02d", i);
+        assert(!mkdir(path, 0700));
+    }
+    changed_directory(app);
+    assert(f->count == 27 && !strcmp(f->entries[f->list->selected].name, "a"));
+    f->list->top = 5;
+    gui_set_text(f->name_entry, "draft");
+    f->name_entry->caret = 2;
+    assert(!rename("rows/x00", "rows/z") && !truncate("rows/a", 90));
+    changed_directory(app);
+    assert(f->entries[f->list->selected].size == 90 && !strcmp(f->entries[f->list->top].name, "x05"));
+    assert(!strcmp(f->name_entry->text, "draft") && f->name_entry->caret == 2);
+    assert(!rmdir("rows/z"));
+    for (int i = 1; i < 24; ++i)
+    {
+        char path[32];
+        snprintf(path, sizeof(path), "rows/x%02d", i);
+        assert(!rmdir(path));
+    }
+    changed_directory(app);
+    assert(f->count == 3 && !f->list->top);
+    /* Loss can hide the last change, even with no ordinary record left. */
+    gui_watch_stop(&app->watch, app->window);
+    assert(!truncate("rows/a", 7));
+    int queue[2];
+    assert(!pipe2(queue, O_NONBLOCK));
+    app->watch.fd = queue[0];
+    struct inotify_event overflow = {.wd = -1, .mask = IN_Q_OVERFLOW};
+    assert(write(queue[1], &overflow, sizeof(overflow)) == sizeof(overflow));
+    changed_directory(app);
+    close(queue[1]);
+    assert(f->entries[f->list->selected].size == 7);
+    assert(!rename("rows", "moved"));
+    changed_directory(app);
+    assert(!f->count && strstr(f->message, "Cannot list") && app->watch.fd < 0);
+    assert(!rename("moved", "rows"));
+    files_chdir(f, f->cwd);
+    finish(app);
+    assert(app->watch.fd >= 0 && f->count == 3);
+}
+
 int run_window(gui_window* window)
 {
     struct app* app = (void*)window;
     finish(app);
+    test_changes(app);
     app->files.io.copy = full_disk;
     gui_set_text(app->files.name_entry, "copy");
     gui_key key;

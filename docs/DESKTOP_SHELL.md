@@ -211,8 +211,10 @@ sessiond replaces the shell and retains the programs it launched.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
   The shell loads the image entries at startup. It checks installed
-  packages at startup, when the menu opens and on the existing settings
-  refresh while the menu is open. Install, removal, update and rollback
+  packages at startup, when the menu opens and when inotify reports a
+  change to `/var/pkg/txn`. The package manager clears this transaction
+  after switching the active generation and updating exports.
+  Install, removal, update and rollback
   take effect without a new session or another timer. For a new generation
   it reads the manifest, checks the declaration and picture hashes and
   decodes the bounded PNG as the desktop user. It reuses the entry and
@@ -251,8 +253,12 @@ sessiond replaces the shell and retains the programs it launched.
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
-The shell checks settings and network file metadata every five seconds,
-and every second while a Settings window is open.
+The shell watches the system and user settings in their parent directories
+on both backends. A replacement or write triggers a settings read and an
+appearance report if needed. Queue overflow also triggers a fresh read.
+The shell checks network metadata every five seconds, or every second
+while Settings is open. Only settings files without a working watch use
+that interval. If the package watch fails, the open menu uses it too.
 It reads a changed network report even if the size stayed the same.
 The next clock minute, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
