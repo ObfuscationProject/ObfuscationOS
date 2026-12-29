@@ -417,13 +417,13 @@ growth), AF_UNIX `bind`/`connect` with the address length excluding the NUL,
 that are created without sealing, resized and mapped unsealed, and
 `faccessat2` with `AT_EACCESS` (libxkbcommon's include check). Clients add
 `timerfd` (key repeat), `poll`, and `MAP_PRIVATE` mappings of the keymap
-memfd (a snapshot in the kernel). These are kernel `feat/linux-desktop-abi`
-and `feat/linux-desktop-abi-2` (module ABI 90, UAPI 0.17.0; validated at
-88 before the restack); against a kernel without them the compositor stops at
-`OK_COMPOSITOR fail=acquire` (no seat0 for the Linux personality). No
-fallback is kept: the OS branches merge with the kernel branches.
+memfd (a snapshot in the kernel). The original gate used the kernel
+`feat/linux-desktop-abi` and `feat/linux-desktop-abi-2` work (module ABI 90,
+UAPI 0.17.0, validated at 88 before the restack). Without seat0 for the
+Linux personality the compositor stopped at `OK_COMPOSITOR fail=acquire`.
+For current builds use the [matching SDK](ARCHITECTURE.md#how-the-two-userlands-and-the-boot-image-are-built).
 
-Kernel limits the stack lives with (`desktop-abi.md`, "Not implemented"):
+Kernel limits recorded for that gate (`desktop-abi.md`, "Not implemented"):
 Linux `stat`/`fstat` of boot-archive nodes is `EOPNOTSUPP` (hence the
 libxkbcommon patch and configuration), signalfd readiness is re-checked
 every 10 ms, a memfd shrink that would drop a mapped page is refused, and
@@ -484,7 +484,7 @@ python3 tools/build_compositor.py scanner --archives ARCHIVES --out SCANNER
 xmake compositor-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC --kernel-sdk=SDK \
     [--ppc-clang=/usr/lib/llvm-18/bin/clang] [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] \
     --scanner=SCANNER --archives=ARCHIVES --out=BUILD
-xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
+xmake f -c -y -m debug -a A --desktop_backend=wayland --systoolchain_dir=STC --kernel_sdk=SDK \
     --compositor_build=BUILD --compositor_manifest_sha256=$(sha256sum BUILD/manifest.json | cut -d' ' -f1)
 xmake -y -b compositor-fixture-image && xmake -y -b rootfs-simplefs
 python3 scripts/test_compositor.py --arch A --qemu QEMU \
@@ -572,24 +572,19 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   previous picture. Only a fresh buffer can map the popup again.
 - Markers carry sizes and positions, never text.
 
-## Next increments
+## Scope of the Wayland measurements
 
-1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
-   pixman and libxkbcommon as shared objects.
-2. The measured session used an SDK with 64 descriptors per process and
-   64 process slots. Both limits depend on the SDK. The
-   compositor uses 22 itself on a machine with 6 input devices (one per
-   device), keeps eight free for what clients pass, and a client takes one
-   (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
-   one more is refused. With real programs the kernel's eight PTYs (one per
-   terminal), the process limit and the memory of the buffers bound it sooner:
-   thirty editors, file managers and terminals with 768 MiB gave 28 windows,
-   the last two terminals had no PTY. The kernel queues up to 16 connections,
-   and a client that connects meanwhile waits for its turn in `connect`, as on
-   Linux. The `closed` event is not used: there is one output and it does not
-   go away.
-3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
-   displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
-   GPU path appears.
-4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
-   for signalfd, and a memfd shrink while mapped (with a file-fault path).
+The Wayland desktop programs still link statically. The separate shared
+musl build does not turn their libraries into shared objects.
+
+The measured session used an SDK with 64 descriptors per process and
+64 process slots. The compositor used 22 descriptors on a machine with
+six input devices and kept eight free for passing descriptors. Each
+client took one (`ports/wayland` patch 0002), leaving room for 34 clients.
+The next connection was refused. In a mixed run with 768 MiB and thirty
+editors, file managers and terminals, 28 windows opened. The last two
+terminals could not get a PTY. These counts depend on the SDK and workload.
+
+The compositor exposes one `wl_output`. Selecting a different display
+mode does not add an output. See the [native compositor](WINDOW_COMPOSITOR.md)
+for mirroring.

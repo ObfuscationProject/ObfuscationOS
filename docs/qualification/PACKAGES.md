@@ -179,17 +179,14 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
   link on MIPS64 without the binary128 runtime; the tools format without
   stdio (`lib/okpkg/src/text.c`).
 
-## Limits (round 1; guest formatting, the recovery halt and bare command names are lifted in round 2)
+## Scope of round 1
 
-- The installer needs an empty journalled volume made on the host
-  (`rootfs-blank`): there is no guest mke2fs until the e2fsprogs guest port
-  (WT2.4). The recovery image cannot run `service-ctl halt` (the clean seal
-  is root-only); its gate ends with a power cut after pkg's commits.
-- Exported commands are run by path (`/usr/pkg/bin/greet`): oksh runs only
-  `/bin/NAME`.
-- No dependencies, configuration files outside the store, network
-  repositories or key rotation. Physical hardware, SMP guests and release
-  mode are not claimed.
+Round 1 used a host-prepared journalled volume, full paths for exported
+commands and a power cut after the package commits. Round 2 added guest
+formatting, a clean recovery halt and command lookup in `/usr/pkg/bin`.
+The [current package guide](../PACKAGES.md) covers HTTP repositories
+and key rotation. Those features, physical hardware, SMP guests and
+release mode were outside round 1.
 
 ### Ordered cut and contention model
 

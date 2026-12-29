@@ -1,9 +1,9 @@
 # Running a command as the administrator
 
-The first start makes two accounts: the administrator `root` (UID 0) and the
-ordinary account of the person at the machine. The desktop runs as the
-ordinary account. `admin` runs one command as the administrator for whoever
-knows the administrator's password:
+On a fresh desktop image, creating the first ordinary account also sets
+the initial password for `root` (UID 0). The desktop runs as the ordinary
+user. Anyone who knows the administrator password can use `admin`.
+The installation example assumes a catalogue that contains Python.
 
 ```sh
 admin pkg install python      # one command
@@ -36,8 +36,8 @@ does not guarantee cancellation. Refresh to check the outcome.
 
 At first both accounts have the same password. Change yours in **Settings →
 Password** or run `passwd` in Terminal. Enter your current password, then
-the new password twice. Use 1–128 printable ASCII characters on the US
-keyboard. The change applies to your next unlock or login. The administrator
+the new password twice. Use 1–128 printable ASCII characters. Check the selected
+keyboard layout. The change applies to your next unlock or login. The administrator
 keeps the original password until changed separately.
 
 Run `admin passwd NAME` to reset a named account, including `admin passwd root`
@@ -123,7 +123,9 @@ recovery rules.
 
 ## Desktop controls
 
-Task Manager and Settings send one OKADMIN1 CONTROL line with secret=HEX
+The **Network** button on the Settings home page saves policy through
+an authenticated RUN of `/bin/netd --configure`. See [the network arguments](qualification/astra-net6os.md).
+Task Manager and the **System** pages of Settings send one OKADMIN1 CONTROL line with secret=HEX
 and a single request. A root peer uses secret=-. Other users must give
 the administrator password, with the same verification, store recheck and
 denial delay as AUTH. The worker clears the secret before forwarding.

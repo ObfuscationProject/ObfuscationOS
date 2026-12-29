@@ -1,10 +1,11 @@
 # FAT32 and exFAT data media
 
-In development images the boot storage extension mounts a supported
-FAT32 or exFAT whole-volume Virtio disk at `/media`. A release desktop
-requires an [ext4 root](STORAGE.md). The embedded archive remains the system root. Supported ext4
-media continues to replace the system root. Unknown media keeps the archive;
-recognized but invalid FAT media fails boot storage admission without formatting.
+A release desktop requires an [ext4 root](STORAGE.md). On a normal
+archive-based development image, boot checks writable disks for ext4
+first. A supported ext4 volume replaces the archive root. If no ext4
+candidate is found, boot can mount a whole FAT32 or exFAT volume at
+`/media` and keep the archive as root. A recognised FAT signature with
+invalid metadata can stop boot. Boot never formats the volume.
 This archive profile handles the whole volume. The installed desktop
 has a separate [removable media path](STORAGE.md#removable-media) for
 additional disks and mounts their volumes under the active user's UID.
@@ -19,12 +20,12 @@ without changing the then-current ABI 74 layouts. See the
 The provider supports regular-file read/write, creation, truncation, directory
 creation/listing, unlink/rmdir, retained descriptors after unlink, and ordinary
 `fsync` device flushes. Disk names use case-insensitive ASCII (including FAT32
-long names) within the current 31-byte VFS component limit. FAT media has fixed
+long names) on the archive profile. FAT media has fixed
 root ownership with file mode 0644 and directory mode 0755. Requests for other
 ownership or permission attributes are rejected before publication. This data
 volume is not a POSIX root: hardlinks, symlinks and arbitrary chmod/chown are not
-available. Use ext4 for those operations. Notes' atomic rename workflow is not
-qualified for FAT.
+available. Use ext4 for those operations. The Text Editor's durable save has not
+been qualified on FAT here.
 
 Both formats are nonjournalled. They use dirty indicators and fail closed after
 uncertain I/O completion; the implementation does not promise power-loss atomic
@@ -35,7 +36,8 @@ See the Kernel FAT provider documentation for geometry and allocation limits.
 
 ## Native integration test
 
-With a Release distribution image and an explicit exported Kernel SDK, run:
+Use a release-mode maintenance build with the archive root, `posix-check`
+and a matching exported Kernel SDK. A product desktop requires ext4.
 
 ```sh
 python3 -B scripts/test_fat_media.py --arch x86_64 \

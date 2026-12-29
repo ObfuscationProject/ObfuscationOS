@@ -12,7 +12,7 @@ and scene-aware display presentation. Every connection uses CONNECT version 3
 and the same 56-byte event, including the full 64-bit field. A version
 mismatch fails startup. Native desktop and window compositor build manifests
 record `kernel_sdk_abi` and `window_version`. Admission requires the two
-integer values 107 and 3. Direct input remains available without a running engine.
+integer values 108 and 3. Direct input remains available without a running engine.
 
 `sessiond` starts the engine as a member of the session it belongs to, with
 the shell and the user's programs ([Native windows](SEAT_SESSION.md#native-windows)).

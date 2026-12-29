@@ -1,5 +1,9 @@
 # Ordinary-directory journalled chmod
 
+The SDK30 results below predate the current durable root.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 This bounded extension uses the immutable `maintained_noatime` side-mount
 policy and exact Kernel SDK ABI30 artifacts. It adds allocated ordinary
 directories to checked chmod. Root inode2, reserved inodes, symlinks, namespace
@@ -70,7 +74,7 @@ pass 373,338 user checks, 120 directory changes,
 Conditional clock-boundary assertions make the C check count timing-dependent;
 each exact execution record retains its observed count. The existing regular-file
 probe also passes on the repaired x86 SDK. Five ordinary distro links and ten
-boots preserve the four distribution profiles and the existing default root.
+boots covered the four distribution profiles of that release and its default root.
 
 The separate [interruption and recovery campaign](NATIVE_JOURNALLED_DIRECTORY_RECOVERY.md)
 qualifies sixty software completion boundaries, 120 native recovery/clean boots

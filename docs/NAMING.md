@@ -53,9 +53,9 @@ Members, each with the HarmonyOS name it parodies:
 
 | id | Name (zh / en) | HarmonyOS counterpart | Shown |
 | --- | --- | --- | --- |
-| okgui | 葫芦UI / LArkUI | 方舟UI框架 / ArkUI | not yet (About) |
-| toolchain | 葫芦编译器 / LArk Compiler | 方舟编译器 / ArkCompiler | not yet (About) |
-| kernel | 哄蒙内核 / Obfuscation Kernel | 鸿蒙内核 / HarmonyOS kernel | not yet (About, boot) |
+| okgui | 葫芦UI / LArkUI | 方舟UI框架 / ArkUI | Registry entry |
+| toolchain | 葫芦编译器 / LArk Compiler | 方舟编译器 / ArkCompiler | Registry entry |
+| kernel | 哄蒙内核 / Obfuscation Kernel | 鸿蒙内核 / HarmonyOS kernel | Registry entry |
 
 A future component whose counterpart carries one of these roots takes ours
 (ArkTS, ArkData, ArkWeb; 鸿蒙智联, 鸿蒙灵犀), and only when it exists. The
@@ -74,11 +74,10 @@ are the proper name and the plain fields its description. A plain-only
 `app` (the desktop or Disks) repeats its plain name in the name fields, so it reads
 the same in both modes; the parser needs no special case. okgui reads it
 (`gui_display_name`, `gui_display_name_as`, `gui_display_description`,
-`gui_name_kind_of`; lib/gui/names.c); the compositor's window titles, a
-future panel and About show what the clients ask for. Components owned by
-other branches (the desktop, installer, lock screen, greeter) have
-entries here and consume them when their owners wire them in.
-The English fun names are provisional; changing one is a data edit.
+`gui_name_kind_of`; lib/gui/names.c). The panel and launcher
+resolve system names through this registry. The greeter uses it for the
+lock screen. The Installer and About windows use their own app entries.
+An entry alone does not imply a window or a launcher.
 
 ## Store applications
 
@@ -91,19 +90,23 @@ window app ID never select a system name. Only image entries use
 
 ## Settings
 
-`/etc/okgui/settings.conf` (`$OKGUI_SETTINGS` in tests), `key = value`:
+The system file is `/etc/okgui/settings.conf`. Ordinary users overlay
+`$HOME/.config/okgui/settings.conf` and write there. Root writes the system
+file. Tests can select a single file with `$OKGUI_SETTINGS`. Each setting
+uses `key = value`.
 
 - `names = plain | fun`: plain is the default, also when the file is
-  absent (a fresh install has none). `fun` swaps every `app` name for its
+  absent. `fun` swaps every `app` name for its
   fun name; `platform` names do not change;
 - `locale = zh | en`: absent, the system's file decides, then `$LANG` (`zh*` is
   zh, else en). Settings calls that "Auto".
 
 The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
 selected by default; its own title follows the choice at once ("Settings",
-or "Upsettings" with fun names). `desktop-settings names plain|fun`,
-`desktop-settings locale zh|en|auto` and `desktop-settings show` do the same
-from the command line. Each action changes only the selected key. Both
+or "Upsettings" with fun names). `desktop-settings names plain|fun` and
+`desktop-settings locale zh|en|auto` change one setting at a time.
+`desktop-settings show` prints the settings and `desktop-settings name ID`
+reports the resolved name of one registry entry. Both
 writers take an exclusive `flock` on the persistent sibling `settings.conf.lock`
 before reading the current file. The native desktop also uses this lock
 to apply an individual shortcut, accessibility, desktop count or pin
@@ -117,10 +120,8 @@ file, publishes with a hard link for a new name or a checked rename for an
 existing file, then syncs the directory. The window reports a conflict if a
 program that ignores the lock changed the destination during the write. A
 check followed by a rename cannot exclude interference by foreign programs.
-Other
-applications read the settings when they start: a running window keeps its
-title until it is restarted. `desktop-settings name ID` prints a name as the
-current settings resolve it, with its kind.
+The panel follows changes. Reopen other applications to pick up the new
+language and names.
 
 ## Platform names
 
@@ -141,20 +142,20 @@ current settings resolve it, with its kind.
 | desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0010). |
 | installer | app | 安装器 / Installer | 装机 / Setup | 装机 ("install a machine") also reads 装, "put on an act"; "Setup" is both the installer and a set-up (a frame job). |
 | recovery | app | 恢复模式 / Recovery | 回魂模式 / Reincarnation | 回魂 ("the soul returns") shares 回 with 恢复; "Reincarnation": recovery brings a broken system back in a new body. |
-| pkg | app | 软件包管理器 / Package Manager | 包治百病 / Packacea | Proposed for the owner’s decision. 包治百病 means “cures every ill” and begins with 包 (package). Packacea combines package and panacea. |
+| pkg | app | 软件包管理器 / Package Manager | 包治百病 / Packacea | 包治百病 means “cures every ill” and begins with 包 (package). Packacea combines package and panacea. |
 | repo | app | 软件仓库 / Repository | 藏库 / Stash | 藏库 ("hidden store") for 仓库; "Stash": where the goods are kept, out of sight. |
 | lockscreen | app | 锁屏 / Lock Screen | 障眼屏 / Mock Screen | 障眼 ("a blind, sleight of hand") + 屏 for 锁屏; "Mock Screen" rhymes with lock screen. |
 | shutdown | app | 关机 / Shut Down | 装死 / Play Dead | 装死 ("play dead") with the 装 of 哄蒙's play-acting, for 关机; "Play Dead" says the same. |
 | terminal | app | 终端 / Terminal | 超级装端 / Fauxminal | 超级终端 (HyperTerminal) with 装, "to put on airs"; "Fauxminal" = faux + terminal. |
 | editor | app | 文本编辑器 / Text Editor | 被忘录 / Forgetpad | 备忘录 (memo) turned into 被忘录, "a record of what was forgotten"; "Forgetpad" = forget + notepad. |
 | files | app | 文件管理器 / Files | 文件瞒家 / Fibs | 文件管家 (file butler) with 瞒, "to hide"; "Fibs" is "files" with small lies in it. |
-| about | app | 关于 / About | 关羽 / About Time | Proposed. 关羽 sounds like 关于. “About Time” plays on the window title. |
+| about | app | 关于 / About | 关羽 / About Time | 关羽 sounds like 关于. “About Time” plays on the window title. |
 | help | app | 帮助 / Help | 帮帮忙 / Help Desk | 帮帮忙 asks for a hand. The desktop has its own help desk. |
 | settings | app | 设置 / Settings | 空治中心 / Upsettings | 控制中心 (control centre) as 空治, "rule by nothing"; "Upsettings": settings that upset. |
 | tasks | app | 任务管理器 / Task Manager | 任误管理器 / Task Mangler | 任务管理器 with 误, "mistake"; "Task Mangler" for Task Manager. |
-| calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | Proposed, awaiting the owner’s decision. 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |
-| screenshot | app | 截图 / Screenshot | 截胡 / Screen Snatch | Proposed for the owner’s decision. 截胡 means snatching a win in mahjong and shares 截 with 截图. Screen Snatch plays on grabbing a screen. |
-| viewer | app | 图片查看器 / Picture Viewer | 图谋不轨 / Picture Fewer | **Proposed, awaiting the owner's decision.** 图 (picture) starts 图谋不轨 (up to no good). “Fewer” rhymes with “Viewer” and promises fewer pictures. |
+| calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |
+| screenshot | app | 截图 / Screenshot | 截胡 / Screen Snatch | 截胡 means snatching a win in mahjong and shares 截 with 截图. Screen Snatch plays on grabbing a screen. |
+| viewer | app | 图片查看器 / Picture Viewer | 图谋不轨 / Picture Fewer | 图 (picture) starts 图谋不轨 (up to no good). “Fewer” rhymes with “Viewer” and promises fewer pictures. |
 | logs | app | 日志 / Logs | 小呓 / Sleeptalk | 呓, talking in one's sleep: what the system mutters while it runs; "Sleeptalk" likewise. |
 | statusbar | app | 状态栏 / Status Bar | 装态栏 / Status Bluff | 状态栏 with 装, "to pretend"; "Status Bluff" for Status Bar. |
 | greeter | app | 欢迎 / Welcome | 哄迎 / Welcon | 欢迎 (welcome) with 哄, the coaxing of 哄蒙; "Welcon" = welcome + con. |
@@ -163,9 +164,9 @@ current settings resolve it, with its kind.
 Each language puns on its own plain name, so the plain name still shows
 through the joke.
 
-## In this branch
+## Window titles and checks
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg, wldisks and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlabout, wlviewer, wlpkg, wldisks, wltasks, wlinstall and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:

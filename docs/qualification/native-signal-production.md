@@ -1,12 +1,15 @@
 # Ordinary signal qualification
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 `tools/qualify_native_signal_production.py` builds a fresh OS consumer using an
 explicit exported Kernel SDK. It never opens or compiles a Kernel checkout.
 The admitted service is SDK31 `native_signal_profile=bounded-bootcpu-v1`, with
 the canonical `OK_NATIVE_SIGNAL_RUNTIME` definition and no private signal
 fixture. Both ordinary Debug and Release are supported across all ten Kernel
-architecture profiles. This qualification does not expand the four-architecture
-distribution support matrix.
+architecture profiles. The current distribution also covers all ten.
 
 The runner reuses the unchanged static-musl programs `native_child_exit.c`
 and `native_child_exit_pressure.c`, one selected program per fresh qualification.

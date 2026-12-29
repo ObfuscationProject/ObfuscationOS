@@ -12,8 +12,9 @@ The [installation image](INSTALLING.md) creates a temporary, passwordless
 live session with UID 1000. Only the greeter can request this identity,
 and sessiond requires the installation kernel's root-owned RAM marker.
 When that desktop is shown, sessiond starts the unprivileged installer in
-the same job. On installed desktops it also passes the saved time zone
-and keyboard selection to graphical processes.
+the same job. When the saved setup record is present, sessiond sets
+`TZ` for graphical processes and `OK_KEYBOARD=gb` for UK keys.
+See [time settings](time-service.md) for the separate panel override.
 
 ## What the kernel gives and what it does not
 

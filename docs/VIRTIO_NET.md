@@ -7,6 +7,12 @@ mips, mips64 and ppc. The Ethernet queue, DMA ownership ledger, frame bounds,
 restart and error retirement logic is shared without a runtime virtual
 interface.
 
+The desktop network service configures one interface, `eth0`. The
+optional [wired PCI drivers](qualification/WIRED_NICS.md) are disabled
+by default. Adding a second card does not provide a second managed link.
+See [network settings](qualification/astra-net6os.md) for persistent
+configuration and the difference between carrier and address state.
+
 PCI discovery scans bus zero, slots 0–31 and functions 0–7 through the kernel's
 serialized configuration service. The driver
 requires a Virtio net ID, an explicit mapped memory BAR window, valid and

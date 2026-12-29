@@ -1,5 +1,9 @@
 # Private automatic SIGPIPE guest
 
+The guest procedure below belongs to the original signal tests.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 The SDK-only `pipe-sigpipe-signals` probe exercises automatic caller-thread
 SIGPIPE from scalar write and writev. Raw and musl calls, restart off/on and
 immediate/resumed completion run on all ten native profiles. ARM and Thumb traps

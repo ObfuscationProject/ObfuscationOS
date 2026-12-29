@@ -1,6 +1,9 @@
 # Kernel SDK33 designated init contract
 
-The current distribution requires `abi_version=33` and
+Current builds require `native_init_profile=designated-pid1-native-linux-adoption-v2`
+and [module ABI 108](README.md#using-an-old-test-recipe).
+
+The SDK33 distribution required `abi_version=33` and
 `native_init_profile=designated-pid1-adoption-v1` in each architecture- and
 mode-specific Kernel SDK manifest. The Kernel module ABI constant is 33. The
 producer checks its exported scheduler and module declarations before publishing

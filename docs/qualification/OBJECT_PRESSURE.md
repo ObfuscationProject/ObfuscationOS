@@ -1,6 +1,6 @@
 # Actual userland object-pressure qualification
 
-`tools/qualify_object_pressure.py` freezes OS sources, admits explicit SDK33,
+`tools/qualify_object_pressure.py` freezes OS sources, checks the explicit SDK,
 compiler, QEMU and musl manifests, and builds a fresh SDK-only consumer. It does
 not read or build a Kernel checkout. It preserves inputs, compiler-emitted probe
 headers, outputs, exact commands, serial and scratch ext4 images. A failed guest
@@ -22,7 +22,7 @@ The command requires explicit paths and SHA256 values (see `run --help`). Use
 `freeze --output PATH` first. Output directories must be new and outside the
 mutable OS sources. All ten architectures and both SDK modes are admitted; each
 row still needs the matching exported producer SDK and static musl mode. A
-historical SDK23 result does not qualify an SDK33 row; each row needs its own
+result on an older SDK does not qualify a new export. Each row needs its own
 bounded guest and offline filesystem receipt.
 The PPC guest uses the admitted `e500v2_v22` reference CPU with one serialized
 TCG thread; the default ppce500 CPU does not establish the private CPU contract.

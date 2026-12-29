@@ -106,7 +106,8 @@ interrupted present gets no frame acknowledgement from a stale vblank.
 
 ## Settings
 
-ABI 102 gives the compositor only the number of the shown desktop.
+The compositor uses the shown desktop number and a separate owner
+registration from the session manager.
 It opens the control sockets even at the greeter. Without a registered
 owner it applies the machine preference but refuses Settings connections.
 The fixture can still supply `--user-desktop ID UID` at startup.
@@ -343,7 +344,9 @@ status. This fixture stays out of product images and application headers.
 
 ## Limits
 
-- One display, up to eight modes. A mode change cancels the pending flip,
+- One logical desktop with up to four displays and up to eight modes per
+  display. Additional outputs mirror the primary unless `--display` selects
+  just one device. A mode change cancels the pending flip,
   replaces the scanout buffer, updates SET_SCREEN and repaints. If the new
   size cannot be admitted, a smaller one is tried.
 - A process may have 128 windows and half of its desktop's picture memory. A

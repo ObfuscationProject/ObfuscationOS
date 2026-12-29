@@ -1,5 +1,9 @@
 # Checked chmod on a maintained journal mount
 
+The SDK30 results below predate the current durable root.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
 This is a bounded M4 integration slice, not a writable workstation root or a
 completed ext4/POSIX implementation. It uses exported Kernel SDK ABI30 artifacts.
 The distribution build never compiles Kernel sources.
@@ -65,7 +69,7 @@ publication; the committed inode must recover afterward.
 
 Hosted models, parser corruption controls, native OS execution, Linux execution
 and physical/manual acceptance are separate evidence layers. The native harness
-can qualify all ten Kernel profiles; this does not expand the distribution's
-four supported userland profiles. M11 physical and M12 manual acceptance remain
+covered all ten kernel profiles. At that point four had distribution
+userland builds. M11 physical and M12 manual acceptance remain
 deferred. Additional filesystem operations, general allocation/cache coherence,
-default-root adoption and broader ext4 feature profiles remain separate work.
+and broader ext4 feature profiles were outside this test.

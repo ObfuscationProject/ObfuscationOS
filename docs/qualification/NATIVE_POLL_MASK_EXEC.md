@@ -1,6 +1,10 @@
 # Temporary signal masks across exec
 
-`tools/qualify_native_poll_mask_exec.py` consumes an explicit architecture/mode
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original `tools/qualify_native_poll_mask_exec.py` used a matching
 SDK29 artifact and pinned musl sysroot. It never compiles kernel source. The
 private Debug signal fixture is required; production signal behavior is not
 enabled by this probe. All ten architecture profiles remain in the runner.

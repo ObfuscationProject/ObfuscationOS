@@ -21,6 +21,28 @@ Review focuses the confirmation field. Until the name matches, the install
 button is disabled and skipped by Tab. Free space creates a GPT partition.
 On the installed image only the greeter can save first-start choices.
 
+## Launcher commands
+
+These are the ordinary image entries under `apps/gui/entries`. Both
+backends use the same program names. The launcher starts them in the
+account's home directory. The live image adds Installer.
+
+| Plain name | Command |
+| --- | --- |
+| Terminal | `/bin/wlterm` |
+| Files | `/bin/wlfiles .` |
+| Text Editor | `/bin/wledit notes.txt` |
+| Settings | `/bin/wlsettings` |
+| Task Manager | `/bin/wltasks` |
+| Logs | `/bin/wllogs` |
+| Calculator | `/bin/wlcalc` |
+| Screenshot | `/bin/wlshot` |
+| Picture Viewer | `/bin/wlviewer /usr/share/desktop-apps/ridge.ppm` |
+| Disks | `/bin/wldisks` |
+| Package Manager | `/bin/wlpkg` |
+| About | `/bin/wlabout` |
+| Help | `/bin/wledit --guide` |
+
 ## Processes
 
 ```
@@ -216,7 +238,7 @@ built for another ABI, `tools/desktop/runtime/popcount.c` supplies the two
 popcount helpers HarfBuzz's sets use.
 
 Fonts: `/usr/share/fonts/okgui/NotoSans-Regular-subset.ttf` and
-`NotoSansMonoCJKsc-subset.otf` (names within the kernel's 31-byte path
+`NotoSansMonoCJKsc-subset.otf` (names within the desktop stager's 31-byte path
 component limit), licences under `/usr/share/licenses`, sample text under
 `/usr/share/desktop-apps`. HarfBuzz positions glyphs in its own OpenType
 tables at a 26.6 scale. The pen, horizontal positions and rounding use
@@ -321,6 +343,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   selection. A paste sends line ends as Return and, when the program set
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
+- On native windows Ctrl+Shift+P toggles **Private input**. This keeps
+  keystrokes away from the input method. The setting is inherited by
+  a new tab. See [terminal input](NATIVE_IME.md).
 - Ctrl+Shift+F or a right click in the grid opens Find. It starts with
   the newest match in the retained history and current screen. Search
   joins soft wraps using the same rules as Copy. It scrolls to and selects
@@ -374,8 +399,8 @@ records and frames are replayed. The window never reports keys.
 
 Disks shows each disk above its numbered partitions. The bar uses physical
 offsets, with gaps for unused space. Select a row with the arrow keys and use
-Tab and Enter for the actions. The disk row offers Eject and New table.
-Partition rows offer formatting. Mount and Unmount follow the volume.
+Tab and Enter for the actions. The disk row offers **Eject** and **New table…**.
+Partition rows offer **FAT32**, **exFAT** and **ext4**. Mount and Unmount follow the volume.
 A dash means that a fact was unavailable. Refresh checks the boot disks
 and follows the same disk name and partition number if still present.
 Connect USB storage before boot. Reconnecting a disk does not restore
@@ -393,26 +418,21 @@ Reference pictures from the AppKit model show the [partition view](design/disks/
 and [confirmation in Chinese](design/disks/disks-review-zh.png).
 Run the hosted `disk_pictures FONT_DIR OUTPUT_DIR` to regenerate them.
 
-### Files sidebar hook
+### Open a mounted volume in Files
 
-The current Files implementation has no independent sidebar extension.
-In `apps/gui/files/main.c`, add an asynchronous inventory request to the
-`files_io` worker in `files.h`. Link `apps/disks/client.c` and `protocol.c`.
-Start a zeroed `disk_request` with `.magic = DISK_MAGIC` and `.action = DISK_LIST`
-using `disk_start`. Consume `disk_next` until a final result, then `disk_close`.
-Keep `DISK_ROW` records with `DISK_REMOVABLE`, grouped by `name`, and publish
-the list only after `DISK_OK`. In `files.c`, open a mounted row using
-`files_chdir(app, row.mount)`. Leave the volume and release directory watches
-before eject. For a mounted row, send `DISK_UNMOUNT` with its name, part and
-review. On success list again, then send `DISK_EJECT` with the fresh disk
-row's name, review and part zero. Check `disk_allowed` for button state.
-Refresh after each result and display failures with `disk_message`.
+Use Disks for Mount, Unmount and Eject. In Files, press Ctrl+L and enter
+the mount path shown by Disks. Leave that folder before unmounting.
+
+The [Files sidebar](#wlfiles-appsguifiles) lists places you can open. It has
+no disk controls.
 
 ## wlabout (apps/gui/about)
 
 About presents the same three lines as the console `about` command, followed
 by the lines of `/etc/os-release` in a scrollable list and a Done button.
-The console command still writes the original text to standard output.
+The first line is fixed at `ObfuscationOS / 0.1 development` in
+`apps/about/content.h`. Read the release fields below it for the image
+version. The console command prints only the three fixed lines.
 The historical About screenshot in `docs/gui` is a separate fixture.
 
 ## wlcalc (apps/gui/calc)
@@ -702,8 +722,10 @@ with a 560 by 420 content area. Native windows and Wayland build the same
 application. The [launcher guide](RUNNING_THE_DESKTOP.md#quick-guide) lists
 the keyboard commands in both desktop languages.
 
-The sidebar contains Home, Trash, the root disk, existing local places
-under Home, mount directories and local disks reported in /proc/mounts.
+The sidebar starts with Home, Trash and `/`. It adds existing Desktop,
+Documents, Downloads, Pictures, Music and Videos folders under Home,
+then `/mnt` and `/media` where available. The worker also reads
+`/proc/mounts` for selected filesystem types.
 Tab visits controls, the arrows move the cursor and Enter opens an item.
 Ctrl+1 selects the list, Ctrl+2 the icon grid. The grid requests visible
 pictures on a separate worker. It caches up to 32 thumbnails of at most
@@ -716,8 +738,8 @@ bytes under the cursor, without following links.
 Shift extends selection, Ctrl+click toggles items and Ctrl+A selects all.
 Ctrl+arrows move the cursor independently and Space marks items.
 Double-click opens. Drag to a folder, Up or a sidebar place to move.
-Holding Ctrl at drop copies. Both window backends expose text clipboards
-only. The file selection for Ctrl+C, Ctrl+X and Ctrl+V stays in the
+Holding Ctrl at drop copies. Screenshot can put PNG data on the native
+clipboard. The file selection for Ctrl+C, Ctrl+X and Ctrl+V stays in the
 current window and carries source paths and file identities.
 
 Ctrl+N focuses the name field. F2 renames, F7 makes a folder and F5 and
@@ -965,7 +987,7 @@ another process counts in both).
   The selection shows the parent PID, threads, open descriptor count and start
   time since boot. Only the selected PID incurs directory and I/O reads on
   the next sample. Per-process disk bytes require the read_bytes and
-  write_bytes fields of PID/io. SDK 107 lacks these fields.
+  write_bytes fields in `/proc/PID/io`. Without them the figures are unavailable.
 - Ctrl+P asks to stop or continue the selected process. The safe answer
   has focus. Root processes have an additional warning.
 - Ctrl+S switches to [services](native-init.md). Choose a service with the
@@ -1018,7 +1040,7 @@ draws them. Plain names are the default (decision 0009): a fresh install,
 with no settings file, shows "Terminal", "Settings", "Logs". The Settings
 window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
 and the language on segmented toggles, saving each change at once;
-`desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
+`desktop-settings names plain|fun` and `desktop-settings locale zh|en|auto` do the same from
 the command line. Both replace the user's settings file durably
 (`gui_settings_set`, one key per action, for root the system's `/etc/okgui/settings.conf`, for
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
@@ -1329,10 +1351,10 @@ image. For the default desktop, follow [the native build](RUNNING_THE_DESKTOP.md
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
                                                              # wayland, wayland-protocols, pixman, busybox,
-                                                             # unihan, jieba, vim, ncurses
+                                                             # unihan, jieba, vim, ncurses, libxkbcommon, xkeyboard-config
 xmake port-build --name=vim --arch=A --mode=debug --archives=ARCHIVES --musl-build=MUSL --toolchain=TC --out=VIM
 xmake desktop-fonts --archives=ARCHIVES --out=FONTS
-xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
+xmake desktop-build --backend=wayland --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
     [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
     --fonts=FONTS --fonts-manifest-sha256=$(sha256sum FONTS/manifest.json | cut -d' ' -f1) --out=DESKTOP
 xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
@@ -1341,7 +1363,7 @@ xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
     --compositor_build=COMPOSITOR --compositor_manifest_sha256=HEX \
     --desktop_backend=wayland --desktop_build=DESKTOP --desktop_manifest_sha256=HEX
 xmake -y -b distro_image && xmake -y -b rootfs-ext4
-python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
+python3 tools/build_desktop.py host --backend wayland --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
 python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \
     --rootfs build/A/debug/rootfs.ext4.img --reference REFERENCE --out OUT [--native-profile]
 python3 scripts/test_input_method.py ...   # the same arguments: Chinese typed in wledit, saved, a power cut

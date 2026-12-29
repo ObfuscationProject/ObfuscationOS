@@ -104,7 +104,7 @@ and `terminal_reboot_backend` (the OS `tools/kernel_sdk.py`
 | mips, mips64 | malta | reset: the Malta FPGA SOFTRES register (0x1f000500, write 0x42); poweroff: PIIX4 PM S5 through the Malta ISA I/O window | a Malta board backend (both registers) |
 | ppc | ppce500 (`--native-profile`) | reset: GUTS RSTCR (CCSR + 0xe00b0, HRESET_REQ); poweroff: the MPC8XXX GPIO line QEMU wires to its `gpio-pwr` device (device-tree `gpio-poweroff`) | a GUTS/GPIO backend and the CCSR mapping it needs |
 
-## Other kernel interfaces still missing
+## Other gaps observed in round 1
 
 The persistent-sync entry, the `OK_SYS_LOAD_MODULE` credential check of the
 devfs entry and the shutdown backends above are closed on the round-2 kernel
@@ -128,14 +128,15 @@ event channel, devfs chmod/chown and the stat device number).
   no user-space attach; `OK_SYS_LOAD_MODULE` has no credential check
   ([DEVICE_MANAGER](../DEVICE_MANAGER.md)).
 
-## Not done in this worktree
+## Scope and subsequent changes
 
-- `login` (WT2.2) does not register sessions with sessiond yet; sessions come
-  from `sessionctl launch` (the login executable is part of the console-login
-  product's exact admission inventory).
-- The console-login product still runs the okcrt `resolved`; netd is
-  supervised in the net-services fixture manifest (`config/services-net.conf`),
-  not in the product manifest.
+Console login now registers sessions with sessiond. The login manifest
+includes resolved. Only the console-only desktop tree can add netd
+to that manifest. The native console-login product has a fixed inventory.
+See [sessions](../SEAT_SESSION.md) and [services](../PERSISTENT_SERVICES.md).
+
+This worktree did not cover the following checks.
+
 - Per-service stdout/stderr collection into logd.
 - Release-mode guests, SMP beyond the devd CPU hotplug run, physical
   machines.

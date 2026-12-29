@@ -1,10 +1,10 @@
 # Kernel SDK32 designated init contract
 
-This records the historical SDK32 boundary. Current builds require the
-[SDK33 init contract](KERNEL_SDK33_INIT.md); this page does not authorize
-mixing SDK32 artifacts into an SDK33 consumer.
+This records the historical SDK32 boundary. The
+[SDK33 init contract](KERNEL_SDK33_INIT.md) followed it. Current builds
+require [a matching SDK](README.md#using-an-old-test-recipe).
 
-This isolated successor requires `abi_version=32` and
+The SDK32 consumer required `abi_version=32` and
 `native_init_profile=designated-pid1-adoption-v1` in each architecture- and
 mode-specific Kernel SDK manifest. The Kernel module ABI constant is 32. The
 producer checks its exported scheduler and module declarations before publishing

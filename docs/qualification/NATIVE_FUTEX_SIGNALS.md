@@ -1,6 +1,10 @@
 # Native FUTEX_WAIT signal fixture
 
-`tools/qualify_native_futex_signal.py` consumes an explicitly pinned SDK29 Debug
+This describes the original SDK29 probe.
+The retained guest tool still checks for ABI 31. See the
+[conflicting SDK checks](README.md#using-an-old-test-recipe) before using it.
+
+The original `tools/qualify_native_futex_signal.py` used a pinned SDK29 Debug
 export, musl build, compiler, QEMU executable and complete OS source inventory.
 It builds the OS consumer and one static guest through xmake, retains all inputs,
 packages ext4, runs a native pipeline, two complete guest commands and another

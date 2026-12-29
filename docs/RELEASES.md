@@ -10,6 +10,13 @@ corresponding BusyBox source.
 | `ObfuscationOS-VERSION-sources.tar` | Git archives of both recorded commits and the pinned upstream archives under `ports/` |
 | `SHA256SUMS` | SHA-256 of the source tar and each selected ZIP |
 
+Each ZIP starts the desktop directly in QEMU. The 256 MiB `disk.img`
+is a writable journalled ext4 system disk. The kernel is separate.
+Keep the pair together. The launchers require graphical QEMU 8.2 or
+later, 9.1 or later on loongarch64 and 10.2 or later on ppc. See the
+[first start guide](USER_GUIDE.md#start-the-release). The
+[live installer](INSTALLING.md) is a separate build.
+
 ## Make the images
 
 Use clean committed trees. Export a release Kernel SDK in the kernel project

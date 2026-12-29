@@ -3,9 +3,9 @@
 For the live installation image and first start, see
 [Installing ObfuscationOS](INSTALLING.md).
 
-This page takes a checkout to a desktop in a QEMU window. Every architecture
-works the same way; `x86_64` is the example. The first build takes some
-minutes for BusyBox, Vim and the graphics libraries. Later builds reuse
+This example builds the native desktop for x86_64 and starts it in QEMU.
+Use the matching architecture, SDK, compiler and build mode for each
+of the ten profiles. Later builds can reuse
 unchanged inputs. For first-frame timings, memory accounting and a
 128 MiB release run, see [Measuring startup](STARTUP.md).
 
@@ -53,8 +53,11 @@ python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/m
   --toolchain $TOOLCHAIN --out $D/net
 ```
 
-ppc also needs `--ppc-clang=/usr/lib/llvm-18/bin/clang`, and mips64 a soft-float
-library ([COMPOSITOR](COMPOSITOR.md#ports)), for every one of these builds.
+For ppc follow the [toolchain notes](CI.md#optional-store) and use the
+pinned Clang frontend for the target builds. For mips64 build the
+[binary128 supplement](qualification/MIPS64_COMPILER_RUNTIME.md)
+and pass `--softfp-build` and `--softfp-manifest-sha256` to the builds
+that link it. See [compositor ports](COMPOSITOR.md#ports).
 
 Rebuild the compositor and desktop when their recorded inputs change.
 A new manifest pin alone cannot admit stale inputs. The graphical image
@@ -65,7 +68,8 @@ Supply BusyBox and Vim together. Omit the compositor and desktop builds
 for a serial login with the same shell tools and editor.
 
 ```sh
-xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
+xmake f -y -a x86_64 -m debug --kernel_sdk="$SDK" --desktop_backend=native \
+  --systoolchain_dir="$TOOLCHAIN" \
   --vim_build=$D/vim --vim_manifest_sha256=$(pin vim) \
   --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
   --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
@@ -79,8 +83,10 @@ xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
 xmake qemu-desktop
 ```
 
-This links the boot image against the SDK, builds the root disk as needed
-and opens the machine in a window at 1024x768. Use `--size=800x600` for a smaller window or choose
+This task needs the toolchain directory and the BusyBox, Vim, compositor
+and desktop builds above. It builds `distro_image` and `rootfs-desktop`
+and starts QEMU with SDL at 1024x768. Use `--display=gtk` for GTK.
+Use `--size=800x600` for a smaller window or choose
 1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
 640x480 before its window is sized, which starts the guest at 1024x768.
 The pointer follows yours without being captured.
@@ -118,8 +124,21 @@ On a [PCI profile](STORAGE.md), select `--storage=nvme` or
 Virtio remains the default. The Python runner accepts additional snapshot
 disks with `--extra-disk ahci=FILE` or `--extra-disk nvme=FILE`.
 
-The network needs a QEMU with user networking. The packaged QEMU has none, and
-the machine says at the start that it has no network. If the host has another
+For a USB test on x86_64, set `QEMU` to the executable path and `STICK`
+to a raw disk image. Run this after the first launch and a clean shutdown.
+
+```sh
+B=build/x86_64/debug
+python3 -B scripts/qemu_desktop.py --arch x86_64 --qemu "$QEMU" \
+  --kernel "$B/distro/kernel.bin" --rootfs "$B/rootfs.desktop.img" \
+  --disk "$B/desktop-disk.img" --usb-storage "$STICK"
+```
+
+Changes to the USB image disappear when QEMU exits. See
+[using a stick](USER_GUIDE.md#use-a-data-stick).
+
+The network needs a QEMU with user networking. If it is missing, the
+launcher reports that the machine is offline. If the host has another
 QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
 
 Sound is opt-in. Both `xmake qemu-desktop` and `xmake qemu-distro` take
@@ -151,40 +170,42 @@ console switches to the login prompt automatically.
 
 ## Use
 
-1. **First start** lets you choose the language, US or UK keyboard, time zone
-   and wallpaper. To create an account, enter a name and a password twice. This
-   is the account you work with; its files are in `/home/NAME`. The same start
-   makes the administrator, `root`, with the same password. The
-   name takes 1–31 characters. Start with a-z or _ and continue with
-   a-z, 0-9, _ or -. Passwords use 1–128 ASCII
-   characters, without pinyin. Ctrl+U clears the field. The button at the
-   lower left switches the screen between English and Chinese. The language of
-   this first form becomes the system's.
+1. **First start** on a fresh desktop image opens **Create your account**.
+   After an [installation](INSTALLING.md) there are extra choices for
+   language, keyboard, time zone, wallpaper and networking. Enter a name
+   and a password twice. Your files go in `/home/NAME`. The administrator,
+   `root`, starts with the same password. Names take 1–31 characters.
+   Start with `a-z` or `_` and continue with `a-z`, `0-9`, `_` or `-`.
+   Avoid `root`, `display`, `greeter` and `audio`. Passwords take 1–128 printable
+   ASCII characters, without pinyin. Ctrl+U clears the field. The button at
+   the lower left of the usual account form switches between English and
+   Chinese. The initial choice sets the system language.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer, Package Manager, About and Help. Click **← Previous** or **Next →**, scroll
-   or use Page Up and Page Down to change pages. Click an entry or choose
+   Picture Viewer, Disks, Package Manager, About and Help. Use the page buttons,
+   scroll or use Page Up and Page Down to change pages. Click an entry or choose
    one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
    the button of the front window minimises it.
-3. **At the panel's right** are the input method, the network, the clock and the
+3. **At the panel’s right** are the input method, the network, the clock and the
    power button, which locks, logs out, restarts or shuts down. Log out, restart
    and shut down ask first, and there Enter alone means *Cancel*.
 4. **Chinese**: Ctrl+Space switches the input method to pinyin and back. Type
-   the syllables, take the first candidate with Space or another by its number,
+   the syllables, take the highlighted candidate with Space or another by its number,
    turn the page with Page Up and Page Down. The engine learns what is chosen.
 5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
    Ctrl+Shift+V. Double-click selects a word.
 6. **Pictures**: open one in Files. PNG, JPEG, GIF, BMP, PGM and PPM files open
-   in Picture Viewer whatever their name, up to 16 MiB and 64 million pixels.
+   in Picture Viewer whatever their name, up to 16 MiB and 67,108,864 pixels.
+   Each side can have up to 16,384 pixels. Large pictures are scaled down.
    The wheel zooms at the pointer, dragging moves, Page Up and Page Down show
    the folder's other pictures, R rotates the view, F fits, 1 is actual size.
 7. **A program that hangs** may still be saving a file. Wait, then select it
    in Task Manager and choose **End task**. Confirm the name. Use **Force end**
    only if you can afford to lose unsaved changes.
-8. **Shut down from the panel.** The machine writes everything to its disk and
-   the window closes. Closing the window is like pulling the plug: the file system
-   recovers, but what was not saved is lost.
+8. **Shut down from the panel.** Save work first. Choose **Ask to close**
+   if offered. Check for unsaved work before forcing any program to exit.
+   Wait for shutdown. Closing the QEMU window cuts power.
 
 Language, wallpaper and the style of the programs' names are in Settings and
 hold for your account. The lock screen follows those choices. The login
@@ -223,62 +244,62 @@ Page Down and Page Up scroll. Ctrl+F finds. Ctrl+Q closes.
 
 1 / First start
 
-Choose language, US/UK keys, zone, wallpaper and wired DHCP or Skip
-network.
+After installing, choose language, US/UK keys, time zone and background.
 
-Names (1-31) start with a-z or _. Digits and - may follow.
+Names take 1-31 characters. Start with a-z or _. Digits and - may follow.
 
-Avoid root, display, greeter and audio. Switch languages at bottom left.
+Reserved names include root, display, greeter and audio.
 
-Type password twice. Choose Create account. Home is /home/NAME.
+Type your password twice. Choose Create account.
 
-Use 1-128 printable ASCII characters. Ctrl+U clears.
+Use 1-128 printable ASCII characters. Ctrl+U clears the field.
 
-Change root's shared initial password separately.
+If asked, choose Use DHCP or Skip network.
 
-Later pick your name, type password, Log in or Unlock.
+Later select your name, type your password and choose Log in or Unlock.
 
 2 / Desktop
 
-Desktop lists apps. Page Down and Page Up scroll. Arrow then press Enter.
+Desktop lists apps. Page Down and Page Up turn pages. Use arrows and press
+Enter.
 
 Panel buttons raise or minimise windows.
 
-Native Super opens apps, Super+P panel. Tab or arrows move. Press Enter or
-Esc. Super+L locks.
+Native defaults follow. Super opens Desktop, Super+P the panel. Tab or
+arrows move. Press Enter or Esc. Super+L locks.
 
-Right-click or Shift+F10 pins apps. Panel menus sort pins, move windows
-and reopen files. Clock shows dates.
+Right-click or Shift+F10 opens pin options. Panel menus move pins and
+reopen files. Click the clock for dates.
 
 Alt+Tab previews, Shift reverses. Release Alt to switch, Esc to cancel.
 Super+D hides/restores.
 
-Click or scroll desktop numbers. Window menu offers On all desktops.
+Click desktop numbers to switch. The window menu offers On all desktops.
 
 Super+Up maximises, Super+Down restores. Drag to an edge to tile.
 
-Notifications: right-click clock (click on Wayland), Ctrl+Alt+N in apps,
-F8 in shell menus. Arrows browse 16 until logout.
+Right-click the clock (click on Wayland) for notifications. Ctrl+Alt+N in
+apps or F8 in menus also works. Arrows browse up to 16.
 
 Press Enter to reopen if offered, Delete dismisses, Esc closes. D toggles
 Do not disturb.
 
 3 / Files and text
 
-Files: double-click or press Enter to open or preview. Backspace goes up.
-Tab reaches sidebar, Alt+Home home, Ctrl+L paths.
+In Files double-click or press Enter to open. Backspace goes up. Tab
+reaches the sidebar. Alt+Home goes home. Ctrl+L edits the path.
 
 Ctrl+1 list, Ctrl+2 icons, Ctrl+S sort, Ctrl+H hidden, Ctrl+I owner,
 permissions and size, Ctrl+R refresh.
 
-Shift selects ranges. Ctrl-click or arrows then Space toggle items. Ctrl+A
-selects all. Drag to move, Ctrl at drop copies.
+Shift selects ranges. Ctrl-click toggles items. Try Ctrl and arrows then
+Space. Ctrl+A selects all. Drag to move, hold Ctrl to copy.
 
-List: Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes here. Conflicts: R
-replace, K keep both, S skip. A first for all. Esc cancels.
+Ctrl+C copies, Ctrl+X cuts, Ctrl+V pastes in this Files window. R
+replaces, K keeps both, S skips. A first applies to all. Esc cancels.
 
-Ctrl+N focuses Name. Type then F2 rename, F5 copy, F6 move or F7 new
-folder. Esc returns.
+Ctrl+N edits the name. Replace it, then F2 renames, F5 copies, F6 moves or
+F7 creates a folder.
 
 Delete twice moves to Trash. If asked to delete permanently instead, press
 Delete again or Esc to keep.
@@ -286,17 +307,16 @@ Delete again or Esc to keep.
 Ctrl+T opens Trash. Press Enter to restore, Delete twice empties forever.
 Ctrl+Z undoes rename, move or trash.
 
-Name .zip, .tar or .tar.gz and press F8 to pack selection. Shift+F8 makes
-plain ZIP. F9 extracts to a new folder (Name or archive.out). Esc closes
-preview.
+F8 packs a .zip, .tar or .tar.gz. Shift+F8 stores ZIP without compression.
+F9 extracts to a new folder. Esc closes preview.
 
 In Text Editor Ctrl+N starts a file, Ctrl+S saves, Ctrl+Shift+S saves as.
 
 Ctrl+T new tab, Ctrl+W close, Ctrl+O open. Ctrl+E lists recent files. Type
 a number to resume.
 
-Extension sets colours. During updates keep typing. Press Enter to indent.
-Ctrl+/ comments. Ctrl+Z undoes.
+You can keep typing during highlighting. Press Enter to indent. Ctrl+/
+toggles comments. Ctrl+Z undoes.
 
 4 / Terminal
 
@@ -305,28 +325,32 @@ Type pwd and press Enter for your folder, ls for files, exit to quit.
 Ctrl+Shift+C copies, Ctrl+Shift+V pastes. Text Editor uses Ctrl+C and
 Ctrl+V.
 
-Ctrl+Shift+T or middle-click opens a shell here (notice and home folder if
-gone). Ctrl+Shift+Q confirms closing active programs.
+Ctrl+Shift+T opens a shell here or in your home folder. Ctrl+Shift+Q
+closes a tab. Repeat after a warning to confirm. Native Ctrl+Shift+P
+toggles Private input.
 
-Click tabs or Ctrl+Tab in both apps. Shift reverses. Middle-click closes.
+Ctrl+Tab switches tabs in both apps. Shift reverses. Middle-click a tab to
+close it.
 
-Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click
-links for full address. Enlarge if asked.
+Hold Ctrl and scroll to zoom. Shift selects in mouse apps. Ctrl-click a
+link for its full address.
 
 Ctrl+Shift+Y copies, Esc cancels. These also approve or deny clipboard
 changes.
 
 5 / Packages
 
-Package Manager: F5 reloads. Available: Ctrl+F, select and Install.
+In Package Manager F5 reloads. Under Available use Ctrl+F, select a
+package and choose Install.
 
 Update from Updates, remove from Installed. Check names, versions and
 space.
 
-Continue with administrator password. Stop safely keeps completed changes.
+Choose Continue, type the administrator password, then Apply. Stop safely
+keeps completed changes.
 
-Check online needs network and repository. Catalogues and launchers may be
-absent.
+Check online refreshes a saved index. Update all ignores search filters.
+Some packages add commands only.
 
 In Terminal replace HOST/PATH with your repository.
 
@@ -334,51 +358,50 @@ admin pkg -r http://HOST/PATH update
 
 6 / Accounts and passwords
 
-Settings > Password: old, new twice, Change password. Unlock with new.
+Settings > Password needs your old password and the new one twice. Choose
+Change password.
 
-admin passwd root asks for admin password then new one twice.
+root starts with the first desktop user's password. Run admin passwd root
+to change it separately.
 
-Add users via :useradd at serial Login: with admin credentials.
+Add users at the serial Login: prompt with :useradd and administrator
+credentials.
 
 7 / Network
 
-Click network for IP. Releases use DHCP. Dev images may be offline.
+Click the network icon for addresses. Allow time for DHCP.
 
-Allow DHCP time. Store access may fail.
+For temporary changes open Settings > System. Use arrows and press Enter.
+Tab moves. Choose Apply.
 
-Settings > System: arrows then press Enter. Tab moves. Apply lasts until
-restart.
+Network offers DHCP, Fixed (IPv4/prefix and optional gateway) or DNS
+(blank resets).
 
-Choose DHCP, fixed IPv4/prefix (optional gateway) or IPv4 DNS (blank resets).
-Fixed stops DHCP. Reopen to check.
+Date and time uses minutes east of UTC. Sync now needs a server.
 
-Time: minutes east of UTC. Sync now checks once. Storage shows usage,
-About hardware and licences.
+Settings > Network saves for all users. Leave IPv4 blank for DHCP or
+include /prefix. Manual DNS overrides auto. Choose Save, give the
+administrator password, then Save network.
 
-Settings > Network lists addresses, routers and DNS. Save with admin
-password for all users. Blank IPv4 uses DHCP. Include /prefix for fixed
-IP, e.g. 192.0.2.8/24. Manual DNS overrides auto.
-
-IPv6 Auto/On accepts router advertisements. Check Status for manual IPv6
-and privacy changes or errors.
+IPv6 Auto and On accept router advertisements. Check Status after saving.
 
 8 / Sound
 
 In Settings > Sound > Master use -5%, +5%, Mute / on and Test sound.
 
-If unavailable check sound was enabled at startup.
+The release launcher starts without sound.
 
 9 / Keyboard and languages
 
 In Settings > Language, Auto follows the system. Reopen apps.
 
-Ctrl+Space toggles pinyin. Type a syllable. Press Space to accept or type
-a number.
+Ctrl+Space toggles pinyin. Type nihao. Space accepts the highlight. Keys
+1-7 choose words.
 
-Page Up and Page Down turn pages. Passwords use direct input.
+Page Up and Page Down turn pages. Esc cancels. Password fields use direct
+input.
 
-System sets keyboard layout and repeat, wheel speed and direction, text
-and log readers.
+System sets key repeat, Y/Z order, scrolling and default readers.
 
 Use native Desktop keys for 2-8 desktops, reduced motion, larger text
 (reopen apps) and high contrast.
@@ -399,11 +422,11 @@ Files.
 
 11 / Stuck or closed apps
 
-In Task Manager Ctrl+T toggles the tree, Ctrl+G changes processor. Select
-for details, Delete to end, Ctrl+P to stop or continue.
+In Task Manager Ctrl+T toggles the tree, Ctrl+G cycles CPUs. Delete
+requests End task. Ctrl+P stops or continues a task.
 
-Ctrl+S opens Services. Select one, Tab to Start or Stop, give admin
-password if asked. Esc returns. Restart dependencies are protected.
+Ctrl+S opens Services. Tab to Start or Stop. Give the administrator
+password if asked. Esc returns.
 
 Wait for saves. Verify the name before End task.
 
@@ -423,22 +446,22 @@ Wait for power off. Closing the machine window risks data loss.
 
 13 / Alpha limits
 
-Back up off disk. Run trusted apps only. They can read your files. One
-desktop shows. Network and sound need devices.
+Back up elsewhere. Only run trusted apps. They can read your files. Real
+hardware is untested.
 
 No screenshots at login, when locked or on Wayland. Ctrl+Q closes Help.
 
 14 / Disks
 
-Connect USB before boot. Refresh, arrow to disk or partition. Tab then
-press Enter.
+Connect USB before boot. In Disks choose Refresh. Select a volume. Tab
+then press Enter.
 
-Mount, open path in Files. Close files and leave folder. Unmount, Eject
-disk, wait for Done before unplugging.
+Choose Mount. In Files use Ctrl+L for the path, e.g. /media/usb0. Close
+files and leave the folder. Unmount, select the disk and Eject. Wait for
+Done before unplugging.
 
-Back up. New table replaces all partitions. Format erases one. Check name,
-model and size before Erase data. Cancel before writing. Stay connected
-through flush. Refresh if lost.
+New table… replaces all partitions. Formatting erases one. Back up and
+check the disk before Erase data. Stay connected until done.
 <!-- /guide -->
 
 ## Change your password
@@ -523,7 +546,8 @@ and leave alternate-screen mode. If Enter does nothing, try Ctrl+J.
 ## The administrator
 
 Changes to the system need the administrator. Put `admin` in front of the command in
-the terminal and give the administrator's password, which begins as your own:
+the terminal and give the administrator's password. It starts as the first
+graphical user's password. The first example assumes the repository includes Python.
 
 ```sh
 admin pkg install python
@@ -550,10 +574,10 @@ account name and its current password.
 - Without a network time client running, the clock is the machine's own. The ppc
   and loongarch64 machines have a clock the kernel cannot read. With working
   networking, run `admin sntp SERVER` with a reachable NTP host
-  name or address. In the release, bare `sntp` needs an NTP server from DHCP.
+  name or address. In the release, `admin sntp` without a server needs an NTP server from DHCP.
   Only the test network supplies a static fallback.
-- An x86 machine with a card that asks for a very large PCI window, such as a VGA
-  or ivshmem device with 256 MiB, is not supported.
+- On x86 the driver must fit each PCI resource into a supported window.
+  See [PCI placement](VIRTIO_BLOCK.md) for the tested configurations.
 - One person uses the screen at a time; logging in as somebody else means
   logging out.
 

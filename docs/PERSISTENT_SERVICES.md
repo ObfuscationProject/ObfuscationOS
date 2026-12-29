@@ -69,14 +69,25 @@ Sessiond requires both. The compositor runs as user 71 after sessiond.
 Sessiond starts the greeter and the session itself. The console must not depend on a service an
 operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
+
+The native console-login product uses the exact `services-login.conf`
+inventory with resolved and no netd. A console-only `rootfs-desktop`
+starts from the same manifest. With network programs staged,
+`tools/stage_rootfs.py` adds an independent netd service there.
+
+`tools/setup_image.py` adds setupd to the live and installed service
+graphs. The ordinary desktop graph omits it.
 On a freshly installed desktop, automatic netd startup waits for publication
 of the first ordinary account and removal of the offline marker. Choosing
 Skip network leaves that marker in place. Explicit netd commands still run,
 and a request on `/run/netd.sock` ends the wait until the next start.
+**Save network** in Settings applies a persistent policy and clears the
+offline marker.
 
 [PID1](native-init.md#maintenance-console-and-service-supervision) waits for
 exits and descriptor events between graph actions. The single-client servers
 `logd`, `timed` and `resolved` wait indefinitely on their listeners when free.
+While an SNTP child runs, timed checks for exit every 200 ms when free.
 With a client they wait for request bytes or reply space up to the current
 absolute deadline. They sample the monotonic clock again after handling
 input or output and skip the wait if the deadline has passed. A socket

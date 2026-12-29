@@ -6,6 +6,10 @@ factory `os::drivers::probe_virtio_block()` returns a static-lifetime
 It consumes the exported Kernel SDK interface; the OS never compiles Kernel
 sources to provide the driver.
 
+The ordinary image uses one Virtio disk, `vda`. The installation kernel
+can also request `vdb`. Its queue is independent. Both disks stay with the
+same module through shutdown. See [disk selection](STORAGE.md).
+
 The transport is selected at compile time. ARM32/AArch64 and RV32/RV64 scan their
 QEMU virt Virtio MMIO apertures and support legacy version 1 and modern version
 2. x86/i386, LoongArch, MIPS/MIPS64 Malta and PPC ppce500 use the modern PCI

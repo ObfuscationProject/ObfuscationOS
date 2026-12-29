@@ -311,8 +311,11 @@ The toolkit, search and PNG headers provide C linkage for C++ callers.
 There is no stable C++ ABI promise. The existing
 [hosted C++ results](qualification/HOSTED_LIBSTDCXX.md) used dynamic musl.
 Static exceptions, constructors and threads need separate guest tests.
-The current i386 compiler's types prevent a hosted libstdc++ build. The C
-interface is available independently.
+The original i386 probe failed on `size_t` and `ptrdiff_t`. The
+[current builder](../tools/build_libstdcxx.py) stages a
+[C++ type header](../ports/libstdcxx/i386-alltypes.h) for i386-elf.
+Rebuild all C++ objects with that header. Do not mix them with
+i686-linux-musl C++ objects. The C interface is available independently.
 
 ## Check and sign a repository
 

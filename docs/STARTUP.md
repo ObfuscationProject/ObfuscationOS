@@ -131,8 +131,9 @@ greeter -> sessiond account worker -> session job -> shell -> pinyin
   records, recovers tails and resumes sequence numbering. Resolved loads
   local aliases. Timed recovers an interrupted sync before notifying
   PID 1 and serves clock queries. Neither a DNS response nor
-  network time gates login. Start budgets are 25 s. Idle waits are indefinite,
-  requests and replies have 1 s deadlines, log persistence allows 60 s.
+  network time gates login. Start budgets are 25 s. When free, timed checks
+  a running sync child every 200 ms. Otherwise idle waits are indefinite.
+  Requests and replies have 1 s deadlines. Log persistence allows 60 s.
   A full descriptor table or temporary poll failure costs at most 50 ms
   per retry. These deadlines cannot interrupt synchronous storage.
 * **netd.** Simple launch if installed. Read policy, probe link and MAC,
@@ -462,10 +463,11 @@ network link now strips the remaining symbols. Signed packages are measured
 as supplied. Do not strip or remove files inside a signed archive.
 
 The 13 launchers and names occupy 3,758 bytes together. Built-in icons
-are code/data. Help is 6,761 bytes in English and 6,571 in Chinese.
-The native shortcuts add 825 and 847 bytes by default. Even allowing
-all four modifiers and a five-byte key name on every line adds at most
-1,349 and 1,386 bytes, within 8,192. The three samples total 2,705 bytes.
+are code and data. Help is generated from the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
+and its translation. The native editor adds current shortcuts at open.
+The [page test](../tests/tools/test_desktop_tools.py) reserves up to
+1,349 bytes in English and 1,386 in Chinese for those bindings within
+the 8,192-byte limit. The three samples total 2,705 bytes.
 They and the installed licenses have later uses. On a clean boot
 the seed archives, INDEX, signature, keys and license catalogue need no
 bulk read. As a parser check on an older cached x86_64 seed, the 6,942-byte

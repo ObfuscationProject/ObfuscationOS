@@ -48,9 +48,12 @@ unavailable. This bounded manual service does not close M7.
 Settings also uses two root-only, LF-terminated requests through admind.
 OKT1 ZONE MINUTES takes a signed decimal offset east of UTC from -720
 through 840. The daemon atomically replaces /run/timed.zone with a fixed
-offset TZif record. The desktop image links /etc/localtime there for new programs.
-The panel reloads the record to follow changes without a restart. This
-setting has no seasonal transitions and lasts until reboot.
+offset TZif record. The desktop links `/etc/localtime` to that file.
+Programs without a `TZ` override can read it. When the setup record is
+present, `sessiond` sets `TZ` from the first-start time zone. Programs
+that inherit it may show a different time from the panel. The panel
+reads the fixed offset directly, falling back to local time. This
+override has no seasonal transitions and lasts until reboot.
 
 OKT1 SYNC asks for a single /bin/sntp -a 1 run with the configured server.
 Only one can run at a time. While it runs, timed checks for exit every

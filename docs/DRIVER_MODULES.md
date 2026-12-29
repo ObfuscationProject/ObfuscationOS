@@ -180,9 +180,9 @@ Both sides compile against the same SDK and these declarations; the kernel only
 transports the object pointer and checks the interface name. They are virtual:
 this is a runtime device boundary.
 
-The block v3 interface lets the installation kernel request a second
+The block v4 interface lets the installation kernel request a second
 unclaimed Virtio transport (`vdb`). Its queue is independent. The same
-module owns both devices through shutdown. The disks v2 inventory carries
+module owns both devices through shutdown. The disks v4 inventory carries
 the model from NVMe Identify Controller or ATA IDENTIFY DEVICE. These
 interfaces are local to the distribution. Rebuild the modules and boot
 glue together with the same exported SDK.
@@ -435,8 +435,7 @@ The probe retries both with the bounded delays used by
   retained handle can still retry activation.
   On `GET_INFO` the seat also polls the virtio display event. It clears
   bit 0 through checked configuration registers before asking again for
-  the size of scanout 0, retrying failed queries. ABI 102 has no
-  preferred-mode field. The optional read-only
+  the size of scanout 0, retrying failed queries. The driver publishes its size suggestion separately. The optional read-only
   `/dev/virtio-gpu-size` returns one native-endian uint32 per open, the
   latest suggested mode index starting with the initial query, zero for no usable hint. A reader gets an
   atomic snapshot and never touches the control queue. Only the lease
