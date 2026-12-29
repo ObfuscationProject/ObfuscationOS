@@ -370,6 +370,81 @@ static void press(editor* ed, unsigned code, unsigned mods)
     editor_key(ed, &down);
 }
 
+static void click_text(editor* ed)
+{
+    int x = ed->text->x + 8, y = ed->text->y + 8;
+    editor_pointer_button(ed, x, y, 0x110, 1);
+    editor_pointer_button(ed, x, y, 0x110, 0);
+    assert(gui_focused(&ed->ui) == ed->text);
+}
+
+static void test_untitled_open_error(gui_fontset* fonts)
+{
+    static editor ed;
+    editor_io io = {.load = real_load, .save = real_save, .context = &ed};
+    assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    press(&ed, 49, GUI_MOD_CTRL);
+    editor_open(&ed, ".");
+    assert(strstr(ed.message, "Open failed") && !ed.path[0]);
+    click_text(&ed);
+    press(&ed, 31, GUI_MOD_CTRL);
+    gui_set_text(ed.path_entry, "untitled");
+    press(&ed, 28, 0);
+    assert(!strcmp(ed.path, "untitled"));
+    press(&ed, 24, GUI_MOD_CTRL);
+    click_text(&ed);
+    press(&ed, 30, 0);
+    assert(!strcmp(ed.data, "a"));
+    editor_free(&ed);
+    assert(!unlink("untitled"));
+}
+
+static void test_save_from_text(gui_fontset* fonts)
+{
+    static editor ed;
+    editor_io io = {.load = real_load, .save = real_save, .context = &ed};
+    assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "original");
+    for (int named = 0; named < 2; ++named)
+    {
+        press(&ed, 30, 0);
+        press(&ed, 31, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+        if (named)
+        {
+            gui_set_text(ed.path_entry, "unwanted");
+        }
+        click_text(&ed);
+        press(&ed, 31, GUI_MOD_CTRL);
+        assert(!ed.save_as && !ed.dirty && !strcmp(ed.path_entry->text, "original"));
+        char* text;
+        size_t length;
+        assert(!gui_read_file("original", 32, &text, &length) && !strcmp(text, named ? "aa" : "a"));
+        free(text);
+        assert(access("unwanted", F_OK) && errno == ENOENT);
+    }
+    editor_free(&ed);
+    assert(!unlink("original"));
+}
+
+static void test_refused_save_as(gui_fontset* fonts)
+{
+    static editor ed;
+    editor_io io = {.load = real_load, .save = real_save, .context = &ed};
+    assert(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    assert(!gui_durable_create("note", "old", 3));
+    editor_open(&ed, "note");
+    press(&ed, 31, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    gui_set_text(ed.path_entry, "note/child");
+    press(&ed, 28, 0);
+    assert(ed.write_error == ENOTDIR && !ed.dirty && !strcmp(ed.path, "note"));
+    press(&ed, 1, 0);
+    press(&ed, 30, 0);
+    editor_undo(&ed);
+    assert(!ed.dirty && !strcmp(ed.data, "old"));
+    editor_free(&ed);
+    assert(!unlink("note"));
+}
+
 static void test_save_as(gui_fontset* fonts)
 {
     static editor ed;
@@ -521,6 +596,9 @@ int main(int argc, char** argv)
     free(pixels);
     editor_free(&app.ed);
     test_save_as(fonts);
+    test_untitled_open_error(fonts);
+    test_save_from_text(fonts);
+    test_refused_save_as(fonts);
     test_slow_io(fonts);
     test_shutdown(argv[1]);
     test_signal_fallback();

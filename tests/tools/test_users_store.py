@@ -121,6 +121,17 @@ class UsersStoreTests(unittest.TestCase):
         self.assertGreater(size, 0)
         return output.raw[:size]
 
+    def test_first_login_preserves_fixed_accounts(self):
+        self.reset(EMPTY)
+        store = self.open()
+        self.assertEqual(self.lib.ok_users_store_confirm(ctypes.byref(store)), 0)
+        self.close(store)
+        passwd = (self.db.parent / 'passwd').read_text()
+        group = (self.db.parent / 'group').read_text()
+        self.assertIn('audio:x:73:73:playback mixer:/:/bin/false\n', passwd)
+        self.assertIn('audio:x:73:\n', group)
+        self.assertEqual((passwd, group), (stage_rootfs.PASSWD, stage_rootfs.GROUP))
+
     def test_public_names_follow_only_confirmed_records(self):
         self.reset(BASE, ADDED)
         store = self.open()

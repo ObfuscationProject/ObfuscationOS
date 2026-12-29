@@ -144,9 +144,9 @@ class NativeUsersTests(unittest.TestCase):
         self.assertEqual(uid.value, 99)
 
     def test_system_users_are_outside_the_registry_and_the_allocator(self):
-        header = (ROOT / 'apps/login/system_users.h').read_text()
+        definitions = (ROOT / 'apps/login/system_users.def').read_text()
         system = {name.lower(): int(number) for name, number in
-                  re.findall(r'OK_SYSTEM_([A-Z]+)_UID = (\d+)', header)}
+                  re.findall(r'OK_FIXED_USER\(([A-Z_0-9]+), "[^"]+", (\d+),', definitions) if int(number)}
         self.assertEqual(system, {'display': 71, 'greeter': 72, 'audio': 73})
         sys.path.insert(0, str(ROOT / 'tools'))
         import stage_rootfs

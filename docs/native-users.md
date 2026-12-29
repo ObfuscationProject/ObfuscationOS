@@ -102,18 +102,19 @@ no file lock call: the lock is one claim file per process in
 holder never leaves the store locked. Other root writers stay outside this
 API's contract.
 
-`apps/login/system_users.h` names the system users: `display` (71) runs the
-compositor and `greeter` (72) the login screen. They are in `/etc/passwd` and
-in neither registry. Ordinary UIDs start at 1000, so the allocator cannot
-return them and a registry record cannot name them; both names are refused for
-new accounts.
+Rootfs staging and login read the same fixed accounts from
+`apps/login/system_users.def`. The list includes `root` and three service
+accounts. The compositor runs as `display` (71), the login screen as
+`greeter` (72) and the playback mixer as `audio` (73). These services have
+no records in either registry. Their names are reserved and their IDs are
+below the first ordinary UID of 1000.
 
 After publishing or confirming `users.db`, the lock holder refreshes
 `/etc/passwd` and `/etc/group` for libc and programs such as `ls`, `id`,
 `ps` and Python's `pwd`. Only the committed registry contributes ordinary
 names. Each has its own primary group, `/home/NAME` and `/bin/sh`. The
-password field is always `x`. The three fixed names keep their system
-identities even on older disks with a conflicting name.
+password field is always `x`. All fixed names keep their system identities
+even on older disks with a conflicting name.
 
 Each changed file is written separately, synced and renamed at mode 0644.
 Readers may see different generations across the two files during an

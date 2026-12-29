@@ -515,9 +515,13 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
 - While the owner lives, `receive` passes the client's descriptor to it.
   The compositor also requests the first supported plain text or PNG type
   on copy. It keeps up to 1 MiB for the session and offers that type again
-  when the owner exits. The snapshot and subsequent sends use nonblocking
-  pipes with a five-second deadline. An empty, timed-out or oversized copy
-  has no fallback. Replacing or clearing the selection drops the old bytes.
+  when the owner exits. The compositor accepts EOF only while the owner's
+  Wayland connection is open, so a disconnect during copying discards the
+  partial item. Empty, timed-out and oversized copies also have no fallback.
+  Up to eight pastes share the saved bytes. Each has its own offset and
+  a further request at the limit receives EOF. The snapshot and each paste
+  use nonblocking pipes with independent five-second deadlines. Replacing
+  or clearing the selection ends all transfers and drops the old bytes.
 - `comp_selection_withhold()` hides it while the session is locked: existing
   offers die, none is made, and a client cannot set a new one.
 - `start_drag` cancels its source at once: an aborted drag for the client.

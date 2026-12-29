@@ -152,7 +152,9 @@ descriptors while later input stays queued. The receive deadline is five
 seconds from the request, including a slow trickle of bytes. The native window service and the
 Wayland compositor keep the last item in the session after the copying
 window closes. The clipboard is hidden during lock and discarded at logout.
-There is no history. On Wayland only bytes supplied by the source can be kept.
+There is no history. Wayland keeps a copy only if its pipe reaches EOF
+while the owner is still connected. Up to eight pastes from that copy can
+run independently.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
 past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
@@ -372,6 +374,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   and Esc cancels. If the name exists, confirm with another Enter after the
   warning appears. The writer checks the same pinned destination, permissions
   and link rules as Save. Only success changes the document's save path.
+  With the text focused in a named document, Ctrl+S cancels Save As and
+  saves to the current path. A refused Save As leaves the modified mark
+  and the saved undo position unchanged.
 - Help in the launcher runs `wledit --guide`. The build extracts the quick
   guide from [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide)
   and checks its Chinese translation in `apps/gui/editor/guide.zh.tsv`.
@@ -394,7 +399,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
-  its save path, selection and history. One 4 MiB queue orders document
+  its save path, selection and history. Even an empty untitled document
+  stays editable by mouse and keyboard. One 4 MiB queue orders document
   keys, selection, input method edits, clipboard commands, Save and Close
   during loading, writing and ordinary use. Each Save seals a typing run.
   Paste asks only after earlier commands and blocks later operations until
@@ -434,8 +440,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   on redirection. A file created by someone else after opening a new
   document also causes a conflict. Reload to accept a changed destination.
   Settings and learned words refuse final symbolic links.
-  A failure invalidates the clean undo position until a successful save
-  or open. Publication may already have succeeded.
+  A failed Save to the current path invalidates the clean undo position
+  until a successful save or open. Publication may already have succeeded.
   Only the current, fully synced version gets a saved message.
   A write of zero bytes with data outstanding fails with `EIO` and
   leaves the destination intact.

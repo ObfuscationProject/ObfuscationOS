@@ -273,10 +273,16 @@ static void append_text(unsigned char** cursor, const char* text)
 /* Only public fields. Keep the fixed identities from stage_rootfs even on older disks. */
 size_t ok_users_names(const struct ok_users* users, unsigned char output[OK_USERS_FILE_MAX], int group)
 {
-    static const char passwd[] = "root:x:0:0:root:/root:/bin/sh\n"
-                                 "display:x:71:71:display server:/:/bin/false\n"
-                                 "greeter:x:72:72:login screen:/:/bin/false\n";
-    static const char groups[] = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n";
+#define OK_FIXED_USER(id, name, uid, fields) name ":x:" #uid ":" #uid ":" fields "\n"
+    static const char passwd[] =
+#include "system_users.def"
+        ;
+#undef OK_FIXED_USER
+#define OK_FIXED_USER(id, name, uid, fields) name ":x:" #uid ":\n"
+    static const char groups[] =
+#include "system_users.def"
+        ;
+#undef OK_FIXED_USER
     _Static_assert(
         sizeof(passwd) + OK_USERS_MAX * (2 * OK_ACCOUNT_NAME_MAX + 48) <= OK_USERS_FILE_MAX,
         "two names, two decimal IDs and separators per user"

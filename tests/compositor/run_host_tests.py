@@ -75,6 +75,7 @@ from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -857,6 +858,18 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
         a.expect("focus=1")
         a.send("paste")
         a.expect("paste=no-offer")
+        # Killing a writer closes its pipe before the rest of the item arrives.
+        writer = start("writer", (100, 80))
+        writer.send("partial")
+        tap(writer)
+        writer.send("copy incomplete")
+        writer.expect("partial")
+        writer.process.kill()
+        if writer.end() != -signal.SIGKILL:
+            raise AssertionError("partial writer did not die from SIGKILL")
+        a.expect("focus=1")
+        a.send("paste")
+        a.expect("paste=no-offer")
         # Destroying the source preserves its copy. Only an explicit clear removes it.
         tap(a)
         a.send("copy delta")
@@ -864,10 +877,20 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
         a.expect("send=text/plain;charset=utf-8")
         a.send("forget")
         a.expect("selection=text/plain;charset=utf-8")
+        # One slow reader cannot hold up another. The ninth is refused.
+        a.send("block-paste")
         a.send("paste")
         a.expect("paste=delta")
+        for _ in range(7):
+            a.send("block-paste")
+        a.send("paste")
+        a.expect("paste=empty")
+        a.send("check-blocked")
+        a.expect("blocked=8")
         a.send("clear")
         a.expect("selection=none")
+        a.send("check-closed")
+        a.expect("closed")
         # Locked: withheld from everyone, no new selection; then offered again.
         tap(a)
         a.send("copy secret")

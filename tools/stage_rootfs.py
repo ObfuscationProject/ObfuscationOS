@@ -62,14 +62,23 @@ APPS = (
 ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient")
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
-# musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-# System users of apps/login/system_users.h have no
-# password, no home, no shell.
-PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
-          "display:x:71:71:display server:/:/bin/false\n"
-          "greeter:x:72:72:login screen:/:/bin/false\n"
-          "audio:x:73:73:playback mixer:/:/bin/false\n")
-GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\naudio:x:73:\n"
+
+
+def fixed_accounts() -> tuple[str, str]:
+    """Stage the fixed names that login keeps when it publishes ordinary users."""
+    source = Path(__file__).resolve().parents[1] / "apps/login/system_users.def"
+    passwd, group = [], []
+    for row in source.read_text().splitlines():
+        match = re.fullmatch(r'OK_FIXED_USER\([A-Z_0-9]+, "([a-z_][a-z_0-9-]*)", (\d+), "([^"]+)"\)', row)
+        if not match:
+            raise ValueError(f"invalid fixed account in {source}: {row}")
+        name, uid, fields = match.groups()
+        passwd.append(f"{name}:x:{uid}:{uid}:{fields}\n")
+        group.append(f"{name}:x:{uid}:\n")
+    return "".join(passwd), "".join(group)
+
+
+PASSWD, GROUP = fixed_accounts()
 # The graphical session's programs, and the gate's stand-in for them.
 SESSION_PROGRAMS = ("compositor", "wlgreeter", "wldesktop")
 SESSION_STAND_IN = "session-stand-in"

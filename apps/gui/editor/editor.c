@@ -1398,6 +1398,14 @@ static void path_mode(editor* ed, int save_as)
     gui_set_text(ed->open_button, save_as ? gui_text("Save", "保存") : gui_text("Open", "打开"));
 }
 
+static void cancel_path(editor* ed)
+{
+    path_mode(ed, 0);
+    gui_set_text(ed->path_entry, ed->path);
+    set_message(ed, "");
+    update_status(ed);
+}
+
 static void loaded(void* context, int start_error)
 {
     editor* ed = context;
@@ -1463,7 +1471,6 @@ static void loaded(void* context, int start_error)
             }
             ed->quit_after_save = 0;
             apply_input(ed);
-            ed->text->disabled = !ed->dirty && ed->ui.paste_target < 0;
             gui_focus(&ed->ui, ed->path_entry);
         }
         snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);
@@ -1488,7 +1495,6 @@ static void loaded(void* context, int start_error)
     {
         ed->path_entry->caret = ed->path_entry->length;
     }
-    ed->text->disabled = 0;
     free(ed->data);
     ed->data = data;
     ed->length = length;
@@ -1572,7 +1578,6 @@ void editor_open(editor* ed, const char* path)
     {
         if (!ed->path[0])
         {
-            ed->text->disabled = 0;
             gui_focus(&ed->ui, ed->text);
         }
         set_message(ed, gui_text("Opening...", "正在打开…"));
@@ -1649,9 +1654,9 @@ static void saved(void* context, int start_error)
         ed->saved_at = ed->saving_at;
         ed->dirty = ed->saved_at != ed->change_at;
     }
-    else
+    else if (!ed->request.save_as)
     {
-        /* The rename may have succeeded before a directory sync failed. */
+        /* A regular save may have replaced the document before directory sync failed. */
         ed->saved_at = -1;
         ed->dirty = 1;
     }
@@ -1770,6 +1775,10 @@ static void save_as(editor* ed)
 
 void editor_save(editor* ed)
 {
+    if (ed->save_as && ed->path[0] && gui_focused(&ed->ui) == ed->text && !ed->pending)
+    {
+        cancel_path(ed);
+    }
     if (ed->save_as)
     {
         if (busy(ed))
@@ -1858,8 +1867,7 @@ void editor_logout(editor* ed)
 static void show_find(editor* ed, enum gui_find_mode mode)
 {
     gui_find* bar = &ed->find;
-    if (mode
-        && ((ed->pending && !ed->request.save) || ed->first_input || ed->ui.paste_target >= 0 || ed->text->disabled))
+    if (mode && ((ed->pending && !ed->request.save) || ed->first_input || ed->ui.paste_target >= 0))
     {
         busy(ed);
         return;
@@ -2159,11 +2167,8 @@ void editor_key(editor* ed, const gui_key* key)
     if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1 && ed->ui.menu_open < 0 && !ed->pending
         && (ed->save_as || ed->new_armed))
     {
-        path_mode(ed, 0);
-        gui_set_text(ed->path_entry, ed->path);
+        cancel_path(ed);
         gui_focus(&ed->ui, ed->text);
-        set_message(ed, "");
-        update_status(ed);
         return;
     }
     if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1

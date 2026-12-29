@@ -14,9 +14,13 @@
  *   reuse              set the current source a second time
  *   paste [TYPE]       receive the current offer (default the UTF-8 type), 2 s deadline
  *   paste-kept         receive the offer kept from before the last selection event
+ *   block-paste        request a paste into an already full pipe
+ *   check-blocked      count the pastes whose writers are still open
+ *   check-closed       check that all blocked pastes have ended
  *   finish | actions   wl_data_offer.finish / set_actions on a selection offer
  *   drag               start_drag with a new source
  *   stall | die-on-send  keep the descriptor open without writing / exit when asked for data
+ *   partial            write one byte and keep the descriptor open
  *   hang               stop serving the connection until killed
  *   quit | die         orderly end / _exit without a word
  *
@@ -64,7 +68,9 @@ static struct
     char types[256], introduced_types[256];
     struct source* source;
     uint32_t serial, enter_serial;
-    int configured, stall, die_on_send;
+    int configured, stall, die_on_send, partial;
+    struct pollfd blocked[8];
+    unsigned blocked_count;
 } app;
 
 static void report(const char* format, ...)
@@ -98,6 +104,15 @@ static void source_send(void* data, struct wl_data_source* proxy, const char* ty
         _exit(0);
     }
     report("send=%s", type);
+    if (app.partial)
+    {
+        if (write(fd, source->text, 1) != 1)
+        {
+            _exit(3);
+        }
+        report("partial");
+        return;
+    }
     if (app.stall)
     {
         return; /* the descriptor stays open */
@@ -226,6 +241,27 @@ static const struct wl_data_device_listener device_listener = {
     .drop = device_leave,
     .selection = device_selection
 };
+
+static void block_paste(void)
+{
+    int fds[2];
+    if (!app.offer || app.blocked_count == sizeof(app.blocked) / sizeof(app.blocked[0])
+        || pipe2(fds, O_CLOEXEC | O_NONBLOCK))
+    {
+        _exit(3);
+    }
+    char fill[4096] = {0};
+    while (write(fds[1], fill, sizeof(fill)) > 0)
+    {
+    }
+    if (errno != EAGAIN)
+    {
+        _exit(3);
+    }
+    wl_data_offer_receive(app.offer, UTF8, fds[1]);
+    close(fds[1]);
+    app.blocked[app.blocked_count++].fd = fds[0];
+}
 
 static void paste(struct wl_data_offer* offer, const char* type)
 {
@@ -458,6 +494,26 @@ static int command(char* line)
     {
         paste(app.kept, UTF8);
     }
+    else if (!strcmp(line, "block-paste"))
+    {
+        block_paste();
+    }
+    else if (!strcmp(line, "check-blocked"))
+    {
+        report("blocked=%d", (int)app.blocked_count - poll(app.blocked, app.blocked_count, 0));
+    }
+    else if (!strcmp(line, "check-closed"))
+    {
+        if (poll(app.blocked, app.blocked_count, 0) != (int)app.blocked_count)
+        {
+            _exit(3);
+        }
+        while (app.blocked_count)
+        {
+            close(app.blocked[--app.blocked_count].fd);
+        }
+        report("closed");
+    }
     else if (!strcmp(line, "finish") && app.offer)
     {
         wl_data_offer_finish(app.offer);
@@ -475,6 +531,10 @@ static int command(char* line)
     else if (!strcmp(line, "stall"))
     {
         app.stall = 1;
+    }
+    else if (!strcmp(line, "partial"))
+    {
+        app.partial = 1;
     }
     else if (!strcmp(line, "die-on-send"))
     {
