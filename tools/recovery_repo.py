@@ -130,7 +130,7 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
     repo = out / "srv/recovery"
     (repo / okpkg.package_filename(BASE_NAME, BASE_VERSION)).write_bytes(base)
     for name, info in sorted(manifest["packages"].items()):
-        package = build / "packages" / f"{name}.okpkg"
+        package = build / "packages" / (name + okpkg.EXTENSION)
         if okpkg.parse(package.read_bytes())["layout"] != "store":
             raise ValueError(f"{name}: the gate packages are store packages")
         from musl_source import digest

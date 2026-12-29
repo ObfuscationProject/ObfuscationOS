@@ -316,10 +316,39 @@ static void lock(int manager, uint32_t desktop)
 
 #include "limits.h"
 
+/* Only the disposable development image needs a session without a login. */
+static int run_application(char** command)
+{
+    int manager = connect_as(OK_WINDOW_ROLE_MANAGER, 0);
+    uint32_t desktop = create_desktop(manager, USER, 0);
+    need(ioctl(manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)desktop) == 0, "show");
+    pid_t compositor = start_compositor("--trace", desktop);
+    pid_t child = fork();
+    if (!child)
+    {
+        char id[16];
+        snprintf(id, sizeof(id), "%u", desktop);
+        need(setgid(USER) == 0 && setuid(USER) == 0, "application-user");
+        need(setenv("OK_DESKTOP", id, 1) == 0, "application-desktop");
+        execv(command[0], command);
+        perror("application");
+        _exit(127);
+    }
+    int status;
+    need(child > 0 && waitpid(child, &status, 0) == child, "application");
+    need(ioctl(manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)desktop) == 0, "end-desktop");
+    need(kill(compositor, SIGKILL) == 0 && waitpid(compositor, NULL, 0) == compositor, "compositor-exit");
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     setpgid(0, 0);
+    if (argc >= 3 && !strcmp(argv[1], "--app"))
+    {
+        return run_application(argv + 2);
+    }
     if (argc > 1)
     {
         need(!strcmp(argv[1], "limits"), "arguments");

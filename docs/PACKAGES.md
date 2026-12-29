@@ -8,7 +8,11 @@ one operation. Everything below builds on that. Results per profile are in
 
 For a program built outside the distribution, the [application SDK](APP_SDK.md)
 exports the host tool and its parser, a program checker and an xmake rule
-that produces store packages and private producer records.
+that produces store packages and private producer records. The
+[oksdk tutorial](SDK_TUTORIAL.md) creates a bilingual launcher, signs
+the index and checks the publishable directory. The host SDK and guest
+parser share the format name, version and filename suffix in
+`lib/okpkg/include/okpkg/okpkg.h`. Use `okpkg.package_filename` in builders.
 
 ## Components
 

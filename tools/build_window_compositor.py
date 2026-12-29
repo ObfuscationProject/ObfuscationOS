@@ -30,6 +30,7 @@ import build_compositor as wl  # noqa: E402
 import build_desktop  # noqa: E402
 import freetype_sources  # noqa: E402
 import kernel_sdk  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -50,14 +51,14 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 
 
 def source_hashes() -> dict[str, str]:
-    files = [*SOURCES, *HEADERS, *BROKER, ROOT / "apps/seat/seat_protocol.h", ROOT / "apps/seat/display_size.h", ROOT / "lib/gui/fileio.c", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/reports.h", ROOT / "apps/seat/scanout.h", ROOT / "apps/seat/present.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+    files = [*startup_flags.INPUTS, *SOURCES, *HEADERS, *BROKER, ROOT / "apps/seat/seat_protocol.h", ROOT / "apps/seat/display_size.h", ROOT / "lib/gui/fileio.c", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/reports.h", ROOT / "apps/seat/scanout.h", ROOT / "apps/seat/present.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
     return ports.source_hashes(files, ("freetype",))
 
 
 def build_inputs() -> dict:
-    return ports.target_inputs(source_hashes())
+    return {**ports.target_inputs(source_hashes()), "startup_trace": startup_flags.enabled()}
 
 
 def build(args) -> int:
@@ -114,6 +115,8 @@ def build(args) -> int:
             if args.arch == "arm32":  # as tools/build_compositor.py: the Linux EABI's enums are int-sized
                 builder.common = ["-fno-short-enums"]
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
+            builder.common += startup_flags.compile_flags(args.mode == "release")
+            builder.link_common += startup_flags.link_flags(args.mode == "release")
             includes = ["-I" + str(out / "generated"), "-I" + str(tree / "include")]
             kernel = ["-I" + str(sdk / "include")]
             abi = profile["abi_flags"]

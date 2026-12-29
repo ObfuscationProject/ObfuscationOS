@@ -1121,7 +1121,8 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  Fixed layouts set minimum dimensions. Terminal accepts size changes
+  Fixed layouts set minimum dimensions even when they draw their own
+  controls, as Installer does. Terminal accepts size changes
   on both backends and reflows the primary grid.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
@@ -1236,10 +1237,10 @@ SIGKILL. It fails when the debug kernel's lock counters are not zero. With
 which the distribution's port does not select yet) those run on the kernel's
 `/proc` first.
 
-What a program damages is checked by comparison:
-`tests/desktop/repaint_programs.py` runs the shipped `main.c` of every program
-of the desktop but the input method on a window that receives random events
-and compares each partial frame with a complete one. The hosted runners run a
-fixed set of seeds and take `--seeds N` for more; after a change of a
-program's damage, run some hundreds of that program (the script's header has
-the command).
+`tests/desktop/repaint_programs.py` runs 12 windowed applications, including
+About and the live Installer, plus the greeter and shell on both backends.
+The installer sees a model live session without a setup service. The terminal
+keeps its shell while the test drives the PTY. Each run compares partial
+frames with complete drawings and must reach at least one twentieth of the
+requested steps. The default is six seeds of 800 steps per program.
+Use `--seeds N` for more coverage after changing a program's damage tracking.

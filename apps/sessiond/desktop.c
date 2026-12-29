@@ -4,6 +4,7 @@
 #include "../gui/session/native.h"
 #include "../gui/session/shot.h"
 #include "../lib/poll_deadline.h"
+#include "../lib/startup.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
@@ -299,6 +300,9 @@ static void grant(struct program* p, uint32_t desktop, uint64_t now)
         stop(p, "permission");
         return;
     }
+#if OK_STARTUP_TRACE
+    startup_mark("sessiond", "granted", p->name);
+#endif
     p->phase = STARTING;
     p->deadline = now + START_MS;
 }
@@ -478,6 +482,9 @@ static void follow(struct program* p, uint32_t desktop, uint64_t now)
     }
     else
     {
+#if OK_STARTUP_TRACE
+        startup_mark("sessiond", "serving", p->name);
+#endif
         p->phase = SERVING;
         if (p != &shell)
         {

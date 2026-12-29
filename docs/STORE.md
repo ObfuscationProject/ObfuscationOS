@@ -365,3 +365,38 @@ The following htop file probes lack entries in the process and CPU providers.
 
 Files such as `/etc/os-release`, timezone data, per-user settings and shell
 profiles are image policy. They are distinct from kernel-provided files.
+
+## External Lua and nano recipes
+
+The export includes independent projects under `examples/sdk-store/lua`
+and `examples/sdk-store/nano`. Copy each project's app.json and recipe.py
+to an empty directory outside the SDK. The JSON records the same versions,
+archive names, licences and SHA-256 pins as the port descriptors. Supply
+the named upstream archives in one directory. The SDK supplies musl and
+its COPYRIGHT. Configure [oksdk](APP_SDK.md) and run these commands
+from each project.
+
+```sh
+oksdk lint
+oksdk package --archives "$ARCHIVES"
+```
+
+A recipe is trusted host Python. Its `build` function receives a builder
+and the verified extracted trees by name. Return a map of package paths
+to built files and notices. The SDK handles permissions, ELF checks,
+stripping, packing and producer records. Lua builds two commands and a
+deterministic archive stripped of debug information. Nano builds host tic,
+compiles the three standard terminfo entries and the SDK's wlterm-256color
+description, then links the target ncursesw archive. The distribution keeps
+its reviewed recipes and release catalogue checks. An external producer
+record alone cannot substitute for that review.
+
+The hosted SDK test checks descriptor pins, substitutes small local
+archives, builds both ways and compares every package byte. It checks the
+dependency, notices, exports, file modes and static payload without running
+target code. This comparison covers the model inputs. To repeat it with
+release sources, build the matching in-tree recipes and compare the files
+in their `packages` directories with those in the corresponding external
+`repo` directories using `cmp`. Keep mode, architecture and input hashes
+the same. Private producer paths and catalogue fields differ by design
+and are outside the packages.

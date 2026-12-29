@@ -350,6 +350,12 @@ class PackageSeed(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "ELF|architecture"):
                     admit()
 
+    def test_store_archive_name(self):
+        self.assertIsNone(package_seed.store_name("lua-1"))
+        with patch.object(okpkg, "EXTENSION", ".pkg"):
+            self.assertEqual(package_seed.store_name("lua-1.pkg"), "lua")
+            self.assertIsNone(package_seed.store_name("lua-1.okpkg"))
+
     def test_product_staging(self):
         with tempfile.TemporaryDirectory() as work:
             base = Path(work)

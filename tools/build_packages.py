@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import okpkg  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 import package_seed  # noqa: E402
 from static_elf import inspect_static_elf  # noqa: E402
@@ -145,8 +146,8 @@ def library_sources() -> list[Path]:
 
 def build_inputs(library=None) -> dict:
     files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", ROOT / "tools/release_paths.py",
-             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, PKG, GREET, STORE_PEER]
-    return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
+             ROOT / "tools/static_elf.py", *(library or library_sources()), *HEADERS, *startup_flags.INPUTS, PKG, GREET, STORE_PEER]
+    return {**ports.target_inputs(ports.source_hashes(files)), "startup_trace": startup_flags.enabled(), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
 def trust(out: Path, public: Path | None, next_public: Path | None) -> tuple[dict, bytes | None]:
@@ -210,12 +211,13 @@ def build(args) -> dict:
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
+    flags = CFLAGS + debug + startup_flags.compile_flags(args.mode == "release")
     commands: list[list[str]] = []
     library = library_sources()
     manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
                 "programs": ["pkg"], "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
-                "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
+                "compiler_runtime_supplement": softfp, "cflags": flags,
                 **build_inputs(library),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "key": key,
@@ -232,11 +234,11 @@ def build(args) -> dict:
             objects = []
             for source in library:
                 obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
-                run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
+                run([*driver, *flags, "-c", str(source), "-o", str(obj)])
                 objects.append(str(obj))
             pkg_obj = out / "objects/apps_pkg_pkg.o"
-            run([*driver, *CFLAGS, *debug, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
-            run([*driver, *objects, str(pkg_obj), "-o", str(out / "programs/pkg")])
+            run([*driver, *flags, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
+            run([*driver, *startup_flags.link_flags(args.mode == "release"), *objects, str(pkg_obj), "-o", str(out / "programs/pkg")])
             # The build tree keeps the debug ELF. The recovery image holds two copies of the staged one.
             run([str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-strip"), "-o", str(out / "stage/bin/pkg"),
                  str(out / "programs/pkg")])

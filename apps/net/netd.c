@@ -20,6 +20,7 @@
  * datagrams leave from 0.0.0.0, and the client asks for broadcast replies
  * (the BROADCAST flag). netd reports the exact errors when the kernel refuses
  * any of it (kernels before module ABI 84 did). */
+#include "../lib/startup.h"
 #include "net.h"
 #include "netcfg.h"
 
@@ -916,6 +917,7 @@ static int reconfigure(const struct config* boot, struct config* config)
 
 int main(int argc, char** argv)
 {
+    STARTUP("netd", "start");
     const char* path = NET_CONFIG_PATH;
     int once = 0;
     uint64_t renewals_left = 0;
@@ -960,6 +962,7 @@ int main(int argc, char** argv)
     {
         return 1;
     }
+    STARTUP("netd", "config");
     const struct config boot = config;
     listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
 configure:
@@ -969,12 +972,19 @@ configure:
     struct np_dhcp_client client;
     struct transport transport = {-1, 0, 0, 0};
     memset(&result, 0, sizeof(result));
+#if OK_STARTUP_TRACE
+    if (config.dhcp)
+    {
+        STARTUP_WAIT("netd", "dhcp");
+    }
+#endif
     int acquired = config.dhcp ? run_dhcp(&boot, &config, &client, &transport, &result) : -1;
     if (acquired > 0)
     {
         goto restart;
     }
     int bound = acquired == 0;
+    STARTUP("netd", "configured");
     const int fallback = config.fallback_static && config.have_address;
     unsigned retry_s = RETRY_FIRST_S;
     if (!bound && !fallback)
@@ -999,6 +1009,7 @@ configure:
     {
         settle(&config, &result, NULL);
     }
+    STARTUP("netd", bound || fallback ? "ready" : "no-address");
     if (once)
     {
         if (transport.fd >= 0)

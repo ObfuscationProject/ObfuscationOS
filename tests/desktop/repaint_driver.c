@@ -2,11 +2,14 @@
 #define _GNU_SOURCE
 #include "repaint_driver.h"
 
+#include "../../apps/setupd/media.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -90,6 +93,36 @@ int __real_rename(const char* from, const char* to);
 pid_t __real_fork(void);
 ssize_t __real_read(int fd, void* data, size_t size);
 ssize_t __real_write(int fd, const void* data, size_t size);
+gui_font_data* __real_gui_font_data_load(const char* directory);
+
+/* About and the installer use the image's default fonts. */
+gui_font_data* __wrap_gui_font_data_load(const char* directory)
+{
+    return __real_gui_font_data_load(directory ? directory : setting("REPAINT_SHARE"));
+}
+
+/* Only the installer sees a live session, with no setup service. */
+uid_t __wrap_geteuid(void)
+{
+    return 1000;
+}
+
+int __wrap_lstat(const char* path, struct stat* st)
+{
+    if (strcmp(path, SETUP_SESSION))
+    {
+        errno = ENOENT;
+        return -1;
+    }
+    *st = (struct stat){.st_mode = S_IFREG | 0600};
+    return 0;
+}
+
+int __wrap_connect(int fd, const struct sockaddr* address, socklen_t length)
+{
+    errno = ECONNREFUSED;
+    return -1;
+}
 
 static int below_directory(const char* path, const char* directory)
 {
@@ -471,7 +504,7 @@ static void change_world(void)
     }
 }
 
-/* The stub child exits immediately. Drive its PTY, not the SIGCHLD pipe. */
+/* Drive the shell's PTY independently of the SIGCHLD pipe. */
 int repaint_terminal(int fd)
 {
     char name[64];
@@ -682,7 +715,8 @@ static void random_key(struct gui_window* window)
     unsigned code = codes[repaint_below(sizeof(codes) / sizeof(codes[0]))];
     const int chosen = repaint_below(10);
     unsigned mods = chosen < 5 ? modifiers[chosen] : 0;
-    if ((code == KEY_Q && mods & GUI_MOD_CTRL) || (code == ESCAPE && repaint_below(4)))
+    if ((code == KEY_Q && mods & GUI_MOD_CTRL)
+        || (code == ESCAPE && (repaint_below(4) || (window->handlers.screenshot && repaint_step < steps / 20))))
     {
         code = KEY_A; /* the run would end, or every popup */
     }
@@ -763,12 +797,24 @@ static void random_paste(struct gui_window* window)
     window->handlers.paste(window->user, error ? NULL : text, length, error);
 }
 
+static int about;
+
 void repaint_event(struct gui_window* window)
 {
     const gui_window_handlers* handlers = &window->handlers;
     const int choice = repaint_below(100);
     repaint_say("nothing");
-    if (choice == 0 && window->down && handlers->pointer_cancel)
+    /* Navigate About before activating its initially focused Done button. */
+    if (about && repaint_step < steps / 20)
+    {
+        static const unsigned navigation[] = {15, 103, 108, 104, 109};
+        gui_key key;
+        unsigned code = navigation[repaint_below(5)];
+        gui_key_translate(code, 0, 1, &key);
+        repaint_say("navigation key %u", code);
+        handlers->key(window->user, &key);
+    }
+    else if (choice == 0 && window->down && handlers->pointer_cancel)
     {
         repaint_say("pointer lost");
         window->down = 0;
@@ -838,6 +884,7 @@ gui_window* gui_window_open(
 {
     static struct gui_window window;
     repaint_window_init(&window, width, height, handlers, user);
+    about = !strcmp(app_id, "org.obfuscationos.about");
     return &window;
 }
 

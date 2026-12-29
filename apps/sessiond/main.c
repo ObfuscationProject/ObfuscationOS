@@ -38,6 +38,7 @@
 #include "../init/native_control_client.h"
 #include "../lib/child_events.h"
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../login/password.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
@@ -629,6 +630,7 @@ static void connect_compositor(void)
         compositor_dead();
     }
     int again = control.pid == pid;
+    STARTUP("sessiond", "compositor-connected");
     control.fd = fd;
     control.pid = pid;
     control.used = control.count = 0;
@@ -919,6 +921,7 @@ static void start_session(const char* display)
         login.pid = pr_start(PR_DESKTOP, &launch, &login.exec_fd);
         if (login.pid > 0)
         {
+            STARTUP("sessiond", "shell-launched");
             login.deadline = now + READY_MS;
             return;
         }
@@ -1050,6 +1053,7 @@ static void start_greeter(const char* display)
 #ifdef SESSIOND_NATIVE
     dt_greeter_started(pid, channel, now);
 #endif
+    STARTUP("sessiond", "greeter-launched");
     greeter.pid = pid;
     greeter.lock = s != 0;
     greeter.id = id;
@@ -1107,6 +1111,7 @@ static void mapped(uint32_t id)
         }
 #endif
         login.deadline = 0;
+        STARTUP("sessiond", "desktop-shown");
         event_id("ready", id);
         // Start once the desktop can take keyboard focus, even without a pointer.
         struct stat marker;
@@ -1454,6 +1459,7 @@ static void cancel_worker(struct account_worker* job, const char* code)
     {
         return;
     }
+    STARTUP("sessiond", job == &query ? "query-cancel" : "auth-cancel");
     answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
     if (job->committing)
     {
@@ -1492,6 +1498,7 @@ static int expire_worker(struct account_worker* job)
 static void worker_done(const struct account_worker* job, const struct ac_result* r)
 {
     static const char* const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
+    STARTUP("sessiond", job == &query ? "query-done" : "auth-done");
     const enum ss_kind kind = job->kind;
     if (kind == SS_STATE || kind == SS_USERS)
     {
@@ -1672,6 +1679,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
     }
     job->client = c;
     job->committing = job->detached = 0;
+    STARTUP("sessiond", job == &query ? "query-start" : "auth-start");
     job->pid = pid;
     job->deadline = now + (reading ? SS_QUERY_MS : SESSIOND_WORKER_MS);
     job->kind = m->kind;
@@ -2861,6 +2869,7 @@ static int ready_descriptor(char** environment)
 
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("sessiond", "start");
     (void)argv;
     int ready = ready_descriptor(environment);
     if (argc != 1 || geteuid() || getegid() || ready == -2)
@@ -2891,6 +2900,7 @@ int main(int argc, char** argv, char** environment)
         return 1;
     }
     restore(); /* only one process has the socket */
+    STARTUP("sessiond", "restored");
 #ifdef SESSIOND_NATIVE
     session_audio_init();
     if (dt_open() < 0)
@@ -2901,6 +2911,7 @@ int main(int argc, char** argv, char** environment)
     control.fd = 0;
     control.pid = getpid();
 #endif
+    STARTUP("sessiond", "config");
     int children = child_events_open();
     if (children < 0)
     {
@@ -2921,6 +2932,7 @@ int main(int argc, char** argv, char** environment)
             return 1;
         }
     }
+    STARTUP("sessiond", "ready");
     pr_runtime_resume();
     struct text_line t;
     text_reset(&t);

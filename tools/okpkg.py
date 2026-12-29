@@ -3,14 +3,14 @@
 
   okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
   okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
-                   [--export PATH]... [--summary TEXT] --out FILE.okpkg
+                   [--export PATH]... [--summary TEXT] --out FILE
                    [--record FILE [--build-root DIR]...]
   okpkg.py index   --repo DIR --arch A --serial N   write unsigned INDEX
   okpkg.py sign    --repo DIR --key FILE --catalogue FILE   recheck and sign INDEX separately
   okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
-  okpkg.py inspect FILE.okpkg                        print the manifest
+  okpkg.py inspect FILE                              print the manifest
 
-A package is `OKPKG 1\\n`, `manifest <length>\\n`, the manifest text and the
+A package is the format line, `manifest <length>\\n`, the manifest text and the
 file payloads in manifest order. The repository index lists every package
 with its size and SHA-256 and is signed with Ed25519 (RFC 8032); the guest
 tool `pkg` (apps/pkg) trusts a package only through a verified index. This
@@ -38,9 +38,13 @@ import sys
 import tempfile
 from pathlib import Path
 
-FORMAT = 1
-MAGIC = b"OKPKG 1\n"
-INDEX_MAGIC = "OKPKGINDEX 1"
+_header = Path(__file__).resolve().parents[1] / "lib/okpkg/include/okpkg/okpkg.h"
+_format = dict(re.findall(r'^#define OKPKG_(\w+) "([^"]+)"$', _header.read_text(), re.M))
+FORMAT = int(_format["FORMAT_VERSION"])
+EXTENSION = _format["EXTENSION"]
+FORMAT_NAME = _format["FORMAT_NAME"]
+MAGIC = f"{FORMAT_NAME} {FORMAT}\n".encode("ascii")
+INDEX_MAGIC = f"{FORMAT_NAME}INDEX {FORMAT}"
 LAYOUTS = ("store", "system")
 # OKPKG 1 limits mirror lib/okpkg/include/okpkg/okpkg.h.
 COMPONENT_MAX = 31
@@ -350,7 +354,7 @@ def _contained(path: str, target: str) -> bool:
 def parse(blob: bytes) -> dict:
     """Parse and check a package; the same rules as apps/pkg/format.c."""
     if not blob.startswith(MAGIC):
-        raise ValueError("not an OKPKG 1 package")
+        raise ValueError(f"not an {FORMAT_NAME} {FORMAT} package")
     rest = blob[len(MAGIC):]
     header, sep, rest = rest.partition(b"\n")
     match = re.fullmatch(rb"manifest ([1-9][0-9]{0,5})", header)
@@ -432,7 +436,7 @@ def parse(blob: bytes) -> dict:
 
 
 def package_filename(name: str, version: str) -> str:
-    filename = f"{name}-{version}.okpkg"
+    filename = f"{name}-{version}{EXTENSION}"
     if len(filename) > COMPONENT_MAX:
         raise ValueError(f"package filename exceeds {COMPONENT_MAX} bytes")
     return filename
@@ -466,7 +470,7 @@ def index_text(repo: Path, arch: str, serial: int, producers: dict | None = None
     if not 1 <= serial <= 0xFFFFFFFF:
         raise ValueError("index serial must be a positive 32-bit integer")
     lines = [INDEX_MAGIC, f"arch {arch}", f"serial {serial}"]
-    packages = sorted(repo.glob("*.okpkg"))
+    packages = sorted(repo.glob("*" + EXTENSION))
     if len(packages) > ROWS_MAX:
         raise ValueError("too many index rows")
     if not packages:

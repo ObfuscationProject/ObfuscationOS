@@ -6,18 +6,20 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 from pathlib import Path
+import re
+import runpy
 import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/tools")]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests/tools"), str(ROOT / "scripts")]
 import app_build
 import app_sdk
 import build_desktop
@@ -26,6 +28,9 @@ import kernel_sdk
 import musl_source
 import okpkg
 import ports
+import sdk_cross
+import sdk_guest
+import sdk_project
 from static_elf import ELF_PROFILES
 from test_managed_init_elf import static_elf
 
@@ -37,6 +42,123 @@ def write(path, data):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_image_bundle_and_relative_emulator(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "image.tar"
+            source = root / "source"
+            with tarfile.open(archive, "w") as stream:
+                for name in ("kernel.bin", "disk.img"):
+                    write(source, name)
+                    stream.add(source, arcname=name)
+            args = argparse.Namespace(arch="x86_64", image=str(archive), image_sha256="wrong",
+                                      qemu="./local-qemu", kernel=None, rootfs=None, probe=None, gdb=None)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                sdk_guest.image(args, root, False)
+            args.image_sha256 = app_sdk.digest(archive)
+            kernel, disk = sdk_guest.image(args, root, False)
+            self.assertEqual((kernel.read_text(), disk.read_text()), ("kernel.bin", "disk.img"))
+            command = sdk_guest.machine(args, kernel, disk, False)
+            self.assertEqual(command[0], str(Path.cwd() / "local-qemu"))
+
+    def test_matrix_dispatch(self):
+        profiles = runpy.run_path(ROOT / "bin/oksdk")["profiles"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            options = argparse.Namespace(arch="all", mode="debug", command="build", out=root / "out",
+                                         profiles=root / "profiles.json")
+            data = {arch: dict(sdk=arch, toolchain=triple, sha256=arch) for arch, triple in app_sdk.TRIPLES.items()}
+            data["ppc"]["ppc_clang"] = "clang"
+            write(options.profiles, app_sdk.encoded(data))
+            result = profiles(options)
+            self.assertEqual([row.arch for row in result], list(okpkg.ARCHES))
+            self.assertEqual(len({row.out for row in result}), 10)
+            self.assertEqual(result[-1].ppc_clang, root / "clang")
+            del data["rv32"]
+            write(options.profiles, app_sdk.encoded(data))
+            with self.assertRaisesRegex(ValueError, "rv32"):
+                profiles(options)
+
+    def test_cross_and_guest_profiles(self):
+        ledger = json.loads((ROOT / "docs/plans/contracts/ledger.json").read_bytes())
+        targets = {row["id"]: row["linux_target"] for row in ledger["architectures"]}
+        self.assertEqual(set(app_sdk.TRIPLES), set(okpkg.ARCHES))
+        for arch in app_sdk.TRIPLES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                sdk_cross.generate(root, dict(arch=arch, interface=1, driver=dict(defines=app_sdk.DEFINES),
+                                               toolchain=dict(linux_target=targets[arch])))
+                self.assertEqual(set(app_sdk.inventory(root)), set(app_sdk.CROSS_FILES))
+                meson = (root / "cross/meson.ini").read_text()
+                endian = "big" if ELF_PROFILES[arch][1] == 2 else "little"
+                self.assertIn(f"endian = '{endian}'", meson)
+                self.assertIn("ok-cc", (root / "cross/toolchain.cmake").read_text())
+                for file in app_sdk.CROSS_FILES:
+                    self.assertNotIn(tmp, (root / file).read_text())
+                for file in ("cross/xmake.lua", "cross/pkgconfig/okgui.pc"):
+                    data = (root / file).read_text()
+                    for name in ("OK_GUI_SERVER_FRAME", "harfbuzz", "freetype"):
+                        self.assertIn(name, data)
+                args = argparse.Namespace(qemu=None, arch=arch, display="none", gdb=2345)
+                command = sdk_guest.machine(args, root / "kernel.bin", root / "disk.img", True)
+                self.assertEqual(command[0], sdk_guest.qemu_name(arch))
+                self.assertIn("tcp:127.0.0.1:2345", command)
+                self.assertIn("virtio-gpu", " ".join(command))
+                self.assertIn("-S", command)
+
+    def test_guest_requires_install_status_and_output(self):
+        from unittest.mock import Mock
+        project = dict(name="hello", version="1.0", exports=["hello"])
+        boot = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable"
+        done = "OK_PKG op=install name=hello version=1.0 from=- serial=1"
+        for install, command, success in ((done, "result\nxyz", True), (done, "result\nfailed", False),
+                (done, "xyz", False), ("", "result\nxyz", False), (done.replace("1.0", "1.1"), "result\nxyz", False)):
+            console = sdk_guest.Console(Mock(), 1)
+            console.read = Mock(side_effect=[boot, install + "\nxyz\noksh> ", command + "\noksh> "])
+            with patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"):
+                def run():
+                    sdk_guest.exercise(console, project, [dict(args=["a b"], expect="result")], True, False)
+                if success:
+                    run()
+                    sent = console.process.stdin.write.call_args_list
+                    self.assertIn(b"-K /srv/oksdk", sent[0].args[0])
+                    self.assertIn(b"window-probe --app /usr/pkg/bin/hello 'a b'", sent[1].args[0])
+                else:
+                    self.assertRaises(RuntimeError, run)
+        console.read = Mock(return_value="hello && echo xyz || echo failed\noksh> ")
+        with patch.object(sdk_guest.secrets, "token_hex", return_value="xyz"), self.assertRaises(RuntimeError):
+            console.command(["hello"])
+
+    @unittest.skipUnless(all(shutil.which(t) for t in ("mke2fs", "debugfs", "resize2fs")), "needs ext4 tools")
+    def test_guest_stages_private_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            (work / "repo").mkdir(parents=True)
+            (root / "fs/srv").mkdir(parents=True)
+            disk = root / "rootfs.img"
+            subprocess.run(["mke2fs", "-q", "-t", "ext4", "-d", root / "fs", disk, "8M"], check=True)
+            digest = app_sdk.digest(disk)
+            write(root / "loader.bin", "model")
+            write(root / "stage/bin/demo", "program")
+            (root / "stage/bin/demo").chmod(0o755)
+            package = okpkg.pack("demo", "1", "x86_64", "store", root / "stage", ["bin/demo"])
+            write(work / "repo" / okpkg.package_filename("demo", "1"), package)
+            args = argparse.Namespace(image=None, kernel=root / "loader.bin", rootfs=disk, arch="x86_64",
+                                      probe=root / "probe")
+            write(args.probe, static_elf("x86_64"))
+            _, copy = sdk_guest.image(args, work, True)
+            sdk_guest.stage(work, copy, args.arch, True)
+            self.assertEqual(app_sdk.digest(disk), digest)
+            key, = work.glob("?" * 16 + ".pub")
+            self.assertEqual(len(okpkg.verify_repo(work / "repo", okpkg.read_public(key))), 1)
+            self.assertEqual((work / "check-window-probe").read_bytes(), args.probe.read_bytes())
+            args.image, args.kernel, args.rootfs, args.probe = "https://example.invalid/sdk", None, None, None
+            args.image_sha256 = None
+            with self.assertRaisesRegex(ValueError, "image-sha256"):
+                sdk_guest.image(args, work, False)
+
     def test_driver_profiles(self):
         self.assertEqual(app_sdk.TRIPLES, kernel_sdk.ARCH_TRIPLES)
         for arch in app_sdk.TRIPLES:
@@ -218,17 +340,25 @@ def model_musl(root: Path, tools: dict) -> str:
                            "typedef unsigned long uint64_t; typedef long int64_t; typedef int int32_t;\n#define SIZE_MAX __SIZE_MAX__\n"
                            "#define UINT32_MAX __UINT32_MAX__\n",
                "stdlib.h": "#include <stddef.h>\nvoid *malloc(size_t); void free(void *);\n",
-               "string.h": "#include <stddef.h>\nvoid *memcpy(void *, const void *, size_t);\n",
+               "string.h": "#include <stddef.h>\nvoid *memcpy(void *, const void *, size_t);\n"
+                           "size_t strlen(const char *); int strcmp(const char *, const char *);\n",
                "time.h": "", "unistd.h": ""}
     for name, body in headers.items():
+        if name in ("string.h", "stdio.h"):
+            body = '#ifdef __cplusplus\nextern "C" {\n#endif\n' + body + '#ifdef __cplusplus\n}\n#endif\n'
         write(usr / "include" / name, body)
     write(usr / "share/licenses/musl/COPYRIGHT", "model")
     lib = usr / "lib"
     lib.mkdir()
     for name, source in (("crt1.o", "extern int main(void); volatile int status = 1; void _start(void) { status = main(); }"),
-                         ("crti.o", ""), ("crtn.o", ""), ("puts.o", "int puts(const char *s) { return 0; }")):
+                         ("crti.o", ""), ("crtn.o", ""),
+                         ("stack.o", "void __stack_chk_fail(void) { __builtin_trap(); }"), ("puts.o", """
+int puts(const char *s) { return 0; }
+int strcmp(const char *a, const char *b) { return 0; }
+__SIZE_TYPE__ strlen(const char *s) { return 1; }
+""")):
         subprocess.run(["cc", "-c", "-xc", "-o", lib / name, "-"], input=source, text=True, check=True)
-    subprocess.run(["ar", "rcsD", lib / "libc.a", lib / "puts.o"], check=True)
+    subprocess.run(["ar", "rcsD", lib / "libc.a", lib / "puts.o", lib / "stack.o"], check=True)
     runtime = Path(tools["bindir"]).parent / "libgcc.a"
     record = dict(schema_version=1, version=musl_source.VERSION, architecture="x86_64", mode="debug",
                   archive_sha256=musl_source.source_pin()["archive_sha256"], sources=musl_source.musl_inputs(),
@@ -245,6 +375,25 @@ def model_desktop(root: Path, tools: dict, musl: str, sdk: Path, kernel: dict) -
         files[name] = write(root / name, static_elf("x86_64"))
     for name in app_sdk.GUI_LIBS:
         libs["lib/" + name] = write(root / "lib" / name, b"!<arch>\n")
+    # Link against the real public types without opening a display on the host.
+    obj = root / "gui.o"
+    subprocess.run(["cc", "-I", ROOT / "lib", "-c", "-xc", "-", "-o", obj], text=True, check=True, input="""
+#include <gui/gui.h>
+const char *gui_text(const char *a, const char *b) { return a; }
+gui_fontset *gui_open_ui_fonts(const char *s, int n) { return NULL; }
+void gui_fontset_close(gui_fontset *f) {}
+void gui_fill(gui_canvas *c, int x, int y, int w, int h, uint32_t color) {}
+int gui_draw_text(gui_canvas *c, gui_fontset *f, int x, int y, const char *s, size_t n, uint32_t rgb) { return 0; }
+gui_window *gui_window_open(const char *t, const char *id, int w, int h, const gui_window_handlers *v, void *p)
+{ return NULL; }
+int gui_window_run(gui_window *w) { return 0; }
+void gui_window_quit(gui_window *w, int status) {}
+void gui_window_close(gui_window *w) {}
+void private_toolkit_function(void) {}
+""")
+    archive = root / "lib/libokgui.a"
+    subprocess.run(["ar", "rcsD", archive, obj], check=True)
+    libs["lib/libokgui.a"] = app_sdk.digest(archive)
     share = ["okgui/pinyin.dat", "licenses/freetype/LICENSE.TXT", "licenses/freetype/FTL.TXT", "licenses/harfbuzz/COPYING"]
     for port, name in build_desktop.FONT_FILES.items():
         share.extend([f"fonts/okgui/{name}", f"licenses/{port}/LICENSE"])
@@ -347,7 +496,8 @@ class ExportTests(unittest.TestCase):
             with self.subTest(name=name), patch.object(app_sdk, "inventory", return_value=data["files"]), \
                     self.assertRaisesRegex(ValueError, name):
                 app_sdk.admit(root, pin, "x86_64", "debug", 1)
-        arm = dict(self.manifest, arch="arm32", toolchain=dict(self.manifest["toolchain"], triple="arm-none-eabi"),
+        arm = dict(self.manifest, arch="arm32", toolchain=dict(self.manifest["toolchain"], triple="arm-none-eabi",
+                                                             linux_target="arm-linux-musleabi"),
                    driver=dict(self.manifest["driver"], abi_flags=musl_source.FLAGS["arm32"],
                                user_base="0x10000000", ldflags=["-Wl,--no-enum-size-warning"]))
         with patch.object(app_sdk, "inventory", return_value=arm["files"]):
@@ -357,6 +507,15 @@ class ExportTests(unittest.TestCase):
             arm["driver"]["abi_flags"] = [*musl_source.FLAGS["arm32"], "-fno-short-enums"]
             pin = write(manifest, app_sdk.encoded(arm))
             app_sdk.admit(root, pin, "arm32", "debug", 1)
+
+    def test_export_inventory(self):
+        self.assertEqual(len(app_sdk.HOST_FILES), len(set(app_sdk.HOST_FILES)))
+        contract = json.loads((self.sdk / "interface.json").read_bytes())
+        self.assertEqual(set(contract["files"]), app_sdk.required_files("x86_64", None))
+        self.assertEqual(self.manifest["package_format"], okpkg.FORMAT)
+        self.assertEqual(contract["package"]["magic"], okpkg.MAGIC.decode())
+        self.assertEqual(contract["package"]["index"], okpkg.INDEX_MAGIC)
+        self.assertEqual(contract["package"]["extension"], okpkg.EXTENSION)
 
     def test_export_boundary(self):
         files = self.manifest["files"]
@@ -461,6 +620,8 @@ class ExportTests(unittest.TestCase):
         self.assertEqual({path: app_sdk.digest(path) for path in inputs}, original)
         sdk = app_sdk.admit(args.out, pin, "x86_64", "debug", 1)
         self.assertEqual(sdk["cxx"]["runtimes"], ["cxx/runtime-0.a"])
+        contract = json.loads((args.out / "interface.json").read_bytes())
+        self.assertEqual(set(contract["files"]), app_sdk.required_files("x86_64", sdk["cxx"]))
         for name in (*sdk["files"], "manifest.json"):
             data = (args.out / name).read_bytes()
             self.assertNotIn(os.fsencode(self.root), data, name)
@@ -597,6 +758,203 @@ int main(void) { return 0; }
             with self.assertRaises(ValueError):
                 app_build.run(self.sdk, self.manifest, args)
             self.assertFalse((out / "repo/another-1.okpkg").exists())
+
+    def environment(self, project, sdk=None):
+        env = dict(os.environ, OK_APP_SDK=str(sdk or self.sdk), OK_APP_ARCH="x86_64", OK_APP_MODE="debug",
+                   OK_APP_SHA256=self.pin, OK_APP_TOOLCHAIN=str(self.args.toolchain), HOME=str(project), PYTHONPATH="")
+        for name in ("OK_TEST_KERNEL_SDK", "OK_APP_PPC_CLANG", "OK_APP_KERNEL_SHA256", "OK_APP_PROFILES", "OK_APP_DRIVER"):
+            env.pop(name, None)
+        return env
+
+    def cli(self, directory, *words, success=True):
+        env = self.environment(directory)
+        result = subprocess.run([self.sdk / "bin/oksdk", *words], env=env, cwd=directory, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    def test_tutorial_read_only(self):
+        project = self.root / "empty"
+        project.mkdir()
+        sdk = self.root / "SDK with spaces, relocated"
+        shutil.copytree(self.sdk, sdk)
+        paths = list(sdk.rglob("*")) + [sdk]
+        for path in paths:
+            path.chmod(0o555 if path.is_dir() or path.parent == sdk / "bin" else 0o444)
+        try:
+            script = "\n".join(re.findall(r"```sh\n(.*?)```", (sdk / "docs/SDK_TUTORIAL.md").read_text(), re.S))
+            env = self.environment(project, sdk)
+            subprocess.run(["sh", "-ec", script], cwd=project, env=env, check=True)
+            if shutil.which("pkg-config"):
+                env.update(PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(sdk / "cross/pkgconfig"))
+                flags = subprocess.check_output(["pkg-config", "--libs", "--cflags", "okgui", "image"],
+                                                env=env, cwd=project, text=True)
+                self.assertIn("-lokgui -lharfbuzz -lfreetype", flags)
+                self.assertIn("-limage", flags)
+            public = okpkg.read_public(project / "keys/signing.pub")
+            for name in ("hello", "welcome"):
+                out = project / name / "build/x86_64/debug"
+                rows = okpkg.verify_repo(out / "repo", public)
+                self.assertEqual([row["name"] for row in rows], [name])
+                blob = (out / "repo" / rows[0]["file"]).read_bytes()
+                entries = {e["path"]: e.get("data") for e in okpkg.parse(blob)["entries"]}
+                self.assertIn("NAME_ZH=问候", entries[f"share/applications/{name}.desktop"].decode())
+                self.assertIn("share/licenses/musl/COPYRIGHT", entries)
+                self.assertEqual(entries["bin/" + name], (out / "bin" / name).read_bytes())
+                self.assertNotEqual(entries["bin/" + name], (out / "symbols" / (name + ".debug")).read_bytes())
+                command, = json.loads((out / "compile_commands.json").read_bytes())
+                self.assertIn(str(sdk / app_sdk.USR / "include"), command["arguments"])
+                self.assertIn("-mno-red-zone", command["arguments"])
+                self.assertTrue((Path(command["directory"]) / command["file"]).is_file())
+            app_sdk.admit(sdk, self.pin, "x86_64", "debug", 1)
+        finally:
+            for path in reversed(paths):
+                if path.is_dir():
+                    path.chmod(0o755)
+
+    def test_compare_exports(self):
+        candidate = self.root / "candidate"
+        shutil.copytree(self.sdk, candidate)
+        contract = candidate / "interface.json"
+        surface = json.loads(contract.read_bytes())
+        self.assertIn("gui_text", surface["symbols"]["libokgui.a"])
+        self.assertNotIn("private_toolkit_function", surface["symbols"]["libokgui.a"])
+        header = candidate / app_sdk.USR / "include/stdio.h"
+
+        def update():
+            write(contract, app_sdk.encoded(surface))
+            write(candidate / "manifest.json", app_sdk.encoded(dict(self.manifest, files=app_sdk.inventory(candidate))))
+
+        header.write_text(header.read_text() + "int added(void);\n")
+        surface["launcher"]["optional"].append("KEYWORDS")
+        update()
+        self.assertIn("0 incompatible", self.cli(self.root, "compare", self.sdk, candidate))
+        surface["launcher"]["required"].append("NEW")
+        surface["package"]["extension"] = ".other"
+        surface["symbols"]["libokgui.a"].remove("gui_text")
+        header.write_text(header.read_text().replace("int puts(", "long puts("))
+        (candidate / "cross/meson.ini").unlink()
+        update()
+        errors = self.cli(self.root, "compare", self.sdk, candidate, success=False)
+        for term in ("launcher.required", "package.extension", "gui_text", "stdio.h", "cross/meson.ini"):
+            self.assertIn(term, errors)
+        header.write_text("corrupt")
+        self.assertIn("inventory", self.cli(self.root, "compare", self.sdk, candidate, success=False))
+
+    def test_lint_and_doctor(self):
+        out = self.cli(self.root, "doctor", "--qemu", "missing-emulator", "--toolchain", self.root, success=False)
+        self.assertIn("missing-emulator", out)
+        self.assertIn("toolchain", out)
+        self.assertIn("SHA-256", self.cli(self.root, "doctor", "--sha256", "bad", success=False))
+        self.assertIn("profile", self.cli(self.root, "build", "--arch", "all", success=False))
+        self.cli(self.root, "new", "bad.name", success=False)
+        self.cli(self.root, "new", "paint", "--template", "window")
+        project = self.root / "paint"
+        for name, old, bad in (("app.json", "LicenseRef-Private", "unknown"), ("LICENSE", None, ""),
+                ("window.c", "stdio.h", "gui/native.h"), ("window.c", "puts", "private_toolkit_function"),
+                ("window.c", "stdio.h", "ok/uapi/seat.h"), ("window.c", "puts", "hb_shape"),
+                ("assets/share/applications/paint.desktop", "ICON=app", "ICON=nonexistent"),
+                ("assets/share/applications/paint.desktop", "NAME_ZH", "MISSING"),
+                ("assets/share/applications/paint.desktop", "bin/paint", "bin/other")):
+            path = project / name
+            original = path.read_text()
+            path.write_text(original.replace(old, bad) if old else bad)
+            with self.subTest(name=name, bad=bad):
+                self.cli(project, "lint", success=False)
+            path.write_text(original)
+
+    def test_console_and_snapshot(self):
+        self.cli(self.root, "new", "console")
+        project = self.root / "console"
+        profiles = dict(x86_64=dict(sdk=str(self.sdk), toolchain=str(self.args.toolchain), sha256=self.pin))
+        write(project / "profiles.json", app_sdk.encoded(profiles))
+        self.cli(project, "package", "--profiles", "profiles.json")
+        out = project / "build/x86_64/debug"
+        self.cli(project, "repo", "build", "--serial", "7")
+        snapshot = app_sdk.inventory(out)
+        write(project / "hello.c", "int main(void) {return 1;}\n")
+        self.assertIn("indexed", self.cli(project, "package", success=False))
+        self.assertEqual(snapshot, app_sdk.inventory(out))
+        self.cli(project, "keygen", "keys")
+        package = out / "repo" / okpkg.package_filename("console", "1.0")
+        package.write_bytes(package.read_bytes() + b"changed")
+        self.cli(project, "sign", "--key", "keys/signing.key", success=False)
+        self.assertFalse((out / "repo/INDEX.sig").exists())
+
+    def test_public_header_boundary(self):
+        self.cli(self.root, "new", "subset", "--template", "window-cpp")
+        project = self.root / "subset"
+        source = project / "window.cpp"
+        original = source.read_text()
+        write(source, original + '\nconst char *label = "private_toolkit_function";\n')
+        self.cli(project, "lint")
+        write(source, original + '\n#include "nested.h"\n')
+        write(project / "nested.h", "#include <unpublished/header.h>\n")
+        self.assertIn("unpublished/header.h", self.cli(project, "lint", success=False))
+
+    def test_autoconf_sets_build_machine(self):
+        self.cli(self.root, "new", "cross", "--template", "port", "--system", "autoconf")
+        project = self.root / "cross"
+        src = project / "upstream"
+        write(src / "configure", '#!/bin/sh\ntest "$2" = "--build=$(cc -dumpmachine)"\n')
+        (src / "configure").chmod(0o755)
+        write(src / "Makefile", "all:\n\t$(CC) main.c -o cross\n")
+        write(src / "main.c", "int main(void) {return 0;}\n")
+        self.cli(project, "build")
+        app_build.check(project / "build/x86_64/debug/bin/cross", "x86_64")
+
+    def test_port_systems(self):
+        for system in sdk_project.SYSTEMS:
+            if system == "cmake" and not shutil.which("cmake"):
+                continue
+            project = self.root / system
+            self.cli(self.root, "new", "sample", "--template", "port", "--system", system, "--dir", project)
+            src = project / "upstream"
+            write(src / "main.c", "#include <stdio.h>\nint main(void) {return puts(\"hello\");}\n")
+            if system == "cmake":
+                write(src / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.14)\nproject(sample C)\n"
+                      "add_executable(sample main.c)\n")
+            else:
+                write(src / "Makefile", "all:\n\t$(CC) main.c -o sample\n")
+                if system == "autoconf":
+                    write(src / "configure", '#!/bin/sh\ntest "$1" = --host=x86_64-linux-musl && test "$CC" = ok-cc\n')
+                    (src / "configure").chmod(0o755)
+            with self.subTest(system=system):
+                self.cli(project, "package")
+                out = project / "build/x86_64/debug"
+                app_build.check(out / "bin/sample", "x86_64")
+                self.assertTrue(json.loads((out / "compile_commands.json").read_bytes()))
+
+    def test_external_store_recipes(self):
+        import build_store
+        from test_build_store import StoreTests
+
+        fixture = StoreTests()
+        fixture.work = self.root / "archives"
+        fixture.work.mkdir()
+        fixture.ports = ports.load()
+        fixture.args = argparse.Namespace(arch="x86_64", mode="debug", archives=fixture.work,
+                                          musl_build=self.args.musl_build, toolchain=self.args.toolchain,
+                                          ppc_clang=None, softfp_build=None, softfp_manifest_sha256=None)
+        for name in ("lua", "nano"):
+            project = self.root / name
+            shutil.copytree(self.sdk / "examples/sdk-store" / name, project)
+            config = json.loads((project / "app.json").read_bytes())
+            for port in config["archives"]:
+                self.assertEqual(port, {k: fixture.ports[port["name"]][k] for k in port})
+            getattr(fixture, name + "_sources")()
+            fixture.args.out = self.root / (name + "-store")
+            with patch.object(ports, "load", return_value=fixture.ports):
+                reference = build_store.build(fixture.args)["package"]
+            self.assertIn("checksum", self.cli(project, "package", "--archives", fixture.work, success=False))
+            for port in config["archives"]:
+                port["sha256"] = fixture.ports[port["name"]]["sha256"]
+            write(project / "app.json", app_sdk.encoded(config))
+            self.cli(project, "package", "--archives", fixture.work)
+            original = fixture.args.out / reference["file"]
+            external = project / "build/x86_64/debug/repo" / original.name
+            self.assertEqual(app_sdk.digest(external), reference["sha256"], name)
+            self.assertEqual(original.read_bytes(), external.read_bytes())
+            print("identical model package", name, app_sdk.digest(external))
 
     def test_consumer_and_packages(self):
         project = self.root / "consumer"

@@ -53,20 +53,20 @@ byte. The serial console runs `/bin/getty` as an independent simple service.
 | --- | --- | --- | --- |
 | `devd` | `/bin/devd` | first complete scan with required device policy verified | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
-| `sessiond` | `/bin/sessiond` | `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
+| `sessiond` | `/bin/sessiond` | `/run/wayland` made, `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `compositor` | `/bin/window-compositor` (native windows) | seat broker registration acknowledged, before a grant | [WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md) |
 | `audiod` | `/bin/audiod` (native windows) | simple, after sessiond, as user 73 | [Desktop audio](qualification/DESKTOP_AUDIO.md) |
 | `admind` | `/bin/admind` | `/run/admin.sock` listening | [ADMIN](ADMIN.md) |
-| `timed` | `/bin/timed` | `/run/timed.sock` listening | [Time service](time-service.md) |
+| `timed` | `/bin/timed` | `/run/timed.sock` listening, interrupted synchronization handled | [Time service](time-service.md) |
 | `resolved` | `/bin/resolved` | `/run/resolved.sock` listening | [Local resolver](qualification/NATIVE_RESOLVER.md) |
 | `compositor` | `/bin/compositor` (Wayland) | lease acquired and first frame presented | [COMPOSITOR](COMPOSITOR.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
 | `setupd` | `/bin/setupd` (native) | simple, with peer checks for each request | [installation and first start](INSTALLING.md) |
 | `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
-`config/services-desktop.conf` orders them `devd`, `seatd` (after devd),
-`sessiond` (after seatd) and `compositor` (after sessiond, as user 71);
-sessiond starts the greeter and the session itself. The console must not depend on a service an
+In `config/services-desktop.conf`, devd and seatd can start together.
+Sessiond requires both. The compositor runs as user 71 after sessiond.
+Sessiond starts the greeter and the session itself. The console must not depend on a service an
 operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
 On a freshly installed desktop, automatic netd startup waits for publication

@@ -11,6 +11,7 @@ import sys
 import build_compositor as build
 import kernel_sdk
 import ports
+import startup_flags
 
 ROOT = Path(__file__).resolve().parents[1]
 GUI = ROOT / "lib/gui"
@@ -74,9 +75,11 @@ def target(args):
         if arch == "arm32":
             builder.common = ["-fno-short-enums"]
             builder.link_common = ["-Wl,--no-enum-size-warning"]
+        builder.common += startup_flags.compile_flags(mode == "release")
+        builder.link_common += startup_flags.link_flags(mode == "release")
         client, program = components(builder, sdk)
-    files = [*COMMON, *CLIENT, *ENGINE, *SUPPORT, *HEADERS, Path(__file__).resolve(), Path(build.__file__).resolve()]
-    record = {"schema_version": 1, "name": "native-ime", "architecture": arch, "mode": mode,
+    files = [*COMMON, *CLIENT, *ENGINE, *SUPPORT, *HEADERS, *startup_flags.INPUTS, Path(__file__).resolve(), Path(build.__file__).resolve()]
+    record = {"schema_version": 1, "startup_trace": startup_flags.enabled(), "name": "native-ime", "architecture": arch, "mode": mode,
               "kernel_sdk_abi": kernel["abi_version"], "kernel_sdk_manifest_sha256": build.digest(sdk / "manifest.json"),
               "musl_manifest_sha256": build.digest(musl / "manifest.json"), "toolchain": toolchain, "frontend": frontend,
               "supplements": [build.digest(Path(p)) for p in supplements], "commands": builder.commands,

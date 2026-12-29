@@ -26,7 +26,8 @@ static int directory(int fd, int private)
         errno = EACCES;
         return -1;
     }
-    return ok_sync_persistent(fd);
+    /* Only the log directory participates in publication. */
+    return private ? ok_sync_persistent(fd) : 0;
 }
 
 static int regular(const struct stat* s)

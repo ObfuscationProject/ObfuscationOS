@@ -36,9 +36,11 @@ flowchart TD
     P -->|failure| C["getty on serial console"]
     G --> C
     G --> V["devd"]
-    V --> S["seatd"]
+    G --> S["seatd"]
     S --> L["sessiond"]
+    V --> L
     L --> W["window-compositor"]
+    L --> A["audiod"]
     L --> U["wlgreeter"]
     U -->|login request| L
     L -->|authenticated| H["wldesktop, pinyin and applications"]
@@ -152,9 +154,9 @@ Socket paths here use local Unix streams.
 | Service and identity | Responsibility and interface | Effect of exit and where to look |
 | --- | --- | --- |
 | `console`, root, simple | [getty](../apps/getty/main.c) bridges the leased serial console and a PTY for login. | The next instance starts a fresh login. No graphics dependency. See [native init](native-init.md) and `scripts/test_getty_login.py`. |
-| `devd`, root | Scans devices, applies [node policy](../config/devd-desktop.conf) and publishes `/run/devd/devices` for `devctl`. | The snapshot can go stale. Restart also cycles seatd and its dependents. See [devd](../apps/devd/main.c), [device manager](DEVICE_MANAGER.md) and `tests/devd_policy_tests.c`. |
-| `seatd`, root, after devd | [Broker](../apps/seatd/main.c) on `/run/seatd.sock`, [OKSEAT1](../apps/seat/seat_protocol.h). Root or display can register. Root controls switching and revocation. | The session service and downstream processes restart. See [seat and session](SEAT_SESSION.md) and `tests/seat_broker_tests.c`. |
-| `sessiond`, root, after seatd | [OKSESS1](../apps/session/session.c) on `/run/sessiond.sock` for login, registration, events and session control. Holds graphical jobs and window manager rights. | Losing the job handles ends their members. PID 1 also retires compositor and mixer. See [sessiond](../apps/sessiond/main.c) and `tests/sessiond_desktop_tests.c`. |
+| `devd`, root | Scans devices, applies [node policy](../config/devd-desktop.conf) and publishes `/run/devd/devices` for `devctl`. | The snapshot can go stale. Restart also cycles sessiond and its dependents. See [devd](../apps/devd/main.c), [device manager](DEVICE_MANAGER.md) and `tests/devd_policy_tests.c`. |
+| `seatd`, root | [Broker](../apps/seatd/main.c) on `/run/seatd.sock`, [OKSEAT1](../apps/seat/seat_protocol.h). Root or display can register. Root controls switching and revocation. | The session service and downstream processes restart. See [seat and session](SEAT_SESSION.md) and `tests/seat_broker_tests.c`. |
+| `sessiond`, root, after devd and seatd | [OKSESS1](../apps/session/session.c) on `/run/sessiond.sock` for login, registration, events and session control. Holds graphical jobs and window manager rights. | Losing the job handles ends their members. PID 1 also retires compositor and mixer. See [sessiond](../apps/sessiond/main.c) and `tests/sessiond_desktop_tests.c`. |
 | `compositor`, display 71, after sessiond | [window-compositor](../apps/window-compositor/main.cpp) takes the lease and presents the kernel scene. | Its replacement can redraw surviving windows. See [window compositor](WINDOW_COMPOSITOR.md) and `scripts/test_window_compositor.py`. |
 | `audiod`, audio 73, simple, after sessiond | [Mixer](../apps/audiod/main.c) serves `/run/audio/playback` on native windows. | Streams break. The graphical session survives. See [desktop playback](qualification/DESKTOP_AUDIO.md) and `tests/tools/test_audio_mixer.py`. |
 | `admind`, root | [Command and password service](../apps/admind/main.c) on `/run/admin.sock`, OKADMIN1. | New requests fail until restart. Each worker owns its command job. See [administration](ADMIN.md) and `tests/admin_protocol_tests.c`. |

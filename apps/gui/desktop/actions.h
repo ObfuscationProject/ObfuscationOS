@@ -143,29 +143,51 @@ static void move_task(struct desktop* d, int i, int number)
     arrange(d);
 }
 
-static void read_pins(struct desktop* d, const gui_settings_view* view)
+static int read_pins(struct desktop* d, const gui_settings_view* view)
 {
+    int missing = 0;
     d->panel.pin_count = 0;
     for (int i = 0; i < DK_PINS; ++i)
     {
         char key[] = "pin1", id[64] = "";
         key[3] += i;
-        if (!gui_settings_lookup(view, key, id, sizeof(id)) && i < 3)
+        int saved = gui_settings_lookup(view, key, id, sizeof(id));
+        if (!saved && i < 3)
         {
             const char* initial[] = {"terminal", "files", "settings"};
             strcpy(id, initial[i]);
         }
-        if (entry_named(d, id) >= 0 && dk_pin_index(&d->panel, id) < 0)
+        if (entry_named(d, id) < 0)
+        {
+            missing |= saved && *id && strcmp(id, "-");
+        }
+        else if (dk_pin_index(&d->panel, id) < 0)
         {
             dk_pin_edit(&d->panel, id, 0);
         }
     }
+    return missing;
 }
 
-static void panel_settings(struct desktop* d)
+static int update_pins(struct desktop* d, const gui_settings_view* view)
 {
-    gui_shortcuts_load(&d->keys);
-    int count = gui_desktops_read();
+    char previous[DK_PINS][sizeof(d->panel.pins[0])];
+    int old_count = d->panel.pin_count;
+    memcpy(previous, d->panel.pins, sizeof(previous));
+    int missing = read_pins(d, view);
+    if (d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_CHOICES
+        && (old_count != d->panel.pin_count || memcmp(previous, d->panel.pins, old_count * sizeof(previous[0]))))
+    {
+        close_popups(d);
+    }
+    return missing;
+}
+
+static void panel_settings(void* context, const gui_settings_view* view)
+{
+    struct desktop* d = context;
+    gui_shortcuts_read(&d->keys, view);
+    int count = gui_desktops_value(view);
     if (count != d->spaces.count)
     {
         if (!d->surfaces[SURFACE_CONFIRM].layer)
@@ -175,16 +197,12 @@ static void panel_settings(struct desktop* d)
         dk_spaces_resize(&d->spaces, count);
         arrange(d);
     }
-    char previous[DK_PINS][sizeof(d->panel.pins[0])];
-    int old_count = d->panel.pin_count;
-    memcpy(previous, d->panel.pins, sizeof(previous));
-    read_pins(d, NULL);
-    if (d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_CHOICES
-        && (old_count != d->panel.pin_count || memcmp(previous, d->panel.pins, old_count * sizeof(previous[0]))))
+    /* A saved package pin needs its launcher before the first menu. */
+    if (update_pins(d, view) && !d->store_loaded)
     {
-        close_popups(d);
+        refresh_entries_view(d, view);
     }
-    unsigned access = gui_access_read();
+    unsigned access = gui_access_value(view);
     if ((access ^ d->access) & GUI_LARGE_TEXT)
     {
         dk_fonts next;

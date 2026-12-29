@@ -1,6 +1,7 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "resolver.h"
 
 #include <errno.h>
@@ -494,6 +495,7 @@ int rs_service_open(struct rs_server* server, struct rs_hosts* hosts, struct rs_
         errno = EAGAIN;
         goto fail;
     }
+    STARTUP("resolved", "config");
     if (rs_server_open(server, hosts) < 0 || rs_clock(&end) < 0)
     {
         goto fail;

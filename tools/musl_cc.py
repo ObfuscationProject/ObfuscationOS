@@ -33,7 +33,7 @@ REFUSED = {"-shared", "-pie", "-static-pie", "-nostartfiles", "-nodefaultlibs", 
 # Options whose value is the next argument; their values are never inputs.
 SEPARATE = {"-o", "-MF", "-MT", "-MQ", "-include", "-imacros", "-I", "-isystem", "-iquote",
             "-idirafter", "-D", "-U", "-L", "-x", "-Xlinker", "-Xassembler", "-T", "-u", "-l"}
-SOURCES = (".c", ".i", ".s", ".S", ".sx")
+SOURCES = (".c", ".i", ".s", ".S", ".sx", ".cpp", ".cc", ".cxx")
 
 
 def classify(argv: list[str]) -> tuple[str, list[int], str | None]:
@@ -95,10 +95,12 @@ def compile_command(profile: dict, argv: list[str]) -> list[str]:
 
 def link_command(profile: dict, argv: list[str]) -> list[str]:
     lib = Path(profile["lib"])
+    script = profile["linker_script"]
+    layout = ["-Xlinker", "-T", "-Xlinker", script] if "," in script else ["-Wl,-T," + script]
     # MIPS libgcc also records absolute paths in local FILE symbols.
     strip = ["-Wl,--strip-debug", "-Wl,--discard-all"] if profile.get("mode") == "release" else []
     return [profile["compiler"], *profile["abi_flags"], *profile["ldflags"], "-nostdlib", "-static",
-            *strip, "-Wl,-e,_start", "-Wl,-T," + profile["linker_script"],
+            *strip, "-Wl,-e,_start", *layout,
             "-Wl,--defsym,USER_BASE=" + profile["user_base"], "-Wl,-z,max-page-size=4096",
             "-Wl,-z,noexecstack", "-L" + str(lib), str(lib / "crt1.o"), str(lib / "crti.o"), *argv,
             "-Wl,--start-group", str(lib / "libc.a"), *profile["supplements"], "-lgcc",
@@ -130,7 +132,10 @@ def main(argv: list[str]) -> int:
     profile = json.loads(Path(argv[0]).read_text())
     if profile.get("schema_version") != 1 or profile.get("arch") not in ELF_IDENTITY:
         raise SystemExit("musl_cc: unsupported driver profile")
-    args = argv[1:]
+    return drive(profile, argv[1:])
+
+
+def drive(profile: dict, args: list[str]) -> int:
     mode, sources, output = classify(args)
     if mode == "query":
         return run([profile["compiler"], *profile["abi_flags"], *args])

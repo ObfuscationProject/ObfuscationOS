@@ -62,8 +62,7 @@ typedef struct gr_app
     int width, height;
     const gui_font_data* data;
     gui_fontset *ui_fonts, *bold, *small, *heading, *clock, *date, *seal;
-    uint32_t* backdrop; /* the drawn wallpaper */
-    int backdrop_wallpaper, wallpaper;
+    int wallpaper;
     int system_wallpaper;
     gui_locale system_locale;
     gui_name_style system_style;

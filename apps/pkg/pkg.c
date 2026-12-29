@@ -33,6 +33,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "../lib/startup.h"
 #include "../net/net.h"
 
 #include <errno.h>
@@ -1079,7 +1080,8 @@ static int compare_accepted(uint32_t serial)
         return error("cannot compare current index");
     }
     char header[96];
-    size_t length = okpkg_format(header, sizeof(header), "OKPKGINDEX 1\narch %s\nserial %u\n", OKPKG_ARCH, serial);
+    size_t length =
+        okpkg_format(header, sizeof(header), OKPKG_INDEX_MAGIC "\narch %s\nserial %u\n", OKPKG_ARCH, serial);
     if (size < length || memcmp(old, header, length))
     {
         free(old);
@@ -2241,6 +2243,12 @@ static int recover(int verbose)
     {
         return -1;
     }
+#if OK_STARTUP_TRACE
+    if (verbose)
+    {
+        STARTUP("pkg", present ? "journal" : "clean");
+    }
+#endif
     clean_cache();
     static const char* const temporary[] = {"/var/pkg/txn.tmp", "/var/pkg/serial.tmp"};
     char path[PATH_CAPACITY];
@@ -3747,6 +3755,12 @@ static int parse_spec(char* spec, char** name, char** version)
 
 int main(int argc, char** argv)
 {
+#if OK_STARTUP_TRACE
+    if (argc == 2 && !strcmp(argv[1], "recover"))
+    {
+        STARTUP("pkg", "start");
+    }
+#endif
     int root_option = 0;
     int i = 1;
     for (; i < argc && argv[i][0] == '-'; ++i)
@@ -3883,7 +3897,9 @@ int main(int argc, char** argv)
     }
     else if (!strcmp(command, "recover") && !rest)
     {
+        STARTUP("pkg", "locked");
         status = recover(1);
+        STARTUP("pkg", status ? "failed" : "ready");
     }
     else if (reader)
     {

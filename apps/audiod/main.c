@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "../lib/poll_deadline.h"
+#include "../lib/startup.h"
 #include "output.h"
 #include "store.h"
 
@@ -293,6 +294,7 @@ static void serve(struct server* s, int listener)
         s->clients[i].fd = -1;
     }
     store_open(&s->store, &s->mix, s->grant.uid);
+    STARTUP_ONCE("audiod", "ready");
     for (;;)
     {
         struct pollfd fds[CLIENTS + 2] = {{listener, POLLIN, 0}, {s->output.fd, POLLIN, 0}};
@@ -384,11 +386,13 @@ static int wait_grant(struct audio_grant* grant)
 
 int main(void)
 {
+    STARTUP("audiod", "start");
     static struct server server;
     if (geteuid() != AUDIO_UID)
     {
         return 1;
     }
+    STARTUP_WAIT("audiod", "sessiond");
     for (;;)
     {
         int fd = wait_grant(&server.grant);
@@ -396,6 +400,7 @@ int main(void)
         {
             continue;
         }
+        STARTUP_ONCE("audiod", "grant");
         if (!output_open(&server.output, fd, server.grant.session))
         {
             int listener = listen_audio();

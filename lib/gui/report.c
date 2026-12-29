@@ -55,7 +55,7 @@ static struct
     pthread_cond_t more, written;
     int enabled, started, writing;
     size_t used;
-    char waiting[65536];
+    char *waiting, *batch;
 } console = {.lock = PTHREAD_MUTEX_INITIALIZER, .more = PTHREAD_COND_INITIALIZER};
 
 static void write_whole(const char* bytes, size_t length)
@@ -82,7 +82,6 @@ static void write_whole(const char* bytes, size_t length)
 
 static void* console_run(void* unused)
 {
-    static char batch[sizeof(console.waiting)];
     (void)unused;
     pthread_mutex_lock(&console.lock);
     for (;;)
@@ -93,7 +92,9 @@ static void* console_run(void* unused)
             pthread_cond_wait(&console.more, &console.lock);
         }
         size_t length = console.used;
-        memcpy(batch, console.waiting, length);
+        char* batch = console.waiting;
+        console.waiting = console.batch;
+        console.batch = batch;
         console.used = 0;
         console.writing = 1;
         pthread_mutex_unlock(&console.lock);
@@ -119,10 +120,18 @@ static void console_flush(void)
     pthread_mutex_unlock(&console.lock);
 }
 
+#define MESSAGE_QUEUE 65536
+
 static int console_start(void)
 {
     pthread_condattr_t clock;
     pthread_t thread;
+    console.waiting = malloc(2 * MESSAGE_QUEUE);
+    if (!console.waiting)
+    {
+        return ENOMEM;
+    }
+    console.batch = console.waiting + MESSAGE_QUEUE;
     sigset_t all, before;
     pthread_condattr_init(&clock);
     pthread_condattr_setclock(&clock, CLOCK_MONOTONIC);
@@ -134,6 +143,7 @@ static int console_start(void)
     pthread_sigmask(SIG_SETMASK, &before, NULL);
     if (error)
     {
+        free(console.waiting);
         return error; /* the next message tries again */
     }
     pthread_detach(thread);
@@ -153,7 +163,7 @@ static void try_message(const char* line, size_t length)
     {
         console.started = !console_start();
     }
-    if (console.started && length <= sizeof(console.waiting) - console.used)
+    if (console.started && length <= MESSAGE_QUEUE - console.used)
     {
         memcpy(console.waiting + console.used, line, length);
         console.used += length;
@@ -164,36 +174,64 @@ static void try_message(const char* line, size_t length)
 
 void gui_message(const char* format, ...)
 {
-    static char line[32769];
+    enum
+    {
+        limit = 32768
+    };
+
+    char small[512], *line = small;
     va_list arguments;
     va_start(arguments, format);
-    int length = vsnprintf(line, sizeof(line), format, arguments);
+    int length = vsnprintf(small, sizeof(small), format, arguments);
     va_end(arguments);
     if (length < 0)
     {
         return;
     }
-    if ((size_t)length >= sizeof(line))
+    if ((size_t)length >= sizeof(small))
     {
-        length = (int)sizeof(line) - 1;
-        line[length - 1] = '\n';
+        int kept = length > limit ? limit : length;
+        line = malloc((size_t)kept + 1);
+        if (!line)
+        {
+            return;
+        }
+        va_start(arguments, format);
+        int written = vsnprintf(line, (size_t)kept + 1, format, arguments);
+        va_end(arguments);
+        if (written != length)
+        {
+            free(line);
+            return;
+        }
+        if (length > limit)
+        {
+            length = limit;
+            line[length - 1] = '\n';
+        }
     }
     if (console.enabled)
     {
         int saved = errno;
         try_message(line, (size_t)length);
         errno = saved;
-        return;
     }
-    size_t done = 0;
-    while (done < (size_t)length)
+    else
     {
-        ssize_t wrote = write(1, line + done, (size_t)length - done);
-        if (wrote <= 0)
+        size_t done = 0;
+        while (done < (size_t)length)
         {
-            return;
+            ssize_t wrote = write(1, line + done, (size_t)length - done);
+            if (wrote <= 0)
+            {
+                break;
+            }
+            done += (size_t)wrote;
         }
-        done += (size_t)wrote;
+    }
+    if (line != small)
+    {
+        free(line);
     }
 }
 

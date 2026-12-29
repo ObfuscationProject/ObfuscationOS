@@ -67,6 +67,10 @@ regular root-owned 0600 single-link no-follow files, each at most 8192 bytes.
 Named/opened identities are checked. Every physical write ends at or before the
 next exact 1024-byte boundary. There is one writer and no accepted RAM queue.
 
+Admission checks ownership and permissions on both ancestors without
+syncing them. It still requires persistent sync on the log directory and
+each existing log it inspects. A fresh seeded log takes two syncs.
+
 A new file starts with a checksummed `OKLB1` sequence checkpoint. Fresh console
 images seed the exact 33-byte sequence-0 checkpoint offline as root-owned 0600,
 so ordinary startup does not allocate its first data block synchronously.

@@ -774,6 +774,8 @@ jobs:
           unset PYTHONPATH CPATH LIBRARY_PATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
           sdk() { python3 -IB "$OK_APP_SDK/tools/app_sdk.py" --interface 1 "$@"; }
           sdk verify
+          mkdir tutorial
+          (cd tutorial && sed -n '/^```sh$/,/^```$/{/^```/!p;}' "$OK_APP_SDK/docs/SDK_TUTORIAL.md" | sh -e)
           mkdir project
           install -m 644 app-sdk/examples/app-sdk/* project/
           cd project

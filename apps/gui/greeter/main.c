@@ -20,6 +20,7 @@
  *   OK_GREETER exit=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../../lib/startup.h"
 #include "../installer/setup.h"
 #include "greeter.h"
 #include "shell.h"
@@ -49,6 +50,9 @@ struct greeter
     int watch_wait; /* ticks until WATCH is tried again */
     char drawn[400];
     int drawn_filled;
+#if OK_STARTUP_TRACE
+    int drawn_form;
+#endif
     int started;
 };
 
@@ -159,6 +163,7 @@ static void pump(struct greeter* g)
         }
         else
         {
+            STARTUP_WAIT("greeter", "sessiond");
             gui_report("OK_GREETER request=%d result=sent\n", (int)next.request);
         }
         gr_sent(&g->app, error);
@@ -274,6 +279,7 @@ static void ready(void* user, int fd, short revents)
                                                                           : "ok"
                     );
                 }
+                STARTUP("greeter", "reply");
                 gui_shell_unwatch(g->shell, fd);
                 sc_stop(&g->call);
             }
@@ -419,15 +425,24 @@ static void draw(void* user, gui_canvas* canvas)
         setup_draw(&g->first, canvas, x, y);
         snprintf(g->drawn, sizeof(g->drawn), "setup=%d", g->first.page);
         g->drawn_filled = g->app.secret.length || g->app.again.length;
-        return;
     }
-    gr_draw(&g->app, canvas);
-    g->app.ui.dirty = 0;
-    if (gui_reporting())
+    else
     {
-        gr_describe(&g->app, g->drawn, sizeof(g->drawn));
+        gr_draw(&g->app, canvas);
+        g->app.ui.dirty = 0;
+        if (gui_reporting())
+        {
+            gr_describe(&g->app, g->drawn, sizeof(g->drawn));
+        }
+        g->drawn_filled = gr_filled(&g->app);
     }
-    g->drawn_filled = gr_filled(&g->app);
+#if OK_STARTUP_TRACE
+    if (!g->drawn_form && (wizard(g) || g->app.mode == GR_LOGIN || g->app.mode == GR_ENROLL || g->app.mode == GR_LOCK))
+    {
+        g->drawn_form = 1;
+        STARTUP_WAIT("greeter", "compositor");
+    }
+#endif
 }
 
 static int secret(void* user)
@@ -438,6 +453,12 @@ static int secret(void* user)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct greeter* g = user;
+#if OK_STARTUP_TRACE
+    if (g->drawn_form)
+    {
+        STARTUP_ONCE("greeter", "ready");
+    }
+#endif
     if (g->drawn_filled)
     {
         gui_report("OK_GREETER frame=%u secret=filled digest=- %s\n", frame, g->drawn);
@@ -456,6 +477,7 @@ static void closed(void* user)
 
 int main(int argc, char** argv)
 {
+    STARTUP("greeter", "start");
     static struct greeter g;
     const char* font_dir = NULL;
     g.sessiond = SC_PATH;
@@ -490,12 +512,19 @@ int main(int argc, char** argv)
     sigaction(SIGINT, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    STARTUP("greeter", "fonts-start");
     gui_font_data* fonts = gui_font_data_load(font_dir);
     if (!fonts)
     {
         return fail("fonts");
     }
+    STARTUP("greeter", "fonts");
     const gui_shell_handlers handlers = {.ready = ready, .timer = tick};
+#ifdef OK_GUI_NATIVE
+    STARTUP_WAIT("greeter", "sessiond");
+#else
+    STARTUP_WAIT("greeter", "compositor");
+#endif
     g.shell = gui_shell_open(&handlers, &g);
     if (!g.shell)
     {
@@ -503,12 +532,12 @@ int main(int argc, char** argv)
         gui_font_data_free(fonts);
         return status;
     }
+    STARTUP("greeter", "connected");
     int width, height;
     gui_shell_output(g.shell, &width, &height);
     char name[32] = "";
-    gui_settings_get("wallpaper", name, sizeof(name));
+    gui_appearance_load(name, sizeof(name));
     int wallpaper = gui_wallpaper_find(name);
-    gui_text("", ""); /* loads the names and the locale */
     if (width <= 0 || height <= 0 || gr_init(&g.app, fonts, width, height, wallpaper < 0 ? 0 : wallpaper))
     {
         return fail("init");
@@ -542,6 +571,7 @@ int main(int argc, char** argv)
             return fail("setup fonts");
         }
     }
+    STARTUP("greeter", "config");
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {

@@ -382,7 +382,7 @@ static int create(gui_window* window, const char* title, const char* app_id, int
         .window = window->client.window,
         .fields = OK_WINDOW_SET_TITLE | OK_WINDOW_SET_APPLICATION
     };
-    if (!window->handlers.resizable && (window->handlers.widgets || window->handlers.text_cursor))
+    if (!window->handlers.resizable)
     {
         /* These clients lay out their controls once at startup. */
         set.fields |= OK_WINDOW_SET_LIMITS;

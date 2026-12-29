@@ -30,15 +30,23 @@ ABI_FLAGS = {
 LDFLAGS = {"arm32": ["-Wl,--no-enum-size-warning"], "mips64": ["-Wl,--oformat=elf64-bigmips"]}
 DEFINES = ["-D__linux__=1", "-D__linux=1", "-D__unix__=1", "-D__unix=1", "-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]
 PPC_FLAGS = ["--target=powerpc-linux-musl", "-mcpu=8548", "-msoft-float", "-mlong-double-64", "-ftls-model=local-exec"]
-TOOLS = ("gcc", "as", "ld", "ar", "ranlib", "strip")
+TOOLS = ("gcc", "as", "ld", "ar", "ranlib", "strip", "nm")
+WRAPPERS = ("cc", "c++", "ar", "ranlib", "strip", "nm")
+CROSS_FILES = ("cross/toolchain.cmake", "cross/meson.ini", "cross/pkgconfig/okgui.pc",
+               "cross/pkgconfig/image.pc", "cross/xmake.lua", *("bin/ok-" + tool for tool in WRAPPERS))
 HOST_FILES = (
+    "bin/oksdk", "tools/sdk_cross.py", "tools/sdk_project.py", "tools/sdk_guest.py",
+    "tools/sdk_contract.py", "tools/sdk_port.py", "scripts/qemu_distro.py",
+    "tools/appkit/window.c", "tools/appkit/window.cpp", "docs/SDK_TUTORIAL.md", "docs/SDK_INTERFACE.md",
+    "docs/APP_SDK.md", "docs/STORE.md", "docs/PACKAGES.md", "apps/gui/terminal/wlterm.terminfo",
+    *(f"examples/sdk-store/{name}/{file}" for name in ("lua", "nano") for file in ("app.json", "recipe.py")),
+    *("lib/image/" + name for name in ("image.h", "internal.h", "inflate.h", "image.c", "probe.c",
+                                        "png.c", "inflate.c", "jpeg.c", "gif.c")),
     "tools/app_sdk.py", "tools/app_build.py", "tools/musl_cc.py", "tools/static_elf.py",
     "tools/okpkg.py", "tools/release_paths.py", "xmake/app.lua", "tests/packages/okpkg_cli.c",
     "lib/okpkg/include/okpkg/okpkg.h", "lib/okpkg/src/crypto.c", "lib/okpkg/src/format.c",
     "lib/okpkg/src/text.c", "lib/netproto/include/netproto/netproto.h", "lib/netproto/src/sha256.c",
-    "lib/image/image.h", "lib/image/internal.h", "lib/image/inflate.h", "lib/image/image.c",
-    "lib/image/probe.c", "lib/image/png.c", "lib/image/inflate.c", "lib/image/jpeg.c", "lib/image/gif.c",
-    "docs/APP_SDK.md", "docs/APPKIT.md", "sdk/appkit.symbols",
+    "docs/APPKIT.md", "sdk/appkit.symbols",
     "examples/app-sdk/xmake.lua", "examples/app-sdk/hello.c", "examples/app-sdk/button.c",
     "examples/app-sdk/welcome.c", "examples/app-sdk/sdk-welcome.desktop", "examples/app-sdk/notes.c",
     "examples/app-sdk/pictures.c", "examples/app-sdk/network.c", "examples/app-sdk/gallery.c",
@@ -98,7 +106,8 @@ def required_files(arch: str, cxx: dict | None) -> set[str]:
         libs += ["libstdc++.a", "libsupc++.a", "crtbegin.o", "crtend.o", *cxx["runtimes"]]
         prefix = f'c++/{cxx["version"]}/'
         headers += [prefix + "vector", prefix + cxx["host"] + "/bits/c++config.h"]
-    return {*HOST_FILES, "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
+    return {*HOST_FILES, *CROSS_FILES, "interface.json", USR + "include/appkit/appkit.h",
+            "static-exec.ld", USR + "share/licenses/ObfuscationOS/LICENSE",
             USR + "share/licenses/musl/COPYRIGHT", USR + "share/licenses/musl/NOTICES",
             USR + "share/licenses/freetype/LICENSE.TXT",
             USR + "share/licenses/freetype/FTL.TXT", USR + "share/licenses/harfbuzz/COPYING",
@@ -133,7 +142,10 @@ def admit(root: Path, sha256: str, arch: str, mode: str, interface: int,
                 type(kernel["abi"]) is not int or kernel["abi"] < 1 or not kernel["version"] or
                 type(kernel["window_version"]) is not int or kernel["window_version"] != 3):
             raise ValueError("kernel SDK identity mismatch")
-        if (tools["triple"] != TRIPLES[arch] or not isinstance(tools["version"], str) or not tools["version"] or
+        cpu = TRIPLES[arch].split("-")[0]
+        linux = cpu + ("-linux-musleabi" if arch == "arm32" else "-linux-musl")
+        if (tools["triple"] != TRIPLES[arch] or tools["linux_target"] != linux or
+                not isinstance(tools["version"], str) or not tools["version"] or
                 any(not re.fullmatch("[0-9a-f]{64}", tools["sha256"][tool]) for tool in TOOLS) or
                 driver["abi_flags"] != ABI_FLAGS[arch] or driver["defines"] != DEFINES or
                 driver["ldflags"] != LDFLAGS.get(arch, []) or

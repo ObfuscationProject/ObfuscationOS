@@ -91,6 +91,8 @@ int main(int argc, char** argv)
         v->action = v->primary;
         act(&app);
         assert(v->page == UNAVAILABLE && !app.confirmed && !hidden);
+        timer(&app);
+        assert(!window.quit);
         shot_page(v, CHOOSE);
     }
 

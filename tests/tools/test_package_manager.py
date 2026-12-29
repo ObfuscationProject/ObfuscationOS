@@ -1984,6 +1984,19 @@ class RecoveryTree(unittest.TestCase):
         base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
 
+    def test_recovery_uses_package_extension(self):
+        from unittest.mock import patch
+        import recovery_repo
+        with patch.object(okpkg, "EXTENSION", ".pkg"):
+            build, pin = fake_packages_build(self.base / "other", self.secret)
+            out = self.base / "recovery"
+            # Only exercise staging. The compiled index parser requires the real suffix.
+            with patch.object(okpkg, "write_index", return_value={"index_sha256": "", "key_id": ""}), \
+                    patch.object(okpkg, "verify_repo"):
+                recovery_repo.stage(ARCH, build, pin, self.rescue, out, mode="debug")
+            self.assertEqual({p.name for p in (out / "srv/recovery").glob("*.pkg")},
+                             {"base-0.1.0.pkg", *(f"greet-{v}.pkg" for v in GREET)})
+
     def test_live_programs_carry_no_debug_information(self):
         import recovery_repo
         source = self.base / "probe.c"
@@ -1999,6 +2012,11 @@ class RecoveryTree(unittest.TestCase):
         self.assertNotIn(b".debug_info", (tree / "bin/probe").read_bytes())
         self.assertEqual((tree / "bin/probe").stat().st_mode & 0o7777, 0o4755)
         self.assertEqual((tree / "bin/script").read_text(), "echo\n")
+
+    def test_e2fsprogs_requires_matching_pin_and_files(self):
+        import ports
+        import recovery_repo
+        e2fs, e2fs_pin = fake_e2fsprogs_build(self.base)
         with self.assertRaisesRegex(ValueError, "together"):
             recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
         (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))

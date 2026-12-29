@@ -19,7 +19,8 @@ design and acceptance roadmap; the sections below describe current support.
 ## Application SDK
 
 To build and package a static musl program outside this repository, use the
-[application SDK](docs/APP_SDK.md). The [examples](examples/app-sdk) build a
+[application SDK](docs/APP_SDK.md). The [oksdk tutorial](docs/SDK_TUTORIAL.md)
+builds and signs a bilingual native window in C and C++. The [examples](examples/app-sdk) build a
 command and a native desktop window from an exported SDK. OS maintainers
 produce it with `xmake app-sdk` for each architecture and build mode.
 

@@ -59,6 +59,7 @@ import build_native_ime as native_ime  # noqa: E402
 import freetype_sources  # noqa: E402
 import kernel_sdk  # noqa: E402
 import pinyin_dict  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -77,7 +78,7 @@ AUDIO_PROGRAMS = {"audiod": [ROOT / "apps/audiod" / name for name in ("main.c", 
 NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin", *AUDIO_PROGRAMS)
 # What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
 REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill", "fork", "execv", "read", "__read_chk", "write",
-                 "time", "sc_start", "sc_read", "sc_stop")
+                 "time", "gui_font_data_load", "sc_start", "sc_read", "sc_stop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -147,7 +148,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
+HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
            ROOT / "apps/time/zone.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
@@ -344,7 +345,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
     greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
     setup = builder.objects("setup", SETUP_COMMON, app_flags)
-    installer = builder.objects("installer", [SETUP / "main.c"], app_flags)
+    installer = builder.objects("installer", [SETUP / "main.c"], app_flags) + setup
+    about = builder.objects("about", [ABOUT_MAIN], app_flags)
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags) + setup
     store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("okpkg", "netproto")]
     shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags + store_flags) + image + probe
@@ -372,11 +374,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     }
     programs.update({
         "wlpkg": builder.link("wlpkg", pkg, toolkit, system),
-        "wlabout": builder.link("wlabout", builder.objects("about", [ABOUT_MAIN], app_flags), toolkit, system),
+        "wlabout": builder.link("wlabout", about, toolkit, system),
         "wlcalc": builder.link("wlcalc", calc + calc_core, toolkit, system),
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
-        "wlinstall": builder.link("wlinstall", installer + setup, toolkit, system),
+        "wlinstall": builder.link("wlinstall", installer, toolkit, system),
         "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
         "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
         "admin": builder.link("admin", admin, [], []),
@@ -422,7 +424,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         shell_models = core + greeter_core + shell_core
         # The other Wayland client files each stand in for the display server.
         leave = [] if sdk else builder.objects("leave-tests", LEAVE_TESTS, app_flags)
-        programs["shell_tests"] = builder.link("shell_tests", shell_tests[:1] + leave + shell_models, toolkit, system)
+        programs["shell_tests"] = builder.link("shell_tests", shell_tests[:1] + leave + shell_models, toolkit, system + ["-Wl,--wrap=malloc,--wrap=gui_icon_find"])
         programs["shell_reference"] = builder.link("shell_reference", shell_tests[1:] + shell_models, headless, system)
         if sdk is None:
             ime_tests = builder.objects("ime-tests", IME_TESTS, app_flags)
@@ -459,14 +461,16 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         driver = builder.objects("repaint-tests", drivers, app_flags)
         wraps = [f"-Wl,--wrap={name}" for name in wrapped]
         for name, objects in (("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
-                              ("wlshot", shot + shot_core),
+                              ("wlshot", shot + shot_core), ("wlabout", about + kit + image + probe),
+                              ("wlinstall", installer),
                               ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
                               ("wlviewer", viewer + viewer_core),
                               ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
                               ("wlcalc", calc + calc_core), ("wlpkg", pkg),
                               ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
+            extra = ["-Wl,--wrap=geteuid,--wrap=lstat,--wrap=connect"] if name == "wlinstall" else []
             programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
-                                                       ["-lm", *wraps])
+                                                       ["-lm", *wraps, *extra])
         if sdk is None:
             input_test = builder.objects("wayland-input", [ROOT / "tests/desktop/wayland_input_tests.c"], app_flags)
             programs["wayland_input_tests"] = builder.link("wayland_input_tests", input_test, toolkit, system)
@@ -544,7 +548,7 @@ def source_hashes(native: bool = False) -> dict:
 
 
 def build_inputs(native: bool = False) -> dict:
-    return {**ports.target_inputs(source_hashes(native)),
+    return {**ports.target_inputs(source_hashes(native)), "startup_trace": startup_flags.enabled(),
             "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
 
 
@@ -777,6 +781,8 @@ def command_build(args) -> int:
             if sdk and args.arch == "arm32":
                 builder.common = ["-fno-short-enums"]
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
+            builder.common += startup_flags.compile_flags(args.mode == "release")
+            builder.link_common += startup_flags.link_flags(args.mode == "release")
             generate(scanner, prepared["trees"], out / "generated", builder.run)
             result = build_all(builder, prepared["trees"], out / "generated",
                                cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch, sdk=sdk)

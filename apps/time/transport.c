@@ -470,7 +470,7 @@ int ts_ready_descriptor(char** environment)
     return (int)descriptor;
 }
 
-int ts_service_open(struct ts_server* server, int ready)
+int ts_service_open(struct ts_server* server, int ready, void (*prepare)(struct ts_server*))
 {
     uint64_t start, end;
     int error;
@@ -479,7 +479,15 @@ int ts_service_open(struct ts_server* server, int ready)
         errno = EINVAL;
         return -1;
     }
-    if (ts_clock(&start) < 0 || ts_server_open(server) < 0 || ts_clock(&end) < 0)
+    if (ts_clock(&start) < 0 || ts_server_open(server) < 0)
+    {
+        goto fail;
+    }
+    if (prepare)
+    {
+        prepare(server);
+    }
+    if (ts_clock(&end) < 0)
     {
         goto fail;
     }

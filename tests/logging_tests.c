@@ -513,6 +513,7 @@ static void storage_tests(void)
     setup();
     assert(!lg_store_open(&store));
     int startup = calls;
+    assert(dir_syncs == 2 && file_syncs == 1); /* admission and the new checkpoint */
     assert(!lg_store_close(&store));
     cleanup();
     for (int fault = 1; fault <= startup; ++fault)

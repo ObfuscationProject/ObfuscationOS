@@ -168,7 +168,8 @@ return is complete. Both compositors use the trial in
    and disconnects. Scene changes gather into one notification.
 2. `GET_SCENE` gives the visible windows from the bottom up, the pointer and what
    changed in each picture. The compositor asks for eight entries at first and
-   doubles the capacity on `ENOSPC` up to the desktop limit. On `ENOMEM` it
+   grows its scratch array on `ENOSPC`, doubling up to the desktop limit.
+   On allocation failure or kernel `ENOMEM` it releases the larger array,
    keeps the last composed image and retries from eight entries after 25 ms,
    doubling the delay up to 1 s. Scene changes coalesce during the wait.
    Lease loss still ends the compositor. After a successful request it
@@ -270,6 +271,9 @@ Frames, shadows and colours come from `lib/gui/theme.h`. The frame's parts are
 told to the kernel with `SET_SCREEN`, because it finds the title bar, the three
 buttons (minimize, maximize, close) and the edges when the pointer is over them.
 Titles use the toolkit's two fonts through FreeType, one glyph after another.
+The first framed window with title space opens them. The display-ready
+line reports the mode. A later `OK_WINDOW_COMPOSITOR fonts=N` records
+the number of faces opened. A session showing only layers skips both files.
 Without the fonts there are no titles. Invalid UTF-8 becomes U+FFFD. A failed
 `GET_TITLE` is tried again in the next scene. Masks cover the space for text
 in the window's title bar, including any part beyond the screen. Resizing
@@ -297,6 +301,12 @@ the image's `--kernel-sdk`, validates it and requires the same manifest digest
 before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
 package and replaces it only after the archive and manifest are complete.
+
+The [application SDK runner](APP_SDK.md#run-test-and-debug) can use the
+matching `stage/bin/window-probe` as part of a disposable development
+image. Its `--app COMMAND [ARGS...]` mode starts a compositor and runs
+the command on a fresh desktop as uid 1000, returning the program's exit
+status. This fixture stays out of product images and application headers.
 
 ### Checks
 

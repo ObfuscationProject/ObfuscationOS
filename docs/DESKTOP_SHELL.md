@@ -282,7 +282,8 @@ standalone Wayland backend keeps its own keyboard handling.
   and Escape to close. The native toolkit also handles volume down,
   volume up and mute keys in the focused window. Window v3 sends these
   keys to the focused client, so other toolkits may handle them differently.
-  The panel refreshes from the mixer every half second.
+  The panel checks the mixer every five seconds, or every second with
+  Settings open. Opening the volume slider also requests current levels.
 - **Launcher** merges the image's `/usr/share/applications` with
   [store launcher entries](PACKAGES.md#store-launcher-entries) in numeric
   order, then by ID. Each page holds up to nine programs at 640×480 and
@@ -292,10 +293,12 @@ standalone Wayland backend keeps its own keyboard handling.
   **Help** opens the [quick guide](RUNNING_THE_DESKTOP.md#quick-guide)
   in English or Chinese.
   The normal image has 12 entries, including Help and About. The live
-  installer adds its own entry. The shell loads the image entries at startup.
-  It checks installed
-  packages at startup, when the menu opens and when inotify reports a
-  change to `/var/pkg/txn`. The package manager clears this transaction
+  installer adds its own entry.
+  The shell grows its image entry list as it reads the launchers at startup.
+  The first menu, surviving task or program fault triggers a package scan.
+  A saved native panel pin missing from the image also triggers a scan so
+  it appears before the first menu opens. The shell checks again at each menu opening and on subsequent
+  inotify changes to `/var/pkg/txn`. The package manager clears this transaction
   after switching the active generation and updating exports.
   Install, removal, update and rollback
   take effect without a new session or another timer. For a new generation
@@ -343,6 +346,10 @@ The shell checks network metadata every five seconds, or every second
 while Settings is open. Only settings files without a working watch use
 that interval. If the package watch fails, the open menu uses it too.
 It reads a changed network report even if the size stayed the same.
+The shell stops at a complete set of interface, method, address and
+gateway lines. A report without all four is read to the end within 4 KiB.
+The shell and greeter load language, name style and wallpaper from the
+same settings snapshot on each refresh.
 The next clock minute, notice expiry and close deadline can wake the
 shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
 
@@ -413,8 +420,9 @@ A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
 Resizing the greeter keeps the focused field and clears pending gestures
 and preedit. It builds the replacement form before releasing the old one.
-The first layer draw may cache up to 786,432 wallpaper pixels. A larger
-layer or a failed allocation uses a solid background. A failed form
+The greeter draws the wallpaper directly into each damaged area of the
+layer. The native shell releases spare wallpaper storage after the window
+service returns the picture. A failed form
 ends the greeter without submitting the incomplete native picture.
 
 The greeter updates both old and new clock bounds and clips field edits

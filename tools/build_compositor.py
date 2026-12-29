@@ -53,6 +53,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import startup_flags  # noqa: E402
 import ports  # noqa: E402
 
 SCHEMA = 1
@@ -569,14 +570,14 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
+    files = [*startup_flags.INPUTS, *COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
     return ports.source_hashes(files, PORT_NAMES)
 
 
 def build_inputs() -> dict:
-    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
+    return {**ports.target_inputs(source_hashes()), "startup_trace": startup_flags.enabled(), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
 
 
 def scanner_inputs() -> dict:
@@ -694,6 +695,9 @@ def command_build(args) -> int:
                 # musl's objects carry the compiler's short-enum tag but no
                 # enum-typed interface: the mix the linker warns about is benign.
                 builder.link_common = ["-Wl,--no-enum-size-warning"]
+            if not args.bridge:
+                builder.common += startup_flags.compile_flags(args.mode == "release")
+                builder.link_common += startup_flags.link_flags(args.mode == "release")
             generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
             result = build_stack(builder, prepared["trees"], out / "generated", None if args.bridge else SEAT0_BACKEND,
                                  ["-I" + str(sdk / "include")])

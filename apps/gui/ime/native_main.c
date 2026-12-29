@@ -1,5 +1,6 @@
 /* Native pinyin. Window events and private streams share one poll loop. */
 #define _GNU_SOURCE
+#include "../../lib/startup.h"
 #include "ime_native.h"
 #include "indicator.h"
 #include "store.h"
@@ -307,6 +308,7 @@ static int serve(struct ime_service* service, int listener, struct words* words)
 
 int main(int argc, char** argv)
 {
+    STARTUP("pinyin", "start");
     const char* dictionary = "/usr/share/okgui/pinyin.dat";
     if (argc == 3 && !strcmp(argv[1], "--dict"))
     {
@@ -318,6 +320,7 @@ int main(int argc, char** argv)
     }
     umask(077);
     static struct ime_service service;
+    STARTUP_WAIT("pinyin", "sessiond");
     service.windows = ti_engine_open();
     if (service.windows < 0)
     {
@@ -325,6 +328,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "native input method unavailable (errno %d)\n", error);
         return error == EBUSY ? 3 : 1;
     }
+    STARTUP("pinyin", "connected");
     ime_dict dict;
     ime_learn learn;
     size_t size;
@@ -337,6 +341,7 @@ int main(int argc, char** argv)
     }
     static struct words words;
     words_open(&words, &learn, &dict);
+    STARTUP("pinyin", "config");
     if (pipe2(stop_pipe, O_CLOEXEC | O_NONBLOCK))
     {
         perror("input method stop pipe");
@@ -356,6 +361,7 @@ int main(int argc, char** argv)
     }
     else
     {
+        STARTUP("pinyin", "ready");
         gui_report(
             "OK_IME ready syllables=%u characters=%u bytes=%lu learned=%d\n",
             (unsigned)dict.syllables,

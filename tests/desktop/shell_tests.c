@@ -16,6 +16,27 @@
 #include <stdlib.h>
 #include <string.h>
 
+static size_t largest;
+void* __real_malloc(size_t);
+
+void* __wrap_malloc(size_t size)
+{
+    if (size > largest)
+    {
+        largest = size;
+    }
+    return __real_malloc(size);
+}
+
+static int icons;
+int __real_gui_icon_find(const char* name);
+
+int __wrap_gui_icon_find(const char* name)
+{
+    ++icons;
+    return __real_gui_icon_find(name);
+}
+
 static int checks, failures;
 
 #define CHECK(condition)                                                                                               \
@@ -857,18 +878,24 @@ static void test_greeter(const gui_font_data* fonts)
     gui_canvas_init(&first, pixels, 640, 480, 640);
     gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
     char state[400], again[400];
-    CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
+    CHECK(!gr_resize(&app, 1920, 1080));
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
     CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
     gr_begin(&app, 1, 7, "ann", NULL);
+    largest = 0;
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
-    free(app.backdrop);
-    app.backdrop = NULL;
-    gr_draw(&app, &second);
-    CHECK(!app.backdrop && gui_canvas_digest(&first) != gui_canvas_digest(&second));
-    app.backdrop_wallpaper = -1;
+    CHECK(largest < 640 * 480 * 4);
+    for (int y = 0; y < 480; y += 80)
+    {
+        second.bounds = (gui_rect){0, y, 640, 80};
+        gui_canvas_unclip(&second);
+        gr_draw(&app, &second);
+    }
+    second.bounds = (gui_rect){0, 0, 640, 480};
+    gui_canvas_unclip(&second);
+    CHECK(gui_canvas_digest(&first) == gui_canvas_digest(&second));
     app.message = GR_DENIED;
     gr_draw(&app, &second);
     CHECK(gui_frame_digest(NULL, 1) == 0);
@@ -973,9 +1000,25 @@ static void test_panel(const gui_font_data* data, const char* directory)
     gui_canvas_init(&a, pixels[0], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     gui_canvas_init(&b, pixels[1], 1024, OK_THEME_PANEL_HEIGHT, 1024);
     copy.width = 1024;
+    icons = 0;
+    gui_canvas_clip(&a, 0, 0, 5, OK_THEME_PANEL_HEIGHT);
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    int clipped_icons = icons;
+    gui_canvas_unclip(&a);
+    icons = 0;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    CHECK(icons > clipped_icons);
+    dk_panel_draw(&copy, &fonts, entries, count, &b);
+    CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    /* Hiding a task on another desktop must also skip its title and icon. */
+    copy = panel;
+    panel.tasks[0].state |= DK_OTHER_DESKTOP;
+    CHECK(dk_panel_task_gone(&copy, panel.tasks[0].id));
     dk_panel_draw(&panel, &fonts, entries, count, &a);
     dk_panel_draw(&copy, &fonts, entries, count, &b);
     CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    panel.tasks[0].state &= ~DK_OTHER_DESKTOP;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
     struct tm minute = panel.now;
     ++minute.tm_min;
     a.bounds = dk_panel_clock(&panel, &fonts, &minute);

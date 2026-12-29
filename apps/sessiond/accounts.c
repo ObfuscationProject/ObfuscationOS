@@ -27,7 +27,7 @@ enum
 
 /* The registry workspace is too large for a stack; each process uses one. */
 static struct ok_account_store store = {.directory = -1};
-static struct ok_users_store users = {.directory = -1};
+static struct ok_users_store users;
 
 static void close_stores(void)
 {
@@ -502,6 +502,7 @@ pid_t ac_start(
         return pid;
     }
     /* No connection, no guard pipe: nothing of sessiond stays open in here. */
+    users.directory = -1;
     output = channel[1];
     permission = gate[0];
     pr_close_from(output, permission);

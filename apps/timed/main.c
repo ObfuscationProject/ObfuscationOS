@@ -1,5 +1,6 @@
 #include "../lib/publish.h"
 #include "../lib/server_wait.h"
+#include "../lib/startup.h"
 #include "../time/time_service.h"
 #include "../time/zone.h"
 
@@ -68,8 +69,15 @@ static int configure(const struct ts_request* request)
     return 0;
 }
 
+static void prepare(struct ts_server* server)
+{
+    recover_sync();
+    server->configure = configure;
+}
+
 int main(int argc, char** argv, char** environment)
 {
+    STARTUP("timed", "start");
     struct ts_server server;
     int ready = ts_ready_descriptor(environment);
     (void)argv;
@@ -79,12 +87,11 @@ int main(int argc, char** argv, char** environment)
         fputs("timed: invalid service launch\n", stderr);
         return 1;
     }
-    if (ts_service_open(&server, ready) < 0)
+    if (ts_service_open(&server, ready, prepare) < 0)
     {
         goto done;
     }
-    recover_sync();
-    server.configure = configure;
+    STARTUP("timed", "ready");
     for (;;)
     {
         uint64_t now;

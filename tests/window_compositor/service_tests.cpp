@@ -32,6 +32,7 @@ constexpr unsigned recovered = 10, replaced = 12, locked = 13, narrow = 15, fail
 constexpr int waits[]{25, 50, 100, 200, 400, 800, 1000, 1000};
 std::uint32_t screen[width * 120], picture[500 * 40];
 unsigned scene, completed, lookups, attempts, reads;
+unsigned growth;
 unsigned failures, backoffs, capacity = 8;
 int elapsed;
 bool mapped, pending;
@@ -761,6 +762,14 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 }
 } // namespace
 
+static void* grow_snapshot(void* previous, std::size_t bytes)
+{
+    assert(bytes == capacity * sizeof(ok_window_scene_window));
+    ++growth;
+    return std::realloc(previous, bytes);
+}
+
+#define realloc grow_snapshot
 #define getsockopt peer_credentials
 #define main compositor_main
 #define open device_open
@@ -773,6 +782,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 #include "../../apps/window-compositor/main.cpp"
 #include "../../apps/window-compositor/pictures.cpp"
 #include "../../apps/window-compositor/title_cache.cpp"
+#undef realloc
 #undef munmap
 #undef mmap
 #undef read
@@ -787,6 +797,7 @@ namespace ok::screen
 {
 int Titles::open_fonts(const char*)
 {
+    assert(scene); // Never during display setup.
     return 1;
 }
 
@@ -909,5 +920,6 @@ void service_tests()
     mode = 0;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
+    assert(growth > 0);
     assert(refused && backoffs == 8 && failures == 9);
 }

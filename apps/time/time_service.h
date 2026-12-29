@@ -89,7 +89,7 @@ int ts_server_open(struct ts_server* server);
 int ts_server_step(struct ts_server* server, uint64_t now);
 int ts_server_close(struct ts_server* server);
 int ts_ready_descriptor(char** environment);
-int ts_service_open(struct ts_server* server, int ready);
+int ts_service_open(struct ts_server* server, int ready, void (*prepare)(struct ts_server*));
 /* Complete validated response, including ERROR, returns 0. Transport errors -1. */
 int ts_exchange(const struct ts_request* request, struct ts_buffer* wire, struct ts_reply* reply);
 

@@ -22,7 +22,7 @@ struct app
     gui_file_job job;
     gui_io_queue queue;
     enum shot_page previous, drawn;
-    int channel, mode, confirmed, shown, open_files;
+    int channel, mode, confirmed, shown, open_files, watching_exit;
     int drawn_focus, drawn_mode, drawn_delay;
     unsigned events, drawn_events;
     uint32_t serial;
@@ -407,7 +407,7 @@ static void timer(void* user)
     {
         gui_window_quit(app->window, 0);
     }
-    else if (app->view.page != CHOOSE && gui_file_exit_requested(-1))
+    else if (app->watching_exit && gui_file_exit_requested(-1))
     {
         close_request(app);
     }
@@ -474,7 +474,8 @@ static int run(struct app* app, enum shot_page page)
         return 1;
     }
     app->chrome.window = app->window;
-    if (page == CHOOSE)
+    app->watching_exit = page != CHOOSE;
+    if (!app->watching_exit)
     {
         char title[256];
         gui_hex(title, app->chrome.name, strlen(app->chrome.name));

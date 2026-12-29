@@ -555,6 +555,7 @@ static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 
 static ssize_t t_write(int fd, const void* bytes, size_t size)
 {
+    assert(strcmp(sync_state, "pending"));
     assert(fd == 30 && size == 1 && *(const char*)bytes == 'R');
     if (event() < 0)
     {
@@ -1146,7 +1147,7 @@ static void ready_tests(void)
     acquire(30);
     ts_server_reset(&server);
     notify_interrupt = 2;
-    assert(!ts_service_open(&server, 30) && notify_bytes == 1 && notify_closed == 1);
+    assert(!ts_service_open(&server, 30, NULL) && notify_bytes == 1 && notify_closed == 1);
     finish(&server);
     for (int kind = 0; kind < 3; ++kind)
     {
@@ -1165,7 +1166,7 @@ static void ready_tests(void)
         {
             clock_failure = EIO;
         }
-        assert(ts_service_open(&server, 30) < 0 && !notify_bytes && notify_closed == 1);
+        assert(ts_service_open(&server, 30, NULL) < 0 && !notify_bytes && notify_closed == 1);
         finish(&server);
     }
 }

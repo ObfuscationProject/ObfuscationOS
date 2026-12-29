@@ -658,9 +658,11 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## The graphical image
 
-`config/services-desktop.conf` is the service graph: console (getty and
-login), devd, logd, timed, resolved, netd, admind, seatd after devd,
-sessiond after seatd, and the compositor (71) after sessiond. The stager
+In [the startup graph](STARTUP.md), the console (getty and login), devd,
+seatd, logd, timed, resolved, optional netd and admind start independently.
+Sessiond waits for both the device policy and the seat listener. Restarting
+devd retires sessiond and its dependents while seatd keeps listening.
+The compositor (71) follows sessiond. The stager
 selects `/bin/window-compositor` for native windows. It signals PID 1
 when the seat broker acknowledges registration. The Wayland program
 `/bin/compositor` signals after first presentation. On native windows,

@@ -1031,6 +1031,7 @@ static void close_request(void* user)
 }
 
 static gui_window_handlers handlers = {
+    .resizable = 1,
     .draw = draw,
     .key = key,
     .pointer_button = button,

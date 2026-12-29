@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import re
+import runpy
 from pathlib import Path
 import sys
 import shutil
@@ -307,6 +308,19 @@ class BackendTests(unittest.TestCase):
             sources = build_desktop.source_hashes(native)
             for source in (*build_desktop.CALC_CORE, build_desktop.CALC_MAIN, build_desktop.ENTRIES / "calc.desktop"):
                 self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
+    def test_repaint_programs(self):
+        driver = runpy.run_path(str(ROOT / "tests/desktop/repaint_programs.py"))
+        programs = set(driver["APPLICATIONS"] + driver["SHELL"])
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            linked = build_desktop.build_all(builder, trees, Path("generated"), [], True, sdk=sdk)["programs"]
+            self.assertEqual(programs, {name for name in linked if name.startswith("wl") and name != "wlime"})
+            self.assertEqual({"repaint_" + name for name in programs},
+                             {name for name in linked if name.startswith("repaint_")})
 
     def test_wayland_default(self):
         builder = Mock()
@@ -663,7 +677,7 @@ class ReadTests(unittest.TestCase):
         self.run_model("tests/desktop/filewatch_tests.c")
 
     def test_whole_file(self):
-        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
+        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=realloc")
 
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
