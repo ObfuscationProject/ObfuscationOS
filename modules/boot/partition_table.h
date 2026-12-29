@@ -127,6 +127,54 @@ static inline int table_gpt(struct table_reader* t, int backup)
     return ~sum == expected;
 }
 
+/*
+ * A volume without a table: Windows formats sticks like this, and its boot code
+ * covers the place where the entries would be.
+ */
+static inline int table_volume(struct table_reader* t, const uint8_t* boot)
+{
+    uint64_t sectors = t->capacity * t->scale, used = 0;
+    if (!__builtin_memcmp(
+            boot,
+            "\xeb\x76\x90"
+            "EXFAT   ",
+            11
+        ))
+    {
+        for (unsigned i = 11; i < 64; ++i)
+        {
+            if (boot[i])
+            {
+                return 0;
+            }
+        }
+        unsigned shift = boot[108];
+        used = disk_le64(boot + 72);
+        if (shift < 9 || shift > 12 || used > sectors >> (shift - 9))
+        {
+            return 0;
+        }
+    }
+    else if ((boot[0] == 0xeb || boot[0] == 0xe9) && !__builtin_memcmp(boot + 82, "FAT32   ", 8))
+    {
+        uint32_t bytes = disk_le16(boot + 11), cluster = boot[13];
+        used = disk_le32(boot + 32);
+        if (bytes < 512 || bytes > 4096 || (bytes & (bytes - 1)) || !cluster || (cluster & (cluster - 1))
+            || !disk_le16(boot + 14) || !boot[16] || boot[16] > 2 || disk_le16(boot + 17) || disk_le16(boot + 19)
+            || (boot[21] != 0xf0 && boot[21] < 0xf8) || disk_le16(boot + 22) || !disk_le32(boot + 36)
+            || used > sectors / (bytes / 512))
+        {
+            return 0;
+        }
+    }
+    if (!used)
+    {
+        return 0;
+    }
+    t->count = t->partitioned = 0;
+    return 1;
+}
+
 static inline int table_read(struct table_reader* t, const uint8_t* boot)
 {
     t->count = 0;
@@ -149,7 +197,7 @@ static inline int table_read(struct table_reader* t, const uint8_t* boot)
         {
             if (i || boot[466] || boot[482] || boot[498])
             {
-                return 0;
+                return table_volume(t, boot);
             }
             int result = table_gpt(t, 0);
             if (result)
@@ -162,7 +210,7 @@ static inline int table_read(struct table_reader* t, const uint8_t* boot)
         if ((entry[0] && entry[0] != 0x80)
             || !table_append(t, disk_le32(entry + 8), disk_le32(entry + 12), i + 1, type == 0x83))
         {
-            return 0;
+            return table_volume(t, boot);
         }
     }
     return 1;
