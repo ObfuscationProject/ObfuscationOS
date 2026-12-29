@@ -132,6 +132,10 @@ int run_window(gui_window* window)
 {
     struct app* app = (void*)window;
     finish(app);
+#ifdef OK_GUI_NATIVE
+    struct gui_recent recent;
+    assert(gui_recent_list("files", &recent, NULL) > 0 && strstr(recent.path[0], "/rows"));
+#endif
     test_changes(app);
     app->files.io.copy = full_disk;
     gui_set_text(app->files.name_entry, "copy");
@@ -192,6 +196,10 @@ int main(int argc, char** argv)
 {
     assert(argc == 2);
     test_probe();
+#ifdef OK_GUI_NATIVE
+    char cwd[512];
+    assert(getcwd(cwd, sizeof(cwd)) && !setenv("XDG_RUNTIME_DIR", cwd, 1));
+#endif
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static files_app app;
     files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename};

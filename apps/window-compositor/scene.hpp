@@ -33,6 +33,8 @@ struct Item
     std::uint32_t window{};
     Rect content{};
     bool framed{};
+    bool toplevel{};
+    std::uint32_t preview{};
     bool focused{};
     bool unresponsive{};
     bool maximized{};
@@ -55,6 +57,7 @@ struct Scene
 {
     std::uint32_t desktop{};
     std::uint32_t cursor{};
+    Rect placement{};
     int pointer_x{};
     int pointer_y{};
     std::size_t count{};
@@ -69,6 +72,8 @@ struct Scene
 // The window with its frame; and with its shadow.
 [[nodiscard]] Rect outline(const Item& item);
 [[nodiscard]] Rect extent(const Item& item);
+[[nodiscard]] unsigned edge_zone(int x, int y, Rect screen);
+[[nodiscard]] Rect placement(unsigned zone, Rect screen);
 [[nodiscard]] Rect cursor_area(const Scene& scene);
 
 // Adds everything that looks different in `now`.
@@ -130,5 +135,12 @@ void visible_parts(const Scene& scene, Rect dirty, Paint paint, std::size_t belo
 }
 
 // Draws the scene into the damaged part of the canvas, whose clip is the screen.
-void compose(const Scene& scene, const Canvas& canvas, const Damage& damage);
+struct FramePixels
+{
+    long long composed{}, copied{};
+};
+
+// Letterbox a secondary scanout. Only a new mapping needs the bars.
+long long mirror(const Canvas& source, const Canvas& target, const Damage& damage, bool reset);
+FramePixels compose(const Scene& scene, const Canvas& canvas, const Damage& damage);
 } // namespace ok::screen

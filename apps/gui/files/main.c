@@ -29,6 +29,7 @@
 #include "files.h"
 #include "filewatch.h"
 #include "gui.h"
+#include "recent.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -391,6 +392,10 @@ static void close_request(void* user);
 static void watch_directory(void* user, const char* path)
 {
     struct app* app = user;
+#ifdef OK_GUI_NATIVE
+    struct gui_recent list;
+    gui_recent_list("files", &list, path);
+#endif
     app->delay = app->rescan = 0;
     gui_window_set_timer(app->window, gui_exit_pipe[0] < 0 ? 100 : 0);
     gui_watch_start(&app->watch, app->window, path, 1, GUI_WATCH_ENTRIES);

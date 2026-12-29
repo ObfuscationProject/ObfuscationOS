@@ -1,16 +1,8 @@
 /* The service routes physical keys. The program owns translation and repeat. */
 #include "../../audio/audio.h"
+#include "access.h"
+#include "desktop_keys.h"
 #include "window.h"
-
-#include <stdlib.h>
-
-static uint32_t modifiers(uint32_t mask)
-{
-    return (mask & OK_WINDOW_MODIFIER_SHIFT ? GUI_MOD_SHIFT : 0)
-           | (mask & OK_WINDOW_MODIFIER_CONTROL ? GUI_MOD_CTRL : 0)
-           | (mask & (OK_WINDOW_MODIFIER_ALT | OK_WINDOW_MODIFIER_ALT_GR) ? GUI_MOD_ALT : 0)
-           | (mask & OK_WINDOW_MODIFIER_CAPS_LOCK ? GUI_MOD_CAPS : 0);
-}
 
 static void cancel_buttons(gui_window* window)
 {
@@ -22,12 +14,29 @@ static void cancel_buttons(gui_window* window)
     window->clicks = 0;
 }
 
+void gui_window_preferences(gui_window* window)
+{
+    gui_shortcuts_load(&window->shortcuts);
+    unsigned access = gui_access_read();
+    if (access != window->access)
+    {
+        window->access = access;
+        gui_window_redraw(window);
+    }
+}
+
 static void focus(gui_window* window, int focused, uint32_t mods)
 {
     int changed = focused != window->focused;
     window->focused = focused;
     window->mods = focused ? mods : 0;
     window->press = 0;
+    window->shortcuts.super_down = 0;
+    window->switch_key = 0;
+    if (focused && !window->parent && !window->shell)
+    {
+        gui_window_preferences(window);
+    }
     gui_repeat_stop(&window->repeat);
     if (window->paste.pending)
     {
@@ -136,6 +145,101 @@ static void button(gui_window* window, const struct ok_window_event* event)
     }
 }
 
+static void resize_to(gui_window* window, int action)
+{
+    struct ok_window_set set = {.size = sizeof(set), .window = window->client.window, .fields = OK_WINDOW_SET_STATE};
+    if (action == GUI_SC_MAXIMIZE)
+    {
+        set.state = OK_WINDOW_STATE_MAXIMIZED;
+        native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
+        return;
+    }
+    if (action == GUI_SC_RESTORE && (!window->tile || (window->state & OK_WINDOW_STATE_MAXIMIZED)))
+    {
+        native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
+        return;
+    }
+    struct ok_window_output info = {.size = sizeof(info)};
+    if (native_request(window, OK_WINDOW_IOC_GET_OUTPUT, &info) < 0 || !info.work.width || !info.work.height)
+    {
+        return;
+    }
+    if (!window->tile)
+    {
+        window->saved_width = window->client.width;
+        window->saved_height = window->client.height;
+    }
+    int width = window->saved_width, height = window->saved_height;
+    if (action != GUI_SC_RESTORE)
+    {
+        if (!gui_tile_size(&info, action, &width, &height))
+        {
+            return;
+        }
+        native_fit(window, &width, &height);
+    }
+    /* v3 accepts size constraints and maximisation. Origins belong to the service. */
+    set.fields |= OK_WINDOW_SET_LIMITS;
+    set.minimum_width = set.maximum_width = width;
+    set.minimum_height = set.maximum_height = height;
+    if (!native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set))
+    {
+        window->tile = action != GUI_SC_RESTORE;
+        set.fields = OK_WINDOW_SET_LIMITS;
+        set.minimum_width = window->minimum_width;
+        set.minimum_height = window->minimum_height;
+        set.maximum_width = set.maximum_height = 0;
+        native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
+    }
+}
+
+static int shortcut(gui_window* window, const gui_key* key)
+{
+    if (window->parent || window->shell || !window->focused)
+    {
+        return 0;
+    }
+    if (window->handlers.capture_shortcut && *window->handlers.capture_shortcut)
+    {
+        window->shortcuts.super_down = 0;
+        return 0;
+    }
+    int action = gui_desktop_key(&window->shortcuts, &window->switch_key, key);
+    if (action < 0)
+    {
+        return key->code == 125 || key->code == 126;
+    }
+    if (action <= GUI_SC_AREA && window->handlers.screenshot)
+    {
+        window->handlers.screenshot(window->user, action);
+        return 1;
+    }
+    if (action == GUI_SC_CLOSE)
+    {
+        if (window->handlers.close)
+        {
+            window->handlers.close(window->user);
+        }
+        else
+        {
+            gui_window_quit(window, 0);
+        }
+    }
+    else if (action >= GUI_SC_LEFT_HALF && action <= GUI_SC_BOTTOM_RIGHT)
+    {
+        resize_to(window, action);
+        if (action != GUI_SC_RESTORE)
+        {
+            gui_desktop_action(action);
+        }
+    }
+    else
+    {
+        gui_forward_key(action, window->switch_key);
+    }
+    return 1;
+}
+
 void native_key(gui_window* window, const gui_key* key)
 {
     if (!audio_key(key->code, key->pressed) && window->handlers.key)
@@ -150,10 +254,10 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
     switch (event->type)
     {
         case OK_WINDOW_EVENT_SYNC_LOST:
-            focus(window, event->window == window->client.window, modifiers(event->modifiers));
+            focus(window, event->window == window->client.window, gui_window_modifiers(event->modifiers));
             break;
         case OK_WINDOW_EVENT_FOCUS:
-            focus(window, value[0] != 0, modifiers(event->modifiers));
+            focus(window, value[0] != 0, gui_window_modifiers(event->modifiers));
             break;
         case OK_WINDOW_EVENT_KEY:
         {
@@ -171,8 +275,24 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
                 window->press = event->serial;
             }
             gui_key key;
-            window->mods = window->focused ? modifiers(event->modifiers) : 0;
+            window->mods = window->focused ? gui_window_modifiers(event->modifiers) : 0;
             gui_key_translate(value[0], window->mods, value[1], &key);
+            if (event->flags & OK_WINDOW_RELEASE_CANCELLED)
+            {
+                window->shortcuts.super_down = 0;
+                window->switch_key = 0;
+                key.pressed = 0;
+                if (window->parent && (key.code == 125 || key.code == 126))
+                {
+                    break;
+                }
+            }
+            else if (shortcut(window, &key))
+            {
+                gui_repeat_stop(&window->repeat);
+                gui_wipe(&key, sizeof(key));
+                break;
+            }
             gui_repeat_input(&window->repeat, window->handlers.widgets, &key, gui_now_ms());
             if (window->repeat.held && window->repeat.code == key.code)
             {
@@ -198,6 +318,10 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             if (!value[2] && window->buttons)
             {
                 cancel_buttons(window);
+            }
+            if (!value[2] && window->leave)
+            {
+                window->leave(window->user);
             }
             if (value[2])
             {

@@ -66,6 +66,7 @@ extern "C"
         gui_rect bounds; /* painting limit, also after a widget resets its clip */
         /* Clip rectangle; every drawing call stays inside it. */
         int clip_x0, clip_y0, clip_x1, clip_y1;
+        int contrast;
     } gui_canvas;
 
     void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride);
@@ -383,6 +384,7 @@ extern "C"
         GUI_MOD_CAPS = 2u,
         GUI_MOD_CTRL = 4u,
         GUI_MOD_ALT = 8u,
+        GUI_MOD_SUPER = 16u,
     };
 
     typedef struct gui_key
@@ -1036,6 +1038,8 @@ int gui_chrome_hit(int width, int x, int y);
         gui_ui* widgets;
         const gui_text_recipient* recipient;
         int text_cursor;
+        const int* capture_shortcut; /* Settings is learning a chord. */
+        void (*screenshot)(void* user, int action);
     } gui_window_handlers;
 
     uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
@@ -1054,6 +1058,9 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_window_watch(gui_window* window, int fd, short events);
     void gui_window_unwatch(gui_window* window, int fd);
     void gui_window_redraw(gui_window* window);
+#ifdef OK_GUI_NATIVE
+    void gui_window_preferences(gui_window* window);
+#endif
     void gui_window_damage(gui_window* window, const gui_damage* changed);
     /* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
      * timeout, so a tick may come late but never early. */

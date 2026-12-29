@@ -16,7 +16,7 @@
  *   OK_DESKTOP ready output=WxH entries=N skipped=N session=N
  *   OK_DESKTOP skip=FILE
  *   OK_DESKTOP frame=F surface=NAME size=WxH digest=0x... locale=L style=S STATE
- *   OK_DESKTOP open=menu|power|volume|confirm|notice / close=...
+ *   OK_DESKTOP open=menu|power|volume|confirm|notice|sheet / close=...
  *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S
  *   OK_DESKTOP request=lock|logout|reboot|shutdown result=ok|CODE
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
@@ -29,6 +29,10 @@
 #ifdef OK_GUI_NATIVE
 #include "../screenshot/shortcut.h"
 #include "../session/native.h"
+#include "access.h"
+#include "recent.h"
+#include "shortcuts.h"
+#include "workspace.h"
 #else
 #include "programs.h"
 #endif
@@ -70,11 +74,12 @@ enum
     SURFACE_CONFIRM,
     SURFACE_NOTICE,
     SURFACE_VOLUME,
+    SURFACE_SHEET,
     SURFACES
 };
 
 static const char* const surface_names[SURFACES] =
-    {"background", "panel", "menu", "power", "confirm", "notice", "volume"};
+    {"background", "panel", "menu", "power", "confirm", "notice", "volume", "sheet"};
 
 struct desktop;
 
@@ -99,6 +104,7 @@ struct panel_picture
 {
     struct dk_layout layout;
     uint32_t id[DK_MAX_TASKS], state[DK_MAX_TASKS];
+    char pins[DK_PINS][32];
 };
 
 enum
@@ -128,7 +134,7 @@ struct desktop
     uint64_t close_deadline;
     int leaving; /* sessiond granted a log out, restart or shut down */
     uint64_t notice_due;
-    int sliding;
+    int sliding, volume_focus;
     int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
     const char *sessiond, *net_path;
@@ -137,6 +143,15 @@ struct desktop
     char reported[SS_LOOK_SIZE];
 #ifdef OK_GUI_NATIVE
     int control, pending, entry;
+    dk_spaces spaces;
+    dk_sheet sheet;
+    gui_shortcuts keys;
+    struct gui_recent recent;
+    char document[GUI_RECENT_PATH], key_path[108];
+    int key_listener, key_fd, zone, hover_x, local_switch;
+    unsigned access;
+    uint32_t key_pid, hover;
+    uint64_t hover_due, preview_due, key_due;
     struct native_fault event;
     size_t received;
 #else
@@ -209,11 +224,17 @@ static void set_open(struct desktop* d, int hit)
 
 static void close_popups(struct desktop* d)
 {
+#ifdef OK_GUI_NATIVE
+    close_surface(d, SURFACE_SHEET);
+    d->preview_due = d->hover_due = 0;
+    d->zone = d->local_switch = 0;
+    d->keys.super_down = 0;
+#endif
     close_surface(d, SURFACE_MENU);
     close_surface(d, SURFACE_POWER);
     close_surface(d, SURFACE_CONFIRM);
     close_surface(d, SURFACE_VOLUME);
-    d->sliding = 0;
+    d->sliding = d->volume_focus = 0;
     set_open(d, DK_HIT_NONE);
 }
 
@@ -252,11 +273,20 @@ static void describe(struct surface* s, char* out, size_t capacity)
     struct desktop* d = s->desktop;
     switch (s->kind)
     {
+#ifdef OK_GUI_NATIVE
+        case SURFACE_SHEET:
+            dk_sheet_describe(&d->sheet, out, capacity);
+            break;
+#endif
         case SURFACE_BACKGROUND:
             snprintf(out, capacity, "wallpaper=%d", d->wallpaper);
             break;
         case SURFACE_VOLUME:
+#ifdef OK_GUI_NATIVE
+            snprintf(out, capacity, "volume=%d muted=%d focus=%d", d->panel.volume, d->panel.muted, d->volume_focus);
+#else
             snprintf(out, capacity, "volume=%d muted=%d", d->panel.volume, d->panel.muted);
+#endif
             break;
         case SURFACE_PANEL:
             dk_panel_describe(&d->panel, out, capacity);
@@ -306,16 +336,28 @@ static void draw(void* user, gui_canvas* canvas)
     struct desktop* d = s->desktop;
     s->width = canvas->width;
     s->height = canvas->height;
+#ifdef OK_GUI_NATIVE
+    canvas->contrast = (d->access & GUI_CONTRAST) != 0;
+#endif
     switch (s->kind)
     {
+#ifdef OK_GUI_NATIVE
+        case SURFACE_SHEET:
+            dk_sheet_draw(&d->sheet, &d->fonts, canvas);
+            break;
+#endif
         case SURFACE_BACKGROUND:
             gui_wallpaper_draw(canvas, d->wallpaper, d->fonts.data);
             break;
         case SURFACE_VOLUME:
             dk_volume_draw(d->panel.volume, d->panel.muted, &d->fonts, canvas);
+#ifdef OK_GUI_NATIVE
+            dk_volume_focus(canvas, d->volume_focus);
+#endif
             break;
         case SURFACE_PANEL:
             d->panel.width = canvas->width;
+            memcpy(d->drawn.pins, d->panel.pins, sizeof(d->drawn.pins));
             d->drawn.layout = dk_panel_layout(&d->panel, &d->fonts);
             for (int i = 0; i < d->panel.task_count; ++i)
             {
@@ -424,6 +466,12 @@ static void surface_closed(void* user)
 static void surface_cancel(void* user)
 {
     struct surface* s = user;
+#ifdef OK_GUI_NATIVE
+    if (s->kind == SURFACE_SHEET)
+    {
+        s->desktop->sheet.pressed = -1;
+    }
+#endif
     if (s->kind == SURFACE_VOLUME)
     {
         s->desktop->sliding = 0;
@@ -443,10 +491,17 @@ static void surface_cancel(void* user)
     }
 }
 
+#ifdef OK_GUI_NATIVE
+static void panel_leave(void* user);
+#endif
+
 static int open_surface(struct desktop* d, int kind, const gui_layer_options* options)
 {
     static const gui_layer_handlers handlers = {
         .draw = draw,
+#ifdef OK_GUI_NATIVE
+        .leave = panel_leave,
+#endif
         .key = surface_key,
         .pointer_button = surface_button,
         .pointer_cancel = surface_cancel,
@@ -494,6 +549,10 @@ static int moved(const struct desktop* d, int old, const dk_entry* entries, int 
     return entry_index(&d->entries[old], entries, count);
 }
 
+#ifdef OK_GUI_NATIVE
+static void panel_settings(struct desktop* d);
+#endif
+
 static int refresh_entries(struct desktop* d)
 {
     if (!d->store_root)
@@ -520,7 +579,7 @@ static int refresh_entries(struct desktop* d)
         return 0;
     }
 #ifdef OK_GUI_NATIVE
-    if (d->pending == NATIVE_RUN)
+    if (d->pending == NATIVE_RUN || d->pending == NATIVE_DOCUMENT)
     {
         d->entry = moved(d, d->entry, entries, count);
     }
@@ -562,6 +621,12 @@ static int refresh_entries(struct desktop* d)
     memcpy(d->entries, entries, (size_t)count * sizeof(*entries));
     free(entries);
     d->entry_count = count;
+#ifdef OK_GUI_NATIVE
+    if (d->spaces.count)
+    {
+        panel_settings(d);
+    }
+#endif
     d->menu =
         (dk_menu){.entries = d->entries, .count = count, .selected = selected >= 0 && selected < count ? selected : 0};
     panel_changed(d);
@@ -714,13 +779,13 @@ static int ending(const struct desktop* d)
 static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
 {
     struct native_command command = {.action = action, .shot = shot};
-    if (action == NATIVE_RUN)
+    if (action == NATIVE_RUN || action == NATIVE_DOCUMENT)
     {
         if (entry < 0 || entry >= d->entry_count)
         {
             return EINVAL;
         }
-        strcpy(command.exec, d->entries[entry].exec);
+        strcpy(command.exec, action == NATIVE_DOCUMENT ? d->document : d->entries[entry].exec);
         strcpy(command.id, d->entries[entry].id);
     }
     if (d->control < 0)
@@ -913,7 +978,7 @@ static void session_reply(struct desktop* d)
     }
     int action = d->pending;
     d->pending = 0;
-    if (action == NATIVE_RUN)
+    if (action == NATIVE_RUN || action == NATIVE_DOCUMENT)
     {
         if (reply != '+')
         {
@@ -1087,6 +1152,10 @@ static void menu_open_entry(struct desktop* d, int entry)
     start_program(d, entry);
 }
 
+#ifdef OK_GUI_NATIVE
+#include "actions.h"
+#endif
+
 static void surface_key(void* user, const gui_key* key)
 {
     struct surface* s = user;
@@ -1096,21 +1165,43 @@ static void surface_key(void* user, const gui_key* key)
         return;
     }
 #ifdef OK_GUI_NATIVE
-    int mode = shot_shortcut(key);
-    if (mode && !ending(d) && !d->surfaces[SURFACE_CONFIRM].layer)
+    if (s->kind != SURFACE_CONFIRM)
     {
-        for (int i = 0; i < d->entry_count; ++i)
+        if (!d->keys.chord[0])
         {
-            if (!strcmp(d->entries[i].exec, SHOT_PROGRAM))
+            gui_shortcuts_parse(&d->keys, "");
+        }
+        int action = gui_shortcut(&d->keys, key);
+        if (action >= 0)
+        {
+            perform(d, action, 0);
+            if (action == GUI_SC_NEXT || action == GUI_SC_PREVIOUS)
             {
-                close_popups(d);
-                int error = submit(d, NATIVE_RUN, i, mode);
-                if (error)
+                d->local_switch = key->mods & (GUI_MOD_SUPER | GUI_MOD_ALT | GUI_MOD_CTRL);
+                if (!d->local_switch)
                 {
-                    program_failed(d, i, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+                    perform(d, GUI_SC_ACCEPT, 0);
                 }
-                return;
             }
+            return;
+        }
+        if (s->kind == SURFACE_SHEET)
+        {
+            if (d->sheet.kind == DK_SWITCH && d->local_switch && !key->pressed && !(key->mods & d->local_switch))
+            {
+                perform(d, GUI_SC_ACCEPT, 0);
+            }
+            else
+            {
+                sheet_key(d, key);
+            }
+            return;
+        }
+        if (s->kind == SURFACE_MENU && key->pressed == 1 && key->sym == GUI_KEY_F10 && (key->mods & GUI_MOD_SHIFT)
+            && d->menu.selected < d->entry_count)
+        {
+            program_menu(d, d->menu.selected, -1, 8);
+            return;
         }
     }
 #endif
@@ -1120,6 +1211,13 @@ static void surface_key(void* user, const gui_key* key)
         {
             close_popups(d);
         }
+#ifdef OK_GUI_NATIVE
+        else if (key->sym == GUI_KEY_TAB || key->sym == GUI_KEY_UP || key->sym == GUI_KEY_DOWN)
+        {
+            d->volume_focus = !d->volume_focus;
+            gui_layer_redraw(s->layer);
+        }
+#endif
         else if (key->sym == GUI_KEY_ENTER && key->pressed == 1)
         {
             sound(d, AUDIO_MUTE, -1);
@@ -1226,6 +1324,32 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         return;
     }
     d->popup_was = DK_HIT_NONE;
+#ifdef OK_GUI_NATIVE
+    if (hit == DK_HIT_SPACE || hit == DK_HIT_CLOCK || hit == DK_HIT_PIN)
+    {
+        int open = d->panel.open ? d->panel.open : was;
+        close_popups(d);
+        if (hit == DK_HIT_PIN)
+        {
+            if (task < d->panel.pin_count && !strcmp(d->visible.pins[task], d->panel.pins[task]))
+            {
+                number_program(d, task, button == 0x111u);
+            }
+        }
+        else if (open != (int)hit && button == 0x110u)
+        {
+            if (hit == DK_HIT_CLOCK)
+            {
+                show_calendar(d);
+            }
+            else
+            {
+                show_spaces(d);
+            }
+        }
+        return;
+    }
+#endif
     if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE)
     {
         uint32_t id = d->visible.id[task], state = d->visible.state[task];
@@ -1234,6 +1358,14 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
             return;
         }
         close_popups(d);
+#ifdef OK_GUI_NATIVE
+        if (button == 0x111u)
+        {
+            int i = dk_find_task(&d->panel, id);
+            program_menu(d, task_entry(d, i), i, x);
+            return;
+        }
+#endif
         if (button == 0x112u || (hit == DK_HIT_TASK_CLOSE && button == 0x110u))
         {
             gui_shell_close_toplevel(d->shell, id);
@@ -1310,6 +1442,13 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             {
                 int value = dk_volume_hit(x, y);
                 d->sliding = pressed && value >= 0;
+#ifdef OK_GUI_NATIVE
+                if (pressed && value != -1)
+                {
+                    d->volume_focus = value == -2;
+                    gui_layer_redraw(s->layer);
+                }
+#endif
                 if (d->sliding)
                 {
                     sound(d, AUDIO_VOLUME, value);
@@ -1323,7 +1462,32 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
         case SURFACE_PANEL:
             panel_button(d, x, y, button, pressed);
             break;
+#ifdef OK_GUI_NATIVE
+        case SURFACE_SHEET:
+            if (button == 0x110u && s->shown)
+            {
+                int hit = dk_sheet_hit(&d->sheet, x, y);
+                int previous = d->sheet.pressed;
+                d->sheet.pressed = pressed ? hit : -1;
+                if (!pressed && hit >= 0 && previous == hit)
+                {
+                    sheet_action(d, hit);
+                }
+            }
+            break;
+#endif
         case SURFACE_MENU:
+#ifdef OK_GUI_NATIVE
+            if (button == 0x111u && pressed)
+            {
+                int i = dk_menu_hit(&d->menu, x, y);
+                if (i >= 0)
+                {
+                    program_menu(d, i, -1, x);
+                }
+                break;
+            }
+#endif
             /* On the release, so the press never lands on the new window. */
             if (button == 0x110u && !pressed)
             {
@@ -1398,6 +1562,36 @@ static void surface_motion(void* user, int x, int y)
 {
     struct surface* s = user;
     struct desktop* d = s->desktop;
+#ifdef OK_GUI_NATIVE
+    if (s->kind == SURFACE_PANEL)
+    {
+        int i;
+        enum dk_hit hit = dk_layout_hit(d->visible.layout, x, y, &i);
+        uint32_t hover = hit == DK_HIT_TASK ? d->visible.id[i] : 0;
+        if (hover != d->hover)
+        {
+            panel_leave(s);
+            if (hover && !d->panel.open && !d->surfaces[SURFACE_SHEET].layer && !d->surfaces[SURFACE_CONFIRM].layer)
+            {
+                d->hover = hover;
+                d->hover_x = x;
+                d->hover_due = gui_now_ms() + 350;
+                schedule(d);
+            }
+        }
+        return;
+    }
+    if (s->kind == SURFACE_SHEET)
+    {
+        int i = dk_sheet_hit(&d->sheet, x, y);
+        if (i >= 0 && i != d->sheet.selected)
+        {
+            d->sheet.selected = i;
+            gui_layer_redraw(s->layer);
+        }
+        return;
+    }
+#endif
     if (s->kind == SURFACE_VOLUME && d->sliding)
     {
         int level = x <= 18 ? 0 : x >= 218 ? 100 : (x - 18) / 2;
@@ -1430,6 +1624,19 @@ static void surface_wheel(void* user, int x, int y, int steps)
     struct surface* s = user;
     struct desktop* d = s->desktop;
     int task;
+#ifdef OK_GUI_NATIVE
+    if (s->kind == SURFACE_SHEET && steps)
+    {
+        sheet_key(d, &(gui_key){.pressed = 1, .sym = steps > 0 ? GUI_KEY_DOWN : GUI_KEY_UP});
+        return;
+    }
+    if (s->kind == SURFACE_PANEL && steps && d->spaces.count
+        && dk_layout_hit(d->visible.layout, x, y, &task) == DK_HIT_SPACE)
+    {
+        change_space(d, (d->spaces.current + d->spaces.count + (steps > 0 ? 1 : -1)) % d->spaces.count);
+        return;
+    }
+#endif
     if (s->kind == SURFACE_MENU && steps)
     {
         if (dk_menu_page(&d->menu, steps > 0 ? 1 : -1))
@@ -1476,6 +1683,30 @@ static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, cons
     struct desktop* d = user;
     d->listed = 0;
     int opened = !settings_open(d);
+#ifdef OK_GUI_NATIVE
+    int i = dk_find_task(&d->panel, id);
+    if (i < 0 && d->panel.task_count < DK_MAX_TASKS)
+    {
+        i = d->panel.task_count;
+        d->spaces.tasks[i] = (dk_member){.pid = pid, .home = d->spaces.current};
+        if (d->spaces.showing)
+        {
+            d->spaces.showing = 0;
+            arrange(d);
+        }
+    }
+    if (i >= 0)
+    {
+        if (!dk_here(&d->spaces, i))
+        {
+            state |= DK_OTHER_DESKTOP;
+        }
+        else if (state & GUI_TOPLEVEL_ACTIVATED)
+        {
+            d->spaces.focus[d->spaces.current] = id;
+        }
+    }
+#endif
     int changed = dk_panel_task(&d->panel, id, state, app_id, title);
     if (opened && settings_open(d))
     {
@@ -1497,6 +1728,20 @@ static void toplevel_done(void* user)
 {
     struct desktop* d = user;
     d->listed = 1;
+#ifdef OK_GUI_NATIVE
+    if (d->shell && d->surfaces[SURFACE_PANEL].layer)
+    {
+        int idle = !d->overflow;
+        for (int i = 0; i < d->panel.task_count; ++i)
+        {
+            if (!(d->panel.tasks[i].state & GUI_TOPLEVEL_MINIMIZED))
+            {
+                idle = 0;
+            }
+        }
+        gui_panel_keyboard(d->surfaces[SURFACE_PANEL].layer, idle);
+    }
+#endif
     check_leave(d);
 }
 
@@ -1504,6 +1749,17 @@ static void toplevel_removed(void* user, uint32_t id)
 {
     struct desktop* d = user;
     d->listed = 0;
+#ifdef OK_GUI_NATIVE
+    int i = dk_find_task(&d->panel, id);
+    if (i >= 0)
+    {
+        dk_spaces_remove(&d->spaces, i, id);
+    }
+    if (d->surfaces[SURFACE_SHEET].layer && d->sheet.target == id)
+    {
+        close_popups(d);
+    }
+#endif
     if (dk_panel_task_gone(&d->panel, id))
     {
         panel_changed(d);
@@ -1728,6 +1984,9 @@ static void apply_settings(struct desktop* d)
 {
     char name[32] = "";
     gui_names_load(NULL, NULL);
+#ifdef OK_GUI_NATIVE
+    panel_settings(d);
+#endif
     gui_settings_get("wallpaper", name, sizeof(name));
     int wallpaper = gui_wallpaper_find(name);
     wallpaper = wallpaper < 0 ? GUI_WALLPAPER_MOUNTAINS : wallpaper;
@@ -1859,6 +2118,20 @@ static void schedule(struct desktop* d)
     {
         due = d->notice_due;
     }
+#ifdef OK_GUI_NATIVE
+    if (d->hover_due && d->hover_due < due)
+    {
+        due = d->hover_due;
+    }
+    if (d->preview_due && d->preview_due < due)
+    {
+        due = d->preview_due;
+    }
+    if (d->key_due && d->key_due < due)
+    {
+        due = d->key_due;
+    }
+#endif
     gui_shell_set_timer(d->shell, due > now ? (int)(due - now) : 1);
 }
 
@@ -1867,12 +2140,39 @@ static void tick(void* user)
     struct desktop* d = user;
     check_leave(d);
     uint64_t ms = gui_now_ms();
+#ifdef OK_GUI_NATIVE
+    if (d->key_due && ms >= d->key_due)
+    {
+        drop_key(d);
+    }
+    if (d->preview_due && ms >= d->preview_due)
+    {
+        close_popups(d);
+    }
+    if (d->hover_due && ms >= d->hover_due)
+    {
+        d->hover_due = 0;
+        int index = dk_find_task(&d->panel, d->hover);
+        if (index >= 0 && dk_here(&d->spaces, index) && !ending(d))
+        {
+            preview_task(d, index, d->hover_x, 0);
+        }
+    }
+#endif
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
     d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
+#ifdef OK_GUI_NATIVE
+    if (changed && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE)
+    {
+        d->sheet.today =
+            d->sheet.date.tm_year == local.tm_year && d->sheet.date.tm_mon == local.tm_mon ? local.tm_mday : 0;
+        gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
+    }
+#endif
     gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
     if (changed && panel && d->panel.width > 0)
     {
@@ -1911,6 +2211,21 @@ static void tick(void* user)
 static void ready(void* user, int fd, short revents)
 {
     struct desktop* d = user;
+#ifdef OK_GUI_NATIVE
+    if (fd == d->key_listener)
+    {
+        if (d->key_fd < 0)
+        {
+            accept_action(d, accept4(fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK));
+        }
+        return;
+    }
+    if (fd == d->key_fd)
+    {
+        read_action(d);
+        return;
+    }
+#endif
     for (int i = 0; i < WATCH_COUNT; ++i)
     {
         gui_file_watch* watch = &d->watches[i];
@@ -2105,6 +2420,7 @@ int main(int argc, char** argv)
         return status;
     }
 #ifdef OK_GUI_NATIVE
+    d.key_listener = d.key_fd = -1;
     d.control = gui_shell_control(d.shell);
     if (d.control >= 0 && gui_shell_watch(d.shell, d.control, POLLIN))
     {
@@ -2129,6 +2445,10 @@ int main(int argc, char** argv)
     {
         im_listen(&d);
     }
+#endif
+#ifdef OK_GUI_NATIVE
+    panel_settings(&d);
+    listen_keys(&d);
 #endif
     tick(&d); /* the clock, the settings and the network before the first frame */
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
@@ -2184,6 +2504,14 @@ int main(int argc, char** argv)
         status = 0;
     }
     im_drop(&d);
+#ifdef OK_GUI_NATIVE
+    drop_key(&d);
+    if (d.key_listener >= 0)
+    {
+        close(d.key_listener);
+        unlink(d.key_path);
+    }
+#endif
     if (d.im_listen >= 0)
     {
         close(d.im_listen);

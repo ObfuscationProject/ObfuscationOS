@@ -6,6 +6,7 @@
  * client inside its own surface; the compositor frames other clients' windows
  * from the same tokens (apps/compositor/render.c, title.c).
  */
+#include "access.h"
 #include "gui.h"
 
 #include <stdio.h>
@@ -20,8 +21,12 @@ int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name)
     {
         return -1;
     }
-    chrome->title = gui_font_data_open(chrome->data, GUI_FACE_BOLD, OK_THEME_FONT_TITLE);
-    chrome->status = gui_font_data_open(chrome->data, GUI_FACE_UI, OK_THEME_FONT_STATUS);
+    int extra = 0;
+#ifdef OK_GUI_NATIVE
+    extra = gui_access_read() & GUI_LARGE_TEXT ? 2 : 0;
+#endif
+    chrome->title = gui_font_data_open(chrome->data, GUI_FACE_BOLD, OK_THEME_FONT_TITLE + extra);
+    chrome->status = gui_font_data_open(chrome->data, GUI_FACE_UI, OK_THEME_FONT_STATUS + extra);
     if (!chrome->title || !chrome->status)
     {
         gui_chrome_close(chrome);
@@ -42,6 +47,12 @@ gui_fontset* gui_chrome_open_app(
     {
         return NULL;
     }
+#ifdef OK_GUI_NATIVE
+    if (gui_fontset_size(chrome->title) > OK_THEME_FONT_TITLE && size <= 62)
+    {
+        size += 2;
+    }
+#endif
     chrome->content = gui_font_data_open(chrome->data, face, size);
     if (!chrome->content)
     {

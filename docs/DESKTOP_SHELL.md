@@ -190,6 +190,61 @@ means that the login was given up; the shell then exits (failure code `start`).
 On Wayland the session ends with its shell leader. On native windows
 sessiond replaces the shell and retains the programs it launched.
 
+### Native desktop controls
+
+Tap Super to open the launcher. A chord using Super cancels the tap.
+Super+P opens a keyboard menu for the panel, including window actions,
+pin menus, the input method, sound, network, clock, power and actions
+on a fault notice. Tab and Shift+Tab or the arrows move the visible
+selection. Home, End and Page Up/Down also work in lists. Enter chooses
+and Escape cancels. In the volume popup, Tab moves the focus ring between
+mute and the slider.
+
+Terminal, Files and Settings start pinned. Right-click a program in the
+launcher or press Shift+F10 on it to pin or unpin it. The program menu
+moves a pin left or right. Up to nine launcher IDs are stored as
+`pin1` through `pin9` in the user's settings. Super+1 through Super+9
+activate or start pins in order, then activate tasks on the current
+desktop. Narrow panels leave room for the task list. Super+P still lists
+all pins. Hover over a task for 350 ms to see its picture. The clock opens
+a calendar. The arrows browse months and the highlighted day is today.
+
+Files, Text Editor and Image Viewer each remember three recent paths in
+the user's runtime directory. The list drops duplicate paths and stays out
+of the settings file. A `NATIVE_DOCUMENT` message on the private shell
+stream selects one of those readers by ID. Sessiond passes an absolute
+path as a single argument, preserving spaces. Other IDs are refused.
+
+Use the desktop number on the panel, the wheel over it, or Super+Ctrl+Left
+and Right to change desktops. Add Shift to send the active window there.
+Super+Ctrl+A toggles visibility on every desktop. The same controls are
+in the window menu. **Settings → Desktop keys** selects two to eight
+desktops. Reducing the count moves displaced windows to the last desktop.
+The shell minimises windows that are away and records which ones it hid.
+Super+D shows the desktop and restores only windows hidden by the shell.
+The session still counts all windows for logout. Membership belongs to
+one running shell and resets on shell replacement.
+
+Super+E opens Files and Super+L requests a lock. Hold Alt and tap Tab to
+cycle through local windows, including windows on all desktops. Shift
+reverses direction. Release Alt to activate the selection or press Escape
+to cancel. Alt+F4 uses the application's normal close request, including
+its unsaved changes prompt. Hover and switch previews use the native
+[scene](WINDOW_COMPOSITOR.md#window-previews-and-sizing). A minimised
+window without a picture still has a title.
+
+Native okgui and the optional bridge interpret the same saved
+[shortcut table](../lib/gui/shortcuts.h). A keyboard action for the
+shell is one byte on `$XDG_RUNTIME_DIR/keys.sock`. The shell checks the
+peer UID and compares its PID with the active task in a fresh enumeration.
+It drops incomplete requests after 250 ms. The panel requests keyboard
+focus while no program window is visible. Modal confirmations take
+precedence. Window v3 supplies no global key subscription. Clients using
+the protocol directly must participate to get these shortcuts. The
+standalone Wayland backend keeps its own keyboard handling.
+
+### Common shell controls
+
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
@@ -370,5 +425,6 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   the greeter may write (uid 72) would have to outrank the administrator's.
   `admin desktop-settings locale zh|en` changes the login language.
 - A further account is made on the serial console (`:useradd`).
-- One output, one graphical session, no user switching.
-- No desktop icons, no search in the launcher, no calendar behind the clock.
+- One logical output and one graphical session. Native secondary displays
+  mirror the first. User switching and extended layouts are unavailable.
+- No desktop icons or search in the launcher. The calendar is native only.

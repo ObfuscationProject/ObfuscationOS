@@ -120,6 +120,15 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
         }
         dk_panel_draw(&panel, &fonts, entries, entry_count, canvas);
     }
+    else if (!strcmp(surface, "sheet"))
+    {
+        static dk_sheet sheet;
+        if (dk_sheet_restore(&sheet, state))
+        {
+            return -1;
+        }
+        dk_sheet_draw(&sheet, &fonts, canvas);
+    }
     else if (!strcmp(surface, "menu"))
     {
         dk_menu menu = {.entries = entries, .count = entry_count};
@@ -146,6 +155,11 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
             return -1;
         }
         dk_volume_draw(level, muted, &fonts, canvas);
+        int focus;
+        if (sscanf(state, "volume=%*d muted=%*d focus=%d", &focus) == 1)
+        {
+            dk_volume_focus(canvas, focus);
+        }
     }
     else if (!strcmp(surface, "confirm"))
     {
@@ -269,7 +283,7 @@ int main(int argc, char** argv)
         else if (!strcmp(word, "places"))
         {
             static const char* const kinds[] =
-                {"none", "menu", "task", "close", "more", "im", "net", "clock", "power", "sound"};
+                {"none", "menu", "task", "close", "more", "im", "net", "clock", "power", "sound", "workspace", "pin"};
             int start = 0, task, next_task;
             enum dk_hit hit = dk_panel_hit(&panel, &fonts, 0, 10, &task);
             for (int x = 1; x <= panel.width; ++x)

@@ -97,7 +97,16 @@ int device_open(const char* path, int)
         errno = ENOENT;
         return -1;
     }
-    return std::strcmp(path, "/dev/windows") == 0 ? windows : display;
+    if (!std::strcmp(path, "/dev/windows"))
+    {
+        return windows;
+    }
+    if (!std::strcmp(path, "/dev/seat0") || !std::strcmp(path, "/dev/display0"))
+    {
+        return display;
+    }
+    errno = ENOENT;
+    return -1;
 }
 
 int device_clock(clockid_t clock, timespec* now)

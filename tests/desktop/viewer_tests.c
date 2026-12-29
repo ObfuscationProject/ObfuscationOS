@@ -135,6 +135,17 @@ int run_window(gui_window* window)
     press(a, 109, 0);
     finish(a);
     assert(interval == 50 && v->picture.pixels[0] == 0xffff0000);
+#ifdef OK_GUI_NATIVE
+    assert(!setenv("OKGUI_SETTINGS", "viewer.conf", 1));
+    assert(!gui_durable_write("viewer.conf", "access = 1\n", 11));
+    focus(a, 1);
+    assert(a->reduced && !interval && !a->timed);
+    assert(!gui_durable_write("viewer.conf", "access = 0\n", 11));
+    focus(a, 1);
+    assert(!a->reduced && interval == 50 && a->timed);
+    struct gui_recent recent;
+    assert(gui_recent_list("viewer", &recent, NULL) > 0 && strstr(recent.path[0], "d.gif"));
+#endif
     timer(a);
     assert(v->picture.pixels[0] == 0xffff0000);
     finish(a);
@@ -195,6 +206,10 @@ int run_window(gui_window* window)
 int main(int argc, char** argv)
 {
     assert(argc == 3);
+#ifdef OK_GUI_NATIVE
+    char cwd[512];
+    assert(getcwd(cwd, sizeof(cwd)) && !setenv("XDG_RUNTIME_DIR", cwd, 1));
+#endif
     char* bytes = NULL;
     size_t n;
     assert(!gui_read_regular(argv[2], IMAGE_FILE_LIMIT, &bytes, &n));

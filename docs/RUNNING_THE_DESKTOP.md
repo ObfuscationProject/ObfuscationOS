@@ -210,6 +210,22 @@ Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept 
 
 Open Settings to change language, wallpaper or password. Use the power menu to lock, log out or shut down.
 
+On the native desktop, tap Super for the launcher. Use Super+P for the panel. Move with Tab or the arrows, choose with Enter and go back with Esc.
+
+Right-click a program or press Shift+F10 in the launcher to pin it. Use its panel menu to move the pin, reopen a recent file or move a window to another desktop. Click the clock for the calendar.
+
+Hold Alt and press Tab to preview windows. Shift reverses the order. Release Alt to switch or press Esc to cancel. Super+D hides and restores windows.
+
+Use the desktop number on the panel to switch desktops. In a window menu, choose On all desktops to keep that window visible everywhere.
+
+Print requests a screenshot. Add Alt for the active window or Shift for an area. If a program has focus, confirm the request in the desktop prompt.
+
+Super+Up maximises and Super+Down restores. Side and corner shortcuts request a size. Drag to an edge for a guide. The window service controls the final position.
+
+In Settings, open Desktop keys to set two to eight desktops, reduce motion, enlarge text or raise contrast. Reopen programs for larger text.
+
+To change a shortcut, select its row, press Enter and type a new shortcut. The list at the end of this guide shows the bindings when you opened Help.
+
 Press Ctrl+Q to close this guide.
 <!-- /guide -->
 
@@ -231,9 +247,11 @@ On the native desktop, open **Screenshot** (截图) from the launcher. Choose
 Whole screen, Active window or Rectangle and optionally In 3 seconds.
 Click Capture or press Enter. With the launcher or chooser focused, Print
 takes the screen immediately, Alt+Print takes the active window and
-Shift+Print starts a rectangle. These keys cannot reach the shell while an
-ordinary application has focus. Capture is unavailable at login, on the
-lock screen and in the Wayland build.
+Shift+Print starts a rectangle. With a native okgui application or a
+bridged window focused, press Enter in the desktop prompt to confirm the
+requested mode. Escape cancels. The shell checks the requesting process
+and waits for the prompt to appear before accepting the press. Capture is
+unavailable at login, on the lock screen and in the Wayland build.
 
 Drag on the preview or use arrows to move and Shift+arrows to resize.
 Hold Ctrl for ten-pixel steps. Press Enter to save or Escape to cancel.

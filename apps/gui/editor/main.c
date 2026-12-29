@@ -31,6 +31,8 @@
 #include "filejob.h"
 #include "filewatch.h"
 #include "gui.h"
+#include "recent.h"
+#include "shortcuts.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -74,10 +76,39 @@ static void report_path(char* out, const char* path)
     }
 }
 
+#ifdef OK_GUI_NATIVE
+static void guide_shortcuts(int zh, char** data, size_t* length)
+{
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    size_t room = GUI_SC_COUNT * 128;
+    char* full = *length < EDITOR_MAX_DOCUMENT - room ? realloc(*data, *length + room + 1) : NULL;
+    if (full)
+    {
+        *data = full;
+        for (int i = 0; i < GUI_SC_COUNT; ++i)
+        {
+            full[(*length)++] = '\n';
+            gui_shortcut_line(&keys, i, zh, full + *length, 127);
+            *length += strlen(full + *length);
+        }
+    }
+}
+#endif
+
 static int real_load(void* context, const char* path, char** data, size_t* length)
 {
     editor* ed = context;
-    return gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
+    int result = gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
+#ifdef OK_GUI_NATIVE
+    if (!result
+        && (!strcmp(path, "/usr/share/desktop-apps/guide-en.txt")
+            || !strcmp(path, "/usr/share/desktop-apps/guide-zh.txt")))
+    {
+        guide_shortcuts(strstr(path, "-zh.") != NULL, data, length);
+    }
+#endif
+    return result;
 }
 
 static int real_save(void* context, const char* path, const char* data, size_t length)
@@ -216,6 +247,15 @@ static void after_event(struct app* app)
 static void report_completion(void* user)
 {
     struct app* app = user;
+#ifdef OK_GUI_NATIVE
+    const editor_request* request = &app->ed.request;
+    if (!request->error
+        && strncmp(request->path, "/usr/share/desktop-apps/guide-", strlen("/usr/share/desktop-apps/guide-")))
+    {
+        struct gui_recent list;
+        gui_recent_list("editor", &list, request->path);
+    }
+#endif
     report_file(&app->ed.request);
     gui_report("OK_EDIT ev=%u complete\n", ++app->events);
 }

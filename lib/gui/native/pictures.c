@@ -1,4 +1,5 @@
 /* FRAME paces drawing. Only BUFFER_RELEASED returns a picture for writing. */
+#include "access.h"
 #include "shell.h"
 #include "window.h"
 
@@ -93,6 +94,7 @@ static int allocate(gui_window* window, struct picture* picture)
 static void paint(void* user, gui_canvas* canvas)
 {
     gui_window* window = user;
+    canvas->contrast = ((window->parent ? window->parent : window)->access & GUI_CONTRAST) != 0;
     gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
     if (window->handlers.draw && !window->quit)
     {

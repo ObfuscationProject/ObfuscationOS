@@ -599,6 +599,27 @@ int main(int argc, char** argv)
 {
     assert(argc == 2);
     setenv("OKGUI_TRACE", "0", 1);
+#ifdef OK_GUI_NATIVE
+    assert(!setenv("OKGUI_SETTINGS", "guide.conf", 1));
+    gui_shortcuts shortcuts;
+    gui_shortcuts_parse(&shortcuts, "");
+    shortcuts.chord[GUI_SC_FILES] = gui_chord(33, GUI_MOD_SUPER);
+    char value[GUI_SC_COUNT * 4 + 1];
+    gui_shortcuts_write(&shortcuts, value);
+    const char* name = "shortcuts";
+    const char* stored = value;
+    assert(!gui_settings_set(&name, &stored, 1));
+    for (int zh = 0; zh <= 1; ++zh)
+    {
+        char* guide = strdup("Help");
+        size_t length = 4;
+        guide_shortcuts(zh, &guide, &length);
+        assert(!strncmp(guide, "Help\n", 5) && length == strlen(guide));
+        assert(strstr(guide, zh ? "文件管理器    Super+F" : "Files    Super+F") && !strstr(guide, "Super+E"));
+        assert(strstr(guide, "Super+9") && strstr(guide, "Alt+Shift+Tab"));
+        free(guide);
+    }
+#endif
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static struct app app;
     app.watch.fd = -1;

@@ -95,6 +95,52 @@ static void empty(prefs_app* app)
     assert(!memcmp(zero, app->secrets, sizeof(zero)));
 }
 
+#ifdef OK_GUI_NATIVE
+static int save_desktop(void* context, const char* key, const char* value)
+{
+    return gui_settings_set(&key, &value, 1);
+}
+
+static void desktop_page(prefs_app* app)
+{
+    gui_key enter = {.sym = GUI_KEY_ENTER, .code = 28, .pressed = 1};
+    gui_focus(&app->ui, app->desktop);
+    prefs_key(app, &enter);
+    assert(app->options->visible && app->options->item_count == 4 + GUI_SC_COUNT);
+    assert(gui_focused(&app->ui) == app->options);
+    for (int i = 0; i < 3; ++i)
+    {
+        app->options->selected = i;
+        prefs_key(app, &enter);
+        assert(gui_access_read() == (2u << i) - 1);
+    }
+    app->options->selected = 3;
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_LEFT, .pressed = 1});
+    assert(gui_desktops_read() == 8);
+    prefs_key(app, &enter);
+    assert(gui_desktops_read() == 2);
+    app->options->selected = 4 + GUI_SC_FILES;
+    prefs_key(app, &enter);
+    assert(app->capture);
+    prefs_key(app, &(gui_key){.code = 32, .mods = GUI_MOD_SUPER, .pressed = 1});
+    assert(!app->capture && strstr(app->status->text, "已使用"));
+    assert(!gui_settings_own("shortcuts"));
+    prefs_key(app, &enter);
+    prefs_key(app, &(gui_key){.code = 33, .mods = GUI_MOD_SUPER, .pressed = 1});
+    gui_shortcuts keys;
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(33, GUI_MOD_SUPER));
+    assert(strstr(app->options->items[4 + GUI_SC_FILES], "Super+F"));
+    gui_focus(&app->ui, app->defaults);
+    prefs_key(app, &enter);
+    gui_shortcuts_load(&keys);
+    assert(keys.chord[GUI_SC_FILES] == gui_chord(18, GUI_MOD_SUPER));
+    prefs_key(app, &(gui_key){.sym = GUI_KEY_ESCAPE, .pressed = 1});
+    assert(!app->options->visible && gui_focused(&app->ui) == app->desktop);
+    gui_focus(&app->ui, app->names);
+}
+#endif
+
 int main(void)
 {
     gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
@@ -105,6 +151,11 @@ int main(void)
     prefs_io io = {.change = change_password, .context = &window};
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     assert(!prefs_init(app, NULL, NULL, &io, 440, 420) && !strcmp(app->password->text, "口令"));
+#ifdef OK_GUI_NATIVE
+    setenv("OKGUI_SETTINGS", "settings.conf", 1);
+    app->io.save = save_desktop;
+    desktop_page(app);
+#endif
     prefs_key(app, &tab);
     prefs_key(app, &enter);
     assert(app->password_page && !app->display->visible && gui_focused(&app->ui) == app->fields[0]);

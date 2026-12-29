@@ -70,6 +70,12 @@ static int real_save(void* context, const char* key, const char* value)
     (void)context;
     int replaced;
     int error = gui_settings_set_result(&key, &value, 1, &replaced);
+#ifdef OK_GUI_NATIVE
+    if (replaced && (!strcmp(key, "access") || !strcmp(key, "shortcuts")))
+    {
+        gui_window_preferences(((struct app*)context)->window);
+    }
+#endif
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_operation_error("OK_PREFS", "save", error);
@@ -273,7 +279,12 @@ static void ready(void* user, int fd, short events)
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
-    if (app->prefs.display_page || app->prefs.sound_page)
+    if (
+        app->prefs.display_page || app->prefs.sound_page
+#ifdef OK_GUI_NATIVE
+        || app->prefs.options->visible
+#endif
+    )
     {
         gui_ui_wheel(&app->prefs.ui, x, y, steps);
     }
@@ -288,6 +299,13 @@ static void focus(void* user, int focused)
     {
         return;
     }
+#ifdef OK_GUI_NATIVE
+    if (!focused && app->prefs.capture)
+    {
+        app->prefs.capture = 0;
+        gui_set_text(app->prefs.status, gui_text("Shortcut unchanged.", "快捷键未更改。"));
+    }
+#endif
     if (!focused && app->prefs.password_page)
     {
         prefs_clear_password(&app->prefs);
@@ -401,6 +419,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
 #ifdef OK_GUI_NATIVE
+        .capture_shortcut = &app.prefs.capture,
         .text_state = text_state,
         .text_edit = text_edit,
 #endif

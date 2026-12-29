@@ -6,7 +6,8 @@ Step 6 awaits guest qualification. See decision [0011](../decisions/0011-native-
 The [Screenshot handoff](../WINDOW_COMPOSITOR.md#screenshots) uses the
 existing native compositor and session manager. Interface v3 lacks a
 global Print press with modifiers delivered to a trusted desktop role.
-The shortcuts are local to the focused shell menus and chooser.
+Focused okgui and bridge clients can request a shell prompt. Only the
+shell and chooser act directly on their own Print events.
 
 ## Goal
 

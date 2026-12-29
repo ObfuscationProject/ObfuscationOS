@@ -208,6 +208,8 @@ class BackendTests(unittest.TestCase):
         self.assertIn("-DOK_GUI_SERVER_FRAME", objects["terminal"][1])
         self.assertNotIn("ime", objects)
         self.assertIn("-DOK_GUI_NATIVE", flags)
+        self.assertIn("-DOK_GUI_NATIVE", objects["okgui"][1])
+        self.assertNotIn("-DOK_GUI_SERVER_FRAME", objects["okgui"][1])
         native = build_desktop.native_ime
         self.assertEqual(objects["native-ime"][0], native.ENGINE)
         self.assertLessEqual(set(native.CLIENT + native.COMMON), set(sources))
@@ -215,6 +217,9 @@ class BackendTests(unittest.TestCase):
         hashes = build_desktop.source_hashes(True)
         for path in native.CLIENT + native.COMMON + native.HEADERS + native.ENGINE + build_desktop.PINYIN:
             self.assertEqual(hashes[str(path.relative_to(ROOT))], build_desktop.wl.digest(path))
+        for header in ("lib/gui/shortcuts.h", "lib/gui/access.h", "lib/gui/recent.h",
+                       "lib/gui/native/desktop_keys.h", "apps/gui/desktop/workspace.h", "apps/gui/desktop/actions.h"):
+            self.assertEqual(hashes[header], build_desktop.wl.digest(ROOT / header))
         self.assertNotIn("lib/gui/textinput.c", hashes)
         self.assertNotIn("apps/gui/ime/main.c", hashes)
         self.assertIn("desktop", objects)
@@ -880,7 +885,7 @@ class RegistryTests(unittest.TestCase):
             self.assertRegex(theme, rf"#define OK_THEME_{token} 0x{value}u\b")
         self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
         import re
-        for source in sorted((ROOT / "apps/gui").rglob("*.c")):
+        for source in sorted((ROOT / "apps/gui").rglob("*.[ch]")):
             self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
                               f"{source} has a colour literal; use theme.h")
 

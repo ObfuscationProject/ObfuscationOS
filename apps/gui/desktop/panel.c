@@ -1,4 +1,5 @@
 /* The panel along the top edge (desktop.h). */
+#include "access.h"
 #include "desktop.h"
 
 #include <stdio.h>
@@ -16,9 +17,13 @@ int dk_fonts_open(dk_fonts* fonts, const gui_font_data* data)
 {
     memset(fonts, 0, sizeof(*fonts));
     fonts->data = data;
-    fonts->ui = gui_font_data_open(data, GUI_FACE_UI, OK_THEME_FONT_UI);
-    fonts->bold = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_FONT_UI);
-    fonts->small = gui_font_data_open(data, GUI_FACE_UI, OK_THEME_FONT_STATUS + 1);
+    int extra = 0;
+#ifdef OK_GUI_NATIVE
+    extra = gui_access_read() & GUI_LARGE_TEXT ? 2 : 0;
+#endif
+    fonts->ui = gui_font_data_open(data, GUI_FACE_UI, OK_THEME_FONT_UI + extra);
+    fonts->bold = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_FONT_UI + extra);
+    fonts->small = gui_font_data_open(data, GUI_FACE_UI, OK_THEME_FONT_STATUS + 1 + extra);
     fonts->heading = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_FONT_HEADING - 4);
     fonts->seal = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_SEAL_PANEL - 7);
     fonts->seal_large = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_SEAL_SIZE - 11);
@@ -174,15 +179,46 @@ struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts)
     p.net_x = p.clock_x - SLOT;
     p.sound_x = p.net_x - SLOT;
     p.im_x = panel->im[0] ? p.sound_x - SLOT : p.sound_x;
-    p.tasks_x = p.menu_width + 8;
+    p.pin_x = p.menu_width + (panel->desktops ? 44 : 0);
+    p.pin_count = panel->pin_count;
+    p.pin_width = SLOT;
+    if (p.pin_count && p.pin_x + SLOT * p.pin_count + TASK_MIN + MORE_WIDTH + 18 > p.im_x)
+    {
+        int available = p.im_x - p.pin_x - TASK_MIN - MORE_WIDTH - 18;
+        if (available < 0)
+        {
+            available = 0;
+        }
+        if (p.pin_count > available / 16)
+        {
+            p.pin_count = available / 16;
+        }
+        if (p.pin_count)
+        {
+            p.pin_width = available / p.pin_count;
+        }
+    }
+    p.tasks_x = p.pin_x + p.pin_width * p.pin_count + 8;
     int room = p.im_x - 10 - p.tasks_x;
     p.more_x = -1;
     p.first = 0;
-    p.shown = panel->task_count;
-    p.task_width = TASK_MAX;
-    if (panel->task_count)
+    for (int i = 0; i < panel->task_count; ++i)
     {
-        p.task_width = (room + TASK_GAP) / panel->task_count - TASK_GAP;
+        if (!(panel->tasks[i].state & DK_OTHER_DESKTOP))
+        {
+            p.index[p.total++] = i;
+        }
+    }
+    p.shown = p.total;
+    p.task_width = TASK_MAX;
+    if (room < MORE_WIDTH + 32)
+    {
+        p.shown = 0;
+        return p;
+    }
+    if (p.total)
+    {
+        p.task_width = (room + TASK_GAP) / p.total - TASK_GAP;
         if (p.task_width > TASK_MAX)
         {
             p.task_width = TASK_MAX;
@@ -197,9 +233,9 @@ struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts)
             }
             p.task_width = (room + TASK_GAP) / p.shown - TASK_GAP;
             p.first = panel->first;
-            if (p.first > panel->task_count - p.shown)
+            if (p.first > p.total - p.shown)
             {
-                p.first = panel->task_count - p.shown;
+                p.first = p.total - p.shown;
             }
             p.more_x = p.tasks_x + p.shown * (p.task_width + TASK_GAP);
         }
@@ -236,6 +272,15 @@ enum dk_hit dk_layout_hit(struct dk_layout p, int x, int y, int* task)
     {
         return DK_HIT_MENU;
     }
+    if (x < p.pin_x)
+    {
+        return DK_HIT_SPACE;
+    }
+    if (x < p.pin_x + p.pin_count * p.pin_width)
+    {
+        *task = (x - p.pin_x) / p.pin_width;
+        return DK_HIT_PIN;
+    }
     if (x >= p.power_x)
     {
         return DK_HIT_POWER;
@@ -261,18 +306,18 @@ enum dk_hit dk_layout_hit(struct dk_layout p, int x, int y, int* task)
         return x < p.more_x + MORE_WIDTH ? DK_HIT_MORE : DK_HIT_NONE;
     }
     int at = x - p.tasks_x, step = p.task_width + TASK_GAP;
-    if (at < 0 || at / step >= p.shown || at % step >= p.task_width)
+    if (at < 0 || step <= 0 || at / step >= p.shown || at % step >= p.task_width)
     {
         return DK_HIT_NONE;
     }
-    *task = p.first + at / step;
+    *task = p.index[p.first + at / step];
     return at % step >= p.task_width - 24 ? DK_HIT_TASK_CLOSE : DK_HIT_TASK;
 }
 
 void dk_panel_scroll(dk_panel* panel, const dk_fonts* fonts, int step)
 {
     struct dk_layout p = dk_panel_layout(panel, fonts);
-    int last = panel->task_count - p.shown;
+    int last = p.total - p.shown;
     if (p.more_x < 0)
     {
         panel->first = 0;
@@ -419,9 +464,54 @@ void dk_panel_draw(
         strlen(menu_caption()),
         OK_THEME_PAPER
     );
+    if (panel->desktops)
+    {
+        snprintf(text, sizeof(text), "%d/%d", panel->desktop + 1, panel->desktops);
+        gui_box(
+            canvas,
+            p.menu_width + 2,
+            5,
+            40,
+            HEIGHT - 10,
+            OK_THEME_RADIUS_CONTROL,
+            OK_THEME_INK,
+            OK_THEME_LINE_DARK,
+            1
+        );
+        gui_draw_text(
+            canvas,
+            fonts->bold,
+            p.menu_width + 22 - gui_text_width(fonts->bold, text, strlen(text)) / 2,
+            middle(fonts->bold, 0, HEIGHT),
+            text,
+            strlen(text),
+            OK_THEME_GAMBOGE
+        );
+    }
+    for (int i = 0; i < p.pin_count; ++i)
+    {
+        int icon = -1;
+        for (int j = 0; j < entry_count; ++j)
+        {
+            if (!strcmp(entries[j].id, panel->pins[i]))
+            {
+                icon = gui_icon_find(entries[j].icon);
+            }
+        }
+        int side = p.pin_width >= 24 ? 18 : p.pin_width - 2;
+        gui_icon_draw(
+            canvas,
+            icon,
+            p.pin_x + i * p.pin_width + (p.pin_width - side) / 2,
+            (HEIGHT - side) / 2,
+            side,
+            OK_THEME_PAPER,
+            OK_THEME_GAMBOGE
+        );
+    }
     for (int index = 0; index < p.shown; ++index)
     {
-        const dk_task* task = &panel->tasks[p.first + index];
+        const dk_task* task = &panel->tasks[p.index[p.first + index]];
         draw_task(
             task,
             fonts,
@@ -433,7 +523,7 @@ void dk_panel_draw(
     }
     if (p.more_x >= 0)
     {
-        snprintf(text, sizeof(text), "+%d", panel->task_count - p.shown);
+        snprintf(text, sizeof(text), "+%d", p.total - p.shown);
         int width = gui_text_width(fonts->small, text, strlen(text));
         gui_draw_text(
             canvas,
@@ -545,6 +635,14 @@ void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity)
             title[0] ? title : "-"
         );
     }
+    if (panel->desktops && used < capacity)
+    {
+        used += (size_t)snprintf(out + used, capacity - used, " desk=%d/%d", panel->desktop, panel->desktops);
+        for (int i = 0; i < panel->pin_count && used < capacity; ++i)
+        {
+            used += (size_t)snprintf(out + used, capacity - used, " %s", panel->pins[i]);
+        }
+    }
 }
 
 static int from_hex(const char* hex, size_t length, char* out, size_t capacity)
@@ -622,5 +720,30 @@ int dk_panel_restore(dk_panel* panel, const char* line)
         line += length;
         ++panel->task_count;
     }
-    return *line ? -1 : 0;
+    panel->desktop = panel->desktops = panel->pin_count = 0;
+    if (*line)
+    {
+        if (sscanf(line, " desk=%d/%d%n", &panel->desktop, &panel->desktops, &consumed) != 2 || panel->desktop < 0
+            || panel->desktop >= panel->desktops || panel->desktops < 2 || panel->desktops > 8)
+        {
+            return -1;
+        }
+        line += consumed;
+        while (*line)
+        {
+            if (panel->pin_count == DK_PINS || *line++ != ' ')
+            {
+                return -1;
+            }
+            size_t n = strspn(line, "abcdefghijklmnopqrstuvwxyz0123456789-");
+            if (!n || n >= sizeof(panel->pins[0]))
+            {
+                return -1;
+            }
+            memcpy(panel->pins[panel->pin_count], line, n);
+            panel->pins[panel->pin_count++][n] = 0;
+            line += n;
+        }
+    }
+    return 0;
 }

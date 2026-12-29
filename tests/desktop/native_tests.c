@@ -1,6 +1,7 @@
 /* A program and a scripted /dev/windows. Only the system calls are wrapped. */
 #include <ok/uapi/window.h>
 #include "gui.h"
+#include "native/desktop_keys.h"
 #include "native/window.h"
 #include "shell.h"
 #include "textinput_protocol.h"
@@ -104,6 +105,10 @@ static ti_event* send_event(unsigned type, int a, int b, int c, int d)
 
 int __wrap_open(const char* path, int flags, ...)
 {
+    if (!strcmp(path, GUI_SETTINGS) || !strcmp(path, gui_settings_path()))
+    {
+        return fail(ENOENT);
+    }
     CHECK(!strcmp(path, "/dev/windows") && flags == (O_RDWR | O_CLOEXEC | O_NONBLOCK));
     CHECK(!model.opened++);
     return FD;
@@ -1045,8 +1050,60 @@ static gui_window* open_window(void)
     return gui_window_open("Editor", "org.test", 80, 60, &handlers, &model);
 }
 
+static int chosen;
+
+static void choose_shot(void* user, int action)
+{
+    chosen = action + 1;
+}
+
+static void desktop_keys(void)
+{
+    struct ok_window_output output = {.work = {.width = 1024, .height = 720}};
+    int width, height;
+    CHECK(gui_tile_size(&output, GUI_SC_LEFT_HALF, &width, &height) && width == 508 && height == 686);
+    CHECK(gui_tile_size(&output, GUI_SC_TOP_RIGHT, &width, &height) && width == 508 && height == 326);
+    gui_window w = {.focused = 1, .handlers = {.screenshot = choose_shot}};
+    gui_shortcuts_parse(&w.shortcuts, "");
+    gui_key tab = {.code = 15, .pressed = 1, .mods = GUI_MOD_ALT};
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &tab) == GUI_SC_NEXT);
+    tab.mods |= GUI_MOD_SHIFT;
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &tab) == GUI_SC_PREVIOUS);
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &(gui_key){.code = 42, .mods = GUI_MOD_ALT}) < 0);
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &(gui_key){.code = 56}) == GUI_SC_ACCEPT);
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &tab) == GUI_SC_PREVIOUS);
+    CHECK(gui_desktop_key(&w.shortcuts, &w.switch_key, &(gui_key){.code = 1, .pressed = 1}) == GUI_SC_CANCEL);
+    CHECK(!w.switch_key);
+    struct ok_window_event e =
+        {.type = OK_WINDOW_EVENT_KEY, .serial = 1, .values = {125, 1}, .modifiers = OK_WINDOW_MODIFIER_SUPER};
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(w.shortcuts.super_down == 125);
+    e.values[1] = 0;
+    e.flags = OK_WINDOW_RELEASE_CANCELLED;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(!w.shortcuts.super_down);
+    e = (struct ok_window_event){
+        .type = OK_WINDOW_EVENT_KEY,
+        .serial = 2,
+        .values = {210, 1},
+        .modifiers = OK_WINDOW_MODIFIER_SHIFT
+    };
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(chosen == GUI_SC_AREA + 1 && !w.repeat.held);
+    w.shortcuts.chord[GUI_SC_WINDOW] = gui_chord(33, GUI_MOD_CTRL);
+    e.values[0] = 33;
+    e.modifiers = OK_WINDOW_MODIFIER_CONTROL;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(chosen == GUI_SC_WINDOW + 1);
+    e.values[0] = 62;
+    e.modifiers = OK_WINDOW_MODIFIER_ALT;
+    native_input(&w, &e, GUI_NATIVE_NONE);
+    CHECK(w.quit);
+}
+
 int main(void)
 {
+    desktop_keys();
     setenv("OKGUI_TRACE", "1", 1);
     CHECK(GUI_CONTENT_Y == 0 && gui_chrome_hit(80, 10, 10) == GUI_CHROME_NONE);
     CHECK(!gui_shell_open(NULL, NULL) && errno == EINVAL);

@@ -425,6 +425,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
 - Help in the launcher runs `wledit --guide`. The build extracts the quick
   guide from [Running the desktop](RUNNING_THE_DESKTOP.md#quick-guide)
   and checks its Chinese translation in `apps/gui/editor/guide.zh.tsv`.
+  The native reader appends the current shortcut rows in the selected
+  language when it opens the installed guide.
   The editor opens the matching plain text in `/usr/share/desktop-apps`.
 - Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
   match from the current selection or caret, wrapping if needed. Tab from
@@ -805,6 +807,24 @@ Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
 ## wlsettings (apps/gui/settings)
+
+The native **Desktop keys** page lists accessibility switches, the virtual
+desktop count and the active bindings from `lib/gui/shortcuts.h`.
+Select a row and press Enter. To change a binding press the new chord
+or Escape to cancel. A duplicate or unsupported key leaves the old value
+in place and displays a sentence. Reset shortcuts restores all defaults.
+The `shortcuts` setting contains one four-digit hexadecimal value per
+row, with the modifier mask above the physical key code. An invalid or
+duplicate table falls back to the defaults as a unit.
+
+The `desktops` setting defaults to two. `access` combines reduced motion
+(1), larger text (2) and high contrast (4). Reduced motion pauses automatic
+picture animation and omits transient placement overlays. The native
+panel reloads its fonts and okgui programs take the larger font size
+(two additional pixels) on reopening. They refresh the high-contrast
+palette and bindings when focused. Pixel content such as photographs
+keeps its own colours. Applications outside okgui control their own
+fonts and colours. See [native controls](DESKTOP_SHELL.md#native-desktop-controls).
 
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
 display names, the language and the wallpaper as segmented toggles (Left/Right

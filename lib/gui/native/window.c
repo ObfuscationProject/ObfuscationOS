@@ -1,6 +1,8 @@
 /* A toplevel on /dev/windows, its frames and its poll loop. */
 #include "window.h"
 
+#include "access.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -436,6 +438,7 @@ gui_window* gui_window_open(
     }
     gui_native_fit(&width, &height, window->pair_pixels ? window->pair_pixels : window->max_pixels);
     window->handlers = *handlers;
+    window->access = gui_access_read();
     if (handlers->widgets)
     {
         handlers->widgets->menu_managed = 1;

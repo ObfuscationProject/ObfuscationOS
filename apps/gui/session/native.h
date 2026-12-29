@@ -12,7 +12,8 @@ enum
     NATIVE_LOCK,
     NATIVE_LOGOUT,
     NATIVE_REBOOT,
-    NATIVE_SHUTDOWN
+    NATIVE_SHUTDOWN,
+    NATIVE_DOCUMENT /* exec holds one absolute path, id selects the reader */
 };
 
 struct native_fault

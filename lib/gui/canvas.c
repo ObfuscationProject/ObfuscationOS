@@ -1,8 +1,10 @@
 /* okgui canvases: fills, frames, coverage blending and the frame digest. */
+#include "access.h"
 #include "gui.h"
 
 void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride)
 {
+    canvas->contrast = 0;
     canvas->pixels = pixels;
     canvas->width = width;
     canvas->height = height;
@@ -124,6 +126,10 @@ void gui_canvas_clip(gui_canvas* canvas, int x, int y, int width, int height)
 
 void gui_fill(gui_canvas* canvas, int x, int y, int width, int height, uint32_t rgb)
 {
+    if (canvas->contrast)
+    {
+        rgb = gui_contrast(rgb);
+    }
     int x0 = max_int(x, canvas->clip_x0), y0 = max_int(y, canvas->clip_y0);
     int x1 = min_int(x + width, canvas->clip_x1), y1 = min_int(y + height, canvas->clip_y1);
     rgb &= 0x00ffffffu;
@@ -272,6 +278,10 @@ void gui_blend_mask(
     uint32_t rgb
 )
 {
+    if (canvas->contrast)
+    {
+        rgb = gui_contrast(rgb);
+    }
     int x0 = max_int(x, canvas->clip_x0), y0 = max_int(y, canvas->clip_y0);
     int x1 = min_int(x + width, canvas->clip_x1), y1 = min_int(y + height, canvas->clip_y1);
     uint32_t sr = (rgb >> 16) & 0xffu, sg = (rgb >> 8) & 0xffu, sb = rgb & 0xffu;

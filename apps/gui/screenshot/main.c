@@ -273,6 +273,19 @@ static void act(struct app* app)
     gui_window_redraw(app->window);
 }
 
+static void screenshot(void* user, int action)
+{
+    struct app* app = user;
+    struct shot_view* v = &app->view;
+    if (!app->confirmed && v->page == CHOOSE)
+    {
+        v->mode->selected = shot_shortcut(action) - SHOT_SCREEN;
+        v->delay->selected = 0;
+        v->action = v->primary;
+        act(app);
+    }
+}
+
 static void key(void* user, const gui_key* k)
 {
     struct app* app = user;
@@ -303,14 +316,17 @@ static void key(void* user, const gui_key* k)
         }
         return;
     }
-    int shortcut = shot_shortcut(k);
-    if (!app->confirmed && v->page == CHOOSE && shortcut)
+#ifndef OK_GUI_NATIVE
+    gui_shortcuts keys;
+    gui_shortcuts_parse(&keys, "");
+    int action = gui_shortcut(&keys, k);
+    if (shot_shortcut(action))
     {
-        v->mode->selected = shortcut - SHOT_SCREEN;
-        v->delay->selected = 0;
-        v->action = v->primary;
+        screenshot(app, action);
+        return;
     }
-    else if (!app->confirmed)
+#endif
+    if (!app->confirmed)
     {
         shot_key(v, k);
     }
@@ -435,6 +451,7 @@ static int run(struct app* app, enum shot_page page)
     int height = GUI_CONTENT_Y + (page == SELECT_AREA ? 400 : page == CHOOSE ? 244 : 148);
     gui_window_handlers handlers = {
         .widgets = &app->view.ui,
+        .screenshot = page == CHOOSE ? screenshot : NULL,
         .draw = draw,
         .presented = presented,
         .key = key,

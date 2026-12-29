@@ -4,6 +4,7 @@
 
 #include "clipboard.h"
 #include "native.h"
+#include "shortcuts.h"
 #include "textinput.h"
 
 #include <poll.h>
@@ -43,6 +44,10 @@ struct gui_window
     uint32_t digest;
 
     int focused;
+    void (*leave)(void* user);
+    unsigned access;
+    gui_shortcuts shortcuts;
+    int switch_key, tile, saved_width, saved_height;
     uint32_t press, mods, button_serial[8];
     gui_repeat repeat;
     uint32_t repeat_serial;

@@ -2,16 +2,18 @@
  * The Settings window's core (wlsettings): the display-name style
  * (整活名 / 正常名, docs/NAMING.md; 正常名, plain, by default) and the UI
  * language and wallpaper as segmented toggles, with separate Display, Sound
- * and Password pages. Password fields never go through the settings writer. The
- * window's own title follows the style. Independent of Wayland and of the
- * file system, so the hosted reference renderer replays it like the other
- * apps.
+ * and Password pages and native desktop controls. Password fields never go through the settings writer. The
+ * window's own title follows the style. The native desktop page reads the session preferences when it opens.
  */
 #ifndef OK_PREFS_H
 #define OK_PREFS_H
 
 #include "../../../lib/audio/audio.h"
 #include "../../passwd/client.h"
+#ifdef OK_GUI_NATIVE
+#include "access.h"
+#include "shortcuts.h"
+#endif
 
 enum
 {
@@ -46,6 +48,12 @@ typedef struct prefs_app
     gui_widget *password, *fields[3], *cancel, *change;
     gui_secret secrets[3];
     int password_page, waiting;
+#ifdef OK_GUI_NATIVE
+    gui_widget *desktop, *options, *return_home, *defaults;
+    int capture, desktops;
+    unsigned access;
+    gui_shortcuts keys;
+#endif
     unsigned trial, drawn_trial, visible_trial;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
     int chinese;                                    /* the window's own language, fixed when it opens */

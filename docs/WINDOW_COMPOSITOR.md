@@ -39,10 +39,48 @@ A desktop change or lost registration closes the listener and drops
 outstanding transfers, including requests waiting through a delay.
 
 Window interface v3 sends key events to the focused connection. Neither
-the manager nor the compositor receives a global Print event. Print works
-with a shell menu or Screenshot focused. Global shortcuts would need a
-trusted route for the press and modifiers on the shown user desktop.
-Forwarding a claim from a focused application would allow silent capture.
+the manager nor the compositor receives a global Print event. The shell
+and Screenshot can act directly on their own key events. A request from
+a focused application opens a shell prompt for the selected mode. It
+takes a fresh press after presentation to launch Screenshot. A client
+claim alone cannot authorise a capture.
+
+## Window previews and sizing
+
+A shell overlay requests a preview with the layer title
+`okgui-preview-ID-ZONE`. Only a 301 by 215 shell layer with a matching
+title serial participates. The compositor samples the current toplevel
+picture with that ID from the same scene. It fits the picture inside
+the frame without stretching it and updates the preview when its source
+changes. No pixels are returned to the shell or kept from an old desktop.
+
+Super+Left and Right request half the work area. Add Shift for the upper
+quarters or Alt for the lower quarters. Super+Up maximises and Super+Down
+restores. Native clients temporarily set equal size limits, respecting
+their minimum and buffer budget, then release the limits. The compositor
+outlines the requested zone. During a framed move, the outer six pixels
+of the left, right and top edges and the four corners select a guide.
+Window v3 keeps toplevel origins in the service. `REPOSITION` is for
+popups. A scene contains the move cursor and pointer position but no
+authoritative drop event. Edge dragging shows a guide only. The size
+shortcuts cannot guarantee the requested origin. Drawing a window at a
+different origin would leave input and frame hit testing behind.
+
+## Outputs
+
+Without `--display`, the compositor tries the remaining display devices
+at lease acquisition. Each mapped output mirrors the primary scene at
+its own active mode, with aspect-preserving nearest-neighbour scaling.
+A new mapping redraws the whole mirror and bars. Later updates resample
+damaged spans. Mode changes replace the mapping. The primary vblank
+alone completes a window frame. A failed secondary present keeps full
+damage for retry. An explicit display selects only that device.
+
+The display interface exposes up to four devices. The window interface
+exposes one logical work area and reserves the layer output and scale
+fields. Independent monitor placement, per-monitor scaling and moving a
+window between logical outputs need service support. Settings changes
+the primary size using the existing trial and rollback protocol.
 
 ## Mode changes
 
@@ -144,6 +182,10 @@ return is complete. Both compositors use the trial in
    wait for recovery, which redraws the whole window. Opaque pictures above
    a changed region hide the covered parts until exposure. The result is
    bounded to 24 rectangles, with extra painting allowed on overflow.
+   For moves, the old and new extents are clipped against their own
+   occluders. Overlapping damage can split into exposed strips instead of
+   painting the bounding box. Hard shadows reuse cached corner coverage
+   masks at the theme radii.
 5. `compose()` divides each rectangle into visible parts. Each starts at
    the highest opaque picture covering it or at the background. Alpha
    pictures leave what is below them visible. With more than 24 pieces to
@@ -153,6 +195,13 @@ return is complete. Both compositors use the trial in
    the accepted scene. A failed scene copy forces a full repaint. A window
    FRAME paces drawing and does not prove visibility or physical scanout.
 
+
+With `--trace`, each accepted frame emits `OK_WINDOW_PIXELS`.
+`composed` counts the destination pixels visited by the visible pieces.
+`copied` counts opaque picture copies, preview samples and mirror samples.
+`scanout` counts full output extents submitted successfully. The display
+present interface has no damage argument. Alpha blending and decorations
+are part of composition. See the [hosted pixel counts](qualification/NATIVE_DESKTOP.md#hosted-pixel-model) for the workloads and limits.
 
 On the version 3 connection every display `PRESENT` carries the serial returned
 by the corresponding `GET_SCENE`.

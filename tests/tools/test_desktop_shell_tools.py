@@ -77,6 +77,7 @@ class SourceTests(unittest.TestCase):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
         sources = sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c"))
+        sources += [ROOT / "lib/gui/shortcuts.h", ROOT / "apps/gui/desktop/actions.h"]
         for path in sources + sorted((ROOT / "apps/passwd").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}

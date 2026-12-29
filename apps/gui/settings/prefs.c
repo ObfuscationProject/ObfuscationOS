@@ -98,10 +98,183 @@ static void done_action(gui_widget* widget, int index, void* user)
     ((prefs_app*)user)->quit = 1;
 }
 
+#ifdef OK_GUI_NATIVE
+enum
+{
+    MOTION,
+    LARGE,
+    CONTRAST,
+    DESKTOPS,
+    FIRST_KEY
+};
+
+static void desktop_rows(prefs_app* app)
+{
+    gui_widget* list = app->options;
+    int selected = list->selected, offset = list->top;
+    gui_list_clear(list);
+    const char* names[] = {
+        text(app, "Reduced motion", "减少动态效果"),
+        text(app, "Larger text", "大号文字"),
+        text(app, "High contrast", "高对比度")
+    };
+    char line[128];
+    for (int i = 0; i < 3; ++i)
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "%s    %s",
+            names[i],
+            app->access & (1u << i) ? text(app, "On", "开") : text(app, "Off", "关")
+        );
+        gui_list_add(list, line);
+    }
+    snprintf(line, sizeof(line), text(app, "Virtual desktops    %d", "虚拟桌面    %d"), app->desktops);
+    gui_list_add(list, line);
+    for (int i = 0; i < GUI_SC_COUNT; ++i)
+    {
+        gui_shortcut_line(&app->keys, i, app->chinese, line, sizeof(line));
+        gui_list_add(list, line);
+    }
+    list->selected = selected >= 0 && selected < list->item_count ? selected : 0;
+    list->top = offset;
+}
+
+static void desktop_action(gui_widget* widget, int index, void* user)
+{
+    prefs_app* app = user;
+    app->capture = 0;
+    if (widget == app->desktop || widget == app->return_home)
+    {
+        int open = widget == app->desktop;
+        gui_ui_pointer_cancel(&app->ui);
+        app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
+            app->sound->visible = app->display->visible = app->password->visible = app->desktop->visible = !open;
+        app->options->visible = app->return_home->visible = app->defaults->visible = open;
+        if (open)
+        {
+            gui_shortcuts_load(&app->keys);
+            app->access = gui_access_read();
+            app->desktops = gui_desktops_read();
+            desktop_rows(app);
+        }
+        gui_focus(&app->ui, open ? app->options : app->desktop);
+        gui_set_text(
+            app->status,
+            open ? text(app, "Enter changes a row. Esc goes back.", "回车更改选项，Esc 返回。")
+                 : text(app, "Changes save at once.", "改动会立即保存。")
+        );
+        return;
+    }
+    if (widget == app->defaults)
+    {
+        gui_shortcuts next;
+        gui_shortcuts_parse(&next, "");
+        char value[GUI_SC_COUNT * 4 + 1];
+        gui_shortcuts_write(&next, value);
+        if (save(app, "shortcuts", value))
+        {
+            app->keys = next;
+        }
+    }
+    else if (index >= FIRST_KEY)
+    {
+        app->capture = 1;
+        app->keys.super_down = 0;
+        gui_set_text(app->status, text(app, "Press a shortcut or Esc to cancel.", "请按快捷键，或按 Esc 取消。"));
+        return;
+    }
+    else
+    {
+        char value[2] = {0};
+        if (index == DESKTOPS || index == -1)
+        {
+            int count = app->desktops + (index == -1 ? -1 : 1);
+            count = count > 8 ? 2 : count < 2 ? 8 : count;
+            value[0] = '0' + count;
+            if (save(app, "desktops", value))
+            {
+                app->desktops = count;
+            }
+        }
+        else if (index >= 0)
+        {
+            unsigned access = app->access ^ (1u << index);
+            value[0] = '0' + access;
+            if (save(app, "access", value))
+            {
+                app->access = access;
+            }
+        }
+    }
+    desktop_rows(app);
+}
+
+static void capture_key(prefs_app* app, const gui_key* key)
+{
+    if (key->pressed == 2)
+    {
+        return;
+    }
+    unsigned chord = gui_chord(key->code, key->mods);
+    if (key->code == 125 || key->code == 126)
+    {
+        if (key->pressed)
+        {
+            app->keys.super_down = key->code;
+            return;
+        }
+        if (app->keys.super_down != (int)key->code)
+        {
+            return;
+        }
+        chord = 125;
+    }
+    else if (!key->pressed || key->sym == GUI_KEY_MODIFIER)
+    {
+        return;
+    }
+    app->capture = 0;
+    int index = app->options->selected - FIRST_KEY;
+    if (key->sym == GUI_KEY_ESCAPE || (unsigned)index >= GUI_SC_COUNT)
+    {
+        gui_set_text(app->status, text(app, "Shortcut unchanged.", "快捷键未更改。"));
+        return;
+    }
+    int conflict = gui_binding_for(&app->keys, chord);
+    if (conflict >= 0 && conflict != index)
+    {
+        gui_set_text(app->status, text(app, "Another action already uses that shortcut.", "其他操作已使用此快捷键。"));
+        return;
+    }
+    if (!gui_valid_chord(chord))
+    {
+        gui_set_text(
+            app->status,
+            text(app, "Use a modifier with a letter, number or arrow.", "请用修饰键加字母、数字或方向键。")
+        );
+        return;
+    }
+    gui_shortcuts next = app->keys;
+    next.chord[index] = chord;
+    char value[GUI_SC_COUNT * 4 + 1];
+    gui_shortcuts_write(&next, value);
+    if (save(app, "shortcuts", value))
+    {
+        app->keys = next;
+        desktop_rows(app);
+    }
+}
+#endif
+
 static void show_page(prefs_app* app, int display)
 {
     gui_ui_pointer_cancel(&app->ui);
     app->display_page = display;
+#ifdef OK_GUI_NATIVE
+    app->desktop->visible = !display;
+#endif
     app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible = app->sound->visible =
         app->display->visible = app->password->visible = !display;
     app->sizes->visible = app->apply->visible = app->back->visible = display;
@@ -144,6 +317,9 @@ static void password_action(gui_widget* widget, int index, void* user)
         app->password_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
             app->sound->visible = app->display->visible = app->password->visible = !open;
+#ifdef OK_GUI_NATIVE
+        app->desktop->visible = !open;
+#endif
         app->change->visible = app->cancel->visible = open;
         for (int i = 0; i < 3; ++i)
         {
@@ -243,6 +419,9 @@ static void sound_action(gui_widget* widget, int index, void* user)
         app->sound_page = open;
         app->names->visible = app->language->visible = app->wallpaper->visible = app->done->visible =
             app->sound->visible = app->display->visible = app->password->visible = !open;
+#ifdef OK_GUI_NATIVE
+        app->desktop->visible = !open;
+#endif
         app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
             app->notices->visible = app->sound_back->visible = open;
         if (open)
@@ -420,6 +599,18 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     int y = app->done->y;
     app->display = gui_button(ui, left, y, 92, 30, text(app, "Display", "显示器"), page_action, app);
     app->sound = gui_button(ui, left + 100, y, 84, 30, text(app, "Sound", "声音"), sound_action, app);
+#ifdef OK_GUI_NATIVE
+    app->desktop = gui_button(
+        ui,
+        right - 138,
+        SECTION_NAMES + 44,
+        138,
+        32,
+        text(app, "Desktop keys", "桌面与快捷键"),
+        desktop_action,
+        app
+    );
+#endif
     app->password = gui_button(ui, left + 192, y, 108, 30, text(app, "Password", "口令"), password_action, app);
     for (int i = 0; i < 3; ++i)
     {
@@ -471,6 +662,17 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
     }
     app->outputs->visible = app->quieter->visible = app->louder->visible = app->mute->visible = app->test->visible =
         app->notices->visible = app->sound_back->visible = 0;
+#ifdef OK_GUI_NATIVE
+    app->options = gui_list(ui, left, SECTION_NAMES + 48, right - left, y - SECTION_NAMES - 62, desktop_action, app);
+    app->return_home = gui_button(ui, left, y, 88, 30, text(app, "Back", "返回"), desktop_action, app);
+    app->defaults =
+        gui_button(ui, right - 180, y, 180, 30, text(app, "Reset shortcuts", "重置快捷键"), desktop_action, app);
+    if (!app->desktop || !app->options || !app->return_home || !app->defaults)
+    {
+        return -1;
+    }
+    app->options->visible = app->return_home->visible = app->defaults->visible = 0;
+#endif
     app->apply->primary = 1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
@@ -514,6 +716,27 @@ const char* prefs_title(const prefs_app* app)
 
 void prefs_key(prefs_app* app, const gui_key* key)
 {
+#ifdef OK_GUI_NATIVE
+    if (app->capture)
+    {
+        capture_key(app, key);
+        return;
+    }
+    if (key->pressed == 1 && app->options->visible)
+    {
+        if (key->sym == GUI_KEY_ESCAPE)
+        {
+            desktop_action(app->return_home, 0, app);
+            return;
+        }
+        if (gui_focused(&app->ui) == app->options && app->options->selected == DESKTOPS
+            && (key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT))
+        {
+            desktop_action(app->options, key->sym == GUI_KEY_LEFT ? -1 : DESKTOPS, app);
+            return;
+        }
+    }
+#endif
     if (!key->pressed)
     {
         return;
@@ -550,6 +773,12 @@ void prefs_pointer_button(prefs_app* app, int x, int y, unsigned button, int pre
         app->quit = 1;
         return;
     }
+#ifdef OK_GUI_NATIVE
+    if (pressed)
+    {
+        app->capture = 0;
+    }
+#endif
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
 }
 
@@ -583,7 +812,20 @@ void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
     app->drawn_trial = app->trial - 1;
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    if (app->sound_page)
+#ifdef OK_GUI_NATIVE
+    if (app->options->visible)
+    {
+        heading(
+            app,
+            canvas,
+            SECTION_NAMES,
+            text(app, "Desktop and accessibility", "桌面与辅助功能"),
+            text(app, "Enter to change. Use arrows for the desktop count.", "按回车修改，用左右键调整桌面数量。")
+        );
+    }
+    else
+#endif
+        if (app->sound_page)
     {
         heading(
             app,
