@@ -215,6 +215,13 @@ public:
         io.write(rctl, (1u << 26) | (1u << 15) | (1u << 4) | 2);
         io.write(rdt, rx_count - 1);
         io.write(tctl, (64u << 12) | (15u << 4) | (1u << 3) | 2);
+        if constexpr (advanced)
+        {
+            if (card.chip == Chip::eb && !link())
+            {
+                negotiate();
+            }
+        }
         return io.read(status) == ~u32{} ? Status::no_device() : Status{};
     }
 
@@ -235,6 +242,69 @@ public:
     }
 
 private:
+    // The 82576 may come out of a MAC reset with its copper PHY idle. Ask for
+    // a new negotiation under the PHY ownership that firmware also honors.
+    // Without that ownership the PHY stays as it is: the link may still come
+    // up by itself, and the periodic service reports it.
+    void negotiate()
+    {
+        constexpr u32 mdic = 0x20, swsm = 0x5b50, sync = 0x5b5c, manc = 0x5820;
+        constexpr u64 patience = 10'000'000;
+        // Only the copper link mode, and not while management forbids it.
+        if ((io.read(ctrl_ext) & (3u << 22)) || (io.read(manc) & (1u << 18)))
+        {
+            return;
+        }
+        const u32 port = (io.read(status) >> 2) & 3;
+        if (port > 1)
+        {
+            return;
+        }
+        const u32 software = 2u << port, firmware = software << 16;
+        // Reading SWSM takes its first bit; the second one is granted against firmware.
+        const auto guarded = [&](auto action)
+        {
+            if (!wait_for(io, [&] { return !(io.read(swsm) & 1); }, patience))
+            {
+                return false;
+            }
+            const auto granted = [&]
+            {
+                io.write(swsm, io.read(swsm) | 2);
+                return (io.read(swsm) & 2) != 0;
+            };
+            const bool done = wait_for(io, granted, patience) && action();
+            io.write(swsm, io.read(swsm) & ~3u);
+            return done;
+        };
+        const bool owned = guarded(
+            [&]
+            {
+                const auto value = io.read(sync);
+                if (value & firmware)
+                {
+                    return false;
+                }
+                io.write(sync, value | software);
+                return true;
+            }
+        );
+        if (!owned)
+        {
+            return;
+        }
+        // Clause 22 control register of PHY 1: enable and restart negotiation.
+        io.write(mdic, (1u << 26) | (1u << 21) | 0x1200);
+        static_cast<void>(wait_for(io, [&] { return (io.read(mdic) & (1u << 28)) != 0; }, patience));
+        static_cast<void>(guarded(
+            [&]
+            {
+                io.write(sync, io.read(sync) & ~software);
+                return true;
+            }
+        ));
+    }
+
     Status queues(bool enabled)
     {
         return wait_for(

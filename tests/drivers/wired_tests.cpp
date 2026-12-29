@@ -287,9 +287,47 @@ void admission()
 }
 } // namespace
 
+// An 82576 whose PHY stays idle after the MAC reset needs a new negotiation.
+void negotiation()
+{
+    using Owner = Module<Family::igb, Nic<Family::igb>>;
+    enum class Case
+    {
+        idle,
+        up,
+        firmware,
+        fiber,
+        other
+    };
+    for (auto which : {Case::idle, Case::up, Case::firmware, Case::fiber, Case::other})
+    {
+        m.init(which == Case::other ? 0x1533 : 0x10c9);
+        m.idle_phy = which != Case::up;
+        if (which == Case::firmware)
+        {
+            m.mmio[0x5b5c / 4] = 0x20000;
+        }
+        if (which == Case::fiber)
+        {
+            m.mmio[0x18 / 4] = 3u << 22;
+        }
+        assert(Owner::init(context) && m.device->start());
+        assert(m.negotiations == (which == Case::idle ? 1 : 0));
+        // Nothing keeps the ownership bits.
+        assert((m.mmio[0x5b5c / 4] & 0x6) == 0 && !(m.mmio[0x5b50 / 4] & 3));
+        const bool linked = which == Case::idle || which == Case::up;
+        assert(m.device->poll_transmit(8) && (m.device->transmit_credit() == 8) == linked);
+        // A link that comes up later still arrives.
+        m.link(true);
+        assert(m.device->poll_transmit(8) && m.device->transmit_credit() == 8);
+        assert(m.device->stop() && Owner::exit(context));
+    }
+}
+
 int main()
 {
     admission();
+    negotiation();
     exercise<Family::e1000>(0x100e);
     exercise<Family::e1000e>(0x10d3);
     exercise<Family::e1000e>(0x153a);

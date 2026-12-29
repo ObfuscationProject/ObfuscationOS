@@ -19,10 +19,10 @@ struct Model
 {
     u32 config[64]{}, mmio[0x6000 / 4]{}, table[8]{};
     u64 now{};
-    u32 interrupts{}, posts{}, resets{}, doorbells{}, link_changes{};
+    u32 interrupts{}, posts{}, resets{}, doorbells{}, link_changes{}, negotiations{};
     u8 bar{};
     bool charged{}, published{}, refuse_publish{}, stuck_reset{}, stuck_queue{}, restore_failure{}, dma_failure{},
-        irq_failure{}, unbind_failure{}, freeze{}, reject_message{}, bad_bus{};
+        irq_failure{}, unbind_failure{}, freeze{}, reject_message{}, bad_bus{}, idle_phy{};
     interrupt::DeviceBinding* binding{};
     KernelTimer* timer{};
     ModuleShutdown shutdown{};
@@ -110,6 +110,10 @@ struct Io
         {
             reg = 0;
         }
+        if (!m.bar && offset == 0x5b50)
+        {
+            reg |= 1; // SWSM.SMBI is taken by reading it.
+        }
         return value;
     }
 
@@ -138,7 +142,19 @@ struct Io
             if (!m.stuck_reset)
             {
                 value = 0;
+                if (m.idle_phy)
+                {
+                    m.link(false);
+                }
             }
+        }
+        if (!m.bar && offset == 0x20)
+        {
+            // MDIC: PHY 1, register 0, write enable and restart. Port 0 owns the PHY.
+            assert(value == 0x04201200 && (m.mmio[0x5b5c / 4] & 0x20002) == 2 && !(m.mmio[0x5b50 / 4] & 3));
+            ++m.negotiations;
+            m.link(true);
+            value |= 1u << 28;
         }
         if (!m.bar && offset == 0x2828 && m.stuck_queue)
         {

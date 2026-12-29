@@ -25,7 +25,11 @@ Only one Ethernet device can supply the current network service.
 
 The drivers need a D0 function with usable memory BARs in the SDK slot
 window, a valid station address and firmware-configured copper PHY
-autonegotiation. The integrated rows share the documented host reset,
+autonegotiation. The 82576 is the one exception: if its link is down after
+the MAC reset, the driver takes the PHY semaphore shared with firmware and
+restarts copper autonegotiation. It leaves the PHY alone in SerDes mode,
+while management blocks PHY resets, or if firmware holds the semaphore.
+The integrated rows share the documented host reset,
 SLU, DRV_LOAD and RAR0 path. They skip discrete PCIe master-disable and
 MSI-X programming. The driver declines LCD power-down and leaves shared
 receive addresses, PHY reset, management ownership and flash untouched.
