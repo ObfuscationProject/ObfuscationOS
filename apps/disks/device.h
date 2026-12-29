@@ -12,6 +12,20 @@ struct media_info
     uint8_t number[PART_MAX], fs[PART_MAX], readonly[PART_MAX];
 };
 
+/* One snapshot read. Only devd's root-only .scan initiates device I/O.
+ * .changes is passive and contains neither raw access nor filesystem data. */
+struct media_state
+{
+    uint64_t arrival, review, sectors, safe;
+    char name[28];
+    uint8_t mounted, ejected, unwritten, reserved;
+};
+
+struct media_snapshot
+{
+    struct media_state slots[DISK_MAX];
+};
+
 struct media_command
 {
     uint64_t generation, start, length;

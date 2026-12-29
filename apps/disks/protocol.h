@@ -3,7 +3,7 @@
 
 #define DISK_HELLO "OKADMIN1 DISKS\n"
 #define DISK_MAGIC "OKD1"
-#define DISK_MAX 38
+#define DISK_MAX 50
 #define PART_MAX 128
 #define DISK_UNKNOWN UINT64_MAX
 

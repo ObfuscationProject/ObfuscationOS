@@ -159,7 +159,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [*startup_flags.INPUTS, ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
+HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
            ROOT / "apps/time/zone.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
@@ -364,7 +364,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags) + setup
     store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("okpkg", "netproto")]
     shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags + store_flags) + image + probe
-    desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
+    desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client + disk_client
     if sdk is None:
         ime_core = builder.objects("ime-core", IME_CORE, app_flags)
         ime = builder.objects("ime", [IME_MAIN], app_flags)

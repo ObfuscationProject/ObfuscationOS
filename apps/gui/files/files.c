@@ -231,6 +231,7 @@ static void listed(void* context, int start_error)
     char message[FILES_PATH_MAX + 64];
     if (start_error)
     {
+        app->returning_home = 0;
         snprintf(
             message,
             sizeof(message),
@@ -238,6 +239,17 @@ static void listed(void* context, int start_error)
             start_error
         );
         files_message(app, message);
+        return;
+    }
+    if (!app->returning_home && !strncmp(r->cwd, "/media/", 7)
+        && (r->list_error == ENODEV || r->list_error == ENOENT || r->list_error == ESTALE))
+    {
+        free(r->entries);
+        if (r->places.count)
+        {
+            app->places = r->places;
+        }
+        files_removed(app);
         return;
     }
     if (!r->refresh)
@@ -407,6 +419,18 @@ static void listed(void* context, int start_error)
         }
         files_message(app, message);
     }
+    else if (app->returning_home)
+    {
+        files_message(
+            app,
+            app->returning_home == 2
+                ? gui_text(
+                      "The drive disappeared before the operation finished, so Files returned home.",
+                      "操作尚未完成驱动器就已移除，文件管理器已返回主目录。"
+                  )
+                : gui_text("The folder is gone, so Files returned home.", "文件夹已不存在，文件管理器已返回主目录。")
+        );
+    }
     else if (!r->refresh)
     {
         snprintf(
@@ -417,6 +441,7 @@ static void listed(void* context, int start_error)
         );
         files_message(app, message);
     }
+    app->returning_home = 0;
 }
 
 static void forget_restored(files_app* app, const files_request* r)
@@ -542,6 +567,9 @@ static const char* failure(int error)
 {
     switch (error)
     {
+        case ENODEV:
+        case ENXIO:
+            return gui_text("The drive was removed before the operation finished.", "操作完成前驱动器已移除。");
         case FILES_NO_TRASH:
             return gui_text("Trash cannot take this item.", "回收站无法接收此项。");
         case FILES_FOREIGN:
@@ -944,6 +972,21 @@ void files_refresh(files_app* app)
         app->request = (files_request){.automatic = 1};
         start(app, FILES_LIST, app->cwd);
     }
+}
+
+void files_removed(files_app* app)
+{
+    if (app->pending || app->quit)
+    {
+        return;
+    }
+    if (app->conflict)
+    {
+        files_choose(app, 0);
+        return;
+    }
+    app->returning_home = app->request.refresh && app->request.error ? 2 : 1;
+    files_chdir(app, app->places.count ? app->places.paths[0] : "/");
 }
 
 void files_chdir(files_app* app, const char* path)

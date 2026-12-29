@@ -72,6 +72,8 @@ void dd_reset(struct dd_snapshot* snapshot);
 int dd_add(struct dd_snapshot* snapshot, const struct dd_entry* entry);
 /* Parse the boot inventory in /run/disks. */
 int dd_disks(struct dd_snapshot* snapshot, const char* text, size_t size);
+struct media_snapshot;
+void dd_media(struct dd_snapshot* snapshot, const struct media_snapshot* media);
 /* Sort by (kind, name) so snapshots compare and diff deterministically. */
 void dd_sort(struct dd_snapshot* snapshot);
 /* Report every difference between two sorted snapshots; returns their count. */

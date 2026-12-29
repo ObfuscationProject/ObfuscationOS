@@ -16,8 +16,10 @@ Each scan collects:
   native logical block size, capacity in 512-byte sectors, selection flag
   and selected partition number (zero for the whole disk). This root-owned
   RAM file records boot discovery. It grants no disk access. SATA removal
-  makes I/O fail but leaves the boot record in place until restart. A card
-  reader that was empty at boot has zero sectors.
+  makes I/O fail but leaves the boot record in place until restart.
+  When the bridge publishes `/run/removable`, devd reads `/media/.scan` to
+  update USB capacity and omit vacant slots. The arrival counter distinguishes
+  a replacement of identical size. A failed scan leaves the last snapshot intact.
 - CPUs: every present CPU of `/sys/devices/system/cpu` with its online
   state;
 - driver modules: the `*.okmod` files of the root's `/lib/modules`. On the

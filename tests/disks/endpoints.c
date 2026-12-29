@@ -218,6 +218,7 @@ int main(void)
     static const char usb[] = "usb0 512 65536 1 1\nusb3 512 16384 0 0\n";
     record("list", usb, sizeof(usb) - 1);
     strcpy(info.name, "usb3");
+    strcpy(info.model, "Acme Stick SN41");
     info.flags |= DISK_IN_USE;
     info.owner = 1001;
     record("info", &info, sizeof(info));
@@ -231,6 +232,7 @@ int main(void)
     record("info", &info, sizeof(info));
     count = 0;
     assert(!disk_serve(&s, 1000, &query) && count == 3);
+    assert(!strcmp(rows[2].model, "Acme Stick SN41"));
     assert(!strcmp(rows[2].name, "usb3") && disk_allowed(rows + 2, DISK_TABLE) == DISK_OK);
     writes = writing = syncing = fault = 0;
     assert(!disk_serve(&s, 1000, &change) && writes && writing == 1 && syncing == 1);

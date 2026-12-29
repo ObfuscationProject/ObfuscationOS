@@ -1,8 +1,24 @@
+#include "../media.h"
 #include "disks.h"
 #include "gui.h"
 
 #include <stdlib.h>
 #include <string.h>
+
+static struct media_snapshot previous;
+
+static void check_media(ak_app* app, int id, void* user)
+{
+    (void)app;
+    (void)id;
+    struct disks* d = user;
+    struct media_snapshot current;
+    if (!d->busy && !d->review && media_read(&current) && memcmp(&current, &previous, sizeof(current)))
+    {
+        previous = current;
+        disks_refresh(d);
+    }
+}
 
 int main(int argc, char** argv)
 {
@@ -25,6 +41,11 @@ int main(int argc, char** argv)
     if (!error)
     {
         error = ak_timer(d.app, 1, 80, 1, disks_tick, &d);
+    }
+    if (!error)
+    {
+        media_read(&previous);
+        error = ak_timer(d.app, 2, 1000, 1, check_media, &d);
     }
     if (!error)
     {

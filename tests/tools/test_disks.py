@@ -19,6 +19,15 @@ class Disks(unittest.TestCase):
                             ROOT / "tests/disks/bridge.cpp", "-o", binary], check=True)
             subprocess.run([binary], check=True)
 
+    def test_desktop_removal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "desktop"
+            subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror",
+                            "-Wno-unused-parameter", "-ffunction-sections", "-Wl,--gc-sections", "-Ilib/gui",
+                            "tests/disks/desktop.c", "apps/gui/files/files.c", "apps/disks/protocol.c",
+                            "-o", binary], cwd=ROOT, check=True)
+            subprocess.run([binary], check=True)
+
     def test_endpoints(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

@@ -22,6 +22,7 @@
  */
 #include <ok/dirent.h>
 #include <ok/syscall.h>
+#include "../disks/device.h"
 #include "../lib/startup.h"
 #include "../seat/seat_text.h"
 #include "inventory.h"
@@ -348,6 +349,27 @@ static int scan(struct dd_snapshot* snapshot)
     {
         errno = EIO;
         return -1;
+    }
+    /* A recovery FAT mount can also contain a file called .scan. */
+    struct stat marker;
+    if (bytes > 0 && !lstat("/run/removable", &marker) && S_ISREG(marker.st_mode) && !marker.st_uid)
+    {
+        struct media_snapshot media;
+        int fd = open("/media/.scan", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0)
+        {
+            ssize_t n = read(fd, &media, sizeof(media));
+            close(fd);
+            if (n != sizeof(media))
+            {
+                return -1;
+            }
+            dd_media(snapshot, &media);
+        }
+        else if (errno != ENOENT)
+        {
+            return -1;
+        }
     }
     dd_sort(snapshot);
     return 0;

@@ -1,3 +1,4 @@
+#include "../../modules/boot/recovery_disk.hpp"
 #include "../../modules/boot/removable.hpp"
 
 #include <cassert>
@@ -100,6 +101,36 @@ struct Volume final : Fixed
     }
 };
 
+struct File final : Fixed
+{
+    Card* card{};
+
+    std::string_view name() const override
+    {
+        return "note";
+    }
+
+    Metadata metadata() const override
+    {
+        return fixed(NodeType::regular, 0600, 512, 3);
+    }
+
+    Result<FileBuffer> read(usize, usize) const override
+    {
+        return Result<FileBuffer>{std::in_place};
+    }
+
+    Status write(usize, std::span<const std::byte> bytes) override
+    {
+        return card->write_blocks(1, bytes);
+    }
+
+    Status sync() override
+    {
+        return card->flush();
+    }
+};
+
 inline Volume filesystem{};
 
 // Exercise the real VFS boundary with only the filesystem provider substituted.
@@ -199,6 +230,8 @@ struct Reader
             card.size = 0;
         }
         drive.info = {};
+        drive.ejected = drive.unwritten = false;
+        drive.safe = drive.arrival = 0;
         drive.present = true;
         drive.introduce();
     }
@@ -303,6 +336,76 @@ void vanish()
     r.card.broken = false;
     assert(r.send(DISK_UNMOUNT, r.drive.info.generation) && mounted < 0);
 }
+
+void removal()
+{
+    Reader r(true);
+    auto state = [](Changes& source)
+    {
+        auto result = source.read(0, sizeof(media_snapshot));
+        assert(result && result.value().size == sizeof(media_snapshot));
+        media_snapshot data;
+        std::memcpy(&data, result.value().data.data(), sizeof(data));
+        return data.slots[0];
+    };
+    assert(!state(scan).sectors);
+    r.card.pulled = false;
+    disks.entries[0].model = "Vendor Product SN07";
+    assert(!state(changes).sectors);
+    auto inserted = state(scan);
+    assert(inserted.sectors && inserted.arrival == 1 && !std::strcmp(r.look().model, "Vendor Product SN07"));
+    assert(r.send(DISK_MOUNT, inserted.review));
+    File cached;
+    cached.card = &r.card;
+    auto* file = View::wrap(&cached).value();
+    assert(file->read(0, 1) && file->write(0, r.boot));
+    r.card.broken = true;
+    assert(!file->sync() && pending);
+    r.card.broken = false;
+    assert(file->sync() && !pending);
+    assert(state(scan).mounted);
+    r.card.pulled = true;
+    auto clean = state(scan);
+    assert(!clean.sectors && !clean.unwritten && !clean.mounted);
+    assert(!root.lookup_child_retained("usb3") && mounted == 0);
+    assert(file->read(0, 1).status().code() == StatusCode::no_device);
+    assert(file->write(0, r.boot).code() == StatusCode::no_device && !file->sync() && !file->query_metadata());
+    r.card.pulled = false;
+    assert(!state(scan).sectors && file->release());
+    auto replacement = state(scan);
+    assert(replacement.arrival > inserted.arrival && mounted < 0 && !r.send(DISK_EJECT, inserted.review));
+    assert(r.send(DISK_MOUNT, replacement.review));
+    file = View::wrap(&cached).value();
+    assert(file->write(0, r.boot) && file->release());
+    r.card.pulled = true;
+    assert(state(scan).unwritten && mounted < 0);
+    assert(console == "OK_MEDIA_LOST disk=usb3\n");
+    r.card.pulled = false;
+    auto again = state(scan);
+    assert(r.send(DISK_EJECT, again.review));
+    assert(!state(scan).sectors && state(scan).safe == again.arrival);
+    r.card.pulled = true;
+    assert(!state(scan).sectors);
+    r.card.pulled = false;
+    assert(state(scan).arrival > again.arrival);
+}
+
+void recovery()
+{
+    Reader r;
+    RawDiskFileSystem raw;
+    assert(raw.attach(r.card, "usb3"));
+    auto target = raw.root().lookup_child_retained("usb3");
+    assert(target && target.value()->write(0, r.boot) && raw.dirty());
+    r.card.broken = true;
+    assert(raw.drain().code() == StatusCode::io_error && raw.dirty() && !raw.lost);
+    r.card.broken = false;
+    r.card.pulled = true;
+    assert(raw.drain() && raw.lost && !raw.dirty() && raw.drain());
+    assert(console == "OK_MEDIA_LOST disk=usb3 unwritten=1\n");
+    assert(!target.value()->write(0, r.boot) && raw.dirty());
+    assert(target.value()->release());
+}
 } // namespace os::boot::media
 
 int main()
@@ -310,4 +413,6 @@ int main()
     os::boot::media::check();
     os::boot::media::exchange();
     os::boot::media::vanish();
+    os::boot::media::removal();
+    os::boot::media::recovery();
 }

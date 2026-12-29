@@ -274,6 +274,8 @@ typedef struct dk_notice
 {
     char title[96], body[160];
     int fault, pressed;
+    uint64_t review;
+    char disk[28];
 } dk_notice;
 
 enum

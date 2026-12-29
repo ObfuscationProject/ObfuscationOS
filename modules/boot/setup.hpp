@@ -146,9 +146,9 @@ inline void drain(bool seal)
 {
     for (ok::usize i = 0; i < published; ++i)
     {
-        const auto status = !seal                ? volumes[i].flush(true)
-                            : volumes[i].dirty() ? ok::Status::busy("installation write after preflight")
-                                                 : ok::Status{};
+        const auto status = !seal && volumes[i].dirty() ? volumes[i].drain()
+                            : volumes[i].dirty()        ? ok::Status::busy("installation write after preflight")
+                                                        : ok::Status{};
         if (!status && failure)
         {
             failure = status;

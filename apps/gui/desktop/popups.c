@@ -556,7 +556,7 @@ void dk_notice_size(const dk_notice* notice, const dk_fonts* fonts, int* width, 
 {
     int lines = notice_lines(notice, fonts);
     *width = NOTICE_WIDTH + SHADOW;
-    *height = (notice->fault ? 106 : 12 + 24 + lines * LINE + 12) + SHADOW;
+    *height = (notice->fault || notice->review ? 106 : 12 + 24 + lines * LINE + 12) + SHADOW;
 }
 
 void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* canvas)
@@ -566,7 +566,12 @@ void dk_notice_draw(const dk_notice* notice, const dk_fonts* fonts, gui_canvas* 
     gui_fill_round(canvas, 12, 12, seal, seal, 5, OK_THEME_CINNABAR);
     gui_seal(canvas, fonts->seal_large, 12, 12, seal, "哄", OK_THEME_PAPER);
     dk_draw_cut(canvas, fonts->bold, 52, middle(fonts->bold, 12, 24), NOTICE_TEXT, notice->title, OK_THEME_PAPER);
-    if (notice->fault)
+    if (notice->review)
+    {
+        action(canvas, fonts->ui, 52, 100, gui_text("Eject", "弹出"), notice->pressed == DK_DISMISS);
+        action(canvas, fonts->ui, 160, 126, gui_text("Open", "打开"), notice->pressed == DK_REOPEN);
+    }
+    else if (notice->fault)
     {
         action(canvas, fonts->ui, 52, 100, gui_text("Close", "关闭"), notice->pressed == DK_DISMISS);
         action(canvas, fonts->ui, 160, 126, gui_text("Open again", "重新打开"), notice->pressed == DK_REOPEN);
