@@ -4,6 +4,7 @@
 #include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
 
+#define SHOT_SOCKET "screenshot.sock"
 #define GUI_DISPLAY_SOCKET "display.sock"
 #include "../../lib/gui/display_client.h"
 #define DISPLAY_PREFERENCE "size"

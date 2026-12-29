@@ -22,7 +22,7 @@ struct native_fault
 
 struct native_command
 {
-    uint32_t action, desktop;
+    uint32_t action, shot; /* nonzero only for a shell Print press */
     char exec[256], id[32];
 };
 

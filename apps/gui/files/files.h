@@ -77,6 +77,7 @@ typedef struct files_app
 
 int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const files_io* io, int width, int height);
 void files_free(files_app* app);
+void files_reveal(files_app* app, const char* path, const char* name);
 void files_chdir(files_app* app, const char* path);
 int files_writing(const files_app* app);
 void files_request_quit(files_app* app);

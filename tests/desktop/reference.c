@@ -39,6 +39,7 @@
  * window. Exit status 1 when a frame differs.
  */
 #define _POSIX_C_SOURCE 200809L
+#include "../../apps/gui/screenshot/shot.h"
 #include "editor.h"
 #include "files.h"
 #include "gui.h"
@@ -1389,6 +1390,40 @@ static int run_tasks(const struct line_list* script, const char* font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
+/* Replay only the chooser. The session picture never goes in a report. */
+static const char* shot_description(void* state)
+{
+    struct shot_view* v = state;
+    snprintf(description, sizeof(description), "mode=%d delay=%d", v->mode->selected, v->delay->selected);
+    return description;
+}
+
+static int run_shot(const struct line_list* script, const char* fonts)
+{
+    static struct shot_view view;
+    gui_chrome chrome;
+    gui_fontset* face;
+    int width, height;
+    if (open_app(script->lines[0], "screenshot", fonts, &width, &height, &face, &chrome) || shot_init(&view, &chrome))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &view,
+        .ui = &view.ui,
+        .key = shot_key,
+        .button = shot_button,
+        .motion = shot_motion,
+        .draw = shot_draw,
+        .describe = shot_description,
+        .chrome = &chrome
+    };
+    int failures = replay_events(script, &target, width, height, "screenshot");
+    gui_ui_free(&view.ui);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 3 && argc != 4)
@@ -1408,13 +1443,14 @@ int main(int argc, char** argv)
     for (size_t index = 1; index < script.count && sscanf(script.lines[index], "language %d", &language) != 1; ++index)
         ;
     gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
-    int status = !strncmp(script.lines[0], "terminal ", 9)   ? run_terminal(&script, argv[2])
-                 : !strncmp(script.lines[0], "editor ", 7)   ? run_editor(&script, argv[2])
-                 : !strncmp(script.lines[0], "files ", 6)    ? run_files(&script, argv[2])
-                 : !strncmp(script.lines[0], "logs ", 5)     ? run_logs(&script, argv[2])
-                 : !strncmp(script.lines[0], "tasks ", 6)    ? run_tasks(&script, argv[2])
-                 : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2])
-                                                             : 2;
+    int status = !strncmp(script.lines[0], "terminal ", 9)      ? run_terminal(&script, argv[2])
+                 : !strncmp(script.lines[0], "editor ", 7)      ? run_editor(&script, argv[2])
+                 : !strncmp(script.lines[0], "files ", 6)       ? run_files(&script, argv[2])
+                 : !strncmp(script.lines[0], "logs ", 5)        ? run_logs(&script, argv[2])
+                 : !strncmp(script.lines[0], "screenshot ", 11) ? run_shot(&script, argv[2])
+                 : !strncmp(script.lines[0], "tasks ", 6)       ? run_tasks(&script, argv[2])
+                 : !strncmp(script.lines[0], "settings ", 9)    ? run_settings(&script, argv[2])
+                                                                : 2;
     for (size_t index = 0; index < script.count; ++index)
     {
         free(script.lines[index]);

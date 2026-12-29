@@ -303,7 +303,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS|SHOT) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -379,7 +379,8 @@ def key_strokes(text: str) -> list[tuple[str, bool]]:
 # ---- files and logs ----------------------------------------------------------
 
 EVENT = re.compile(EVENT_BODY + "$")
-APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
+APP_KINDS = {"OK_SHOT": "screenshot",
+             "OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
 def caught_up(text: str, marker: str, shown: int, event: int) -> bool:
@@ -431,7 +432,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
             ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|"
-                             r"interval=\d+)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
+                             r"interval=\d+|chooser=1)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
                              r"(?: titles=(?P<fun>[0-9a-f]+),(?P<plain>[0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")

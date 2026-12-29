@@ -619,6 +619,29 @@ static int write_file(
     return error;
 }
 
+int gui_private_create_at(int directory, const char* leaf, const void* data, size_t length)
+{
+    if (!*leaf || strchr(leaf, '/') || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
+    {
+        return EINVAL;
+    }
+    int parent = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (parent < 0)
+    {
+        return errno;
+    }
+    struct stat status;
+    int published;
+    int error = !fstatat(parent, leaf, &status, AT_SYMLINK_NOFOLLOW) ? EEXIST : errno;
+    if (error == ENOENT)
+    {
+        /* A null original makes publish use linkat, even if a name arrived meanwhile. */
+        error = write_at(parent, leaf, NULL, data, length, &published, NULL, NULL, PRIVATE_REPLACE);
+    }
+    close(parent);
+    return error;
+}
+
 int gui_durable_create(const char* path, const void* data, size_t length)
 {
     int replaced;

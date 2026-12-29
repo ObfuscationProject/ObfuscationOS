@@ -337,9 +337,18 @@ static void start(files_app* app, enum files_operation operation, const char* di
 
 void files_chdir(files_app* app, const char* path)
 {
+    files_reveal(app, path, NULL);
+}
+
+void files_reveal(files_app* app, const char* path, const char* name)
+{
     if (!app->pending)
     {
         app->request = (files_request){0};
+        if (name && strlen(name) < sizeof(app->request.name))
+        {
+            strcpy(app->request.name, name);
+        }
         start(app, FILES_LIST, path && *path ? path : "/");
     }
 }

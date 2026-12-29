@@ -1607,6 +1607,8 @@ static void test_files(gui_fontset* fonts)
     };
     static files_app app;
     CHECK(files_init(&app, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y) == 0);
+    files_reveal(&app, "/root", "notes.txt");
+    CHECK(app.list->selected == 2 && !strcmp(app.name_entry->text, "notes.txt"));
     files_chdir(&app, "/root");
     /* Folders first, then names in byte order; the name field follows the selection. */
     CHECK(
@@ -2716,6 +2718,7 @@ static void test_names(const char* registry_path)
                                       "shutdown", "terminal",  "editor",   "files",    "settings", "tasks",
                                       "logs",     "statusbar", "greeter",  "native",   "linux",    "session-switch",
                                       "maliang",  "kernel",    "okgui",    "toolchain"};
+    CHECK(gui_name_kind_of("screenshot") == GUI_NAME_APP);
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
     {
         CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
@@ -2744,7 +2747,7 @@ static void test_names(const char* registry_path)
             plain_only += en_same;
         }
     }
-    CHECK(entries == 22 && apps == 16 && plain_only == 1);
+    CHECK(entries == 23 && apps == 17 && plain_only == 1);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */

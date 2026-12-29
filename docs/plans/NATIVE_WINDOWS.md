@@ -3,6 +3,11 @@
 Accepted by the project owner on 2026-12-22. The native desktop is the default.
 Step 6 awaits guest qualification. See decision [0011](../decisions/0011-native-window-protocol.md).
 
+The [Screenshot handoff](../WINDOW_COMPOSITOR.md#screenshots) uses the
+existing native compositor and session manager. Interface v3 lacks a
+global Print press with modifiers delivered to a trusted desktop role.
+The shortcuts are local to the focused shell menus and chooser.
+
 ## Goal
 
 ```text

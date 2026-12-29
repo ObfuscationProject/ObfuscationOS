@@ -4,8 +4,8 @@
 [NATIVE_WINDOWS](plans/NATIVE_WINDOWS.md). The kernel's window service holds the
 windows, their order, the focus, the input and the lock (ObfuscationKernel
 `docs/modules/window-service.md`); this program draws what the service names and
-owns the screen size. No image starts it yet: the Wayland compositor
-([COMPOSITOR](COMPOSITOR.md)) stays the desktop's until step 5.
+owns the screen size. Native images use this compositor. Wayland images
+use the [Wayland compositor](COMPOSITOR.md).
 
 ```
 window-compositor [--display NAME] [--fonts DIRECTORY] [--user-desktop ID UID] [--trace]
@@ -16,6 +16,33 @@ lease is taken away, including during startup. A refused compositor role
 (`EPERM` at `CONNECT` after acquisition) or an ended connection (`ENXIO` at
 `CONNECT`, `SET_SCREEN` or `GET_SCENE`) takes the same successful exit path.
 A later compositor finds every window where it was.
+
+## Screenshots
+
+The native compositor alone has the composed canvas. While a registered
+user desktop is shown, it listens on `/run/wayland/screenshot` with a
+private socket. It accepts only uid 0 with the PID of the connected
+`display-users` manager. Sessiond checks the display peer, the shown
+desktop, its owner, shell and lock state. Only the designated shell's
+private launch stream can ask it to start the exact installed `/bin/wlshot`
+without arguments. Sessiond writes the desktop and uid, then passes the
+connected descriptor to that child as the user. There is no general
+screen-reading operation for applications.
+
+The shell can select a mode on a Print press. Otherwise the chooser
+requires a press in its focused, presented window. One mode byte requests
+a fresh scene. After a successful PRESENT the compositor copies the canvas
+or the visible focused window rectangle, including any overlaps and pointer.
+It sends the dimensions and packed XRGB pixels once, nonblocking. A new
+grant replaces the old one. An unused grant expires after two minutes.
+A desktop change or lost registration closes the listener and drops
+outstanding transfers, including requests waiting through a delay.
+
+Window interface v3 sends key events to the focused connection. Neither
+the manager nor the compositor receives a global Print event. Print works
+with a shell menu or Screenshot focused. Global shortcuts would need a
+trusted route for the press and modifiers on the shown user desktop.
+Forwarding a claim from a focused application would allow silent capture.
 
 ## Mode changes
 
@@ -65,13 +92,9 @@ unknown operation or conflicting owner is refused. Repeating a registration
 with the same uid succeeds. Revocation requires both fields to match.
 It closes that desktop's Settings connections and cancels its trial,
 including a queued Keep. A lost manager connection revokes all assignments.
-After either process restarts, reconnect and replay every live user desktop.
-Use `LOCK` and `SHOW_DESKTOP` for visibility changes. Hiding a desktop
-ends its trial but preserves the assignment.
-
-This is the compositor side of the native session contract. The default
-Wayland session still uses its existing control protocol. Switching the
-service graph also needs seatd integration and a readiness notification.
+The native manager closes this connection on lock and registers the
+shown user again after unlock or a restart. Hiding a desktop ends its
+trial. The Wayland session has its own control protocol.
 
 ### Settings clients
 

@@ -22,6 +22,7 @@
 
 typedef int program(int, char**);
 extern program session_wldesktop, session_wlgreeter, session_wledit, session_wlterm, session_wlfiles;
+extern program session_wlshot;
 extern program session_wllogs, session_wltasks, session_wlsettings, session_pinyin;
 
 void wayland_start(int fd, const char* xkb, const char* client);
@@ -40,6 +41,7 @@ enum app
     LOGS,
     TASKS,
     SETTINGS,
+    SCREENSHOT,
     BRIDGE,
     ENGINE
 };
@@ -877,6 +879,7 @@ int main(int argc, char** argv)
     start(FILES, session_wlfiles, "files", NULL);
     start(LOGS, session_wllogs, "--source", "3");
     start(TASKS, session_wltasks, "--proc", "proc");
+    start(SCREENSHOT, session_wlshot, NULL, NULL);
     start(SETTINGS, session_wlsettings, NULL, NULL);
     self = BRIDGE;
     windows = memfd_create("bridge", MFD_CLOEXEC);

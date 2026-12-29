@@ -3,7 +3,8 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
+`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`,
+Screenshot `wlshot`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -445,7 +446,7 @@ keys it does not use go back.
 
 ## wlfiles (apps/gui/files)
 
-`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]`,
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] [DIRECTORY]`,
 560x420: a path field with Up, the directory as a list (folders first, then
 names in byte order, file sizes), a name field and Open, Copy, Rename,
 Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
@@ -471,6 +472,40 @@ follows a newly selected entry by name if it still exists. Delete still
 requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir and open calls.
+
+## wlshot (apps/gui/screenshot)
+
+Screenshot (截图) runs as the signed-in user. Both builds have the chooser,
+names and launcher entry. Capture is native only. The Wayland compositor has
+a separate session and launch protocol with no private frame handoff.
+A standalone invocation can display the chooser but cannot obtain pixels.
+
+Choose the screen, the active window or a rectangle and either Now or In 3
+seconds. Tab moves between controls, arrows change the selection and Enter
+captures. The chooser minimises before the timer starts. The active window
+is the focused toplevel at capture time. Its visible bounds include its
+frame, clipped to the screen. If there is none the request fails.
+
+For a rectangle, drag on the frozen preview or move the selection with
+arrows. Shift changes the size and Ctrl steps ten pixels. Enter saves. A
+cancelled drag restores the old rectangle. Escape, Ctrl+Q or Close asks
+before discarding an unsaved picture. A failed save offers Retry. A close
+during a write waits for the worker, with Escape to stay and Ctrl+Shift+Q
+to force exit.
+
+The user process encodes RGB8 with the Sub filter and fixed Huffman DEFLATE
+in `lib/image/png.c`. It creates `~/Pictures` privately if absent and uses
+`gui_private_create_at` to publish a synced mode 0600 file. Local time gives
+`YYYY-MM-DD_HH-MM-SS.png`, with `-1`, `-2` and so on before the extension on
+collision. The eight-second notice offers **Show in Files**, which opens
+Pictures with that name selected. Native clipboard SET accepts `image/png`
+up to 1 MiB and requires the newest press on the same connection. The
+program tries the chooser or Save press. If the shell received the key or
+the press expired, **Copy PNG** supplies a fresh press for a fitting image.
+
+See [capture authority](WINDOW_COMPOSITOR.md#screenshots) for the limits
+on Print. Hosted reference replay uses the chooser only. Frame reports
+contain neither captured pixels nor a digest of the preview.
 
 ## wllogs (apps/gui/logs)
 
@@ -673,6 +708,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
+`wlshot`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
@@ -713,7 +749,7 @@ Its popups use that connection and its poll loop.
   The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
-  The six application windows set minimum dimensions for their initial
+  The application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
   The terminal uses the text cursor and widgets select text, hand or arrow
   over their fields, buttons and other content.
@@ -766,10 +802,16 @@ Its popups use that connection and its poll loop.
   sessiond starts a replacement only after reaping the old engine.
   An inherited file lock covers any surviving learning snapshot.
 
+Run `python3 tests/tools/test_screenshot.py` with `OK_TEST_KERNEL_SDK` set
+to the validated debug SDK. The sanitizer models exercise the private
+stream, shortcut and rectangle handling, and collision-safe publication.
+Python checks PNG chunk CRCs, inflates the data, reverses the Sub filter
+and compares every RGB sample.
+
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request
 records, delayed releases, refused presents, resize, focus, clipboard and
-lost connections. `tests/desktop/repaint_native.c` runs all eight programs
+lost connections. `tests/desktop/repaint_native.c` runs the desktop programs
 from main through their actual native backend on a model of the node.
 It compares both each shared picture and the screen updated by the
 submitted damage with a complete draw. The models exercise neither kernel

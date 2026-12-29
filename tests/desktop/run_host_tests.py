@@ -654,6 +654,21 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     return {"checkpoint": checkpoint, "title": title}
 
 
+def scenario_screenshot(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    session = Session(work, compositor, [str(tools["bin"] / "wlshot"), "--font-dir", str(tools["fonts"])], env)
+    session.until(lambda t: "OK_SHOT frame=" in t, "the chooser")
+    for key in ("right", "right", "tab", "right"):
+        session.tap(key)
+    session.until(lambda t: "mode=2 delay=1" in t, "rectangle with delay")
+    result = app_checkpoint(session, tools, "OK_SHOT", "chooser")
+    session.tap("ret")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_SHOT exit=0" in t, "the chooser's exit")
+    if session.finish() or "OK_SHOT saved=" in session.text():
+        raise AssertionError("a standalone client has no capture grant")
+    return result
+
+
 def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     work.mkdir(parents=True)
     log = work / "follow.log"
@@ -1118,6 +1133,12 @@ def main() -> int:
             scratch = out / "shell"
             scratch.mkdir()
             run([str(tools["bin"] / "native_tests")], log, timeout=60)
+            chooser = subprocess.run([tools["bin"] / "shot_client_tests", tools["fonts"]], cwd=scratch,
+                                     env=dict(os.environ, OKGUI_TRACE="1"), capture_output=True, text=True, check=True)
+            script, _ = ds.app_script(chooser.stdout, "OK_SHOT")
+            replay = ds.run_reference(tools["reference"], tools["fonts"], script, scratch, "chooser")
+            if replay["status"] or replay["mismatched"] or replay["frames"] != 2:
+                raise AssertionError(f"chooser replay failed: {replay['output']}")
             run([str(tools["bin"] / "desktop_client_tests"), str(tools["fonts"])], log, cwd=scratch)
             run([str(tools["bin"] / "shell_tests"), str(tools["fonts"]), str(tools["share"] / "okgui/names.tsv"),
                  str(tools["share"] / "applications"), str(scratch)], log)
@@ -1152,10 +1173,12 @@ def main() -> int:
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
+        result["results"]["screenshot"] = scenario_screenshot(out / "screenshot", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
         chinese = out / "chinese.conf"
         chinese.write_text("locale = zh\n")
-        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs)):
+        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs),
+                               ("screenshot", scenario_screenshot)):
             result["results"][f"{name}-zh"] = scenario(out / f"{name}-zh", compositor, tools,
                                                        dict(env, OKGUI_SETTINGS=str(chinese)))
             if not all(" language=1 " in path.read_text(errors="replace")
