@@ -6,8 +6,8 @@ the main thread forks; each child checks that its copy is one moment of the
 writer's sequence and stays unchanged. The probe prints one FORK_RACE_PASS
 line. A writer that never stored during a fork raced nothing, so `moved` must
 not be zero. With several vCPUs the kernel's OK_SMP line must show each of
-them online on the profiles that start secondaries, and OK_SMP_CPUS must show
-user code on every online CPU. This is QEMU evidence, not physical hardware.
+them online on the profiles that start secondaries, and a debug kernel's
+OK_SMP_CPUS must show user code on every online CPU. This is QEMU evidence, not physical hardware.
 """
 from pathlib import Path
 import argparse
@@ -19,7 +19,7 @@ import sys
 import time
 
 from qemu_distro import SMP_MAX_CPUS, command_for, smp_fields, smp_problem
-from test_futex_smp_atomic import CPUS, LATENCY, PROMPT, SMP, cpu_counters, probe_entries, receive, sha
+from test_futex_smp_atomic import CPUS, PROMPT, SMP, cpu_counters, probe_entries, receive, sha
 from test_smp_stress import tcg_threads
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 sys.path.insert(0, str(TOOLS))
@@ -107,6 +107,8 @@ def main():
         online = record['online_cpus'] = int(fields['online'])
         baseline = list(CPUS.finditer(serial))
         baseline = cpu_counters(baseline[-1].group(0)) if baseline else None
+        # A release kernel does not print the counters.
+        reports = online >= 2 and args.mode == 'debug'
         start = len(serial)
         process.stdin.write(b'/bin/fork-race %d\n' % args.forks)
         process.stdin.flush()
@@ -116,9 +118,7 @@ def main():
             match = RESULT.search(serial, start)
             if match is None or PROMPT not in serial[match.end():]:
                 return False
-            after = serial[match.end():]
-            return (match.group(1) != b'PASS' or
-                    LATENCY.search(after) is not None and (online < 2 or CPUS.search(after) is not None))
+            return match.group(1) != b'PASS' or not reports or CPUS.search(serial, match.end()) is not None
         receive(process, serial, finished, time.monotonic() + args.timeout)
         record['probe_seconds'] = round(time.monotonic() - began, 2)
         match = RESULT.search(serial, start)
@@ -126,7 +126,7 @@ def main():
         problem = result_problem(match, args.arch, args.forks)
         if problem:
             raise RuntimeError(problem)
-        if online >= 2:
+        if reports:
             line = list(CPUS.finditer(serial, match.end()))[-1].group(0)
             record['kernel_smp_cpus'] = line.decode().strip()
             _, entered = probe_entries(line, baseline, online)
