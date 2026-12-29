@@ -92,6 +92,13 @@ void exercise(u16 id)
             {
                 d.set(0, d.get(0) & ~(1u << 31));
             }
+            else if (advanced)
+            {
+                // The advanced writeback replaces every field.
+                d.address(0, 0x1234567800000000);
+                d.set(2, 0x5eed);
+                d.set(3, 1);
+            }
             else
             {
                 d.set(3, d.get(3) | 1);
@@ -153,21 +160,24 @@ void exercise(u16 id)
     assert(Owner::nic.statistics().rx_errors >= 5);
     m.link(false);
     m.fire(rtl ? 32 : 4);
-    assert(driver.poll_transmit(8) && !driver.transmit_credit());
+    assert(driver.carrier() && driver.poll_transmit(8) && !driver.transmit_credit() && !driver.carrier());
     assert(driver.try_transmit(packet).code() == StatusCode::would_block);
     m.link(true);
-    assert(driver.poll_transmit(8) && driver.transmit_credit() == 8 && m.link_changes == 3);
+    assert(driver.poll_transmit(8) && driver.transmit_credit() == 8 && m.link_changes == 3 && driver.carrier());
     auto resets = m.resets;
     assert(driver.try_transmit(packet) && driver.poll_transmit(8));
     m.now += 5'000'000'001;
     assert(driver.poll_transmit(8).value() == 0 && m.resets == resets + 1 && driver.transmit_credit() == 8);
     assert(driver.try_transmit(packet));
-    auto& tx = pool->tx[0];
-    tx.set(rtl ? 2 : 0, 0);
-    tx.set(rtl ? 0 : 3, rtl ? 0 : 1);
-    assert(!driver.shutdown_preflight());
-    assert(driver.poll_transmit(1) && m.resets == resets + 2);
-    assert(driver.try_transmit(packet));
+    if (!advanced)
+    {
+        auto& tx = pool->tx[0];
+        tx.set(rtl ? 2 : 0, 0);
+        tx.set(rtl ? 0 : 3, rtl ? 0 : 1);
+        assert(!driver.shutdown_preflight());
+        assert(driver.poll_transmit(1) && m.resets == resets + 2);
+        assert(driver.try_transmit(packet));
+    }
     usize pending = 0;
     assert(driver.shutdown_transmit_idle(pending) && pending == 1);
     assert(driver.stop() && !driver.active() && !driver.transmit_credit() && !(m.config[1] & 4));

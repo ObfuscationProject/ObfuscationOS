@@ -51,6 +51,12 @@ public:
         return active_;
     }
 
+    // VIRTIO_NET_F_STATUS as of the last poll_transmit; true without the feature.
+    [[nodiscard]] bool carrier() const
+    {
+        return carrier_;
+    }
+
     [[nodiscard]] ok::Status shutdown_capability() const;
     // Once requests have drained or the last reference has gone.
     [[nodiscard]] ok::Status shutdown_owner() const;
@@ -71,9 +77,10 @@ private:
     ok::Status capability_locked() const;
     ok::Result<ok::usize> poll_transmit_locked(ok::usize budget);
     void attach_interrupt();
+    void sample_carrier();
     static void serve_interrupt(void*, ok::interrupt::IrqLine);
     ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};
     std::array<ok::u8, 6> mac_{};
-    bool active_{}, retired_{}, restore_only_{};
+    bool active_{}, retired_{}, restore_only_{}, reports_carrier_{}, carrier_{true};
 };
 } // namespace os::drivers

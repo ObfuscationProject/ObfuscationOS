@@ -360,7 +360,7 @@ private:
         return {};
     }
 
-    void carrier(bool up)
+    void set_carrier(bool up)
     {
         if (up == carrier_)
         {
@@ -382,7 +382,7 @@ private:
         {
             return s;
         }
-        carrier(hw_.link());
+        set_carrier(hw_.link());
         if (!deadline_ || now.value() >= deadline_)
         {
             deadline_ = now.value() + interval;
@@ -406,6 +406,7 @@ private:
             return Status::fault("NIC mapping changed");
         }
         touched_ = true;
+        carrier_ = false;
         rings_.initialize(*pool_, dma_.bus);
         auto s = hw_.configure(*card_, mac_, dma_.bus);
         if (s)
@@ -517,6 +518,6 @@ private:
     u64 since_{}, deadline_{};
     Mac mac_{};
     u32 bar_low_{};
-    bool charged_{}, prepared_{}, active_{}, touched_{}, carrier_{}, watching_{};
+    bool charged_{}, prepared_{}, active_{}, touched_{}, watching_{};
 };
 } // namespace os::drivers::wired
