@@ -75,7 +75,7 @@ the same in both modes; the parser needs no special case. okgui reads it
 (`gui_display_name`, `gui_display_name_as`, `gui_display_description`,
 `gui_name_kind_of`; lib/gui/names.c); the compositor's window titles, a
 future panel and About show what the clients ask for. Components owned by
-other branches (the desktop, installer, pkg, lock screen, greeter) have
+other branches (the desktop, installer, lock screen, greeter) have
 entries here and consume them when their owners wire them in.
 The English fun names are provisional; changing one is a data edit.
 
@@ -128,7 +128,7 @@ current settings resolve it, with its kind.
 | desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0010). |
 | installer | app | 安装器 / Installer | 装机 / Setup | 装机 ("install a machine") also reads 装, "put on an act"; "Setup" is both the installer and a set-up (a frame job). |
 | recovery | app | 恢复模式 / Recovery | 回魂模式 / Reincarnation | 回魂 ("the soul returns") shares 回 with 恢复; "Reincarnation": recovery brings a broken system back in a new body. |
-| pkg | app | 包管理器 / Package Manager | 包治百病 / Packacea | 包治百病 ("cures every ill", a quack's boast) starts with 包, package; "Packacea" = package + panacea. |
+| pkg | app | 软件包管理器 / Package Manager | 包治百病 / Packacea | Proposed for the owner’s decision. 包治百病 means “cures every ill” and begins with 包 (package). Packacea combines package and panacea. |
 | repo | app | 软件仓库 / Repository | 藏库 / Stash | 藏库 ("hidden store") for 仓库; "Stash": where the goods are kept, out of sight. |
 | lockscreen | app | 锁屏 / Lock Screen | 障眼屏 / Mock Screen | 障眼 ("a blind, sleight of hand") + 屏 for 锁屏; "Mock Screen" rhymes with lock screen. |
 | shutdown | app | 关机 / Shut Down | 装死 / Play Dead | 装死 ("play dead") with the 装 of 哄蒙's play-acting, for 关机; "Play Dead" says the same. |
@@ -151,7 +151,7 @@ through the joke.
 
 ## In this branch
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlviewer and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlviewer, wlpkg and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:

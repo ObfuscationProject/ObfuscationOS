@@ -227,6 +227,14 @@ class BackendTests(unittest.TestCase):
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
 
+    def test_package_manager_inputs(self):
+        for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
+            self.assertIn("wlpkg", programs)
+            sources = build_desktop.source_hashes(native)
+            for source in (*build_desktop.PKG_CORE, build_desktop.PKG_MAIN, build_desktop.PKG_CLIENT,
+                           build_desktop.PKG_MAIN.with_name("packages.h"), build_desktop.ENTRIES / "pkg.desktop"):
+                self.assertEqual(sources[source.relative_to(ROOT).as_posix()], build_desktop.wl.digest(source))
+
     def test_calculator_inputs(self):
         for native, programs in ((False, build_desktop.PROGRAMS), (True, build_desktop.NATIVE_PROGRAMS)):
             self.assertIn("wlcalc", programs)
@@ -327,29 +335,33 @@ class AdmissionTests(unittest.TestCase):
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
 
-    def test_screenshot_staging(self):
+    def test_screenshot_and_package_staging(self):
         for backend, programs in (("native", build_desktop.NATIVE_PROGRAMS), ("wayland", build_desktop.PROGRAMS)):
             self.assertIn("wlshot", programs)
+            self.assertIn("wlpkg", programs)
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmp:
                 build = Path(tmp)
                 args = SimpleNamespace(desktop_build=build, compositor_build=build, desktop_backend=backend, objcopy="strip-test")
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                names = ["wlshot", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
+                names = ["wlshot", "wlpkg", *(build_desktop.AUDIO_PROGRAMS if backend == "native" else [])]
                 entry = build_desktop.ENTRIES / "screenshot.desktop"
-                sources = {entry.relative_to(ROOT).as_posix(): build_desktop.wl.digest(entry)}
+                sources = {f"apps/gui/entries/{name}.desktop": build_desktop.wl.digest(build_desktop.ENTRIES / f"{name}.desktop")
+                           for name in ("pkg", "screenshot")}
                 builds = {"compositor": None, "desktop": {"programs": names, "files": files, "sources": sources}}
-                with self.assertRaisesRegex(SystemExit, "launcher: .*screenshot"):
+                with self.assertRaisesRegex(SystemExit, "launcher: .*pkg.desktop"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/bin/wlpkg", b"\x7fELF\x01\x01\x01\x03\x00"),
+                                   ("stage/share/applications/pkg.desktop", (build_desktop.ENTRIES / "pkg.desktop").read_bytes()),
                                    ("stage/share/applications/screenshot.desktop",
                                     entry.read_bytes())):
                     target = build / name
-                    target.parent.mkdir(parents=True)
+                    target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(data)
                     files[name] = hashlib.sha256(data).hexdigest()
-                for name in names[1:]:
+                for name in names[2:]:
                     relative = "stage/bin/" + name
                     (build / relative).write_bytes((build / "stage/bin/wlshot").read_bytes())
                     files[relative] = files["stage/bin/wlshot"]
@@ -359,6 +371,8 @@ class AdmissionTests(unittest.TestCase):
                 with patch.object(stage_rootfs.subprocess, "run",
                                   side_effect=lambda cmd, check: shutil.copyfile(cmd[-2], cmd[-1])):
                     stage_rootfs.stage_desktop(out, args, builds)
+                self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
+                self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
                 self.assertIn("EXEC=/bin/wlshot", (out / "usr/share/applications/screenshot.desktop").read_text())
                 for name in names:
                     self.assertEqual((out / "bin" / name).stat().st_mode & 0o777, 0o755)
@@ -427,6 +441,7 @@ class AdmissionTests(unittest.TestCase):
             build, digest = self.build(root / "desktop", launchers=True)
             manifest = build_desktop.admit(build, digest, "x86_64")
             self.assertIn("wlcalc", manifest["programs"])
+            self.assertIn("wlpkg", manifest["programs"])
             out = root / "image"
             (out / "bin").mkdir(parents=True)
             args = SimpleNamespace(desktop_build=build, desktop_backend="wayland", objcopy="objcopy")
@@ -437,6 +452,8 @@ class AdmissionTests(unittest.TestCase):
 
             with patch.object(stage_rootfs.subprocess, "run", side_effect=strip):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
+            self.assertEqual((out / "bin/wlpkg").stat().st_mode & 0o777, 0o755)
+            self.assertIn("EXEC=/bin/wlpkg", (out / "usr/share/applications/pkg.desktop").read_text())
             del manifest["files"]["stage/share/applications/calc.desktop"]
             with self.assertRaisesRegex(SystemExit, "calc.desktop"):
                 stage_rootfs.stage_desktop(out, args, {"compositor": None, "desktop": manifest})
@@ -658,6 +675,15 @@ class MarkerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 ds.app_script(ready + broken, "OK_TASKS")
 
+    def test_package_script(self):
+        text = ("OK_PACKAGES ready window=620x408 font=14 catalog=1 language=0 title=6162\n"
+                "OK_PACKAGES ev=1 sample=616263\nOK_PACKAGES ev=2 select=0\n"
+                "OK_PACKAGES frame=1 events=2 browse=1 focus=1 digest=0x00000011\n")
+        script, _ = ds.app_script(text, "OK_PACKAGES")
+        self.assertEqual(script, ["packages 620 408 14 6162", "language 0", "sample 616263", "select 0",
+                                  "frame 1 2 00000011 1"])
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
     def test_calc_script(self):
         text = ("OK_CALC ready window=580x390 font=14 mode=math language=1 title=6162\n"
                 "OK_CALC ev=1 key=28 mods=0 pressed=1\n"
@@ -721,6 +747,7 @@ class RegistryTests(unittest.TestCase):
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
                          "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
+        self.assertEqual(next(e for e in entries if e[0] == "pkg")[4:], ["软件包管理器", "Package Manager"])
         self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})

@@ -4,7 +4,7 @@
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the calculator `wlcalc`, the file manager
 `wlfiles`, the picture viewer `wlviewer`, the log viewer `wllogs`, the task manager `wltasks`,
-Screenshot `wlshot`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
+Screenshot `wlshot`, Package Manager `wlpkg`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -28,6 +28,7 @@ backend; select it with `--desktop_backend=wayland`.
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
    +-- /bin/wlcalc
+   +-- /bin/wlpkg ---- /bin/pkg (read), admind (changes)
    +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
@@ -288,6 +289,27 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
+
+## wlpkg (apps/gui/packages)
+
+`wlpkg [--font-dir DIR]` runs as the desktop user. Both backends use
+the `pkg` name and ink parcel icon. The [user guide](RUNNING_THE_DESKTOP.md#package-manager)
+covers the controls. Only [pkg](PACKAGES.md#desktop-records) reads package
+state, orders versions, verifies downloads and runs transactions.
+
+The window reads a child through a nonblocking pipe and checks its exit
+with WNOHANG. It discards an incomplete listing even if it received valid
+rows. A confirmed change uses [admind](ADMIN.md) and a private PTY.
+A timer services the socket and output in bounded chunks. After EXIT the
+window drains pending records, checks the completed package count and
+rereads the catalogue. A lost command or service leaves the window usable.
+Close during a change offers to stay or close after completion.
+
+The hosted `packages_tests` exercises both languages, review, password
+clearing, the protocol with a model peer, partial records and interrupted
+commands. Repaint tests drive both clients. The desktop workflow compares
+the opening list or error screen with the reference renderer. Only opening
+records and frames are replayed. The window never reports keys.
 
 ## wlcalc (apps/gui/calc)
 
@@ -854,7 +876,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wlshot`, `wlcalc`, `wlviewer`,
+`wlshot`, `wlcalc`, `wlviewer`, `wlpkg`,
 `wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The image uses this build by default;
 `desktop-build` itself wants `--backend=native`, and builds the Wayland one without it.
@@ -991,7 +1013,7 @@ xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --ou
 ```
 
 The desktop image stages the compositor and applications including
-`/bin/wlterm`, `/bin/wledit` and `/bin/wlcalc` (staging hashes private copies
+`/bin/wlterm`, `/bin/wledit`, `/bin/wlcalc` and `/bin/wlpkg` (staging hashes private copies
 before `objcopy --strip-all` removes symbols and debug sections) and
 `/usr/share/{applications,fonts/okgui,licenses,desktop-apps,okgui}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries

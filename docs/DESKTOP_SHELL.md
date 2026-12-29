@@ -206,6 +206,10 @@ sessiond replaces the shell and retains the programs it launched.
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries. **Help** opens the
   [quick guide](RUNNING_THE_DESKTOP.md#quick-guide) in English or Chinese.
+  The shell loads the entries at startup. Store packages export
+  commands, with no trusted window or launcher declaration. Live discovery
+  would need a verified entry bound to an active export, collision rules
+  for IDs and a refresh after commit, removal and rollback.
   With a native menu focused, Print, Alt+Print and Shift+Print close the
   menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
   for the screen, active window or rectangle. Confirmation dialogs ignore

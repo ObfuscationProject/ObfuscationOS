@@ -19,7 +19,8 @@ import build_desktop  # noqa: E402
 import desktop_shell as shell  # noqa: E402
 
 ENTRIES = ROOT / "apps/gui/entries"
-SHELL_SOURCES = [path for name in ("greeter", "desktop", "settings") for path in sorted((ROOT / "apps/gui" / name).glob("*.c"))]
+SHELL_SOURCES = [path for name in ("greeter", "desktop", "settings", "packages")
+                 for path in sorted((ROOT / "apps/gui" / name).glob("*.c"))]
 
 
 class EntryTests(unittest.TestCase):

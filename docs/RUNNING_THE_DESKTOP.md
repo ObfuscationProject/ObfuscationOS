@@ -145,7 +145,7 @@ console switches to the login prompt automatically.
    this first form becomes the system's.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-   Picture Viewer and Help. Click an entry or choose one with the arrow keys and Enter. Every window has
+   Picture Viewer, Package Manager and Help. Click an entry or choose one with the arrow keys and Enter. Every window has
    a button in the panel; clicking
    the button of the front window minimises it.
 3. **At the panel's right** are the input method, the network, the clock and the
@@ -233,6 +233,31 @@ The message names the PNG in `~/Pictures`. Choose **Show in Files** to
 locate it. When automatic copy needs a new press, choose **Copy PNG**.
 The clipboard holds images up to 1 MiB.
 
+### Package Manager
+
+Open **Package Manager** (软件包管理器) or run `wlpkg`. Choose Available,
+Installed or Updates. Search filters names, descriptions, commands and
+notice paths. Select a row for details. Tab moves between controls,
+Left and Right change tabs, Down moves from search to the list and
+Enter on a row focuses the scrollable details. Ctrl+F returns to search.
+
+Reload (F5) reads the local list. To choose an online repository for the
+first time, run `admin pkg -r http://HOST/PATH update` in Terminal with
+your repository address. After Reload, Check online can refresh that
+list. It fetches the index and its signature. Download-only packages
+may lack a description, licence and commands until their archive is local.
+
+Choose Install or Update, or Remove on the Installed tab. Update all
+includes every pending update, even those hidden by search. Review the
+names, versions and extra space. Each package shows whether it is local
+or how many bytes it needs to download. Continue asks for the
+administrator’s password. Esc cancels. Stop safely can wait for a transfer
+or the current transaction. Completed changes stay in place.
+Ctrl+Q during a change offers to close when it finishes.
+
+Run installed commands by name in Terminal. The launcher reads entries
+from the desktop image. Logging in again does not add store commands.
+
 ### Calculator
 
 Open **Calculator** (计算器) from the panel or run `wlcalc`. Type
@@ -293,7 +318,10 @@ account name and its current password.
 What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
 [DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
 `scripts/test_desktop_workflow.py` exercises the desktop on all ten
-architectures. Its Screenshot step compares the chooser against the
+architectures. Its Package Manager step opens the window from the launcher,
+compares the local list or error message with the reference and closes it
+without changing the store. Test changes with a signed seed and an
+administrator account separately. The Screenshot step compares the chooser against the
 reference. On native windows it also checks a whole-screen save, Show in
 Files and the PNG on disk after shutdown. Check the shortcuts, window
 crop, delay, lock and rectangle controls separately.
