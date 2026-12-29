@@ -416,7 +416,7 @@ class BackendTests(unittest.TestCase):
             scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
         self.assertIsNone(scanner)
         self.assertEqual(sdk, fixture.sdk.resolve())
-        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (107, 3))
+        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (108, 3))
         self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
         with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
             build_desktop.backend_inputs(args, compiler)
@@ -458,7 +458,7 @@ class AdmissionTests(unittest.TestCase):
             files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
             changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
             changes.setdefault("window_header_sha256", "e" * 64)
-            changes.setdefault("kernel_sdk_abi", 107)
+            changes.setdefault("kernel_sdk_abi", 108)
             changes.setdefault("window_version", 3)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},

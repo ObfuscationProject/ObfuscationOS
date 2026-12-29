@@ -9,7 +9,7 @@
 
 namespace os::drivers::wired
 {
-// ABI 107 exports line binding only. A vector belongs to the interrupt router.
+// Line binding only so far. A vector belongs to the interrupt router.
 struct Message
 {
     u64 address;

@@ -251,8 +251,8 @@ repeats a write. A failed stop keeps the DMA allocation charged.
   PRPs and private PRP lists. The INTx bottom half drains the completion
   queues on vector 0 and checks phase, queue and command ID. Command status
   belongs to one tag. A malformed completion or timeout fences all pairs.
-  ABI 107 has no MSI-X allocation service. Supporting MSI-X needs a call to
-  allocate, route and release a PCI vector with its device binding.
+  ABI 108 can allocate, route and release MSI-X vectors (`ok/driver/pci.hpp`).
+  These drivers do not claim their functions through it yet and share INTx.
   Synchronous writes keep their original FUA policy. Tagged writes set FUA
   only when requested. FLUSH is explicit.
   Recovery waits for disable before clearing queues and checks namespace
@@ -270,7 +270,7 @@ repeats a write. A failed stop keeps the DMA allocation charged.
   disk serial, geometry and queue depth before reuse. A lost
   link retires the port for this boot. Further I/O fails, even on replug.
 
-All ten builds keep Virtio. ABI 107 supplies PCI configuration and BAR
+All ten builds keep Virtio. The SDK supplies PCI configuration and BAR
 windows on i386, x86_64, loongarch64, mips, mips64 and ppc. On aarch64,
 arm32, rv64 and rv32 the new modules report absence. These boards need
 the existing PCI config, uncached BAR window and INTx routing operations

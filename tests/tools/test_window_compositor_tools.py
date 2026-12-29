@@ -158,7 +158,7 @@ class AdmissionTests(unittest.TestCase):
             path.write_bytes(b"\x7fELF\x02\x01\x01\x03" + name.encode())
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
-                         "kernel_sdk_abi": 107, "window_version": 3,
+                         "kernel_sdk_abi": 108, "window_version": 3,
                          "mode": "debug", "status": "built-not-executed", "musl_build": "/musl", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
