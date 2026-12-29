@@ -99,7 +99,7 @@ void gui_find_scan(gui_find* bar, const char* text, size_t length, uint32_t base
 void gui_find_count(gui_find* bar)
 {
     char count[48];
-    snprintf(count, sizeof(count), "%zu / %zu", bar->count ? bar->current + 1 : 0, bar->count);
+    snprintf(count, sizeof(count), "%lu / %lu", bar->count ? bar->current + 1UL : 0UL, (unsigned long)bar->count);
     const char* text = bar->failed ? gui_text("Out of memory", "内存不足") : count;
     if (strcmp(bar->count_label->text, text))
     {
