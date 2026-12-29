@@ -462,22 +462,16 @@ static int open_surface(struct desktop* d, int kind, const gui_layer_options* op
     return 0;
 }
 
-static int same_entries(const struct desktop* d, const dk_entry* entries, int count)
+static int entry_index(const dk_entry* old, const dk_entry* entries, int count)
 {
-    if (count != d->entry_count)
-    {
-        return 0;
-    }
     for (int i = 0; i < count; ++i)
     {
-        const dk_entry *a = &d->entries[i], *b = &entries[i];
-        if (memcmp(a, b, offsetof(dk_entry, pixels))
-            || (a->pixels && memcmp(a->pixels, b->pixels, a->width * a->height * sizeof(*a->pixels))))
+        if (!strcmp(old->id, entries[i].id) && !strcmp(old->owner, entries[i].owner))
         {
-            return 0;
+            return i;
         }
     }
-    return 1;
+    return -1;
 }
 
 /* A command or crash notice may outlive a change in menu order. */
@@ -487,14 +481,7 @@ static int moved(const struct desktop* d, int old, const dk_entry* entries, int 
     {
         return old;
     }
-    for (int i = 0; i < count; ++i)
-    {
-        if (!strcmp(d->entries[old].id, entries[i].id) && !strcmp(d->entries[old].owner, entries[i].owner))
-        {
-            return i;
-        }
-    }
-    return -1;
+    return entry_index(&d->entries[old], entries, count);
 }
 
 static int refresh_entries(struct desktop* d)
@@ -516,10 +503,9 @@ static int refresh_entries(struct desktop* d)
             entries[count++] = d->entries[i];
         }
     }
-    count = dk_store_load(d->store_root, entries, count, DK_MAX_ENTRIES);
-    if (same_entries(d, entries, count))
+    count = dk_store_load(d->store_root, entries, count, DK_MAX_ENTRIES, d->entries, d->entry_count);
+    if (count == d->entry_count && !memcmp(d->entries, entries, (size_t)count * sizeof(*entries)))
     {
-        dk_entries_free(entries, count);
         free(entries);
         return 0;
     }
@@ -550,6 +536,18 @@ static int refresh_entries(struct desktop* d)
         close_surface(d, SURFACE_NOTICE);
     }
     int selected = moved(d, d->menu.selected, entries, count);
+    /* Transfer pictures retained across a change in menu order. */
+    for (int i = 0; i < d->entry_count; ++i)
+    {
+        if (d->entries[i].pixels)
+        {
+            int next = moved(d, i, entries, count);
+            if (next >= 0 && entries[next].pixels == d->entries[i].pixels)
+            {
+                d->entries[i].pixels = NULL;
+            }
+        }
+    }
     dk_entries_free(d->entries, d->entry_count);
     memcpy(d->entries, entries, (size_t)count * sizeof(*entries));
     free(entries);
@@ -742,8 +740,18 @@ static void start_program(struct desktop* d, int entry)
     }
     if (entry != INPUT_METHOD_ENTRY && !dk_entry_active(d->store_root, &d->entries[entry]))
     {
-        program_failed(d, entry, "The package changed. Reopen the launcher.", "软件包已更改，请重新打开启动器。", 0);
-        return;
+        dk_entry previous = d->entries[entry];
+        refresh_entries(d);
+        entry = entry_index(&previous, d->entries, d->entry_count);
+        if (entry < 0 || !dk_entry_active(d->store_root, &d->entries[entry]))
+        {
+            notify(
+                d,
+                dk_entry_name(&previous),
+                gui_text("The package changed. Reopen the launcher.", "软件包已更改，请重新打开启动器。")
+            );
+            return;
+        }
     }
 #ifdef OK_GUI_NATIVE
     int error = submit(d, NATIVE_RUN, entry, 0);

@@ -74,7 +74,15 @@ static int status_next, entry_next = -1, logged, launched;
 pg_child* model_start(pg_table* table, int entry, char** argv, const char* dir)
 {
     static pg_child child;
-    assert(!entry && !strcmp(argv[0], "/bin/wledit") && !strcmp(argv[1], "notes.txt") && !argv[2]);
+    assert(!entry && !argv[2]);
+    if (desktop.store_root)
+    {
+        assert(!strcmp(argv[0], "/usr/pkg/bin/draw") && !strcmp(argv[1], "-v2"));
+    }
+    else
+    {
+        assert(!strcmp(argv[0], "/bin/wledit") && !strcmp(argv[1], "notes.txt"));
+    }
     ++launched;
     return &child;
 }
@@ -527,6 +535,10 @@ static void generation(int version)
     FILE* info = fopen("info", "w");
     assert(info);
     fprintf(info, "name paint\nversion %d\narch x86_64\nlayout store\ndir bin 0755\n", version);
+    if (version == 3)
+    {
+        fixture_file(info, "bin/chalk", 0755, "run", 3);
+    }
     if (version == 1)
     {
         fixture_file(info, "bin/draw", 0755, "run", 3);
@@ -539,18 +551,28 @@ static void generation(int version)
     }
     fprintf(info, "dir share 0755\ndir share/applications 0755\n");
     fixture_file(info, "share/applications/bad.desktop", 0644, "bad", 3);
+    if (version == 3)
+    {
+        const char* chalk = "ID=chalk\nNAME_EN=Chalk\nNAME_ZH=粉笔\nORDER=5\nEXEC=/usr/pkg/bin/chalk\n";
+        fixture_file(info, "share/applications/chalk.desktop", 0644, chalk, strlen(chalk));
+    }
     snprintf(
         entry,
         sizeof(entry),
         "ID=paint\nNAME_EN=Canvas %d\nNAME_ZH=画布\nORDER=%d\n"
-        "EXEC=/usr/pkg/bin/draw -v\nICON=%s\n",
+        "EXEC=/usr/pkg/bin/draw -v%d\nICON=%s\n",
         version,
         version == 1 ? 80 : 10,
-        version == 1 ? "share/icons/paint.png" : "editor"
+        version,
+        version == 2 ? "editor" : "share/icons/paint.png"
     );
     fixture_file(info, "share/applications/paint.desktop", 0644, entry, strlen(entry));
     fprintf(info, "dir share/icons 0755\n");
     fixture_file(info, "share/icons/paint.png", 0644, png, sizeof(png));
+    if (version == 3)
+    {
+        fprintf(info, "export bin/chalk\n");
+    }
     fprintf(info, "export bin/draw\nend\n");
     assert(!fclose(info) && !chdir(".."));
 }
@@ -567,6 +589,7 @@ static void store_menu(struct desktop* d)
     assert(!chdir("var/pkg/store/paint"));
     generation(1);
     generation(2);
+    generation(3);
     assert(!chdir("../../../.."));
     const char *cur = "var/pkg/store/paint/cur", *link = "usr/pkg/bin/draw";
     const char* target = "../../../var/pkg/store/paint/cur/files/bin/draw";
@@ -579,7 +602,7 @@ static void store_menu(struct desktop* d)
     open_popup(d, SURFACE_MENU);
     assert(d->entry_count == 2 && d->menu.count == 2 && !refresh_entries(d));
     dk_entry* app = &d->entries[1];
-    assert(!strcmp(app->id, "paint") && !strcmp(app->exec, "/usr/pkg/bin/draw -v"));
+    assert(!strcmp(app->id, "paint") && !strcmp(app->exec, "/usr/pkg/bin/draw -v1"));
     assert(app->pixels && app->width == 1 && app->height == 1);
     assert(!gui_names_parse("paint\tapp\t墨\tInk\t编辑器\tText Editor\n"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
@@ -601,7 +624,7 @@ static void store_menu(struct desktop* d)
     struct native_command command;
     assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
     assert(
-        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v")
+        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v1")
     );
     assert(write(ctl[1], "+", 1) == 1);
     session_reply(d);
@@ -627,9 +650,68 @@ static void store_menu(struct desktop* d)
     assert(!access(link, X_OK) && !dk_entry_active(".", app));
     assert(refresh_entries(d) && d->entry_count == 1);
     assert(!unlink(program) && !rename("saved", program) && refresh_entries(d));
-    assert(!unlink("var/pkg/store/paint/1/files/share/icons/paint.png"));
-    assert(refresh_entries(d) && d->entry_count == 1);
-    assert(!unlink(cur) && !symlink("2", cur) && refresh_entries(d));
+    uint32_t* picture = app->pixels;
+    const char* icon = "var/pkg/store/paint/1/files/share/icons/paint.png";
+    assert(!rename(icon, "icon"));
+    assert(!refresh_entries(d) && app->pixels == picture);
+    close_popups(d);
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && app->pixels == picture && (picture[0] & 0xffffff) == 0x123456);
+    const char* info = "var/pkg/store/paint/1/info";
+    assert(!rename(info, "saved-info"));
+    FILE* damaged = fopen(info, "w");
+    assert(damaged && !fclose(damaged));
+    assert(!dk_entry_active(".", app) && refresh_entries(d) && d->entry_count == 1);
+    assert(!rename("saved-info", info) && !refresh_entries(d));
+    assert(!rename("icon", icon) && refresh_entries(d) && app->pixels);
+    close_popups(d);
+
+    struct surface* notice = &d->surfaces[SURFACE_NOTICE];
+    queue_fault(d, 1);
+    assert(notice->layer && d->notice.fault);
+    presented(notice, 1, 0);
+    assert(!unlink(cur) && !symlink("2", cur));
+#ifdef OK_GUI_NATIVE
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, ctl));
+    d->control = ctl[0];
+#endif
+    surface_button(notice, 210, 78, 0x110, 1);
+    surface_button(notice, 210, 78, 0x110, 0);
+    assert(!notice->layer && !d->fault_count && !strcmp(d->entries[0].en, "Canvas 2"));
+#ifdef OK_GUI_NATIVE
+    assert(read(ctl[1], &command, sizeof(command)) == sizeof(command));
+    assert(
+        command.action == NATIVE_RUN && !strcmp(command.id, "paint") && !strcmp(command.exec, "/usr/pkg/bin/draw -v2")
+    );
+    assert(write(ctl[1], "+", 1) == 1);
+    session_reply(d);
+    close(ctl[0]);
+    close(ctl[1]);
+#else
+    assert(launched == 2);
+#endif
+    queue_fault(d, 0);
+    presented(notice, 1, 0);
+    /* Even the same ID from the image cannot take over a crash notice. */
+    strcpy(d->entries[1].id, "paint");
+    assert(!unlink(cur) && !symlink("1", cur));
+    surface_button(notice, 210, 78, 0x110, 1);
+    surface_button(notice, 210, 78, 0x110, 0);
+    assert(notice->layer && !d->notice.fault && !d->fault_count && d->entry_count == 1);
+    assert(!strcmp(d->notice.title, gui_text("Canvas 2", "画布")));
+    close_surface(d, SURFACE_NOTICE);
+    assert(!d->entries[0].owner[0] && !strcmp(d->entries[0].id, "paint"));
+    strcpy(d->entries[0].id, "editor");
+
+    assert(!unlink(cur) && !symlink("3", cur));
+    open_popup(d, SURFACE_MENU);
+    assert(d->entry_count == 2 && d->entries[0].pixels);
+    picture = d->entries[0].pixels;
+    assert(!symlink("../../../var/pkg/store/paint/cur/files/bin/chalk", "usr/pkg/bin/chalk"));
+    assert(refresh_entries(d) && d->entry_count == 3 && !strcmp(d->entries[0].id, "chalk"));
+    assert(d->entries[1].pixels == picture && !refresh_entries(d));
+    assert(!unlink("usr/pkg/bin/chalk") && refresh_entries(d) && d->entry_count == 2);
+    assert(d->entries[0].pixels == picture && (picture[0] & 0xffffff) == 0x123456);
     assert(!unlink(cur) && refresh_entries(d) && d->entry_count == 1);
     assert(!strcmp(d->entries[0].id, "editor"));
     struct surface* menu = &d->surfaces[SURFACE_MENU];

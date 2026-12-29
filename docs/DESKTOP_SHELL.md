@@ -213,15 +213,16 @@ sessiond replaces the shell and retains the programs it launched.
   The shell loads the image entries at startup. It checks installed
   packages at startup, when the menu opens and on the existing settings
   refresh while the menu is open. Install, removal, update and rollback
-  take effect without a new session or another timer. It reads each
-  `cur` generation's manifest, checks the declaration and picture hashes
-  and requires the exact active export link to resolve to the executable
-  declared in that manifest. It checks the link, file identity and
-  generation again before launch. The desktop user decodes the bounded
-  PNG. A bad declaration, picture or inactive command drops only that
-  entry. The combined list holds up to 512 entries, with image entries
-  admitted first. A custom `--entries` directory is a self-contained
-  image fixture.
+  take effect without a new session or another timer. For a new generation
+  it reads the manifest, checks the declaration and picture hashes and
+  decodes the bounded PNG as the desktop user. It reuses the entry and
+  picture while the owner, version and device and inode of `info` match.
+  Refresh still checks that the exact public export link resolves to the
+  declared executable. The shell checks the generation, manifest identity,
+  link and executable identity again before launch. A bad declaration,
+  picture or inactive command drops only that entry. The combined list
+  holds up to 512 entries. Image entries take precedence on duplicate IDs.
+  A custom `--entries` directory is a self-contained image fixture.
   With a native menu focused, Print, Alt+Print and Shift+Print close the
   menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
   for the screen, active window or rectangle. Confirmation dialogs ignore
@@ -234,8 +235,10 @@ sessiond replaces the shell and retains the programs it launched.
 - **Notices** appear at the top right without taking focus. Their short
   sound can be switched off in **Settings → Sound**. A failed
   launch or refused request stays for six seconds. A fault stays until
-  the user chooses Open again or Close. Open again uses the launcher
-  entry. Close dismisses just that message. Each program has at most
+  the user chooses Open again or Close. If the launcher entry has gone
+  stale, Open again refreshes once and retries with the same package owner
+  and ID. If no active match remains, the shell reports the change.
+  Close dismisses just that message. Each program has at most
   one place in the queue. The lock screen shows none of them.
 - **Programs** start in the home directory with the session's environment
   and a clean descriptor table and signal state. On Wayland the leader reaps every

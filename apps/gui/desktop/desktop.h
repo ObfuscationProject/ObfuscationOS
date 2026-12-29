@@ -29,6 +29,8 @@ typedef struct dk_entry
     int order;
     char owner[25], version[24], command[25], en[96], zh[96];
     uint64_t device, inode;
+    uint64_t info_device, info_inode;
+    int complete; /* all launchers of this generation were considered */
     unsigned width, height;
     uint32_t* pixels;
 } dk_entry;
@@ -47,7 +49,15 @@ int dk_entries_load(
 );
 const char* dk_entry_name(const dk_entry* entry);
 int dk_entry_active(const char* root, const dk_entry* entry);
-int dk_store_load(const char* root, dk_entry* entries, int count, int capacity);
+/* Matching entries borrow their pictures from the previous list. */
+int dk_store_load(
+    const char* root,
+    dk_entry* entries,
+    int count,
+    int capacity,
+    const dk_entry* previous,
+    int previous_count
+);
 void dk_entries_free(dk_entry* entries, int count);
 int dk_entry_order(const void* a, const void* b);
 /* EXEC split at its spaces into argv (in `buffer`), NULL-terminated. */

@@ -1381,6 +1381,136 @@ class HostedPackages(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_pkg(*args, repo=repo, records=False).stdout, words + "\n")
 
+    def launcher_repo(self, *packages):
+        from unittest.mock import patch
+
+        repo = self.work / "launchers"
+        repo.mkdir()
+        for name, version, *ids in packages:
+            files = {f"bin/{name}": version}
+            for entry in ids:
+                files[f"share/applications/{entry}.desktop"] = (
+                    f"ID={entry}\nEXEC=/usr/pkg/bin/{name}\nNAME_EN=My app\nNAME_ZH=应用\nORDER=45\n")
+            legacy = name == "legacy" and version == "1"
+            if legacy:
+                files["share/applications/draw.desktop"] = "[Desktop Entry]\nType=Application\nExec=draw %F\n"
+                files["share/applications/bad.desktop"] = "ID=bad\n"
+            tree = make_tree(self.work / (name + version), files)
+            args = (name, version, ARCH, "store", tree, [f"bin/{name}"])
+            if legacy:
+                with self.assertRaisesRegex(ValueError, "launcher"):
+                    okpkg.pack(*args)
+                # Model an archive from before the packer's launcher checks.
+                with patch.object(okpkg, "admit_bytes"):
+                    blob = okpkg.pack(*args)
+            else:
+                blob = okpkg.pack(*args)
+            (repo / okpkg.package_filename(name, version)).write_bytes(blob)
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        return repo
+
+    def test_upstream_desktop_files(self):
+        repo = self.launcher_repo(("legacy", "1", "valid"), ("legacy", "2"), ("paint", "1", "draw", "bad"),
+                                  ("other", "1", "valid"), ("zlib", "1"), ("zlib", "2"))
+        self.run_pkg("install", "legacy=1", repo=repo)
+        self.run_pkg("install", "paint", repo=repo)
+        self.assertIn("already belongs to package legacy",
+                      self.run_pkg("install", "other", repo=repo, ok=False).stderr)
+        self.run_pkg("install", "zlib=1", repo=repo)
+        listing = self.run_pkg("catalog", repo=repo).stdout
+        self.assertNotIn("OK_PKG_ERROR", listing)
+        self.assertIn("kind=upgrade name=legacy", listing)
+        self.run_pkg("upgrade", repo=repo)
+        self.assertEqual(self.state("zlib")[0], "2")
+        self.run_pkg("rollback", "legacy")
+        self.run_pkg("verify")
+        self.assertIn("already belongs to package legacy",
+                      self.run_pkg("install", "other", repo=repo, ok=False).stderr)
+
+    def test_damaged_launcher_neighbours(self):
+        repo = self.launcher_repo(("broken", "1", "draw"), ("broken", "2"), ("dangling", "1"),
+                                  ("paint", "1", "draw"), ("paint", "2", "brush"))
+        for name in ("broken", "dangling"):
+            self.run_pkg("install", name + "=1", repo=repo)
+        store = self.root / "var/pkg/store"
+        (store / "broken/1/info").write_text("damaged")
+        (store / "dangling/cur").unlink()
+        (store / "dangling/cur").symlink_to("9")
+        self.run_pkg("install", "paint=1", repo=repo)
+        self.run_pkg("upgrade", "paint", repo=repo)
+        self.run_pkg("rollback", "paint")
+        system = self.root / "var/pkg/system"
+        system.mkdir(exist_ok=True)
+        (system / "base").write_text("damaged")
+        (store / "paint/prev").unlink()
+        (store / "paint/prev").symlink_to("9")
+        listing = self.run_pkg("catalog", repo=repo).stdout
+        self.assertIn("reason=manifest", listing)
+        self.assertIn("kind=installed name=paint", listing)
+        self.assertIn("kind=upgrade name=paint", listing)
+        self.assertNotIn("kind=install name=dangling", listing)
+        self.assertTrue(listing.endswith("OK_PKG_END state=complete\n"))
+        (store / "paint/prev").unlink()
+        self.run_pkg("upgrade", repo=repo, ok=False)
+        self.assertEqual(self.state("paint")[0], "2")
+        self.assertFalse(self.pending())
+
+    def test_image_gains_installed_names(self):
+        repo = self.launcher_repo(("paint", "1", "draw"), ("sketch", "1", "edit"),
+                                  ("sketch", "2", "edit", "more"), ("zlib", "1"), ("zlib", "2"))
+        for name in ("paint", "sketch", "zlib"):
+            self.run_pkg("install", name + "=1", repo=repo)
+        image = self.root / "usr/share/applications"
+        image.mkdir(parents=True)
+        for entry in ("draw", "edit", "more"):
+            (image / (entry + ".desktop")).write_text(f"ID={entry}\n")
+        self.run_pkg("install", "paint", repo=repo)
+        refused = self.run_pkg("upgrade", "sketch", repo=repo, ok=False)
+        self.assertIn("launcher more.desktop conflicts", refused.stderr)
+        (image / "more.desktop").unlink()
+        (self.root / "bin").mkdir()
+        for name in ("paint", "sketch"):
+            (self.root / "bin" / name).write_text("system")
+        self.run_pkg("upgrade", repo=repo)
+        self.assertEqual(self.state("zlib")[0], "2")
+        self.assertEqual(self.state("sketch")[0], "2")
+        self.run_pkg("rollback", "sketch")
+
+    def test_upgrade_continues_after_conflict(self):
+        repo = self.launcher_repo(("paint", "1"), ("paint", "2", "draw"), ("viewer", "1"), ("viewer", "2"))
+        for name in ("paint", "viewer"):
+            self.run_pkg("install", name + "=1", repo=repo)
+        listing = self.run_pkg("catalog", repo=repo).stdout
+        tokens = [line.split("token=")[1].split()[0] for line in listing.splitlines() if "kind=upgrade " in line]
+        image = self.root / "usr/share/applications/draw.desktop"
+        image.parent.mkdir(parents=True)
+        image.touch()
+        result = self.run_pkg("apply", "upgrade", *tokens, repo=repo, ok=False)
+        self.assertIn("reason=launcher", result.stdout)
+        self.assertEqual(self.state("viewer")[0], "2")
+        self.run_pkg("rollback", "viewer")
+        image.unlink()
+        export = self.root / "usr/pkg/bin/paint"
+        export.unlink()
+        export.write_text("foreign")
+        result = self.run_pkg("upgrade", repo=repo, ok=False)
+        self.assertIn("not a package export", result.stderr)
+        self.assertEqual(self.state("paint")[0], "1")
+        self.assertEqual(self.state("viewer")[0], "2")
+        self.assertEqual(export.read_text(), "foreign")
+        self.assertFalse(self.pending())
+
+    def test_upgrade_batch_flush_failure(self):
+        repo = self.launcher_repo(("paint", "1"), ("paint", "2"), ("viewer", "1"), ("viewer", "2"))
+        for name in ("paint", "viewer"):
+            self.run_pkg("install", name + "=1", repo=repo)
+        result = self.run_pkg("upgrade", repo=repo, ok=False, PKG_FAIL_AT="1")
+        self.assertIn("durability uncertain", result.stderr)
+        self.assertEqual(self.state("viewer")[0], "1")
+        self.run_pkg("recover")
+        self.run_pkg("upgrade", repo=repo)
+        self.assertEqual(self.state("viewer")[0], "2")
+
     def test_launcher_collisions(self):
         def spec(name, entry):
             text = (f"ID={entry}\nEXEC=/usr/pkg/bin/{name}\nNAME_EN=My app\nNAME_ZH=应用\n"
@@ -1494,7 +1624,23 @@ class HostedPackages(unittest.TestCase):
         self.assertIn("OK_PKG_ADD command=greet", cached)
         archive = self.root / "var/pkg/cache/1/greet-1.0.okpkg"
         archive.chmod(0o600)
-        self.assertNotIn("download=0", self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout)
+        self.run_pkg("catalog")
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+        for env in ({}, {"PKG_NO_BLOCKS": archive.name}):
+            archive.chmod(0o600)
+            self.run_pkg("update", HTTP_PEER=str(peer), **env)
+            self.assertEqual(archive.stat().st_mode & 0o777, 0o644)
+            self.assertIn("download=0", self.run_pkg("catalog", PKG_UNPRIVILEGED="1").stdout)
+        archive.chmod(0o600)
+        self.run_pkg("install", "greet")
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o644)
+        self.run_pkg("remove", "greet")
+        good = archive.read_bytes()
+        archive.chmod(0o600)
+        archive.write_bytes(b"x" * len(good))
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+        archive.write_bytes(good)
         newer = build_repo(self.work / "newer", self.secret, 2, {"1.0": GREET["1.0"]})
         for path in newer.iterdir():
             (peer / path.name).write_bytes(response(path.read_bytes()))

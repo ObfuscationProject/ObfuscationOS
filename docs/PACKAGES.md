@@ -148,14 +148,19 @@ python3 tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
   to 32 KiB and 64 by 64 pixels. Make the declaration and picture readable
   by everyone and their directories searchable, for example 0644 and 0755.
 
-These files use the ordinary OKPKG 1 manifest, hashes and payload. No
-new flags or registration step are needed. Packing checks the declaration,
-export and picture with the hosted parser. The installer checks the signed
-files and the export without decoding images. Before publishing a generation,
-including a rollback, it refuses a launcher ID owned by the image or another
-active package. An inactive previous generation reserves no IDs. A package
-may keep its own IDs across updates. The shell reads the active generation
-and decodes pictures as the desktop user. See [Desktop shell](DESKTOP_SHELL.md).
+These files use the ordinary OKPKG 1 manifest, hashes and payload. The packer
+requires each store `.desktop` file in this directory to pass the declaration,
+export and picture checks. Older archives may contain freedesktop files or
+malformed declarations. The guest treats each such file as ordinary data.
+It contributes no launcher and reserves no ID. All file hashes and command
+exports still have to pass the usual checks.
+
+Before switching generations, including rollback, the manager checks only
+newly claimed IDs against the image and other active packages. An unchanged
+version needs no launcher check. An inactive generation or a neighbour with
+an invalid `cur` or manifest reserves no IDs. If the image gains an ID a
+package already holds, the package can retain it and the image entry wins.
+The [desktop shell](DESKTOP_SHELL.md) decodes pictures as the desktop user.
 
 ## Repository and trust
 
@@ -336,6 +341,10 @@ HTTP offers no privacy or availability guarantee. Use only public packages.
 
 `pkg --records catalog` reads installed manifests and the latest store
 version per name in the selected signed index. It never downloads.
+A bad installed record reports `reason=manifest` and leaves the other rows
+available. An invalid `cur` excludes that name from both lists. The catalogue
+does not need the rollback link. A bad archive reports `reason=archive`
+and skips that repository row.
 A missing or rejected index leaves installed rows usable. The product
 image includes `/etc/pkg/licenses`, one manifest SHA-256 and producer
 licence per line, regenerated from the admitted seed at release checks.
@@ -344,8 +353,9 @@ provide notice paths under `share/licenses/`. OKPKG 1 indexes contain
 neither descriptions nor exports. Uncached rows show their indexed
 size and the remaining fields become available after download.
 After verification, downloaded archives are published with mode 0644.
-A refresh also sets this mode when carrying a verified archive into the
-new snapshot, so desktop readers can see cached details and sizes.
+An index refresh, even at the same serial, and an administrator fetching
+a cached archive repair older mode 0600 copies after checking their size
+and SHA-256. Catalogue readers never change permissions.
 
 - `OK_PKG_ITEM` gives kind (installed, system, install, upgrade, current or
   newer), name, version, opaque token, size, download, entries, summary and
@@ -388,8 +398,10 @@ new snapshot, so desktop readers can see cached details and sizes.
 ```
 
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
-installed package's commands run by name (`greet`). Installation refuses
-names shadowed by oksh builtins or entries in `/bin`. An export can appear
+installed package's commands run by name (`greet`). New exports cannot use
+names shadowed by oksh builtins or entries in `/bin`. An existing export
+can survive a new image command with the same name. The manager still
+refuses a foreign file or link at the public export path. An export can appear
 or disappear only if that path is absent in the other generation. Rename
 private helpers before changing the public command set. The same rule
 applies to rollback, since shells can run during the switch.
@@ -440,8 +452,12 @@ Recovery and removal open each directory of a chain without following links
 and do not judge its mode, so a program under a damaged chain can still be
 removed. This works even if Linux stat cannot report the allocated blocks of an
 indexed directory or fragmented file. Installation and verification still
-need those attributes from the SDK. Installed names have no fixed catalogue limit. Each upgrade in
-a batch is its own transaction.
+need those attributes from the SDK. Installed names have no fixed catalogue limit.
+
+Each upgrade in a batch is its own transaction. Both `pkg upgrade` and a
+reviewed desktop batch continue with later packages after a package fails
+and return a failure status overall. Cancellation, an uncertain flush or
+a pending or unreadable transaction stops the batch.
 
 A directory in the store is part of the system only while `cur` or `prev`
 names it, and a cache directory only while the serial names it. Everything

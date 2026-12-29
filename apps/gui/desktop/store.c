@@ -28,15 +28,10 @@ static int current(const char* root, const char* owner, char version[24])
     return !okpkg_check_version(version);
 }
 
-int dk_entry_active(const char* root, const dk_entry* entry)
+static int active_export(const char* root, const dk_entry* entry)
 {
-    if (!*entry->owner)
-    {
-        return 1;
-    }
-    char path[512], target[256], link[256], version[24];
-    if (!current(root, entry->owner, version) || strcmp(version, entry->version)
-        || snprintf(path, sizeof(path), "%s/usr/pkg/bin/%s", root, entry->command) >= (int)sizeof(path))
+    char path[512], target[256], link[256];
+    if (snprintf(path, sizeof(path), "%s/usr/pkg/bin/%s", root, entry->command) >= (int)sizeof(path))
     {
         return 0;
     }
@@ -46,6 +41,21 @@ int dk_entry_active(const char* root, const dk_entry* entry)
     return length > 0 && length < (int)sizeof(target) && readlink(path, link, sizeof(link)) == length
            && !memcmp(link, target, (size_t)length) && !stat(path, &st) && S_ISREG(st.st_mode) && (st.st_mode & 1)
            && st.st_dev == entry->device && st.st_ino == entry->inode;
+}
+
+int dk_entry_active(const char* root, const dk_entry* entry)
+{
+    if (!*entry->owner)
+    {
+        return 1;
+    }
+    char version[24], path[512];
+    struct stat st;
+    return current(root, entry->owner, version) && !strcmp(version, entry->version)
+           && snprintf(path, sizeof(path), "%s/var/pkg/store/%s/%s/info", root, entry->owner, version)
+                  < (int)sizeof(path)
+           && !lstat(path, &st) && S_ISREG(st.st_mode) && st.st_dev == entry->info_device
+           && st.st_ino == entry->info_inode && active_export(root, entry);
 }
 
 /* Only the links declared by the manifest may lead to the program. */
@@ -90,9 +100,36 @@ static char* checked_file(const char* base, const struct okpkg_entry* file, size
     return data;
 }
 
+static int contains(const dk_entry* entries, int count, const char* id)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        if (!strcmp(entries[i].id, id))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int already_loaded(const dk_entry* entries, int count, const char* file)
+{
+    for (int i = 0; i < count; ++i)
+    {
+        size_t n = strlen(entries[i].id);
+        if (!strncmp(file, entries[i].id, n) && !strcmp(file + n, ".desktop"))
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* A transient failure must not hide a sibling on the next refresh. */
 static int read_entry(
     const char* root,
     const char* base,
+    const struct stat* info,
     const struct okpkg_manifest* m,
     const struct okpkg_entry* file,
     dk_entry* entries,
@@ -100,19 +137,20 @@ static int read_entry(
 )
 {
     char* text = checked_file(base, file, OKPKG_LAUNCHER_MAX);
+    if (!text)
+    {
+        return -1;
+    }
     struct okpkg_launcher app;
-    int bad = !text || okpkg_parse_launcher(m, file, (const uint8_t*)text, &app);
+    int bad = okpkg_parse_launcher(m, file, (const uint8_t*)text, &app);
     free(text);
     if (bad)
     {
         return 0;
     }
-    for (int i = 0; i < count; ++i)
+    if (contains(entries, count, app.id))
     {
-        if (!strcmp(entries[i].id, app.id))
-        {
-            return 0;
-        }
+        return -1;
     }
     dk_entry* e = &entries[count];
     memset(e, 0, sizeof(*e));
@@ -125,23 +163,25 @@ static int read_entry(
     strcpy(e->zh, app.zh);
     strcpy(e->app_id, app.app_id);
     e->order = app.order;
+    e->info_device = info->st_dev;
+    e->info_inode = info->st_ino;
     char path[512];
     struct stat program;
     if (!regular_file(base, app.program, path, &program))
     {
-        return 0;
+        return -1;
     }
     e->device = program.st_dev;
     e->inode = program.st_ino;
     if (!dk_entry_active(root, e))
     {
-        return 0;
+        return -1;
     }
     if (!app.picture)
     {
         if (strlen(app.icon) >= sizeof(e->icon) || gui_icon_find(app.icon) < 0)
         {
-            return 0;
+            return -1;
         }
         strcpy(e->icon, app.icon);
         return 1;
@@ -152,7 +192,7 @@ static int read_entry(
     free(data);
     if (bad)
     {
-        return 0;
+        return -1;
     }
     e->pixels = icon.pixels;
     e->width = icon.cols;
@@ -161,7 +201,14 @@ static int read_entry(
     return 1;
 }
 
-int dk_store_load(const char* root, dk_entry* entries, int count, int capacity)
+int dk_store_load(
+    const char* root,
+    dk_entry* entries,
+    int count,
+    int capacity,
+    const dk_entry* previous,
+    int previous_count
+)
 {
     char store[512];
     if (snprintf(store, sizeof(store), "%s/var/pkg/store", root) >= (int)sizeof(store))
@@ -173,9 +220,9 @@ int dk_store_load(const char* root, dk_entry* entries, int count, int capacity)
     {
         return count;
     }
-    struct okpkg_manifest* m = malloc(sizeof(*m));
+    struct okpkg_manifest* m = NULL;
     struct dirent* item;
-    while (m && count < capacity && (item = readdir(dir)))
+    while (count < capacity && (item = readdir(dir)))
     {
         char version[24], base[512], path[512], *text;
         size_t size;
@@ -188,7 +235,47 @@ int dk_store_load(const char* root, dk_entry* entries, int count, int capacity)
             || snprintf(path, sizeof(path), "%s/files/share/applications", base) >= (int)sizeof(path)
             || lstat(path, &st) || !S_ISDIR(st.st_mode)
             || snprintf(path, sizeof(path), "%s/info", base) >= (int)sizeof(path) || lstat(path, &st)
-            || !S_ISREG(st.st_mode) || gui_read_file(path, OKPKG_MANIFEST_MAX, &text, &size))
+            || !S_ISREG(st.st_mode))
+        {
+            continue;
+        }
+
+        int start = count, complete = 1;
+        for (int i = 0; i < previous_count; ++i)
+        {
+            const dk_entry* e = &previous[i];
+            if (e->info_device != st.st_dev || e->info_inode != st.st_ino || strcmp(e->owner, owner)
+                || strcmp(e->version, version))
+            {
+                continue;
+            }
+            if (count == capacity || !active_export(root, e) || contains(entries, count, e->id))
+            {
+                complete = 0;
+                continue;
+            }
+            entries[count++] = *e;
+            complete &= e->complete;
+        }
+        if (count > start && complete)
+        {
+            continue;
+        }
+        /* Retry missing siblings without decoding the pictures we kept. */
+        int kept = count - start;
+        for (int i = start; i < count; ++i)
+        {
+            entries[i].complete = 0;
+        }
+        if (count == capacity)
+        {
+            break;
+        }
+        if (!m)
+        {
+            m = malloc(sizeof(*m));
+        }
+        if (!m || gui_read_file(path, OKPKG_MANIFEST_MAX, &text, &size))
         {
             continue;
         }
@@ -198,11 +285,22 @@ int dk_store_load(const char* root, dk_entry* entries, int count, int capacity)
         {
             continue;
         }
+        complete = 1;
         for (size_t i = 0; i < m->count && count < capacity; ++i)
         {
-            if (okpkg_launcher_file(m->entries[i].path))
+            const char* file = okpkg_launcher_file(m->entries[i].path);
+            if (file && !already_loaded(entries + start, kept, file))
             {
-                count += read_entry(root, base, m, &m->entries[i], entries, count);
+                int result = read_entry(root, base, &st, m, &m->entries[i], entries, count);
+                complete &= result >= 0;
+                count += result > 0;
+            }
+        }
+        if (complete && count < capacity)
+        {
+            for (int i = start; i < count; ++i)
+            {
+                entries[i].complete = 1;
             }
         }
     }

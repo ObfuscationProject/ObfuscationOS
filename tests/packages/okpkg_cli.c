@@ -102,8 +102,16 @@ int main(int argc, char** argv)
         {
             const struct okpkg_entry* file = &manifest.entries[i];
             struct okpkg_launcher app;
-            if (okpkg_launcher_file(file->path) && !okpkg_parse_launcher(&manifest, file, payload + file->offset, &app)
-                && app.picture)
+            if (!okpkg_launcher_file(file->path))
+            {
+                continue;
+            }
+            if (okpkg_parse_launcher(&manifest, file, payload + file->offset, &app))
+            {
+                snprintf(error, sizeof(error), "invalid launcher or export: %.160s", file->path);
+                status = -1;
+            }
+            else if (app.picture)
             {
                 image icon = {0};
                 if (image_icon(&icon, payload + app.picture->offset, (size_t)app.picture->size, OKPKG_ICON_SIDE))

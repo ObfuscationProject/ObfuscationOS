@@ -909,14 +909,6 @@ int okpkg_parse_package(
     for (size_t e = 0; e < manifest->count; ++e)
     {
         const struct okpkg_entry* entry = &manifest->entries[e];
-        if (manifest->layout == OKPKG_LAYOUT_STORE && okpkg_launcher_file(entry->path))
-        {
-            struct okpkg_launcher launcher;
-            if (okpkg_parse_launcher(manifest, entry, data + entry->offset, &launcher))
-            {
-                return fail(error, error_size, "invalid launcher or export: %s", entry->path);
-            }
-        }
         if (entry->kind != OKPKG_FILE)
         {
             continue;
