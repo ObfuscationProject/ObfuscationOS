@@ -583,7 +583,9 @@ the copies again.
   `pkg`, the trusted key, a `/target` mount point and `/srv/recovery`, a
   repository (serial 1) with the system package `base 0.1.0` (the rescue
   tree plus `pkg` and the key) and the gate's store packages, signed with
-  the packages build key.
+  the packages build key. The live programs lose their debug information,
+  because the kernel image that carries them is bounded at 16 MiB; the
+  packages keep the programs as built.
 - Recovery retains the native `notes` command. Use `notes FILE` to read
   and `notes FILE WORDS...` to replace a short file. Vim belongs to the
   regular musl image and is absent from recovery and the installer base.

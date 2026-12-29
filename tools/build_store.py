@@ -74,6 +74,8 @@ class Build:
     def library(self, name, objects):
         target = self.out / name
         self.log.run([self.prefix + "ar", "rcsD", target, *objects], self.out)
+        # An installed library is package payload; debug information alone can pass its limit.
+        self.log.run([self.prefix + "strip", "--strip-debug", "--enable-deterministic-archives", target], self.out)
         return target
 
     def program(self, name, inputs):

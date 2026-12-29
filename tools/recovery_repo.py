@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -59,6 +60,18 @@ def copy_tree(source: Path, destination: Path) -> None:
         target.chmod(path.stat().st_mode & 0o7777)
 
 
+def strip_programs(tree: Path, objcopy: Path) -> None:
+    """The live tree is part of the kernel image, whose size is bounded; debug
+    information stays in the build's own tree."""
+    for path in sorted((tree / "bin").iterdir()):
+        with path.open("rb") as program:
+            if program.read(4) != b"\x7fELF":
+                continue
+        mode = path.stat().st_mode & 0o7777
+        subprocess.run([objcopy, "--strip-debug", path], check=True)
+        path.chmod(mode)
+
+
 def add_package_manager(tree: Path, build: Path, manifest: dict) -> None:
     if (tree / "bin/pkg").exists():
         raise ValueError("the rescue tree already holds bin/pkg")
@@ -88,7 +101,7 @@ def add_e2fsprogs(tree: Path, build: Path, pin: str, arch: str, mode: str) -> di
 
 
 def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: Path | None = None,
-          e2fsprogs_pin: str | None = None, *, mode: str) -> dict:
+          e2fsprogs_pin: str | None = None, *, mode: str, objcopy: Path | None = None) -> dict:
     if bool(e2fsprogs) != bool(e2fsprogs_pin):
         raise ValueError("the e2fsprogs build and its manifest hash must be supplied together")
     manifest = admit(build, pin, arch, mode)
@@ -109,6 +122,8 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
     add_package_manager(out, build, manifest)
     if e2fsprogs:
         add_e2fsprogs(out, e2fsprogs, e2fsprogs_pin, arch, mode)
+    if objcopy:
+        strip_programs(out, objcopy)
     for relative in ("target", "disk", "srv", "srv/recovery"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
@@ -139,14 +154,15 @@ def main() -> int:
     parser.add_argument("--rescue-root", type=Path, required=True)
     parser.add_argument("--e2fsprogs-build", type=Path, help="Guest e2fsprogs port build (ports.py build)")
     parser.add_argument("--e2fsprogs-manifest-sha256")
+    parser.add_argument("--objcopy", type=Path, help="Remove debug information from the live programs")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         result = stage(args.arch, args.packages_build.resolve(), args.packages_manifest_sha256,
                        args.rescue_root.resolve(), args.out.resolve(),
                        args.e2fsprogs_build.resolve() if args.e2fsprogs_build else None,
-                       args.e2fsprogs_manifest_sha256, mode=args.mode)
-    except (ValueError, OSError) as error:
+                       args.e2fsprogs_manifest_sha256, mode=args.mode, objcopy=args.objcopy)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"recovery_repo: {error}", file=sys.stderr)
         return 1
     print(f"[recovery] {args.arch}: base {BASE_VERSION} ({result['base_bytes']} bytes), index "
