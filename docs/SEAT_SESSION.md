@@ -320,11 +320,28 @@ follow the same state machine for both.
   shell's request, in the same job. A shell or an input method that ends is
   started again with a growing delay; the windows of the programs stay. The
   session ends when its user logs out or root ends it, not with its shell.
+- **Optional Wayland programs.** At a non-root login, after preparing the
+  private runtime directory, sessiond checks for the executable
+  `/usr/pkg/bin/wayland-bridge`. It binds a root-owned stream socket with
+  mode 0666 inside that 0700 directory. Only a successful listen adds
+  `WAYLAND_DISPLAY=wayland-N` alongside `OK_DESKTOP=N` for the shell and
+  subsequent programs. N is the kernel desktop number. The greeter and
+  console get neither the listener nor this variable.
+  Sessiond watches for a connection while the session runs. It leaves the
+  connection queued and passes the listener only to the
+  [bridge](../apps/wayland-bridge/README.md) via `--listen-fd`. The bridge
+  joins the same job through `pr_add`, drops credentials like any program
+  and gets no role grant. Sessiond stops polling the socket until it reaps
+  the bridge. A crash loses the connected Wayland clients. Pending and
+  later connections can start a successor after the usual 250 ms to 8 s
+  backoff. Native windows keep their owners and roles. Ten seconds with
+  no clients ends the bridge. Lock defers new starts until unlock.
 - **Lock.** The kernel shows the greeter's desktop and refuses to show a locked
   one. `LOCK` is answered after the kernel reported the lock, `UNLOCK` shows
   the session again. The idle lock counts from the kernel's `activity_ns`.
-- **End.** The desktop goes first and with it every window, then the job gets
-  its TERM and KILL like any session's.
+- **End.** Sessiond closes and unlinks its listener even if a console
+  keeps the runtime directory. Ending the desktop removes every window,
+  then the job gets its TERM and KILL like any session's.
 
 The shell asks for lock, log out and power over its start channel, and only
 the shell sessiond started has one.

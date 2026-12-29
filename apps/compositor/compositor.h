@@ -389,9 +389,6 @@ struct comp_server
     struct comp_modes modes;
     struct wl_list outputs;
     char output_name[32];
-#ifdef OK_WAYLAND_BRIDGE
-    struct wl_list outputs;
-#endif
     const char* requested_display; /* --display NAME, or NULL: the first display */
     uint64_t lease_generation;
     uint32_t* frame_pixels;

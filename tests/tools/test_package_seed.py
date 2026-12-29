@@ -6,6 +6,7 @@ import unittest
 
 from test_package_manager import ARCH, GREET, build_repo, minimal_exec
 import build_packages
+import build_compositor as wl
 from musl_source import inspect_elf
 import okpkg
 import package_seed
@@ -43,6 +44,41 @@ def product_input(base, arch=ARCH):
 
 
 class PackageSeed(unittest.TestCase):
+    def test_bridge_fixture(self):
+        from test_package_manager import make_tree
+        secret = bytes(range(32))
+        for arch in okpkg.ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:
+                base = Path(work)
+                build = base / "bridge"
+                stage = base / "stage"
+                (stage / "srv").mkdir(parents=True)
+                files = {name: b"fixture" for name in wl.bridge_files(arch)}
+                files["bin/wayland-bridge"] = minimal_exec(arch=arch)
+                tree = make_tree(build / "stage", files)
+                package = wl.bridge_package(build, arch)
+                manifest = {"name": "wayland-bridge", "architecture": arch, "mode": "debug",
+                            "status": "built-not-executed", **wl.bridge_inputs(),
+                            "files": {"stage/" + name: ports.digest(tree / name) for name in files},
+                            "package": {"name": package.name, "sha256": ports.digest(package)}}
+                path = build / "manifest.json"
+                path.write_text(json.dumps(manifest))
+                pin = ports.digest(path)
+                for wrong_pin, mode in ((pin, "release"), ("0" * 64, "debug")):
+                    with self.assertRaises(ValueError):
+                        build_packages.bridge_repository(stage, build, wrong_pin, arch, mode, secret)
+                result = build_packages.bridge_repository(stage, build, pin, arch, "debug", secret)
+                repo = stage / "srv/bridge"
+                self.assertEqual(result["sha256"], ports.digest(repo / package.name))
+                self.assertEqual(result["exports"], ["bin/wayland-bridge"])
+                catalogue = {"track": "test", "minimum_abi": "test-1", "packages": wl.bridge_catalogue(package)}
+                seed = package_seed.inspect(repo, [okpkg.public_key(secret).hex()], arch, catalogue)
+                self.assertEqual(set(seed["sources"]["ports"]), {"musl", "wayland", "wayland-protocols",
+                                                                 "pixman", "libxkbcommon", "xkeyboard-config"})
+                package.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    build_packages.bridge_repository(stage, build, pin, arch, "debug", secret)
+
     def test_manager_elf_admission(self):
         for arch in okpkg.ARCHES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:

@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <stdarg.h>
@@ -17,13 +18,16 @@ static int model_ioctl(int fd, unsigned long request, ...);
 static int model_open(const char* path, int flags, ...);
 static int model_kill(pid_t pid, int number);
 static int model_stat(const char* path, struct stat* info);
+static int model_lstat(const char* path, struct stat* info);
 #define ioctl model_ioctl
 #define open model_open
 #define kill model_kill
 #define stat(path, info) model_stat(path, info)
+#define lstat model_lstat
 #include "../apps/sessiond/desktop.c"
 #undef open
 #undef kill
+#undef lstat
 
 #define CHECK(condition)                                                                                               \
     do                                                                                                                 \
@@ -170,10 +174,46 @@ static struct
     unsigned arguments;
 } child;
 
-static pid_t pids = 100;
+static pid_t pids = 1000000;
 static unsigned starts, killed;
 static pid_t last_killed;
 static int have_engine = 1, start_error;
+static int installed, binding, pending;
+
+void pr_runtime_path(char out[PR_RUNTIME_PATH], uint32_t uid)
+{
+    CHECK(uid == 1000);
+    strcpy(out, ".");
+}
+
+long ok_syscall1(long op, long mask)
+{
+    CHECK(op == OK_SYS_UMASK);
+    return umask((mode_t)mask);
+}
+
+long ok_syscall_ret(long result)
+{
+    return result;
+}
+
+long ok_syscall6(long op, long job, long b, long c, long d, long e, long f)
+{
+    CHECK(op == OK_SYS_JOB_FORK && job == 72 && !b && !c && !d && !e && !f);
+    return fork();
+}
+
+int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)
+{
+    CHECK(uid == 1000 && gid == uid && !strcmp(name, "ann"));
+    return 0;
+}
+
+int ok_socketpair(int domain, int type, int protocol, int pair[2])
+{
+    (void)domain, (void)type, (void)protocol;
+    return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair);
+}
 
 pid_t pr_add(enum pr_session which, const struct pr_launch* launch, int* exec_fd)
 {
@@ -184,6 +224,16 @@ pid_t pr_add(enum pr_session which, const struct pr_launch* launch, int* exec_fd
         errno = start_error;
         return -1;
     }
+    if (!exec_fd)
+    {
+        CHECK(!strcmp(launch->program, BRIDGE_PROGRAM) && !launch->channel);
+        CHECK(launch->listen_fd == listener.fd && launch->listen_fd >= 3);
+        struct pr_launch actual = *launch;
+        actual.program = "./desktop";
+        ++starts;
+        return pr_spawn(&actual, 72, 0);
+    }
+    CHECK(!launch->listen_fd);
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     memset(&child, 0, sizeof(child));
     child.pid = ++pids;
@@ -199,11 +249,6 @@ pid_t pr_add(enum pr_session which, const struct pr_launch* launch, int* exec_fd
     return child.pid;
 }
 
-int pr_permit(int fd)
-{
-    return write(fd, "G", 1) == 1 ? 0 : -1;
-}
-
 static int model_kill(pid_t pid, int number)
 {
     CHECK(pid > 0 && number == SIGKILL);
@@ -214,9 +259,38 @@ static int model_kill(pid_t pid, int number)
 
 static int model_stat(const char* path, struct stat* info)
 {
-    (void)info;
+    if (!strcmp(path, BRIDGE_PROGRAM))
+    {
+        info->st_mode = S_IFREG | 0755;
+        return installed ? 0 : refuse(ENOENT);
+    }
     CHECK(!strcmp(path, INPUT_METHOD_PROGRAM));
     return have_engine ? 0 : refuse(ENOENT);
+}
+
+static int model_lstat(const char* path, struct stat* info)
+{
+    int result = lstat(path, info);
+    if (!result && S_ISREG(info->st_mode))
+    {
+        info->st_uid = 0;
+        info->st_mode = S_IFSOCK | (info->st_mode & 0777);
+    }
+    return result;
+}
+
+int ok_bind(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
+{
+    (void)fd;
+    CHECK(address->family == OK_AF_UNIX && size == 3 + strlen(address->path));
+    int node = open(address->path, O_WRONLY | O_CREAT | O_EXCL, 0777);
+    return node < 0 ? -1 : close(node);
+}
+
+int ok_listen(int fd, int backlog)
+{
+    CHECK(backlog > 0 && (fcntl(fd, F_GETFL) & O_NONBLOCK));
+    return 0;
 }
 
 /* The compositor's list of owners. */
@@ -225,7 +299,13 @@ static int owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
 int st_socket(void)
 {
     int pair[2];
-    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, pair));
+    if (binding)
+    {
+        /* One byte stands for a connection waiting to be accepted. */
+        pending = pair[1];
+        return pair[0];
+    }
     if (owner_fd >= 0)
     {
         close(owner_fd);
@@ -251,7 +331,7 @@ int st_peer(int fd, struct ok_ucred* peer)
 
 ssize_t st_send(int fd, const void* bytes, size_t size)
 {
-    return send(fd, bytes, size, MSG_NOSIGNAL);
+    return write(fd, bytes, size);
 }
 
 /* ---- Helpers ---- */
@@ -298,6 +378,8 @@ static int shell_up(uint32_t id, pid_t* pid)
 {
     int pair[2];
     struct cp_message m = request(CP_START, id, 1000, 1);
+    dt_listen();
+    CHECK(!dt_wayland() && listener.fd < 0);
     CHECK(m.kind == CP_OK && (uint32_t)atoi(m.display) == dt_desktop());
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     *pid = ++pids;
@@ -539,12 +621,138 @@ static void test_foreign_owner_service(void)
     CHECK(dt_step(now, &launch) < 0);
 }
 
-int main(void)
+static int watching(int fd)
 {
+    struct pollfd polls[DT_POLLS];
+    unsigned count = dt_poll(polls);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if (polls[i].fd == fd && polls[i].events == POLLIN)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void collect(pid_t pid)
+{
+    int status;
+    CHECK(pid > 0 && waitpid(pid, &status, 0) == pid && status == 0);
+}
+
+static void test_bridge(void)
+{
+    installed = binding = 1;
+    request(CP_START, 2, 0, 1);
+    dt_listen();
+    CHECK(!dt_wayland());
+    request(CP_END, 2, 0, 1);
+
+    struct cp_message m = request(CP_START, 3, 1000, 1);
+    char path[32];
+    snprintf(path, sizeof(path), "./wayland-%u", dt_desktop());
+    CHECK(!symlink("desktop", path));
+    dt_listen();
+    close(pending);
+    CHECK(!dt_wayland() && !unlink(path));
+    struct pr_launch user = launch;
+    user.home = ".";
+    user.session = 3;
+    user.display = m.display;
+    user.program = "./desktop";
+    char* absent[] = {"absent", "check", 0};
+    user.arguments = absent;
+    collect(pr_spawn(&user, 72, 0));
+    dt_listen();
+    binding = 0;
+    CHECK(dt_wayland() && !strcmp(dt_wayland(), path + 2));
+    int fd = listener.fd;
+    struct stat node;
+    CHECK(fd >= 3 && !lstat(path, &node) && (node.st_mode & 0777) == 0666);
+    user.wayland = dt_wayland();
+    char number[16];
+    snprintf(number, sizeof(number), "%d", fd);
+    char* args[] = {"terminal", number, 0};
+    user.arguments = args;
+    collect(pr_spawn(&user, 72, 0));
+    user.arguments = 0;
+    user.program = launch.program;
+    int pair[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    pid_t leader = ++pids;
+    dt_shell_started(leader, pair[0], now);
+    CHECK(heard(pair[1]) == 'G');
+    say(pair[1], 'S');
+    unsigned before = starts;
+    step(&user);
+    struct cp_message event;
+    CHECK(!dt_event(now, 600, &event));
+    CHECK(watching(fd) && starts == before);
+    say(pending, 'C');
+    step(0);
+    CHECK(!watching(fd) && starts == before);
+    start_error = EAGAIN;
+    step(&user);
+    CHECK(!watching(fd) && dt_timeout(-1, now) == BACKOFF_CAP_MS);
+    now += BACKOFF_CAP_MS;
+    start_error = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        step(&user);
+        ++before;
+        CHECK(starts == before && !watching(fd) && bridge.pid > 0);
+        collect(bridge.pid);
+        CHECK(heard(pending) == 'W');
+        if (!i)
+        {
+            say(pending, 'C'); /* A second connect before the reap. */
+        }
+        step(&user);
+        CHECK(starts == before);
+        CHECK(dt_exited(bridge.pid, now) && dt_shell() == leader && role[0].pid == (uint32_t)leader);
+        step(&user);
+        CHECK(!watching(fd) && dt_timeout(-1, now) == (BACKOFF_MS << i));
+        now += BACKOFF_MS << i;
+    }
+    step(&user);
+    CHECK(watching(fd) && starts == before && fcntl(fd, F_GETFD) == FD_CLOEXEC);
+    CHECK(dt_exited(leader, now));
+    close(pair[1]);
+    request(CP_END, 3, 0, 1);
+    close(pending);
+    CHECK(!dt_wayland() && lstat(path, &node) < 0 && errno == ENOENT && fcntl(fd, F_GETFD) < 0);
+    installed = 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc > 1)
+    {
+        if (!strcmp(argv[0], "absent"))
+        {
+            CHECK(getenv("OK_DESKTOP") && !getenv("WAYLAND_DISPLAY"));
+            _Exit(0);
+        }
+        CHECK(getenv("WAYLAND_DISPLAY") && !strncmp(getenv("WAYLAND_DISPLAY"), "wayland-", 8));
+        CHECK(!strcmp(getenv("WAYLAND_DISPLAY") + 8, getenv("OK_DESKTOP")));
+        CHECK(!strcmp(getenv("OK_SESSION_ID"), "3") && !strcmp(getenv("XDG_RUNTIME_DIR"), "."));
+        if (argc == 2)
+        {
+            CHECK(fcntl(atoi(argv[1]), F_GETFD) < 0 && errno == EBADF);
+            _Exit(0);
+        }
+        CHECK(argc == 3 && !strcmp(argv[0], BRIDGE_PROGRAM) && !strcmp(argv[1], "--listen-fd"));
+        int peer = atoi(argv[2]);
+        CHECK(heard(peer) == 'C');
+        say(peer, 'W');
+        _Exit(0);
+    }
     CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, events));
     test_open();
     test_session();
     test_greeter();
+    test_bridge();
     test_foreign_owner_service();
     printf("SESSIOND_DESKTOP_PASS checks=%u guest=0\n", checks);
     return 0;

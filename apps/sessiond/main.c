@@ -876,8 +876,14 @@ static void start_session(const char* display)
     }
     else
     {
+#ifdef SESSIOND_NATIVE
+        dt_listen();
+#endif
         const struct pr_launch launch = {
             .program = SESSION_PROGRAM,
+#ifdef SESSIOND_NATIVE
+            .wayland = dt_wayland(),
+#endif
             .name = login.name,
             .home = home,
             .display = display,
@@ -2075,6 +2081,7 @@ static void desktop_step(void)
         display[t.size] = 0;
         launch = (struct pr_launch){
             .program = SESSION_PROGRAM,
+            .wayland = dt_wayland(),
             .name = s->name,
             .home = home,
             .display = display,

@@ -4,7 +4,8 @@ never execute target code.
 
   build_packages.py --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                     [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                    [--public-key FILE [--next-public-key FILE] --seed DIR --catalogue FILE] --out NEW_DIR
+                    [--public-key FILE [--next-public-key FILE] --seed DIR --catalogue FILE
+                     | --bridge-build DIR --bridge-manifest-sha256 HEX] --out NEW_DIR
 
 `pkg` (apps/pkg/pkg.c over lib/okpkg and the HTTP and DNS client) and the
 demonstration program `greet` (two versions) are static musl C programs for
@@ -17,6 +18,7 @@ the network programs. The output holds:
   stage/srv/repo2                   serial 2: greet 1.0 and 2.0
   stage/srv/badhash                 repo2 with a modified greet 2.0 (index unchanged)
   stage/srv/badsig                  repo2 with a modified index (signature unchanged)
+  stage/srv/bridge                  optional signed Wayland bridge fixture
   manifest.json                     inputs, commands, ELF identities, file hashes
 
 Product builds take public keys only. Without --public-key this produces
@@ -26,6 +28,7 @@ recovery fixture. No release signer is an image build input.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -98,6 +101,40 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
     srv.chmod(0o755)
 
 
+def bridge_repository(stage: Path, build: Path, pin: str, arch: str, mode: str, secret: bytes) -> dict:
+    """Sign only the pinned store package for this fixture's profile."""
+    import build_compositor as wl
+    path = build / "manifest.json"
+    record = path.read_bytes()
+    if hashlib.sha256(record).hexdigest() != pin:
+        raise ValueError("bridge manifest differs from its pin")
+    manifest = json.loads(record)
+    if (manifest.get("name") != "wayland-bridge" or manifest.get("architecture") != arch
+            or manifest.get("mode") != mode or manifest.get("status") != "built-not-executed"):
+        raise ValueError("expected a completed bridge build for this profile")
+    ports.check_inputs(manifest, wl.bridge_inputs())
+    name = okpkg.package_filename("wayland-bridge", "1.0")
+    package = build / name
+    blob = package.read_bytes()
+    sha256 = hashlib.sha256(blob).hexdigest()
+    if package.is_symlink() or manifest.get("package") != {"name": name, "sha256": sha256}:
+        raise ValueError("bridge package differs from its manifest")
+    info = okpkg.parse(blob)
+    files = {entry["path"]: entry for entry in info["entries"] if entry["kind"] == "file"}
+    if (info["name"] != "wayland-bridge" or info["version"] != "1.0" or info["arch"] != arch or info["layout"] != "store"
+            or info["exports"] != ["bin/wayland-bridge"] or set(files) != wl.bridge_files(arch)
+            or any(entry["kind"] == "symlink" for entry in info["entries"])
+            or {f"stage/{key}": entry["sha256"] for key, entry in files.items()} != manifest.get("files")):
+        raise ValueError("inconsistent bridge package inventory")
+    inspect_static_elf(files["bin/wayland-bridge"]["data"], arch)
+    repo = stage / "srv/bridge"
+    repo.mkdir()
+    (repo / name).write_bytes(blob)
+    okpkg.write_index(repo, arch, 1, secret)
+    okpkg.verify_repo(repo, okpkg.public_key(secret))
+    return {"sha256": sha256, "exports": info["exports"], "manifest_sha256": pin}
+
+
 def library_sources() -> list[Path]:
     return (ports.tree_files(ROOT / "lib/okpkg/src", "*.c") + ports.tree_files(ROOT / "lib/netproto/src", "*.c")
             + [ROOT / "apps/net/net.c", ROOT / "apps/net/download.c"])
@@ -159,6 +196,8 @@ def build(args) -> dict:
     debug = ["-g"] if args.mode == "debug" else []
     if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
         raise ValueError("a product build needs --public-key, --seed and --catalogue together")
+    if bool(args.bridge_build) != bool(args.bridge_manifest_sha256) or (args.bridge_build and args.public_key):
+        raise ValueError("a bridge fixture requires a build and pin without product keys")
     key, secret = trust(out, args.public_key, args.next_public_key)
     commands: list[list[str]] = []
     library = library_sources()
@@ -209,6 +248,10 @@ def build(args) -> dict:
                 manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
             if secret:
                 repositories(out / "stage", packages, args.arch, secret)
+                if args.bridge_build:
+                    manifest["packages"]["wayland-bridge-1.0"] = bridge_repository(
+                        out / "stage", args.bridge_build, args.bridge_manifest_sha256, args.arch, args.mode, secret)
+                    manifest["repositories"].append("bridge")
             else:
                 manifest["seed"] = package_seed.stage(args.seed, out / "stage/var/pkg/repo",
                                                        key["trusted"], args.arch, args.catalogue)
@@ -289,6 +332,8 @@ def main() -> int:
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--bridge-build", type=Path)
+    parser.add_argument("--bridge-manifest-sha256")
     parser.add_argument("--seed", type=Path)
     parser.add_argument("--catalogue", type=Path)
     parser.add_argument("--public-key", type=Path)

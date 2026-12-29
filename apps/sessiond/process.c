@@ -175,7 +175,7 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(launch_pipe, -1);
+    pr_close_from(launch_pipe, l->listen_fd);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -211,6 +211,14 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     set(&e, "XDG_RUNTIME_DIR", runtime);
 #ifdef SESSIOND_NATIVE
     set(&e, "OK_DESKTOP", l->display);
+    if (l->wayland)
+    {
+        set(&e, "WAYLAND_DISPLAY", l->wayland);
+    }
+    if (l->listen_fd >= 3 && fcntl(l->listen_fd, F_SETFD, 0) < 0)
+    {
+        child_failed(l->program, "listener");
+    }
 #else
     set(&e, "WAYLAND_DISPLAY", l->display);
     set(&e, "XDG_SESSION_TYPE", "wayland");

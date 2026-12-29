@@ -16,12 +16,16 @@
 
 enum
 {
-    DT_POLLS = 6
+    DT_POLLS = 7
 };
 
 /* Become the manager. Desktops of an earlier sessiond are closed: its
  * sessions ended with it. Returns -1 when the kernel refuses. */
 int dt_open(void);
+
+/* After the runtime directory is ready, before the first shell. */
+void dt_listen(void);
+const char* dt_wayland(void);
 
 /* One request of the session machine. 1: `answer` is complete. 0: not yet,
  * ask again. An answer's display is the desktop's number. */
