@@ -200,7 +200,19 @@ Desktop quick guide
 
 Open Desktop to start a program. Click its panel button to minimise or restore it.
 
-In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.
+In Files, double-click or press Enter to open a folder, text, picture or archive. Backspace goes up. Use Tab to reach the sidebar, Alt+Home for Home and Ctrl+L for the path.
+
+Ctrl+1 shows a list and Ctrl+2 shows icons. Ctrl+S cycles through name, size and reverse name. Ctrl+H shows hidden files. Ctrl+I shows the owner, permissions and total size.
+
+Use Shift with arrows or clicks for a range, Ctrl+click for individual items or Ctrl+A for all. Use Ctrl+arrows and Space to mark separate items. Drag to a folder to move, or hold Ctrl when dropping to copy.
+
+In the list use Ctrl+C to copy or Ctrl+X to cut. Open another folder in the same window and press Ctrl+V. For a conflict press R to replace, K to keep both or S to skip. Press A first to apply the choice to all. Esc cancels.
+
+Ctrl+N focuses the name field. Type a new name and press F2 to rename, F5 to copy, F6 to move or F7 to make a folder. Esc returns to the list. Ctrl+R refreshes.
+
+Press Delete twice to send items to Trash. Ctrl+T opens Trash. Enter restores the selection. In Trash, Delete asks to empty it permanently. Press Delete again to confirm. Ctrl+Z undoes a rename, move or move to Trash.
+
+For an archive, type a .zip, .tar or .tar.gz name and press F8. Shift+F8 stores ZIP files without compression. F9 extracts the whole archive into a new folder. Type its name first or leave the archive name to add .out. Esc closes the preview.
 
 In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.
 

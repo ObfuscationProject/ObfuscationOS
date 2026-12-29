@@ -792,6 +792,24 @@ static int replay_events(
                 editor_disk_changed(target->ed);
                 ++events;
             }
+            else if (target->files && sscanf(line, "place %u %n", &code, &x) == 1 && code < FILES_PLACES)
+            {
+                unsigned char* path;
+                size_t length;
+                if (unhex(line + x, &path, &length) || length >= FILES_PATH_MAX)
+                {
+                    return 2;
+                }
+                files_places* places = &target->files->request.places;
+                memcpy(places->paths[code], path, length + 1);
+                places->count = code + 1;
+                free(path);
+            }
+            else if (target->files && sscanf(line, "progress %u", &code) == 1)
+            {
+                target->files->progress = code;
+                ++events;
+            }
             else if (target->files && !strcmp(line, "refresh"))
             {
                 files_refresh(target->files);
@@ -811,7 +829,11 @@ static int replay_events(
             }
             else if (!strcmp(line, "cancel"))
             {
-                if (target->picture)
+                if (target->files)
+                {
+                    files_pointer_cancel(target->files);
+                }
+                else if (target->picture)
                 {
                     viewer_cancel(target->picture);
                 }

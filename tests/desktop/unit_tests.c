@@ -1698,7 +1698,7 @@ static void test_files(gui_fontset* fonts)
     press_mod(&app, 111, 0);
     CHECK(tree.count == before);
     press_mod(&app, 111, 0);
-    CHECK(tree.count == before - 1 && !strncmp(app.message, "Deleted ", 8));
+    CHECK(tree.count == before - 1 && !strncmp(app.message, "Moved to Trash: ", 16));
     /* A new folder from the name field (F7); a slash is refused. */
     gui_set_text(app.name_entry, "archive");
     press_mod(&app, 65, 0);

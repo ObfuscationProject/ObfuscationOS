@@ -1192,6 +1192,8 @@ def main() -> int:
         run([str(tools["bin"] / "packages_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "calc_tests"), str(tools["fonts"])], log)
         run([sys.executable, str(ROOT / "tests/desktop/calc_decimal.py"), str(tools["bin"] / "calc_tests")], log)
+        run([sys.executable, str(ROOT / "tests/desktop/archive_tests.py"), str(tools["bin"] / "archive_tests")], log, cwd=out)
+        run([str(tools["bin"] / "files_operations_tests")], log, cwd=out)
         run([str(tools["bin"] / "files_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log, cwd=out)
         run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)

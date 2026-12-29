@@ -1,5 +1,5 @@
 /* The file manager's core (files.h). */
-#include "files.h"
+#include "view.h"
 
 #include <errno.h>
 
@@ -12,12 +12,16 @@
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #endif
 
-#define ROW 32
+int files_in_trash(files_app* app)
+{
+    return !strcmp(app->cwd, FILES_TRASH);
+}
 
-static int set_message(files_app* app, const char* message)
+int files_message(files_app* app, const char* message)
 {
     /* Any other text takes the question off the screen, and its answer with it. */
     app->confirm_delete = -1;
+    app->empty_question = 0;
     if (app->quit_after_write)
     {
         message = gui_text(
@@ -27,14 +31,6 @@ static int set_message(files_app* app, const char* message)
     }
     snprintf(app->message, sizeof(app->message), "%s", message);
     return gui_set_text(app->status, app->message);
-}
-
-int files_join(char* out, size_t capacity, const char* directory, const char* name)
-{
-    size_t length = strlen(directory);
-    const char* separator = length && directory[length - 1] == '/' ? "" : "/";
-    int used = snprintf(out, capacity, "%s%s%s", directory, separator, name);
-    return used < 0 || (size_t)used >= capacity ? -1 : 0;
 }
 
 /* Resolve "." and ".." by name, like Up does. */
@@ -71,7 +67,24 @@ static int compare(const void* left, const void* right)
     {
         return b->directory - a->directory;
     }
-    return strcmp(a->name, b->name);
+    int order = strcmp(a->name, b->name);
+    return order ? order : strcmp(a->record, b->record);
+}
+
+static int by_size(const void* left, const void* right)
+{
+    const files_entry *a = left, *b = right;
+    if (!a->directory && !b->directory && a->size != b->size)
+    {
+        return a->size > b->size ? -1 : 1;
+    }
+    return compare(a, b);
+}
+
+static int reverse(const void* left, const void* right)
+{
+    const files_entry *a = left, *b = right;
+    return a->directory == b->directory ? compare(b, a) : compare(a, b);
 }
 
 /* Nothing was begun and nothing is left to retry: no reason to keep the window. */
@@ -79,6 +92,11 @@ static int refused_cleanly(int error)
 {
     switch (error)
     {
+        case FILES_FOREIGN:
+        case ECANCELED:
+        case ESTALE:
+        case EFBIG:
+        case ELOOP:
         case EACCES:
         case EBUSY:
         case EEXIST:
@@ -103,7 +121,7 @@ static files_entry* selected(files_app* app)
     return index >= 0 && (size_t)index < app->count ? &app->entries[index] : NULL;
 }
 
-static void sync_name(files_app* app)
+void files_sync_name(files_app* app)
 {
     if (app->list->selected == app->last_selected)
     {
@@ -125,30 +143,65 @@ static void run_files(void* context)
     files_app* app = context;
     files_io* io = &app->io;
     files_request* r = &app->request;
-    switch (r->operation)
+    if (r->operation == FILES_LIST)
     {
-        case FILES_OPEN:
-            r->error = io->probe ? io->probe(r->from) : 0;
-            break;
-        case FILES_COPY:
-            r->error = io->copy(io->context, r->from, r->to);
-            break;
-        case FILES_RENAME:
-            r->error = io->rename(io->context, r->from, r->to);
-            break;
-        case FILES_MKDIR:
-            r->error = io->mkdir(io->context, r->to);
-            break;
-        case FILES_REMOVE:
-            r->error = io->remove(io->context, r->from, r->directory);
-            break;
-        case FILES_LIST:
-            r->list_error = io->list(io->context, r->cwd, &r->entries, &r->count);
-            if (!r->list_error && r->count)
+        if (io->places)
+        {
+            io->places(&r->places);
+        }
+        r->list_error = io->list(io->context, r->cwd, &r->entries, &r->count);
+        if (!r->list_error && r->count)
+        {
+            size_t used = 0;
+            for (size_t i = 0; i < r->count; i++)
             {
-                qsort(r->entries, r->count, sizeof(*r->entries), compare);
+                files_entry* e = r->entries + i;
+                if (e->name[0] != '.' || r->hidden || !strcmp(r->cwd, FILES_TRASH) || !strcmp(e->name, r->name))
+                {
+                    r->entries[used++] = *e;
+                }
             }
-            break;
+            r->count = used;
+            qsort(r->entries, r->count, sizeof(*r->entries), r->sort == 1 ? by_size : r->sort == 2 ? reverse : compare);
+        }
+    }
+    else if (r->operation == FILES_OPEN)
+    {
+        r->error = io->probe ? io->probe(r->from) : 0;
+        if (r->error == FILES_ARCHIVE && io->execute)
+        {
+            io->execute(r);
+            r->archived = !r->error;
+        }
+        if (atomic_load(&r->cancel))
+        {
+            r->error = ECANCELED;
+            r->archived = 0;
+        }
+    }
+    else if (r->operation == FILES_MKDIR)
+    {
+        r->error = io->mkdir(io->context, r->to);
+    }
+    else if (r->operation == FILES_COPY && io->copy)
+    {
+        r->error = io->copy(io->context, r->from, r->to);
+    }
+    else if (r->operation == FILES_RENAME && io->rename)
+    {
+        r->error = io->rename(io->context, r->from, r->to);
+    }
+    else if (r->operation == FILES_REMOVE && io->remove)
+    {
+        r->error = io->remove(io->context, r->from, r->directory);
+    }
+    else if (io->execute)
+    {
+        io->execute(r);
+    }
+    else
+    {
+        r->error = EOPNOTSUPP;
     }
 }
 
@@ -166,13 +219,20 @@ static void listed(void* context, int start_error)
             gui_text("Cannot start operation (errno %d)", "无法开始操作（错误 %d）"),
             start_error
         );
-        set_message(app, message);
+        files_message(app, message);
         return;
     }
     if (!r->refresh)
     {
         strcpy(app->cwd, r->cwd);
     }
+    if (r->places.count)
+    {
+        app->places = r->places;
+    }
+    files_controls(app);
+    app->generation++;
+    files_pointer_cancel(app);
     int error = r->list_error;
     files_entry* entries = r->entries;
     size_t count = r->count;
@@ -196,6 +256,28 @@ static void listed(void* context, int start_error)
         if ((size_t)app->list->top < app->count)
         {
             strcpy(top, app->entries[app->list->top].name);
+        }
+    }
+    if (r->automatic)
+    {
+        for (size_t i = 0; i < app->count; i++)
+        {
+            if (app->entries[i].selected && count)
+            {
+                files_entry* hit = bsearch(
+                    app->entries + i,
+                    entries,
+                    count,
+                    sizeof(*entries),
+                    r->sort == 1   ? by_size
+                    : r->sort == 2 ? reverse
+                                   : compare
+                );
+                if (hit)
+                {
+                    hit->selected = 1;
+                }
+            }
         }
     }
     free(app->entries);
@@ -237,7 +319,7 @@ static void listed(void* context, int start_error)
             }
         }
     }
-    int rows = (app->list->height - 4) / (gui_fontset_line_height(app->fonts) + 6);
+    int rows = files_page(app);
     if (rows < 1)
     {
         rows = 1;
@@ -263,18 +345,25 @@ static void listed(void* context, int start_error)
     {
         app->list->top = app->list->selected - rows + 1;
     }
+    if (app->icons)
+    {
+        files_show_cursor(app);
+    }
+    app->anchor = app->list->selected;
     app->confirm_delete = -1;
+    app->empty_question = 0;
     app->last_selected = app->list->selected;
     if (!preserve_name && !app->chosen[0] && !strcmp(app->name_before, app->name_entry->text))
     {
         app->last_selected = -2;
-        sync_name(app);
+        files_sync_name(app);
     }
     if (!r->automatic && !strcmp(app->path_before, app->path_entry->text))
     {
-        gui_set_text(app->path_entry, app->cwd);
+        gui_set_text(app->path_entry, files_in_trash(app) ? gui_text("Trash", "回收站") : app->cwd);
         app->path_entry->caret = app->path_entry->length;
     }
+    r->entries = NULL;
     if (error)
     {
         free(entries);
@@ -298,7 +387,7 @@ static void listed(void* context, int start_error)
                 error
             );
         }
-        set_message(app, message);
+        files_message(app, message);
     }
     else if (!r->refresh)
     {
@@ -308,7 +397,108 @@ static void listed(void* context, int start_error)
             count == 1 ? gui_text("%lu entry", "%lu 项") : gui_text("%lu entries", "%lu 项"),
             (unsigned long)count
         );
-        set_message(app, message);
+        files_message(app, message);
+    }
+}
+
+static void forget_restored(files_app* app, const files_request* r)
+{
+    size_t keep = 0;
+    for (size_t i = 0; i < app->histories; i++)
+    {
+        files_batch b = app->history[i];
+        if (b.trash)
+        {
+            size_t retained = 0;
+            for (size_t j = 0; j < b.count; j++)
+            {
+                int gone = r->operation == FILES_EMPTY && !r->error;
+                for (size_t k = 0; !gone && k < r->completed; k++)
+                {
+                    gone = !strcmp(b.steps[j].source.path, r->batch.steps[k].target);
+                }
+                if (!gone)
+                {
+                    b.steps[retained++] = b.steps[j];
+                }
+            }
+            b.count = retained;
+        }
+        if (b.count)
+        {
+            app->history[keep++] = b;
+        }
+        else
+        {
+            free(b.steps);
+        }
+    }
+    app->histories = keep;
+}
+
+static void remember(files_app* app)
+{
+    files_request* r = &app->request;
+    if (!r->undo && (r->operation == FILES_EMPTY || r->operation == FILES_RESTORE))
+    {
+        forget_restored(app, r);
+    }
+    if (r->undo)
+    {
+        if (r->error && r->error != ENOENT && r->error != ESTALE && r->next < r->batch.count)
+        {
+            r->batch.count -= r->next;
+            memmove(r->batch.steps, r->batch.steps + r->next, r->batch.count * sizeof(files_step));
+            app->history[app->histories++] = r->batch;
+            r->batch.steps = NULL;
+        }
+    }
+    else if (
+        r->completed && (r->operation == FILES_MOVE || r->operation == FILES_RENAME || r->operation == FILES_REMOVE)
+    )
+    {
+        if (app->histories == FILES_HISTORY)
+        {
+            free(app->history[0].steps);
+            memmove(app->history, app->history + 1, (--app->histories) * sizeof(files_batch));
+        }
+        r->batch.count = r->completed;
+        r->batch.trash = r->operation == FILES_REMOVE;
+        app->history[app->histories++] = r->batch;
+        r->batch.steps = NULL;
+    }
+    free(r->batch.steps);
+    r->batch.steps = NULL;
+}
+
+static const char* failure(int error)
+{
+    switch (error)
+    {
+        case FILES_FOREIGN:
+            return gui_text("This item belongs to another user. It cannot be removed.", "此项属于其他用户，无法移除。");
+        case ECANCELED:
+            return gui_text("Cancelled", "已取消");
+        case ESTALE:
+        case ENOENT:
+            return gui_text("The item changed or disappeared.", "此项已更改或消失。");
+        case ENOSPC:
+            return gui_text("There is not enough free space.", "可用空间不足。");
+        case EACCES:
+        case EPERM:
+        case EROFS:
+            return gui_text("Permission denied. Check the folder permissions.", "没有权限。请检查文件夹权限。");
+        case EFBIG:
+            return gui_text("The file or archive is too large.", "文件或压缩包过大。");
+        case EEXIST:
+            return gui_text("Destination already exists", "目标已存在");
+        case ENOTEMPTY:
+            return gui_text("The destination folder is not empty.", "目标文件夹不为空。");
+        case ELOOP:
+        case EOPNOTSUPP:
+            return gui_text("Cannot safely handle this link or file.", "无法安全处理此链接或文件。");
+        default:
+            return NULL;
     }
 }
 
@@ -317,53 +507,142 @@ static void changed(void* context, int start_error)
     files_app* app = context;
     files_request* r = &app->request;
     int closing = app->quit_after_write;
-    app->quit_after_write = app->pending = 0;
-    char message[FILES_PATH_MAX + 64];
+    app->pending = app->quit_after_write = 0;
     int error = start_error ? start_error : r->error;
+    r->error = error;
+    app->progress = 0;
+    if (error == EEXIST && !closing && !r->undo && app->io.execute
+        && (r->operation == FILES_COPY || r->operation == FILES_MOVE))
+    {
+        app->conflict = 1;
+        const char* path = r->batch.steps[r->next].target;
+        char message[512];
+        snprintf(
+            message,
+            sizeof(message),
+            gui_text("R replace, K keep both, S skip, A for all: %s", "R 替换，K 都保留，S 跳过，A 应用到全部：%s"),
+            strrchr(path, '/') ? strrchr(path, '/') + 1 : path
+        );
+        files_message(app, message);
+        files_controls(app);
+        return;
+    }
+    files_controls(app);
+    char message[512];
+    if (r->operation == FILES_INFO)
+    {
+        if (!error)
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Owner %lu   Permissions %04o   %llu bytes", "所有者 %lu   权限 %04o   %llu 字节"),
+                (unsigned long)r->info.st_uid,
+                (unsigned)r->info.st_mode & 07777,
+                (unsigned long long)r->bytes
+            );
+        }
+        else
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                "%s",
+                failure(error) ? failure(error) : gui_text("Cannot read properties", "无法读取属性")
+            );
+        }
+        files_message(app, message);
+        free(r->batch.steps);
+        r->batch.steps = NULL;
+        return;
+    }
     app->write_requested = 1;
-    app->write_error = error;
-    const char* done;
-    const char* refused;
+    app->write_error = error == ECANCELED ? 0 : error;
+    const char* done = gui_text("Created folder %s", "已新建文件夹 %s");
+    const char* refused = gui_text("Operation failed (errno %d)", "操作失败（错误 %d）");
     switch (r->operation)
     {
         case FILES_COPY:
             done = gui_text("Copied to %s", "已复制为 %s");
-            refused = gui_text("Copy failed (errno %d)", "复制失败（错误 %d）");
             break;
         case FILES_RENAME:
             done = gui_text("Renamed to %s", "已重命名为 %s");
             refused = gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
             break;
         case FILES_REMOVE:
-            done = gui_text("Deleted %s", "已删除 %s");
-            refused = gui_text("Delete failed (errno %d)", "删除失败（错误 %d）");
+            done = gui_text("Moved to Trash: %s", "已移入回收站：%s");
+            break;
+        case FILES_RESTORE:
+            done = gui_text("Restored %s", "已还原 %s");
+            break;
+        case FILES_EMPTY:
+            done = gui_text("Trash emptied", "回收站已清空");
+            break;
+        case FILES_MOVE:
+            done = gui_text("Moved to %s", "已移至 %s");
+            break;
+        case FILES_PACK:
+            done = gui_text("Created archive %s", "已创建压缩包 %s");
+            break;
+        case FILES_EXTRACT:
+            done = gui_text("Extracted to %s", "已解压到 %s");
             break;
         default:
-            done = gui_text("Created folder %s", "已新建文件夹 %s");
-            refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
             break;
     }
-    if (error == EEXIST)
+    if (error && failure(error))
     {
-        snprintf(message, sizeof(message), "%s", gui_text("Destination already exists", "目标已存在"));
+        snprintf(message, sizeof(message), "%s", failure(error));
     }
-    else if (error == EOPNOTSUPP && r->operation == FILES_RENAME)
+    else if (error == EINVAL && (r->operation == FILES_PACK || r->operation == FILES_EXTRACT))
     {
-        snprintf(message, sizeof(message), "%s", gui_text("Cannot rename this item safely", "无法安全重命名此项"));
+        snprintf(message, sizeof(message), "%s", gui_text("Invalid or unsafe archive.", "压缩包无效或不安全。"));
     }
     else if (error)
     {
         snprintf(message, sizeof(message), refused, error);
     }
+    else if (r->undo)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("Undone", "已撤销"));
+    }
+    else if ((r->batch.count > 1 && r->operation != FILES_PACK) || r->choice == FILES_SKIP || r->next > r->completed)
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            gui_text("%lu completed, %lu skipped", "完成 %lu 项，跳过 %lu 项"),
+            (unsigned long)r->completed,
+            (unsigned long)(r->next - r->completed)
+        );
+    }
     else
     {
         snprintf(message, sizeof(message), done, r->name);
     }
-    set_message(app, message);
+    if (error && r->completed)
+    {
+        size_t n = strlen(message);
+        snprintf(
+            message + n,
+            sizeof(message) - n,
+            gui_text(" (%lu completed)", "（已完成 %lu 项）"),
+            (unsigned long)r->completed
+        );
+    }
+    files_message(app, message);
+    remember(app);
     if (closing)
     {
-        app->quit = !error;
+        app->quit = !app->write_error;
         return;
+    }
+    if (!error && r->pasting && app->cut && r->completed == r->next)
+    {
+        free(app->clipboard);
+        app->clipboard = NULL;
+        app->clip_count = 0;
+        app->cut = 0;
     }
     if (error || r->operation == FILES_REMOVE)
     {
@@ -379,10 +658,130 @@ static void changed(void* context, int start_error)
     gui_io_submit(app->io.queue, (gui_io_work){run_files, listed, app});
 }
 
+void files_choose(files_app* app, int choice)
+{
+    if (!app->conflict)
+    {
+        return;
+    }
+    files_request* r = &app->request;
+    app->conflict = 0;
+    if (!choice)
+    {
+        app->all = 0;
+        changed(app, ECANCELED);
+        return;
+    }
+    if (choice == FILES_SKIP)
+    {
+        ++r->next;
+        r->error = 0;
+    }
+    r->choice = choice == FILES_SKIP && !app->all ? FILES_ASK : choice;
+    r->all = app->all;
+    app->all = 0;
+    app->pending = 1;
+    files_controls(app);
+    files_message(app, gui_text("Working...", "正在处理…"));
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, changed, app});
+}
+
+static void opened(void* context, int start_error)
+{
+    files_app* app = context;
+    files_request* r = &app->request;
+    app->pending = 0;
+    app->progress = 0;
+    char message[512];
+    if (!start_error && r->archived)
+    {
+        gui_list_clear(app->preview);
+        for (size_t i = 0; i < r->preview.count; i++)
+        {
+            arc_entry* e = r->preview.entries + i;
+            char row[ARC_PATH + 48];
+            snprintf(row, sizeof(row), e->directory ? "%s/" : "%s   %lu B", e->name, (unsigned long)e->size);
+            if (gui_list_add(app->preview, row))
+            {
+                start_error = ENOMEM;
+                break;
+            }
+        }
+        if (!start_error)
+        {
+            app->archive_source = r->batch.steps->source;
+            app->preview->visible = 1;
+            app->list->visible = 0;
+            gui_focus(&app->ui, app->preview);
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("%lu entries   F9 extracts, Esc returns", "%lu 项   F9 解压，Esc 返回"),
+                (unsigned long)r->preview.count
+            );
+        }
+    }
+    else if (!start_error)
+    {
+        int result = app->io.open ? app->io.open(app->io.context, r->from) : r->error;
+        if (result == ENOTSUP)
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                "%s",
+                gui_text("Neither text nor a supported picture", "不是文本或支持的图片")
+            );
+        }
+        else if (result > 0)
+        {
+            const char* why = failure(result);
+            if (result == EINVAL)
+            {
+                why = gui_text("Invalid or unsafe archive.", "压缩包无效或不安全。");
+            }
+            if (why)
+            {
+                snprintf(message, sizeof(message), "%s", why);
+            }
+            else
+            {
+                snprintf(
+                    message,
+                    sizeof(message),
+                    gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"),
+                    result
+                );
+            }
+        }
+        else
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
+                                        : gui_text("Opened %s in the editor", "已在编辑器中打开 %s"),
+                r->name
+            );
+        }
+    }
+    if (start_error)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("Cannot open file", "无法打开文件"));
+    }
+    arc_free(&r->preview);
+    free(r->batch.steps);
+    r->batch.steps = NULL;
+    files_controls(app);
+    files_message(app, message);
+}
+
 static void start(files_app* app, enum files_operation operation, const char* directory)
 {
     files_request* r = &app->request;
     r->operation = operation;
+    r->sort = app->sort;
+    r->hidden = app->hidden;
     snprintf(r->cwd, sizeof(r->cwd), "%s", directory);
     snprintf(app->name_before, sizeof(app->name_before), "%s", app->name_entry->text);
     snprintf(app->path_before, sizeof(app->path_before), "%s", app->path_entry->text);
@@ -390,20 +789,31 @@ static void start(files_app* app, enum files_operation operation, const char* di
     app->last_selected = app->list->selected;
     app->pending = 1;
     app->confirm_delete = -1;
+    app->empty_question = 0;
+    files_controls(app);
     if (operation == FILES_LIST && app->io.watch)
     {
         app->io.watch(app->io.context, r->cwd);
     }
     if (!r->automatic && app->io.queue.submit)
     {
-        set_message(app, gui_text("Working...", "正在处理…"));
+        files_message(app, gui_text("Working...", "正在处理…"));
     }
-    gui_io_submit(app->io.queue, (gui_io_work){run_files, operation == FILES_LIST ? listed : changed, app});
+    gui_io_submit(
+        app->io.queue,
+        (gui_io_work){
+            run_files,
+            operation == FILES_LIST   ? listed
+            : operation == FILES_OPEN ? opened
+                                      : changed,
+            app
+        }
+    );
 }
 
 void files_refresh(files_app* app)
 {
-    if (!app->pending)
+    if (!app->pending && !app->conflict && !app->preview->visible)
     {
         app->request = (files_request){.automatic = 1};
         start(app, FILES_LIST, app->cwd);
@@ -417,292 +827,484 @@ void files_chdir(files_app* app, const char* path)
 
 void files_reveal(files_app* app, const char* path, const char* name)
 {
-    if (!app->pending)
+    if (app->pending || app->conflict)
     {
-        app->request = (files_request){0};
-        if (name && strlen(name) < sizeof(app->request.name))
-        {
-            strcpy(app->request.name, name);
-        }
-        char clean[FILES_PATH_MAX];
-        if (path && *path == '/' && strlen(path) < sizeof(clean))
-        {
-            strcpy(clean, path);
-            clean_path(clean);
-            path = clean;
-        }
-        start(app, FILES_LIST, path && *path ? path : "/");
+        return;
     }
+    if (path && strlen(path) >= FILES_PATH_MAX)
+    {
+        files_message(app, gui_text("Path too long", "路径太长"));
+        return;
+    }
+    files_hide_preview(app);
+    app->request = (files_request){0};
+    if (name && strlen(name) < sizeof(app->request.name))
+    {
+        strcpy(app->request.name, name);
+    }
+    char clean[FILES_PATH_MAX];
+    if (path && *path == '/')
+    {
+        strcpy(clean, path);
+        clean_path(clean);
+        path = clean;
+    }
+    start(app, FILES_LIST, path && *path ? path : "/");
 }
 
 static void go_up(files_app* app)
 {
+    if (app->preview->visible)
+    {
+        files_hide_preview(app);
+        return;
+    }
+    if (files_in_trash(app))
+    {
+        files_chdir(app, app->places.paths[0]);
+        return;
+    }
     char parent[FILES_PATH_MAX];
-    snprintf(parent, sizeof(parent), "%s", app->cwd);
+    strcpy(parent, app->cwd);
     char* slash = strrchr(parent, '/');
     if (!slash || (slash == parent && !parent[1]))
     {
         return;
     }
-    if (slash == parent)
-    {
-        parent[1] = 0;
-    }
-    else
-    {
-        *slash = 0;
-    }
+    slash[slash == parent] = 0;
     files_chdir(app, parent);
 }
 
-static void opened(void* context, int start_error)
+static int item_path(files_app* app, files_entry* entry, file_path* out)
 {
-    files_app* app = context;
-    files_request* r = &app->request;
-    app->pending = 0;
-    int result = start_error ? start_error : app->io.open(app->io.context, r->from);
-    char message[FILES_NAME_MAX + 64];
-    if (result == ENOTSUP)
+    out->device = entry->device;
+    out->inode = entry->inode;
+    if (files_in_trash(app))
     {
-        set_message(app, gui_text("Neither text nor a supported picture", "不是文本或支持的图片"));
-        return;
+        strcpy(out->path, entry->record);
+        return 0;
     }
-    if (result > 0)
+    return files_join(out->path, sizeof(out->path), app->cwd, entry->name) ? ENAMETOOLONG : 0;
+}
+
+static size_t marked(files_app* app)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < app->count; i++)
     {
-        snprintf(message, sizeof(message), gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"), result);
+        count += app->entries[i].selected;
+    }
+    return count;
+}
+
+static int collect(files_app* app, files_batch* batch, int single)
+{
+    size_t count = single ? 0 : marked(app);
+    if (!selected(app))
+    {
+        return ENOENT;
+    }
+    batch->steps = calloc(count ? count : 1, sizeof(files_step));
+    if (!batch->steps)
+    {
+        return ENOMEM;
+    }
+    for (size_t i = 0; i < app->count; i++)
+    {
+        if (count ? !app->entries[i].selected : i != (size_t)app->list->selected)
+        {
+            continue;
+        }
+        if (item_path(app, app->entries + i, &batch->steps[batch->count++].source))
+        {
+            return ENAMETOOLONG;
+        }
+    }
+    return 0;
+}
+
+static int destination(files_app* app, const char* name, char* path)
+{
+    if (!name || !*name)
+    {
+        return EINVAL;
+    }
+    if (*name == '/')
+    {
+        if (strlen(name) >= FILES_PATH_MAX)
+        {
+            return ENAMETOOLONG;
+        }
+        strcpy(path, name);
+    }
+    else if (files_join(path, FILES_PATH_MAX, app->cwd, name))
+    {
+        return ENAMETOOLONG;
+    }
+    if (path[0] == '/')
+    {
+        clean_path(path);
+    }
+    return 0;
+}
+
+static const char* last_part(const char* path)
+{
+    const char* sep = strrchr(path, '/');
+    return sep ? sep + 1 : path;
+}
+
+static int build_request(files_app* app, int command, const char* drop)
+{
+    files_request* r = &app->request;
+    files_entry* entry = selected(app);
+    const char* name = app->name_entry->text;
+    if (command == UNDO)
+    {
+        if (!app->histories)
+        {
+            return ENODATA;
+        }
+        r->batch = app->history[--app->histories];
+        r->operation = r->batch.trash ? FILES_RESTORE : FILES_MOVE;
+        r->undo = 1;
+        return 0;
+    }
+    if (command == EMPTY)
+    {
+        r->operation = FILES_EMPTY;
+        return 0;
+    }
+    if (command == FOLDER || command == RENAME)
+    {
+        if (!*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, ".."))
+        {
+            return EINVAL;
+        }
+        if (strlen(name) >= FILES_NAME_MAX)
+        {
+            return ENAMETOOLONG;
+        }
+    }
+    if (command == FOLDER)
+    {
+        r->operation = FILES_MKDIR;
+        strcpy(r->name, name);
+        return destination(app, name, r->to);
+    }
+    if (command == PASTE)
+    {
+        if (!app->clip_count)
+        {
+            return ENODATA;
+        }
+        r->pasting = 1;
+        r->batch.steps = calloc(app->clip_count, sizeof(files_step));
+        if (!r->batch.steps)
+        {
+            return ENOMEM;
+        }
+        r->batch.count = app->clip_count;
+        for (size_t i = 0; i < r->batch.count; i++)
+        {
+            r->batch.steps[i].source = app->clipboard[i];
+        }
+        drop = app->cwd;
+        command = app->cut ? MOVE : COPY;
     }
     else
     {
-        const char* format = result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
-                                                     : gui_text("Opened %s in the editor", "已在编辑器中打开 %s");
-        snprintf(message, sizeof(message), format, r->name);
+        int error =
+            collect(app, &r->batch, command == INFO || command == OPEN || command == EXTRACT || command == RENAME);
+        if (error)
+        {
+            return error;
+        }
+        r->directory = entry->directory;
+        strcpy(r->name, entry->name);
     }
-    set_message(app, message);
+    files_step* steps = r->batch.steps;
+    strcpy(r->from, steps[0].source.path);
+    if (command == CUT || command == REMEMBER)
+    {
+        file_path* clip = calloc(r->batch.count, sizeof(*clip));
+        if (!clip)
+        {
+            return ENOMEM;
+        }
+        for (size_t i = 0; i < r->batch.count; i++)
+        {
+            clip[i] = steps[i].source;
+        }
+        free(app->clipboard);
+        app->clipboard = clip;
+        app->clip_count = r->batch.count;
+        app->cut = command == CUT;
+        return 0;
+    }
+    if (command == OPEN)
+    {
+        r->operation = FILES_OPEN;
+        return 0;
+    }
+    if (command == INFO)
+    {
+        r->operation = FILES_INFO;
+        return 0;
+    }
+    if (command == TRASH || command == RESTORE)
+    {
+        r->operation = command == TRASH ? FILES_REMOVE : FILES_RESTORE;
+        return 0;
+    }
+    char automatic[FILES_NAME_MAX + 16];
+    if (command == EXTRACT)
+    {
+        r->operation = FILES_EXTRACT;
+        if (app->preview->visible)
+        {
+            steps[0].source = app->archive_source;
+        }
+        if (!*name || !strcmp(name, entry->name))
+        {
+            snprintf(automatic, sizeof(automatic), "%s.out", entry->name);
+            name = automatic;
+        }
+    }
+    else if (command == PACK)
+    {
+        r->operation = FILES_PACK;
+        if (!*name || !strcmp(name, entry->name))
+        {
+            snprintf(automatic, sizeof(automatic), "%s.zip", entry->name);
+            name = automatic;
+        }
+        size_t n = strlen(name);
+        if (n >= 7 && !strcmp(name + n - 7, ".tar.gz"))
+        {
+            r->format = ARC_GZIP;
+        }
+        else if (n >= 4 && !strcmp(name + n - 4, ".tar"))
+        {
+            r->format = ARC_TAR;
+        }
+        else if (n >= 4 && !strcmp(name + n - 4, ".zip"))
+        {
+            r->format = (app->mods & GUI_MOD_SHIFT) ? ARC_STORE : ARC_ZIP;
+        }
+        else
+        {
+            return ENOEXEC;
+        }
+    }
+    else
+    {
+        r->operation = command == MOVE ? FILES_MOVE : command == RENAME ? FILES_RENAME : FILES_COPY;
+    }
+    char target[FILES_PATH_MAX];
+    int folder =
+        drop
+        || ((command == COPY || command == MOVE) && (r->batch.count > 1 || (*name && name[strlen(name) - 1] == '/')));
+    if (!drop && entry && !strcmp(name, entry->name) && (command == COPY || command == MOVE || command == RENAME))
+    {
+        return EALREADY;
+    }
+    int error = destination(app, drop ? drop : name, target);
+    if (error)
+    {
+        return error;
+    }
+    for (size_t i = 0; i < r->batch.count; i++)
+    {
+        if (folder)
+        {
+            if (files_join(steps[i].target, sizeof(steps[i].target), target, last_part(steps[i].source.path)))
+            {
+                return ENAMETOOLONG;
+            }
+        }
+        else
+        {
+            strcpy(steps[i].target, target);
+        }
+    }
+    strcpy(r->to, steps[0].target);
+    if (strlen(last_part(r->to)) >= FILES_NAME_MAX)
+    {
+        return ENAMETOOLONG;
+    }
+    strcpy(r->name, last_part(r->to));
+    return 0;
 }
 
-static void open_selected(files_app* app)
+void files_drop(files_app* app, int command, const char* drop)
 {
-    if (app->pending)
+    if (app->pending || app->conflict)
     {
         return;
     }
-    files_entry* entry = selected(app);
-    char path[FILES_PATH_MAX];
-    if (!entry)
+    if (files_in_trash(app) && command != RESTORE && command != EMPTY && command != UNDO)
     {
-        set_message(app, gui_text("Nothing selected", "没有选中任何项"));
         return;
     }
-    if (files_join(path, sizeof(path), app->cwd, entry->name))
-    {
-        set_message(app, gui_text("Path too long", "路径太长"));
-        return;
-    }
-    if (entry->directory)
-    {
-        files_chdir(app, path);
-        return;
-    }
-    app->request = (files_request){.operation = FILES_OPEN};
-    strcpy(app->request.from, path);
-    strcpy(app->request.name, entry->name);
-    app->pending = 1;
-    gui_io_submit(app->io.queue, (gui_io_work){run_files, opened, app});
-}
-
-/* Copy, rename or make a folder to the name field's text. */
-static void to_name(files_app* app, enum files_operation operation)
-{
-    if (app->pending)
+    if (app->preview->visible && command != EXTRACT)
     {
         return;
     }
     app->request = (files_request){0};
     files_request* r = &app->request;
-    const char* target_name = app->name_entry->text;
-    files_entry* entry = selected(app);
-    if (!*target_name || strchr(target_name, '/'))
+    int error = build_request(app, command, drop);
+    if (error || command == REMEMBER || command == CUT)
     {
-        set_message(app, gui_text("Type a name (without /) in the name field", "请先在名称栏输入名称（不含 /）"));
-        return;
-    }
-    if (files_join(r->to, sizeof(r->to), app->cwd, target_name))
-    {
-        set_message(app, gui_text("Path too long", "路径太长"));
-        return;
-    }
-    if (operation != FILES_MKDIR)
-    {
-        if (!entry || files_join(r->from, sizeof(r->from), app->cwd, entry->name))
+        free(r->batch.steps);
+        r->batch.steps = NULL;
+        const char* reason = gui_text("Nothing selected", "没有选中任何项");
+        if (error == EINVAL)
         {
-            set_message(app, gui_text("Select a file first", "请先选中一个文件"));
-            return;
+            reason = gui_text("Type a name (without /) in the name field", "请先在名称栏输入名称（不含 /）");
         }
-        if (!strcmp(entry->name, target_name))
+        if (error == ENAMETOOLONG)
         {
-            set_message(app, gui_text("The new name is the same", "新名称和原来一样"));
-            return;
+            reason = gui_text("Path too long", "路径太长");
         }
-        if (operation == FILES_COPY && entry->directory)
+        if (error == EALREADY)
         {
-            set_message(app, gui_text("Folders are not copied", "不能复制文件夹"));
-            return;
+            reason = gui_text("The new name is the same", "新名称和原来一样");
         }
-    }
-    snprintf(r->name, sizeof(r->name), "%s", target_name);
-    start(app, operation, app->cwd);
-}
-
-static void delete_selected(files_app* app)
-{
-    if (app->pending)
-    {
+        if (error == ENOMEM)
+        {
+            reason = gui_text("Not enough memory", "内存不足");
+        }
+        if (error == ENOEXEC)
+        {
+            reason = gui_text("Use a .zip, .tar or .tar.gz name", "请输入以 .zip、.tar 或 .tar.gz 结尾的名称");
+        }
+        if (error == ENODATA)
+        {
+            reason = command == UNDO ? gui_text("Nothing to undo", "没有可撤销的操作")
+                                     : gui_text("Copy or cut files first", "请先复制或剪切文件");
+        }
+        if (!error)
+        {
+            reason = command == CUT ? gui_text("Ctrl+V moves into the current folder", "按 Ctrl+V 移至当前文件夹")
+                                    : gui_text("Ctrl+V copies into the current folder", "按 Ctrl+V 复制到当前文件夹");
+        }
+        files_message(app, reason);
         return;
     }
-    files_entry* entry = selected(app);
-    char message[FILES_PATH_MAX + 64];
-    if (!entry)
+    if (r->operation == FILES_OPEN && r->directory)
     {
-        set_message(app, gui_text("Nothing selected", "没有选中任何项"));
-        return;
-    }
-    if (app->confirm_delete != app->list->selected)
-    {
-        snprintf(
-            message,
-            sizeof(message),
-            gui_text("Delete %s? Press Delete again", "删除 %s？再按一次“删除”"),
-            entry->name
-        );
-        /* Only a question that is on the screen is answered. */
-        app->confirm_delete = set_message(app, message) ? -1 : app->list->selected;
-        return;
-    }
-    app->confirm_delete = -1;
-    app->request = (files_request){.directory = entry->directory};
-    files_request* r = &app->request;
-    if (files_join(r->from, sizeof(r->from), app->cwd, entry->name))
-    {
-        set_message(app, gui_text("Path too long", "路径太长"));
-        return;
-    }
-    strcpy(r->name, entry->name);
-    start(app, FILES_REMOVE, app->cwd);
-}
-
-static void list_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    open_selected(user);
-}
-
-static void path_action(gui_widget* widget, int index, void* user)
-{
-    (void)index;
-    files_app* app = user;
-    char path[FILES_PATH_MAX];
-    if (!*widget->text || widget->text[0] == '/')
-    {
-        files_chdir(app, widget->text);
-    }
-    else if (files_join(path, sizeof(path), app->cwd, widget->text))
-    {
-        set_message(app, gui_text("Path too long", "路径太长"));
-    }
-    else
-    {
+        char path[FILES_PATH_MAX];
+        strcpy(path, r->from);
+        free(r->batch.steps);
+        r->batch.steps = NULL;
         files_chdir(app, path);
+        return;
     }
+    files_hide_preview(app);
+    start(app, r->operation, app->cwd);
 }
 
-static void up_action(gui_widget* widget, int index, void* user)
+void files_command(files_app* app, int command)
 {
-    (void)widget, (void)index;
-    go_up(user);
-}
-
-static void open_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    open_selected(user);
-}
-
-static void copy_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    to_name(user, FILES_COPY);
-}
-
-static void rename_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    to_name(user, FILES_RENAME);
-}
-
-static void folder_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    to_name(user, FILES_MKDIR);
-}
-
-static void delete_action(gui_widget* widget, int index, void* user)
-{
-    (void)widget, (void)index;
-    files_app* app = user;
-    /* A click asks once and deletes on the second click. */
-    delete_selected(app);
-}
-
-int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const files_io* io, int width, int height)
-{
-    memset(app, 0, sizeof(*app));
-    app->fonts = fonts;
-    app->chrome = chrome;
-    app->io = *io;
-    app->width = width;
-    app->height = height;
-    app->confirm_delete = -1;
-    app->last_selected = -2;
-    gui_ui_init(&app->ui, fonts);
-    app->ui.bold = chrome ? chrome->title : NULL;
-    gui_ui* ui = &app->ui;
-    /* Inside the chrome: the path row, the list, the action row and the
-     * status bar, on the 4 px grid with 8 px gaps (theme.h). */
-    const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
-    const int actions = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - 26;
-    app->up_button = gui_button(ui, left, top, 48, 26, gui_text("Up", "上级"), up_action, app);
-    app->path_entry = gui_entry(ui, left + 56, top, right - left - 56, 26, "", path_action, app);
-    app->list = gui_list(ui, left, top + 34, right - left, actions - 8 - (top + 34), list_action, app);
-    app->name_entry = gui_entry(ui, left, actions, 180, 26, "", NULL, app);
-    int x = left + 188, step = (right - x + 6) / 5, w = step - 6;
-    app->open_button = gui_button(ui, x, actions, w, 26, gui_text("Open", "打开"), open_action, app);
-    app->copy_button = gui_button(ui, x + step, actions, w, 26, gui_text("Copy", "复制"), copy_action, app);
-    app->rename_button = gui_button(ui, x + 2 * step, actions, w, 26, gui_text("Rename", "重命名"), rename_action, app);
-    app->delete_button = gui_button(ui, x + 3 * step, actions, w, 26, gui_text("Delete", "删除"), delete_action, app);
-    app->folder_button = gui_button(ui, x + 4 * step, actions, w, 26, gui_text("Folder", "文件夹"), folder_action, app);
-    app->status =
-        gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
-    if (!app->up_button || !app->path_entry || !app->list || !app->name_entry || !app->open_button || !app->copy_button
-        || !app->rename_button || !app->delete_button || !app->folder_button || !app->status)
+    if (command == CANCEL)
     {
-        return -1;
+        if (app->conflict)
+        {
+            files_choose(app, 0);
+        }
+        else if (app->pending && app->request.operation != FILES_LIST)
+        {
+            atomic_store(&app->request.cancel, 1);
+            files_message(app, gui_text("Cancelling...", "正在取消…"));
+        }
+        return;
     }
-    app->open_button->primary = 1;
-    app->status->visible = 0; /* drawn in the status bar */
-    gui_focus(ui, app->list);
-    return 0;
-}
-
-void files_free(files_app* app)
-{
-    gui_ui_free(&app->ui);
-    free(app->entries);
-    app->entries = NULL;
+    if (app->pending || app->conflict)
+    {
+        return;
+    }
+    if (command == UP)
+    {
+        go_up(app);
+        return;
+    }
+    if (app->preview->visible && command != EXTRACT)
+    {
+        return;
+    }
+    if (command == VIEW)
+    {
+        app->icons = !app->icons;
+        files_controls(app);
+        files_show_cursor(app);
+        app->ui.dirty = 1;
+        return;
+    }
+    if (command == SORT || command == HIDDEN)
+    {
+        if (command == SORT)
+        {
+            app->sort = (app->sort + 1) % 3;
+        }
+        else
+        {
+            app->hidden = !app->hidden;
+        }
+        files_refresh(app);
+        return;
+    }
+    if (files_in_trash(app))
+    {
+        if (command == OPEN)
+        {
+            command = RESTORE;
+        }
+        if (command == TRASH)
+        {
+            command = EMPTY;
+        }
+        if (command == EMPTY && !app->empty_question)
+        {
+            app->empty_question = !files_message(
+                app,
+                gui_text("Permanently empty Trash? Press Delete again.", "永久清空回收站？请再按一次删除键。")
+            );
+            return;
+        }
+    }
+    else if (command == TRASH && selected(app) && app->confirm_delete != app->list->selected)
+    {
+        char message[512];
+        size_t count = marked(app);
+        if (count > 1)
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Trash %lu items? Press Delete again", "将 %lu 项移入回收站？再按一次删除键"),
+                (unsigned long)count
+            );
+        }
+        else
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Move to Trash? Press Delete again: %s", "移入回收站？再按一次删除键：%s"),
+                selected(app)->name
+            );
+        }
+        app->confirm_delete = files_message(app, message) ? -1 : app->list->selected;
+        return;
+    }
+    files_drop(app, command, NULL);
 }
 
 int files_writing(const files_app* app)
 {
-    return app->pending && app->request.operation != FILES_LIST && app->request.operation != FILES_OPEN;
+    return app->pending && app->request.operation != FILES_LIST && app->request.operation != FILES_OPEN
+           && app->request.operation != FILES_INFO;
 }
 
 void files_request_quit(files_app* app)
@@ -710,12 +1312,12 @@ void files_request_quit(files_app* app)
     if (files_writing(app))
     {
         app->quit_after_write = 1;
-        set_message(app, "");
+        files_message(app, "");
         return;
     }
     if (app->write_error && !refused_cleanly(app->write_error))
     {
-        set_message(
+        files_message(
             app,
             gui_text("Write failed. Retry or Ctrl+Shift+Q to quit", "写入失败。请重试或按 Ctrl+Shift+Q 退出")
         );
@@ -724,133 +1326,19 @@ void files_request_quit(files_app* app)
     app->quit = 1;
 }
 
-void files_key(files_app* app, const gui_key* key)
+void files_free(files_app* app)
 {
-    if (!key->pressed)
+    gui_ui_free(&app->ui);
+    free(app->entries);
+    app->entries = NULL;
+    if (!app->pending)
     {
-        return;
+        free(app->request.batch.steps);
     }
-    gui_widget* focused = gui_focused(&app->ui);
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR)
+    free(app->clipboard);
+    for (size_t i = 0; i < app->histories; i++)
     {
-        switch (key->utf8[0])
-        {
-            case 'q':
-            case 'Q':
-                if (key->pressed == 1)
-                {
-                    if ((app->quit_after_write || app->write_error) && (key->mods & GUI_MOD_SHIFT))
-                    {
-                        app->force_quit = app->quit = 1;
-                        return;
-                    }
-                    files_request_quit(app);
-                }
-                return;
-            case 'l':
-            case 'L':
-                gui_focus(&app->ui, app->path_entry);
-                return;
-            case 'n':
-            case 'N':
-                gui_focus(&app->ui, app->name_entry);
-                return;
-            default:
-                break;
-        }
+        free(app->history[i].steps);
     }
-    /* A held Delete must not confirm itself, a held Backspace not climb to /. */
-    if (key->pressed == 2 && focused == app->list && (key->sym == GUI_KEY_DELETE || key->sym == GUI_KEY_BACKSPACE))
-    {
-        return;
-    }
-    switch (key->sym)
-    {
-        case GUI_KEY_F2:
-            to_name(app, FILES_RENAME);
-            return;
-        case GUI_KEY_F5:
-            to_name(app, FILES_COPY);
-            return;
-        case GUI_KEY_F7:
-            to_name(app, FILES_MKDIR);
-            return;
-        case GUI_KEY_ESCAPE:
-            if (app->quit_after_write)
-            {
-                app->quit_after_write = 0;
-                set_message(app, gui_text("Working...", "正在处理…"));
-                return;
-            }
-            if (app->confirm_delete >= 0)
-            {
-                set_message(app, "");
-            }
-            gui_focus(&app->ui, app->list);
-            return;
-        case GUI_KEY_DELETE:
-            if (focused == app->list)
-            {
-                delete_selected(app);
-                return;
-            }
-            break;
-        case GUI_KEY_BACKSPACE:
-            if (focused == app->list)
-            {
-                go_up(app);
-                return;
-            }
-            break;
-        default:
-            break;
-    }
-    if (gui_ui_key(&app->ui, key) < 0)
-    {
-        app->confirm_delete = -1;
-        set_message(app, gui_text("Copy failed", "复制失败"));
-    }
-    sync_name(app);
-}
-
-void files_pointer_button(files_app* app, int x, int y, unsigned button, int pressed)
-{
-    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE)
-    {
-        files_request_quit(app);
-        return;
-    }
-    gui_ui_pointer_button(&app->ui, x, y, button, pressed);
-    sync_name(app);
-}
-
-void files_pointer_motion(files_app* app, int x, int y)
-{
-    gui_ui_pointer_motion(&app->ui, x, y);
-}
-
-void files_paste(files_app* app, const char* text, size_t length)
-{
-    gui_ui_paste(&app->ui, text, length);
-}
-
-void files_text_edit(files_app* app, const gui_text_edit* edit)
-{
-    gui_ui_text_edit(&app->ui, edit);
-}
-
-void files_wheel(files_app* app, int x, int y, int steps)
-{
-    gui_ui_wheel(&app->ui, x, y, steps);
-}
-
-void files_draw(files_app* app, gui_canvas* canvas)
-{
-    gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    gui_ui_draw(&app->ui, canvas);
-    gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
-    if (app->chrome)
-    {
-        gui_chrome_draw(app->chrome, canvas, app->width, app->height, app->cwd);
-    }
+    free(app->cache);
 }

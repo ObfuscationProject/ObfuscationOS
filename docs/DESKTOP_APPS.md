@@ -71,7 +71,9 @@ directory so that replacing the file does not lose the watch. Failure to
 create or register a watch is silent. Applications keep their manual
 operations and the shell can still check periodically.
 
-Editor, Files, Picture Viewer and Logs each allow one filesystem request at a time.
+Editor, Files, Picture Viewer and Logs each allow one main filesystem
+request at a time. Files also permits one background thumbnail decode.
+If it cannot start that worker, the generic icon stays in place.
 A musl thread works on a snapshot and closes a pipe when it finishes.
 Both window backends watch the pipe with `gui_window_watch`. Only the
 window thread installs a result or changes widgets. The first frame,
@@ -570,31 +572,76 @@ keys it does not use go back.
 ## wlfiles (apps/gui/files)
 
 `wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] [--select NAME] [DIRECTORY]`,
-560x420: a path field with Up, the directory as a list (folders first, then
-names in byte order, file sizes), a name field and Open, Copy, Rename,
-Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
-navigates, a picture starts `wlviewer FILE` and a text `wledit FILE` as
-another client of the same compositor), Backspace goes to the parent, F5 copies the selection to the
-name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
-on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
-Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
-`gui_durable_create`. Copy and Rename refuse links and occupied destinations.
-Rename asks the kernel for a rename that refuses an occupied name
-(`renameat2` with `RENAME_NOREPLACE`). A kernel without it refuses to
-rename folders; a regular file is linked to the new name, the directory
-synced, the old name dropped if it still is the same file, and the directory
-synced again. Interruption can leave both names. Files reports errors for files on filesystems without hard links. Delete and mkdir take
-the same directory lock as the writers and sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
-The follow-up listing runs separately when staying open. A failed refresh
+with a 560 by 420 content area. Native windows and Wayland build the same
+application. The [launcher guide](RUNNING_THE_DESKTOP.md#quick-guide) lists
+the keyboard commands in both desktop languages.
+
+The sidebar contains Home, Trash, the root disk, existing local places
+under Home, mount directories and local disks reported in /proc/mounts.
+Tab visits controls, the arrows move the cursor and Enter opens an item.
+Ctrl+1 selects the list, Ctrl+2 the icon grid. The grid requests visible
+pictures on a separate worker. It caches up to 32 thumbnails of at most
+48 by 48 pixels, including failed probes, and discards stale results when
+the listing changes. Ctrl+S cycles between bytewise name order, largest
+file first and reverse name order. Folders come first. Ctrl+H toggles dot
+files. Ctrl+I reports the numeric owner, octal permissions and total file
+bytes under the cursor, without following links.
+
+Shift extends selection, Ctrl+click toggles items and Ctrl+A selects all.
+Ctrl+arrows move the cursor independently and Space marks items.
+Double-click opens. Drag to a folder, Up or a sidebar place to move.
+Holding Ctrl at drop copies. Both window backends expose text clipboards
+only. The file selection for Ctrl+C, Ctrl+X and Ctrl+V stays in the
+current window and carries source paths and file identities.
+
+Ctrl+N focuses the name field. F2 renames, F7 makes a folder and F5 and
+F6 copy and move. A single target may be a new path. End an existing
+folder path with / to keep the name. A multiple selection takes a folder.
+Choose Replace, Keep both or Skip when a name exists, optionally for all
+remaining conflicts. The progress bar tracks the current phase. Esc
+requests cancellation. Already completed items stay in place. Ctrl+Z
+reverses up to 16 recent rename, move and Trash batches in the window.
+Undo refuses a changed identity or an occupied old path. Replacing a
+regular file discards its previous contents. Replacing a nonempty folder
+moves the previous folder to Trash first.
+
+Delete asks before moving the selection into a private mode 0700
+`$HOME/.Trash-UID` directory. Each item gets a unique directory with
+its original absolute path synced before the move. Trashing or purging
+a tree checks ownership throughout, including for root. Ctrl+T opens
+Trash. Enter restores to the recorded path without overwriting another
+item. Empty asks for a second activation before removing the contents.
+Missing parents and occupied names leave the item in Trash.
+
+`operations.c` walks trees without following links and checks available
+space before staging a copy. Regular files stream in 32 KiB pieces.
+A tree may contain up to 65,536 entries on one file system. A move tries
+rename first. On EXDEV it copies, syncs and publishes the destination,
+syncs the parent, then checks both names and rechecks the source tree
+before removing it. A late failure can leave both copies or part of the
+source tree. The operation is not atomic across file systems. Cancellation
+stops before publication or between items. The final removal of a
+successfully copied source runs to completion.
+
+Enter shows archive names and sizes. F8 writes a selection as ZIP
+(DEFLATE, or Store with Shift+F8), tar or tar.gz according to the new
+name. F9 extracts into a fresh folder, by default the archive name plus
+`.out`. `lib/archive` reads classic single-disk ZIP and POSIX tar,
+including gzip and common extended path records. Input, encoded output
+and expanded data are each bounded to 64 MiB, with at most 4,096
+members. ZIP64, encryption, links, special files, duplicate or conflicting
+paths, absolute paths and parent traversal are refused. Extraction
+validates the archive before writing and opens each component relative to
+the staging directory. On error, Files attempts to remove its own
+unpublished staging files.
+
+The follow-up listing runs separately from a mutation. A failed refresh
 reports the error alongside the operation result. Failure to build any row
-clears the entire listing so commands cannot act on the wrong file.
-Until the listing refreshes, Files ignores
-further file commands. Each operation uses the names selected when it
-started. A refresh keeps later edits to the name and path fields and
-follows a newly selected entry by name if it still exists. Delete still
-requires fresh confirmation. Copies of folders, recursive deletes,
-progress, undo and a trash are later work. The core (`files.c`) is pure;
-`files_io` carries the list, copy, rename, remove, mkdir, probe and open calls.
+clears the entire listing. File commands use a snapshot and wait for the
+refresh. Later edits to the name and path fields survive. Delete requires
+fresh confirmation after refresh. Hosted checks in `tests/desktop`
+exercise independent archive readers and writers, real directories with
+injected storage failures, worker completion and window input.
 
 Files watches the open directory for creation, removal, moves and size
 changes. The first event starts a 300 ms delay. A burst or a queue overflow
@@ -605,11 +652,10 @@ entry and the top visible entry follow their names independently, and
 edits in the name and path fields survive. Moving or removing the directory
 itself gives the usual missing-directory view at the original path.
 
-Open looks at the content, never at the name's ending. The worker reads the
-file: a picture's signature selects the viewer, valid UTF-8 without control
-characters (tab, line ends and form feed are allowed) the editor. For
-anything else Files says that the file is neither text nor a supported
-picture. Text above the editor's 1 MiB reports an error.
+Open checks content, including archive signatures. Pictures open in
+the viewer. Valid UTF-8 without control characters opens in the editor
+(tab, line ends and form feed are allowed). Files reports unsupported
+content and text above the editor's 1 MiB limit.
 
 ## wlviewer (apps/gui/viewer)
 

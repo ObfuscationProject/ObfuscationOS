@@ -1,6 +1,12 @@
 Desktop quick guide	桌面快速指南
 Open Desktop to start a program. Click its panel button to minimise or restore it.	点击“桌面”启动程序。点击面板上的窗口按钮可最小化或恢复窗口。
-In Files, press Enter to open a folder, text file or supported picture. Backspace goes up.	在文件管理器中按回车键打开文件夹、文本文件或支持的图片。按退格键返回上一级。
+In Files, double-click or press Enter to open a folder, text, picture or archive. Backspace goes up. Use Tab to reach the sidebar, Alt+Home for Home and Ctrl+L for the path.	在文件管理器中双击或按回车键打开文件夹、文本、图片或压缩包。退格键返回上级。按 Tab 到侧栏，Alt+Home 回到主目录，Ctrl+L 编辑路径。
+Ctrl+1 shows a list and Ctrl+2 shows icons. Ctrl+S cycles through name, size and reverse name. Ctrl+H shows hidden files. Ctrl+I shows the owner, permissions and total size.	Ctrl+1 显示列表，Ctrl+2 显示图标。Ctrl+S 依次按名称、大小和名称倒序排列。Ctrl+H 显示隐藏文件。Ctrl+I 查看所有者、权限和总大小。
+Use Shift with arrows or clicks for a range, Ctrl+click for individual items or Ctrl+A for all. Use Ctrl+arrows and Space to mark separate items. Drag to a folder to move, or hold Ctrl when dropping to copy.	按住 Shift 用方向键或单击连续选择，Ctrl+单击逐项选择，Ctrl+A 全选。也可用 Ctrl+方向键移动，按空格逐项选择。拖到文件夹可移动，松开鼠标时按住 Ctrl 可复制。
+In the list use Ctrl+C to copy or Ctrl+X to cut. Open another folder in the same window and press Ctrl+V. For a conflict press R to replace, K to keep both or S to skip. Press A first to apply the choice to all. Esc cancels.	在列表中按 Ctrl+C 复制或 Ctrl+X 剪切。在同一窗口打开另一个文件夹，按 Ctrl+V 粘贴。重名时按 R 替换、K 都保留或 S 跳过。先按 A 可应用到全部。按 Esc 取消。
+Ctrl+N focuses the name field. Type a new name and press F2 to rename, F5 to copy, F6 to move or F7 to make a folder. Esc returns to the list. Ctrl+R refreshes.	按 Ctrl+N 进入名称栏。输入新名称后按 F2 重命名、F5 复制、F6 移动或 F7 新建文件夹。Esc 返回列表，Ctrl+R 刷新。
+Press Delete twice to send items to Trash. Ctrl+T opens Trash. Enter restores the selection. In Trash, Delete asks to empty it permanently. Press Delete again to confirm. Ctrl+Z undoes a rename, move or move to Trash.	按两次删除键移入回收站。Ctrl+T 打开回收站，回车键还原所选项。在回收站中按删除键会询问是否永久清空，再按一次删除键确认。Ctrl+Z 撤销重命名、移动或移入回收站。
+For an archive, type a .zip, .tar or .tar.gz name and press F8. Shift+F8 stores ZIP files without compression. F9 extracts the whole archive into a new folder. Type its name first or leave the archive name to add .out. Esc closes the preview.	在名称栏输入以 .zip、.tar 或 .tar.gz 结尾的名称后按 F8 创建压缩包。Shift+F8 创建不压缩的 ZIP 包。F9 将整个压缩包解压到新文件夹。可先输入文件夹名称，保留压缩包名则自动加上 .out。Esc 关闭预览。
 In Text Editor, use Ctrl+N for a new document, Ctrl+S to save and Ctrl+Shift+S to save a copy under a new name.	在文本编辑器中按 Ctrl+N 新建文档，按 Ctrl+S 保存，按 Ctrl+Shift+S 另存为新文件。
 Copy with Ctrl+C and paste with Ctrl+V. In Terminal add Shift to both shortcuts.	按 Ctrl+C 复制，按 Ctrl+V 粘贴。在终端中使用这两个快捷键时还要按住 Shift。
 Ctrl+Space switches pinyin on or off. Type a syllable and press Space to accept the first candidate.	按 Ctrl+空格键切换拼音输入法。输入拼音后按空格键选择第一个候选字。

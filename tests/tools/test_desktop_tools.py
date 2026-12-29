@@ -62,6 +62,11 @@ class FontSetTests(unittest.TestCase):
         pages = build_desktop.guide_pages()
         self.assertIn("Ctrl+Shift+S", pages["guide-en.txt"])
         self.assertIn("拼音", pages["guide-zh.txt"])
+        self.assertIn("Trash", pages["guide-en.txt"])
+        self.assertIn("回收站", pages["guide-zh.txt"])
+        for page in pages.values():
+            for key in ("Ctrl+Z", "Ctrl+T", "Shift+F8", "F9"):
+                self.assertIn(key, page)
         self.assertIn("EXEC=/bin/wledit --guide", (build_desktop.ENTRIES / "help.desktop").read_text())
         for native in (True, False):
             sources = build_desktop.source_hashes(native)
@@ -178,6 +183,21 @@ class ConfigTests(unittest.TestCase):
 
 
 class BackendTests(unittest.TestCase):
+    def test_files_shared_sources(self):
+        for sdk in (None, Path("sdk")):
+            builder = Mock()
+            builder.objects.side_effect = lambda group, sources, flags: sources
+            builder.archive.side_effect = lambda name, objects: name
+            trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+            build_desktop.build_all(builder, trees, Path("generated"), [], True, sdk=sdk)
+            links = {call.args[0]: call.args[1] for call in builder.link.call_args_list}
+            for name in ("wlfiles", "reference", "files_client_tests"):
+                for path in ("apps/gui/files/operations.c", "apps/gui/files/view.c", "lib/archive/archive.c",
+                             "lib/image/inflate.c", "lib/image/image.c"):
+                    self.assertEqual(links[name].count(ROOT / path), 1)
+            self.assertIn(ROOT / "lib/archive/archive.c", links["archive_tests"])
+            self.assertIn(ROOT / "apps/gui/files/operations.c", links["files_operations_tests"])
+
     def test_password_clients_share_the_protocol_on_both_backends(self):
         for sdk in (None, Path("sdk")):
             builder = Mock()
@@ -830,6 +850,14 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(script, ["screenshot 472 244 15 e688aae59bbe", "language 1",
                                   "key 106 0 1", "frame 1 1 12345678 1"])
         self.assertEqual(summary["frames"][0]["state"], "mode=1 delay=0")
+
+    def test_files_places_and_progress(self):
+        text = ("OK_FILES ready window=560x420 font=15 path=2f title=46\nOK_FILES async\n"
+                "OK_FILES place=0 path=2f61\nOK_FILES io=list path=2f result=0 count=0 data=-\n"
+                "OK_FILES ev=1 complete\nOK_FILES ev=2 progress=47\n")
+        script, summary = ds.app_script(text, "OK_FILES")
+        self.assertEqual(script[-4:], ["place 0 2f61", "list 0 -", "complete", "progress 47"])
+        self.assertEqual(summary["events"], 2)
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"

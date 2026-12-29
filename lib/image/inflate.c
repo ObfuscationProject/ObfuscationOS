@@ -3,6 +3,15 @@
 
 static unsigned input(inflater* z)
 {
+    if (z->raw)
+    {
+        if (z->p == z->end)
+        {
+            z->failed = 1;
+            return 0;
+        }
+        return *z->p++;
+    }
     while (!z->left)
     {
         if (z->end - z->p < 12 || memcmp(z->p + 4, "IDAT", 4))
@@ -159,6 +168,15 @@ int inflate_start(inflater* z, const byte* first, const byte* end)
     return (cm & 15) == 8 && cm < 128 && !(fl & 32) && (cm * 256 + fl) % 31 == 0 && block(z) && !z->failed;
 }
 
+int inflate_raw(inflater* z, const byte* first, size_t length)
+{
+    memset(z, 0, sizeof(*z));
+    z->raw = 1;
+    z->p = first;
+    z->end = first + length;
+    return block(z) && !z->failed;
+}
+
 int inflate_byte(inflater* z)
 {
     unsigned v;
@@ -232,6 +250,10 @@ int inflate_end(inflater* z)
         {
             return 0;
         }
+    }
+    if (z->raw)
+    {
+        return !z->failed && z->p == z->end;
     }
     unsigned adler = 0;
     for (int i = 0; i < 4; i++)

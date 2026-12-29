@@ -48,6 +48,7 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
+              r"|progress=(?P<progress>\d+)"
               r"|(?P<action>cancel|blur|close|complete|refresh)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
@@ -221,6 +222,8 @@ def cell_point(summary: dict, row: int, column: int) -> tuple[int, int]:
 
 def event_line(match: re.Match) -> str:
     """The reference script's line for one EVENT_BODY match."""
+    if match["progress"] is not None:
+        return f"progress {match['progress']}"
     if match["key"] is not None:
         return f"key {match['key']} {match['mods']} {match['down']}"
     if match["action"] is not None:
@@ -452,6 +455,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         if body == "async":
             lines.append("async")
+        elif marker == "OK_FILES" and body.startswith("place="):
+            match = re.fullmatch(r"place=(\d+) path=([0-9a-f]+)", body)
+            if match:
+                lines.append(f"place {match[1]} {match[2]}")
         elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
