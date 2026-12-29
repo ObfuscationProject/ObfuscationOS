@@ -27,7 +27,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLICATIONS = ("wlshot", "wlcalc",
+APPLICATIONS = ("wlshot", "wlcalc", "wlviewer",
                 "wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks")
 SHELL = ("wlgreeter", "wldesktop")
 SEEDS, STEPS = 6, 800
@@ -47,6 +47,9 @@ def arguments(program: str, seed: int, work: Path) -> tuple[list[str], dict]:
         for name in (*(f"file{n}" for n in range(25)), "中文", "A\u030a\u0301\u0302"):
             (work / "files" / name).write_text(name)
         return ["--editor", "/bin/true", str(work / "files")], {}
+    if program == "wlviewer":
+        (work / "view.ppm").write_bytes((ROOT / "apps/gui/samples/ridge.ppm").read_bytes())
+        return ["view.ppm"], {}
     if program == "wllogs":
         (work / "log0").write_text("hello\n")
         (work / "log1").write_text("b\n")

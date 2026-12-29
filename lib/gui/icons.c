@@ -72,6 +72,15 @@ static const int16_t logs_ink[] = {
 static const int16_t logs_mark[] = {
     4, 640, 544, 896, 544, 640, 800, 896, 800, 0,
 };
+static const int16_t viewer_ink[] = {
+    5, 192, 320, 1344, 320, 1344, 1216, 192, 1216, 192, 320, 5, 192, 1024, 576, 640, 896, 960, 1088, 768, 1344,
+    1024, 0,
+};
+static const int16_t viewer_mark[] = {
+    25, 1024, 480, 1049, 483, 1072, 493, 1092, 508, 1107, 528, 1117, 551, 1120, 576, 1117, 601, 1107, 624, 1092,
+    644, 1072, 659, 1049, 669, 1024, 672, 999, 669, 976, 659, 956, 644, 941, 624, 931, 601, 928, 576, 931, 551, 941,
+    528, 956, 508, 976, 493, 999, 483, 1024, 480, 0,
+};
 static const int16_t pkg_ink[] = {
     7, 256, 480, 768, 224, 1280, 480, 1280, 1056, 768, 1312, 256, 1056, 256, 480, 3, 256, 480, 768, 736, 1280, 480,
     2, 768, 736, 768, 1312, 0,
@@ -145,6 +154,7 @@ static const struct {
     {"calc", calc_ink, calc_mark},
     {"screenshot", screenshot_ink, screenshot_mark},
     {"logs", logs_ink, logs_mark},
+    {"viewer", viewer_ink, viewer_mark},
     {"pkg", pkg_ink, pkg_mark},
     {"lockscreen", lockscreen_ink, lockscreen_mark},
     {"logout", logout_ink, logout_mark},

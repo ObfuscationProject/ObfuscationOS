@@ -56,7 +56,7 @@ class ScreenshotTests(unittest.TestCase):
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra",
                             "-Werror", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", "-Ilib/gui",
-                            "tests/desktop/screenshot_tests.c", "lib/image/png.c", "apps/gui/screenshot/save.c",
+                            "tests/desktop/screenshot_tests.c", "lib/image/png_encode.c", "apps/gui/screenshot/save.c",
                             "apps/gui/screenshot/view.c", "lib/gui/fileio.c", "lib/gui/widget.c", "lib/gui/utf8.c",
                             "lib/gui/secret.c", "lib/gui/edit.c", "lib/gui/preedit.c", "-o", binary], cwd=ROOT, check=True)
             subprocess.run([binary, work], cwd=work, env=dict(os.environ, TZ="EST5"), check=True)

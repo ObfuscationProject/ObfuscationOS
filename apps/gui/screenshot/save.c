@@ -1,4 +1,4 @@
-#include "../../../lib/image/png.h"
+#include "../../../lib/image/png_encode.h"
 #include "shot.h"
 
 #include <errno.h>

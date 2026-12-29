@@ -139,6 +139,7 @@ current settings resolve it, with its kind.
 | tasks | app | 任务管理器 / Task Manager | 任误管理器 / Task Mangler | 任务管理器 with 误, "mistake"; "Task Mangler" for Task Manager. |
 | calc | app | 计算器 / Calculator | 鸡算器 / CalcYouLater | Proposed, awaiting the owner’s decision. 鸡 (chicken) sounds like 计 in 计算器. “Calc you later” plays on “catch you later”. |
 | screenshot | app | 截图 / Screenshot | 截胡 / Screen Snatch | Proposed for the owner’s decision. 截胡 means snatching a win in mahjong and shares 截 with 截图. Screen Snatch plays on grabbing a screen. |
+| viewer | app | 图片查看器 / Picture Viewer | 图谋不轨 / Picture Fewer | **Proposed, awaiting the owner's decision.** 图 (picture) starts 图谋不轨 (up to no good). “Fewer” rhymes with “Viewer” and promises fewer pictures. |
 | logs | app | 日志 / Logs | 小呓 / Sleeptalk | 呓, talking in one's sleep: what the system mutters while it runs; "Sleeptalk" likewise. |
 | statusbar | app | 状态栏 / Status Bar | 装态栏 / Status Bluff | 状态栏 with 装, "to pretend"; "Status Bluff" for Status Bar. |
 | greeter | app | 欢迎 / Welcome | 哄迎 / Welcon | 欢迎 (welcome) with 哄, the coaxing of 哄蒙; "Welcon" = welcome + con. |
@@ -149,7 +150,7 @@ through the joke.
 
 ## In this branch
 
-wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc and wlsettings set their window titles from
+wlterm, wledit, wlfiles, wllogs, wlshot, wlcalc, wlviewer and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
 subset; a name outside GB 2312 needs no other step). Tests:

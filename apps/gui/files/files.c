@@ -127,6 +127,9 @@ static void run_files(void* context)
     files_request* r = &app->request;
     switch (r->operation)
     {
+        case FILES_OPEN:
+            r->error = io->probe ? io->probe(r->from) : 0;
+            break;
         case FILES_COPY:
             r->error = io->copy(io->context, r->from, r->to);
             break;
@@ -407,6 +410,31 @@ static void go_up(files_app* app)
     files_chdir(app, parent);
 }
 
+static void opened(void* context, int start_error)
+{
+    files_app* app = context;
+    files_request* r = &app->request;
+    app->pending = 0;
+    int result = start_error ? start_error : app->io.open(app->io.context, r->from);
+    char message[FILES_NAME_MAX + 64];
+    if (result == ENOTSUP)
+    {
+        set_message(app, gui_text("Neither text nor a supported picture", "不是文本或支持的图片"));
+        return;
+    }
+    if (result > 0)
+    {
+        snprintf(message, sizeof(message), gui_text("Cannot open file (errno %d)", "无法打开文件（错误 %d）"), result);
+    }
+    else
+    {
+        const char* format = result == FILES_PICTURE ? gui_text("Opened picture %s", "已打开图片 %s")
+                                                     : gui_text("Opened %s in the editor", "已在编辑器中打开 %s");
+        snprintf(message, sizeof(message), format, r->name);
+    }
+    set_message(app, message);
+}
+
 static void open_selected(files_app* app)
 {
     if (app->pending)
@@ -414,7 +442,7 @@ static void open_selected(files_app* app)
         return;
     }
     files_entry* entry = selected(app);
-    char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 48];
+    char path[FILES_PATH_MAX];
     if (!entry)
     {
         set_message(app, gui_text("Nothing selected", "没有选中任何项"));
@@ -430,21 +458,11 @@ static void open_selected(files_app* app)
         files_chdir(app, path);
         return;
     }
-    int error = app->io.open(app->io.context, path);
-    if (error)
-    {
-        snprintf(
-            message,
-            sizeof(message),
-            gui_text("Cannot open the editor (errno %d)", "无法打开编辑器（错误 %d）"),
-            error
-        );
-    }
-    else
-    {
-        snprintf(message, sizeof(message), gui_text("Opened %s in the editor", "已在编辑器中打开 %s"), entry->name);
-    }
-    set_message(app, message);
+    app->request = (files_request){.operation = FILES_OPEN};
+    strcpy(app->request.from, path);
+    strcpy(app->request.name, entry->name);
+    app->pending = 1;
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, opened, app});
 }
 
 /* Copy, rename or make a folder to the name field's text. */
@@ -639,7 +657,7 @@ void files_free(files_app* app)
 
 int files_writing(const files_app* app)
 {
-    return app->pending && app->request.operation != FILES_LIST;
+    return app->pending && app->request.operation != FILES_LIST && app->request.operation != FILES_OPEN;
 }
 
 void files_request_quit(files_app* app)

@@ -698,6 +698,7 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
                          "screenshot",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
+                         "viewer",
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         self.assertEqual(next(e for e in entries if e[0] == "calc")[4:], ["计算器", "Calculator"])
         kinds = {entry[0]: entry[1] for entry in entries}

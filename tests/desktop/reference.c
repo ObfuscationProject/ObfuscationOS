@@ -21,6 +21,8 @@
  *   text PREEDIT_HEX|- BEGIN END COMMIT_HEX|- BEFORE AFTER     an input method's edit
  *   frame N EVENTS DIGEST
  * or
+ *   viewer WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, sample HEX (fixture), events and frames
+ * or
  *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, list RESULT DATA_HEX|-,
  *   op RESULT (copy, rename, remove, mkdir, open), events and frames as above
  * or
@@ -51,6 +53,7 @@
 #include "search.h"
 #include "tasks.h"
 #include "view.h"
+#include "viewer.h"
 #include "vt.h"
 
 #include <errno.h>
@@ -671,6 +674,7 @@ struct target
     calculator* calc;
     editor* ed;
     files_app* files;
+    viewer* picture;
     struct replay* replay;
     void (*key)(void* state, const gui_key* key);
     void (*button)(void* state, int x, int y, unsigned button, int pressed);
@@ -793,7 +797,14 @@ static int replay_events(
             }
             else if (!strcmp(line, "cancel"))
             {
-                gui_ui_pointer_cancel(target->ui);
+                if (target->picture)
+                {
+                    viewer_cancel(target->picture);
+                }
+                else
+                {
+                    gui_ui_pointer_cancel(target->ui);
+                }
                 ++events;
             }
             else if (target->ed && !strcmp(line, "blur"))
@@ -913,6 +924,89 @@ static int replay_events(
 }
 
 static char description[128];
+
+static void picture_key(void* state, const gui_key* key)
+{
+    viewer_key(state, key);
+}
+
+static void picture_button(void* state, int x, int y, unsigned b, int pressed)
+{
+    viewer_button(state, x, y, b, pressed);
+}
+
+static void picture_wheel(void* state, int x, int y, int steps)
+{
+    viewer_wheel(state, x, y, steps);
+}
+
+static void picture_motion(void* state, int x, int y)
+{
+    viewer_motion(state, x, y);
+}
+
+static void picture_draw(void* state, gui_canvas* canvas)
+{
+    viewer_draw(state, canvas);
+}
+
+static void picture_open(void* state, const char* path)
+{
+    viewer* v = state;
+    snprintf(v->path, sizeof(v->path), "%s", path);
+    v->message = gui_text("Loading…", "正在加载…");
+}
+
+static const char* picture_description(void* state)
+{
+    viewer* v = state;
+    snprintf(description, sizeof(description), "turns=%d zoom=%d", v->turns, v->zoom);
+    return description;
+}
+
+static void picture_sample(void* state, const char* data, size_t length)
+{
+    viewer* v = state;
+    image_free(&v->picture);
+    if (!image_decode(&v->picture, data, length))
+    {
+        v->message = NULL;
+        v->turns = 0;
+        viewer_command(v, FIT);
+    }
+}
+
+static int run_viewer(const struct line_list* script, const char* font_dir)
+{
+    int width, height;
+    gui_fontset* fonts;
+    static gui_chrome chrome;
+    static viewer v;
+    if (open_app(script->lines[0], "viewer", font_dir, &width, &height, &fonts, &chrome)
+        || viewer_init(&v, &chrome, width, height))
+    {
+        return 2;
+    }
+    struct target target = {
+        .state = &v,
+        .ui = &v.ui,
+        .picture = &v,
+        .key = picture_key,
+        .button = picture_button,
+        .motion = picture_motion,
+        .wheel = picture_wheel,
+        .open = picture_open,
+        .draw = picture_draw,
+        .describe = picture_description,
+        .sample = picture_sample,
+        .chrome = &chrome
+    };
+    int failures = replay_events(script, &target, width, height, "viewer");
+    image_free(&v.picture);
+    gui_ui_free(&v.ui);
+    gui_chrome_close(&chrome);
+    return failures ? 1 : 0;
+}
 
 static void ed_key(void* s, const gui_key* k)
 {
@@ -1498,6 +1592,7 @@ int main(int argc, char** argv)
     gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     int status = !strncmp(script.lines[0], "terminal ", 9)      ? run_terminal(&script, argv[2])
                  : !strncmp(script.lines[0], "editor ", 7)      ? run_editor(&script, argv[2])
+                 : !strncmp(script.lines[0], "viewer ", 7)      ? run_viewer(&script, argv[2])
                  : !strncmp(script.lines[0], "files ", 6)       ? run_files(&script, argv[2])
                  : !strncmp(script.lines[0], "calc ", 5)        ? run_calc(&script, argv[2])
                  : !strncmp(script.lines[0], "logs ", 5)        ? run_logs(&script, argv[2])

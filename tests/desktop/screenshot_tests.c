@@ -1,5 +1,5 @@
 #include "../../apps/gui/screenshot/shot.h"
-#include "../../lib/image/png.h"
+#include "../../lib/image/png_encode.h"
 
 #include <errno.h>
 #include <sys/stat.h>

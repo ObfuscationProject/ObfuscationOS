@@ -1,10 +1,11 @@
 /*
  * wlfiles: the desktop file manager (WT3.3), a Wayland client on okgui.
  *
- *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] [DIRECTORY]
+ *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH]
+ *           [--select NAME] [DIRECTORY]
  *
- * Lists a directory (folders first), opens folders, opens files in the editor
- * (a separate wledit process on the same compositor), copies a file to the
+ * Lists a directory (folders first), opens folders, opens pictures in the viewer and text in the editor
+ * (a separate process on the same compositor), copies a file to the
  * name in the name field (a durable write: temporary, fsync, link,
  * directory fsync), renames to that name, makes a folder of that name and
  * deletes the selection after a second Delete. Every change syncs its
@@ -23,6 +24,7 @@
  *   OK_FILES exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../../../lib/image/image.h"
 #include "filejob.h"
 #include "files.h"
 #include "gui.h"
@@ -54,7 +56,7 @@ struct app
     files_app files;
     gui_file_job job;
     gui_window* window;
-    const char *editor, *font_dir;
+    const char *editor, *viewer, *font_dir;
     unsigned events, drawn_events;
     size_t drawn_count;
     int drawn_selected;
@@ -199,14 +201,91 @@ static int real_mkdir(void* context, const char* path)
     return gui_make_directory(path);
 }
 
+/* Check the complete UTF-8 document, including a sequence split by a read. */
+static int probe_file(const char* path)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY);
+    if (fd < 0)
+    {
+        return errno;
+    }
+    struct stat st;
+    int result = fstat(fd, &st) ? errno : !S_ISREG(st.st_mode) ? ENOTSUP : 0;
+    gui_utf8 state;
+    gui_utf8_reset(&state);
+    unsigned char bytes[4096];
+    size_t used = 0, total = 0;
+    while (!result)
+    {
+        ssize_t n = read(fd, bytes + used, sizeof(bytes) - used);
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n < 0)
+        {
+            result = errno;
+            break;
+        }
+        used += n;
+        if (!total && used < 32 && n)
+        {
+            continue;
+        }
+        if (!total && image_probe(bytes, used))
+        {
+            result = FILES_PICTURE;
+            break;
+        }
+        total += used;
+        if (total > (1u << 20))
+        {
+            result = EFBIG;
+            break;
+        }
+        for (size_t i = 0; i < used; i++)
+        {
+            unsigned char b = bytes[i];
+            uint32_t out[2];
+            if ((state.need && (b < state.lower || b > state.upper))
+                || (!state.need && b >= 128 && (b < 194 || b > 244))
+                || (b < 32 && b != '\t' && b != '\r' && b != '\n' && b != '\f') || b == 127)
+            {
+                result = ENOTSUP;
+                break;
+            }
+            gui_utf8_feed(&state, b, out);
+        }
+        if (!n)
+        {
+            if (state.need)
+            {
+                result = ENOTSUP;
+            }
+            break;
+        }
+        used = 0;
+    }
+    close(fd);
+    return result;
+}
+
 static int real_open(void* context, const char* path)
 {
     struct app* app = context;
+    int result = app->files.request.error;
+    if (result > 0)
+    {
+        report_pair("open", path, NULL, result);
+        return result;
+    }
     if (strlen(path) >= EDITOR_PATH_MAX)
     {
         report_pair("open", path, NULL, ENAMETOOLONG);
         return ENAMETOOLONG;
     }
+    int picture = result == FILES_PICTURE;
+    char* program = picture ? (char*)"wlviewer" : (char*)"wledit";
     int error = 0;
     pid_t child = fork();
     if (child < 0)
@@ -215,14 +294,14 @@ static int real_open(void* context, const char* path)
     }
     else if (child == 0)
     {
-        char* with_fonts[] = {(char*)"wledit", (char*)"--font-dir", (char*)app->font_dir, (char*)path, NULL};
-        char* plain[] = {(char*)"wledit", (char*)path, NULL};
+        char* with_fonts[] = {program, (char*)"--font-dir", (char*)app->font_dir, (char*)path, NULL};
+        char* plain[] = {program, (char*)path, NULL};
         signal(SIGPIPE, SIG_DFL);
-        execv(app->editor, app->font_dir ? with_fonts : plain);
+        execv(picture ? app->viewer : app->editor, app->font_dir ? with_fonts : plain);
         _exit(127);
     }
-    report_pair("open", path, NULL, error);
-    return error;
+    report_pair(picture ? "view" : "open", path, NULL, error);
+    return error ? error : result;
 }
 
 static void after_event(struct app* app)
@@ -243,6 +322,10 @@ static void after_event(struct app* app)
 
 static void report_files(const files_request* r)
 {
+    if (r->operation == FILES_OPEN)
+    {
+        return;
+    }
     static const char* const operations[] = {"list", "copy", "rename", "mkdir", "remove"};
     if (r->operation != FILES_LIST)
     {
@@ -479,6 +562,7 @@ int main(int argc, char** argv)
     int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = "/", *selection = NULL;
     app.editor = "/bin/wledit";
+    app.viewer = "/bin/wlviewer";
     for (int index = 1; index < argc; ++index)
     {
         if (!strcmp(argv[index], "--size") && index + 1 < argc)
@@ -504,6 +588,10 @@ int main(int argc, char** argv)
         {
             app.editor = argv[++index];
         }
+        else if (!strcmp(argv[index], "--viewer") && index + 1 < argc)
+        {
+            app.viewer = argv[++index];
+        }
         else if (argv[index][0] != '-')
         {
             path = argv[index];
@@ -512,7 +600,8 @@ int main(int argc, char** argv)
         {
             fprintf(
                 stderr,
-                "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--select NAME] "
+                "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [--viewer PATH] "
+                "[--select NAME] "
                 "[DIRECTORY]\n"
             );
             return 2;
@@ -539,6 +628,7 @@ int main(int argc, char** argv)
         .rename = real_rename,
         .remove = real_remove,
         .mkdir = real_mkdir,
+        .probe = probe_file,
         .open = real_open,
         .context = &app
     };

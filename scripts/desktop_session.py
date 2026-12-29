@@ -303,7 +303,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS|SHOT|CALC) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS|SHOT|CALC|VIEWER) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -379,7 +379,7 @@ def key_strokes(text: str) -> list[tuple[str, bool]]:
 # ---- files and logs ----------------------------------------------------------
 
 EVENT = re.compile(EVENT_BODY + "$")
-APP_KINDS = {"OK_SHOT": "screenshot", "OK_CALC": "calc",
+APP_KINDS = {"OK_SHOT": "screenshot", "OK_CALC": "calc", "OK_VIEWER": "viewer",
              "OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
@@ -474,7 +474,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(-?\d+)$", body)
-            lines.append(f"op {m.group(4)}")
+            lines.append("op -1" if m.group(1) == "view" and m.group(4) == "0" else f"op {m.group(4)}")
             io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
                        "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),
                        "result": int(m.group(4))})
@@ -492,3 +492,12 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     if not started:
         raise RuntimeError(f"no {marker} ready line")
     return lines, {"events": events, "frames": frames, "io": io}
+
+
+def viewer_script(text: str, picture: bytes) -> tuple[list[str], dict]:
+    """The check supplies the fixture so reports need no picture bytes."""
+    lines, summary = app_script(text, "OK_VIEWER")
+    if lines.count("tick") != 1:
+        raise RuntimeError("expected one completed picture")
+    lines[lines.index("tick")] = "sample " + picture.hex()
+    return lines, summary
