@@ -323,12 +323,14 @@ class AdmissionTests(unittest.TestCase):
                 out = build / "out"
                 (out / "bin").mkdir(parents=True)
                 files = {}
-                builds = {"compositor": None, "desktop": {"programs": ["wlshot"], "files": files}}
-                with self.assertRaisesRegex(SystemExit, "Screenshot"):
+                entry = build_desktop.ENTRIES / "screenshot.desktop"
+                sources = {"apps/gui/entries/screenshot.desktop": build_desktop.wl.digest(entry)}
+                builds = {"compositor": None, "desktop": {"programs": ["wlshot"], "files": files, "sources": sources}}
+                with self.assertRaisesRegex(SystemExit, "launcher: .*screenshot"):
                     stage_rootfs.stage_desktop(out, args, builds)
                 for name, data in (("stage/bin/wlshot", b"\x7fELF\x01\x01\x01\x03\x00"),
                                    ("stage/share/applications/screenshot.desktop",
-                                    (build_desktop.ENTRIES / "screenshot.desktop").read_bytes())):
+                                    entry.read_bytes())):
                     target = build / name
                     target.parent.mkdir(parents=True)
                     target.write_bytes(data)
