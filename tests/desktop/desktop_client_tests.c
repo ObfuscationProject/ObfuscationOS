@@ -17,6 +17,7 @@
 static struct desktop desktop;
 static int redraws[SURFACES];
 static int closes, calls;
+static int reports, service;
 
 gui_layer* test_open_layer(gui_shell* shell, const gui_layer_options* options, const gui_layer_handlers* h, void* user)
 {
@@ -54,6 +55,17 @@ int test_start(
     size_t n
 )
 {
+    if (request == SC_APPEARANCE)
+    {
+        assert(id == 7 && !secret && !n);
+        assert(!strcmp(user, reports ? "111" : "000"));
+        int channel[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+        call->fd = channel[0];
+        service = channel[1];
+        ++reports;
+        return 0;
+    }
     assert(request == SC_LOGOUT);
     call->fd = 10;
     call->request = request;
@@ -269,6 +281,25 @@ int main(int argc, char** argv)
     assert(followed == gui_canvas_digest(&canvas));
     dk_confirm_close(&d->confirm);
     free(pixels);
+    d->session = 7;
+    d->appearance.fd = -1;
+    write_settings("locale = en\n");
+    read_settings(d);
+    report_appearance(d);
+    assert(reports == 1);
+    write_settings("locale = zh\nnames = fun\nwallpaper = paper\nunknown = private\n");
+    read_settings(d);
+    report_appearance(d);
+    assert(reports == 1);
+    assert(write(service, "OKSESS1 OK\n", 11) == 11 && !close(service));
+    report_appearance(d);
+    assert(reports == 2);
+    assert(!close(service));
+    report_appearance(d);
+    assert(reports == 3);
+    assert(write(service, "OKSESS1 OK\n", 11) == 11 && !close(service));
+    report_appearance(d);
+    assert(reports == 3 && d->appearance.fd < 0);
     panel_click(d);
     leave(d);
     dk_fonts_close(&d->fonts);

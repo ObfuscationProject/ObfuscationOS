@@ -118,6 +118,7 @@ static const struct form
     {"ENROLL", SS_ENROLL, ARG_USER_SECRET},
     {"ENROLL_LOGIN", SS_ENROLL_LOGIN, ARG_USER_SECRET},
     {"AUTHENTICATE", SS_AUTHENTICATE, ARG_USER_SECRET},
+    {"APPEARANCE", SS_APPEARANCE, ARG_ID},
     {"LOCK", SS_LOCK, ARG_ID},
     {"UNLOCK", SS_UNLOCK, ARG_ID_SECRET},
     {"LOGOUT", SS_LOGOUT, ARG_ID},
@@ -187,6 +188,18 @@ static int arguments_of(const char* text, size_t size, size_t at, const struct f
                 return -1;
             }
             break;
+    }
+    if (form->kind == SS_APPEARANCE)
+    {
+        if (field(text, size, &at, "look", &value, &n) || n != SS_LOOK_SIZE - 1)
+        {
+            return -1;
+        }
+        memcpy(m->text, value, n);
+        if (!ss_look_valid(m->text))
+        {
+            return -1;
+        }
     }
     if ((form->arguments == ARG_USER_SECRET || form->arguments == ARG_ID_SECRET)
         && (field(text, size, &at, "secret", &value, &n) || secret(value, n, m)))
@@ -333,6 +346,17 @@ size_t ss_encode(const struct ss_message* m, char* out, size_t capacity)
         {
             out[size++] = digits[--count];
         }
+    }
+    if (m->kind == SS_APPEARANCE)
+    {
+        if (!ss_look_valid(m->text))
+        {
+            return 0;
+        }
+        memcpy(out + size, " look=", 6);
+        size += 6;
+        memcpy(out + size, m->text, SS_LOOK_SIZE - 1);
+        size += SS_LOOK_SIZE - 1;
     }
     out[size++] = '\n';
     out[size] = 0;

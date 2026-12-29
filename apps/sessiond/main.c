@@ -324,7 +324,7 @@ static void announce(const char* name, const struct ss_session* s)
     {
         text_kv(&t, "id", s->id);
     }
-    text_add(&t, "\n");
+    const size_t end = t.size;
     for (unsigned i = 0; i < CLIENTS; ++i)
     {
         struct client* c = &clients[i];
@@ -336,6 +336,12 @@ static void announce(const char* name, const struct ss_session* s)
         {
             continue;
         }
+        t.size = end;
+        if (c->uid == OK_SYSTEM_GREETER_UID && s && !strcmp(name, "locked") && s->look[0])
+        {
+            text_ks(&t, "look", s->look);
+        }
+        text_add(&t, "\n");
         if (send_line(c, t.bytes, t.size) < 0)
         {
             drop(c);
@@ -1000,6 +1006,7 @@ static void start_greeter(const char* display)
         .session = id,
         .mode = s ? "lock" : "login",
         .user = s ? s->name : 0,
+        .look = s ? s->look : 0,
         .channel = START_CHANNEL
     };
 #ifdef SESSIOND_NATIVE
@@ -2119,6 +2126,9 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         case SS_UNLOCK:
             allowed = greeting;
             break;
+        case SS_APPEARANCE:
+            allowed = s && s == g && s->uid == peer->uid && s->leader == peer->pid;
+            break;
         case SS_LOCK:
             allowed = root || (s && s->uid == peer->uid);
             break;
@@ -2206,6 +2216,15 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             {
                 start_worker(c, m, g->name);
             }
+            return;
+        case SS_APPEARANCE:
+            if (g->phase != SS_RUNNING)
+            {
+                refuse(c, "busy");
+                return;
+            }
+            memcpy(g->look, m->text, sizeof(g->look));
+            answer(c, SS_OK, 0, 0);
             return;
         case SS_LOCK:
             lock_session(g);

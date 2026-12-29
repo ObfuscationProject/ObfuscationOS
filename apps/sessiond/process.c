@@ -74,15 +74,15 @@ static int become(uint32_t uid, uint32_t gid)
 
 struct environment
 {
-    char text[12][160];
-    char* list[13];
+    char text[13][160];
+    char* list[14];
     unsigned count;
 };
 
 static void set(struct environment* e, const char* key, const char* value)
 {
     size_t k = strlen(key), v = strlen(value);
-    if (e->count == 12 || k + v + 2 > sizeof(e->text[0]))
+    if (e->count == sizeof(e->text) / sizeof(e->text[0]) || k + v + 2 > sizeof(e->text[0]))
     {
         errno = E2BIG;
         child_failed(key, "environment");
@@ -236,6 +236,10 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     if (l->user)
     {
         set(&e, "OK_GREETER_USER", l->user);
+    }
+    if (l->user && ss_look_valid(l->look))
+    {
+        set(&e, "OK_GREETER_LOOK", l->look);
     }
     char* alone[] = {(char*)l->program, 0};
     execve(l->program, l->arguments ? l->arguments : alone, e.list);

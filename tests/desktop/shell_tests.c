@@ -89,6 +89,13 @@ static void test_client(void)
         )
     );
     CHECK(!sc_encode(SC_ENROLL_LOGIN, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
+    CHECK(
+        sc_encode(SC_APPEARANCE, "112", 7, NULL, 0, line, sizeof(line))
+        && !strcmp(line, "OKSESS1 APPEARANCE id=7 look=112\n")
+    );
+    CHECK(!sc_encode(SC_APPEARANCE, "000", 0, NULL, 0, line, sizeof(line)));
+    CHECK(!sc_encode(SC_APPEARANCE, "001", 1, NULL, 0, line, 16));
+    CHECK(!sc_encode(SC_APPEARANCE, "001 extra", 1, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
@@ -122,6 +129,9 @@ static void test_client(void)
     struct sc_call call = {.fd = -1, .request = SC_ENROLL_LOGIN, .used = sizeof(hidden) - 1};
     memcpy(call.line, hidden, call.used);
     CHECK(sc_read(&call, &reply) && reply.kind == SC_BAD && sc_final(&call, &reply));
+    CHECK(!parsed("EVENT locked id=9 extra=x look=111").look[0]);
+    CHECK(!parsed("EVENT locked id=9 look=113").look[0]);
+    CHECK(!parsed("EVENT unlocked id=9 look=111").look[0]);
     reply = parsed("EVENT locked id=9");
     CHECK(reply.kind == SC_EVENT && reply.id == 9 && !strcmp(reply.text, "locked"));
     CHECK(parsed("EVENT shutdown").kind == SC_EVENT && parsed("EVENT locked").kind == SC_BAD);
@@ -321,12 +331,59 @@ static int wiped(const gr_app* app)
     return !left && !app->secret.length && !app->again.length;
 }
 
+static void test_lock_appearance(const gui_font_data* fonts)
+{
+    static gr_app app;
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
+    CHECK(!gr_init(&app, fonts, 800, 600, GUI_WALLPAPER_PLAIN));
+    for (int locale = 0; locale <= 1; ++locale)
+    {
+        for (int style = 0; style <= 1; ++style)
+        {
+            for (int wallpaper = 0; wallpaper < GUI_WALLPAPERS; ++wallpaper)
+            {
+                char look[] = {'0' + locale, '0' + style, '0' + wallpaper, 0};
+                gr_begin(&app, 1, 7, "ann", look);
+                CHECK(
+                    app.mode == GR_LOCK && (int)gui_names_locale() == locale && (int)gui_names_style() == style
+                    && app.wallpaper == wallpaper
+                );
+            }
+        }
+    }
+    const char* invalid[] = {NULL, "", "00", "200", "020", "003", "0000", "00/", "/home/ann"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        gr_begin(&app, 1, 7, "ann", "000");
+        gr_begin(&app, 1, 7, "ann", invalid[i]);
+        CHECK(
+            app.mode == GR_LOCK && gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+            && app.wallpaper == GUI_WALLPAPER_PLAIN
+        );
+    }
+    gr_begin(&app, 1, 7, "ann", "000");
+    struct sc_reply event = parsed("EVENT locked id=8 look=000 extra=x");
+    CHECK(gr_event(&app, &event) && app.mode == GR_LOCK && app.session == 8 && !app.lock_user[0]);
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PLAIN
+    );
+    gr_begin(&app, 1, 8, "bob", "000");
+    gr_begin(&app, 0, 0, NULL, "000");
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PLAIN
+    );
+    gr_free(&app);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+}
+
 static void test_greeter_focus(const gui_font_data* fonts)
 {
     static gr_app app;
     gr_call call;
     CHECK(!gr_init(&app, fonts, 1024, 768, 0));
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     tap(&app, K_ENTER);
@@ -395,7 +452,7 @@ static void test_greeter(const gui_font_data* fonts)
     static gr_app app;
     gr_call call;
     CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
 #ifndef OK_GUI_NATIVE
     test_leave();
@@ -445,7 +502,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN);
 
     /* The first account. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
@@ -527,7 +584,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && app.session == 5 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
 
     /* Console registration invalidates an idle enrollment form. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     type(&app, "pw");
@@ -547,7 +604,7 @@ static void test_greeter(const gui_font_data* fonts)
 
     for (size_t i = 0; i < sizeof(interrupted) / sizeof(interrupted[0]); ++i)
     {
-        gr_begin(&app, 0, 0, NULL);
+        gr_begin(&app, 0, 0, NULL, NULL);
         CHECK(asks(&app, SC_USERS, &call));
         reply(&app, "END");
         type(&app, "pw");
@@ -567,7 +624,7 @@ static void test_greeter(const gui_font_data* fonts)
     const char* errors[] = {"failed", "busy", "display"};
     for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
     {
-        gr_begin(&app, 0, 0, NULL);
+        gr_begin(&app, 0, 0, NULL, NULL);
         CHECK(asks(&app, SC_USERS, &call));
         reply(&app, "END");
         type(&app, "pw");
@@ -598,7 +655,7 @@ static void test_greeter(const gui_font_data* fonts)
     }
 
     /* The console can also win while the graphical request is in flight. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(gui_focused(&app.ui) == app.secret_field); /* the name typed before is still there */
@@ -617,7 +674,7 @@ static void test_greeter(const gui_font_data* fonts)
 
     /* The accounts arrive while the screen asks whether to switch off: the
      * question stays, and the answer to it is not given to another form. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     app.confirm = SC_SHUTDOWN;
     app.ui.dirty = 0;
@@ -635,7 +692,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN && app.user_count == 1);
 
     /* Login with several users, a wrong and then a good password. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "USER uid=0 name=ann");
     CHECK(app.mode == GR_STARTING && !gr_take(&app, &call));
@@ -702,9 +759,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && app.session == 4 && wiped(&app));
 
     /* The running greeter becomes the lock screen of that session. */
-    event = parsed("EVENT locked id=4");
+    event = parsed("OKSESS1 EVENT locked id=4 look=111");
     CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_LOCK && !strcmp(app.lock_user, "bob"));
+    CHECK(
+        gui_names_locale() == GUI_LOCALE_ZH && gui_names_style() == GUI_NAMES_FUN
+        && app.wallpaper == GUI_WALLPAPER_PAPER
+    );
     type(&app, "right");
     tap(&app, K_ESC);
     CHECK(wiped(&app));
@@ -718,8 +779,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call));
 
+    CHECK(
+        gui_names_locale() == app.system_locale && gui_names_style() == app.system_style
+        && app.wallpaper == app.system_wallpaper
+    );
+
     /* A greeter started as a lock screen; the service going away is not an unlock. */
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
     CHECK(app.mode == GR_LOCK && app.session == 7 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
     type(&app, "pw");
     tap(&app, K_ENTER);
@@ -738,7 +804,7 @@ static void test_greeter(const gui_font_data* fonts)
     }
 
     /* Shutdown asks first; Enter alone cancels, and typed passwords go. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
     reply(&app, "USER uid=0 name=ann");
@@ -779,7 +845,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
     CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
@@ -819,7 +885,7 @@ static void test_greeter(const gui_font_data* fonts)
     gr_draw(&app, &second);
     CHECK(first.bounds.height < 240 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
     /* Every card fits the small output too. */
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     asks(&app, SC_USERS, &call);
     reply(&app, "END");
     CHECK(app.card_y + app.card_height <= app.height - 44);
@@ -1015,6 +1081,7 @@ int main(int argc, char** argv)
     test_repeat();
     test_settings(argv[4]);
     test_entries(argv[3]);
+    test_lock_appearance(fonts);
     test_greeter_focus(fonts);
     test_greeter(fonts);
     test_panel(fonts, argv[3]);

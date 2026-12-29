@@ -42,14 +42,14 @@ int main(void)
     static gr_app app;
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
     assert(!gr_init(&app, NULL, 800, 600, 0));
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
     assert(app.secret_field);
     fail_empty = 1;
     assert(gr_resize(&app, 640, 480) == -1);
     assert(!fail_empty && app.width == 800 && app.secret_field && gui_focused(&app.ui) == app.secret_field);
-    gr_begin(&app, 0, 0, NULL);
+    gr_begin(&app, 0, 0, NULL, NULL);
     fail_empty = 1;
-    gr_begin(&app, 1, 7, "ann");
+    gr_begin(&app, 1, 7, "ann", NULL);
     gr_call call;
     assert(!fail_empty && app.layout_failed && !app.ui.count && !gr_take(&app, &call));
     gr_free(&app);

@@ -114,7 +114,8 @@ struct desktop
     dk_net net;
     const char *sessiond, *net_path;
     unsigned session;
-    struct sc_call call;
+    struct sc_call call, appearance;
+    char reported[SS_LOOK_SIZE];
 #ifdef OK_GUI_NATIVE
     int control, pending, entry;
 #else
@@ -1336,6 +1337,33 @@ static void read_settings(struct desktop* d)
     }
 }
 
+/* Also covers idle locks. A slow reply must never hold up a power request. */
+static void report_appearance(struct desktop* d)
+{
+    if (!d->session)
+    {
+        return;
+    }
+    if (d->appearance.fd >= 0)
+    {
+        struct sc_reply reply;
+        if (!sc_read(&d->appearance, &reply))
+        {
+            return;
+        }
+        sc_stop(&d->appearance);
+        if (reply.kind != SC_OK)
+        {
+            d->reported[0] = 0;
+        }
+    }
+    char look[SS_LOOK_SIZE] = {'0' + gui_names_locale(), '0' + gui_names_style(), '0' + d->wallpaper, 0};
+    if (strcmp(look, d->reported) && !sc_start(&d->appearance, d->sessiond, SC_APPEARANCE, look, d->session, NULL, 0))
+    {
+        memcpy(d->reported, look, sizeof(look));
+    }
+}
+
 static void tick(void* user)
 {
     struct desktop* d = user;
@@ -1356,6 +1384,7 @@ static void tick(void* user)
         d->panel.now = local;
     }
     read_settings(d);
+    report_appearance(d);
     if (d->ticks++ % 5 == 0)
     {
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
@@ -1477,7 +1506,7 @@ int main(int argc, char** argv)
     d.sessiond = SC_PATH;
     d.net_path = "/run/netd/state";
     d.input_method = INPUT_METHOD;
-    d.call.fd = d.im_fd = d.im_listen = -1;
+    d.appearance.fd = d.call.fd = d.im_fd = d.im_listen = -1;
     for (int index = 1; index < argc; ++index)
     {
         const char** target = !strcmp(argv[index], "--sessiond")       ? &d.sessiond
@@ -1581,6 +1610,7 @@ int main(int argc, char** argv)
         start_program(&d, INPUT_METHOD_ENTRY);
     }
     int status = gui_shell_run(d.shell);
+    sc_stop(&d.appearance);
 #ifndef OK_GUI_NATIVE
     /* sessiond has the compositor close the session before it signals the
      * leader: after a granted request, a lost connection is that end. The

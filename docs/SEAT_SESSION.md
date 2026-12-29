@@ -235,6 +235,7 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `ENROLL user= secret= [locale=en\|zh]` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
 | `ENROLL_LOGIN user= secret= [locale=]` | greeter | `CREATED id=N` or an enrollment or session error |
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
+| `APPEARANCE id=N look=LSW` | running graphical leader | `OK` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
 | `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
@@ -242,7 +243,26 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
-`sessionctl` has a subcommand for each request without a secret.
+`sessionctl` has a subcommand for each request without a secret except
+`APPEARANCE`, which belongs to the shell.
+
+Both shells report the effective settings on their own connection at startup
+and on change. `look` contains exactly three ASCII digits in order.
+
+| Digit | 0 | 1 | 2 |
+| --- | --- | --- | --- |
+| L (language) | English | Chinese | invalid |
+| S (name style) | plain | fun | invalid |
+| W (wallpaper) | mountains | paper | plain |
+
+The peer's uid and pid must match the leader of graphical session N.
+Sessiond keeps the last valid report in that session only. Once locking
+starts, the choices stay fixed through lock greeter restarts. Only the
+greeter gets the optional `look=LSW` on `EVENT locked id=N` or
+`OK_GREETER_LOOK=LSW` at lock startup. The greeter checks the values again
+and uses the system settings if the triple is absent or invalid. Login
+always starts with the system settings. Neither process needs to open the
+user's settings file on lock.
 
 The greeter uses one `USERS` request for both account state and names. The
 administrator is first, followed by published users under the same lock.

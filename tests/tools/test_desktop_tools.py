@@ -344,7 +344,7 @@ class AdmissionTests(unittest.TestCase):
                 build_desktop.admit(build, digest, "x86_64")
 
     def test_stale_session_programs(self):
-        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c"):
+        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c", "apps/session/appearance.h"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 sources = build_desktop.source_hashes()
                 self.assertIn(name, sources)

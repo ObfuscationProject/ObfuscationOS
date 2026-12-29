@@ -7,6 +7,8 @@
 #ifndef OK_SESSION_CLIENT_H
 #define OK_SESSION_CLIENT_H
 
+#include "../../session/appearance.h"
+
 #include <stddef.h>
 
 #define SC_PATH "/run/sessiond.sock"
@@ -25,6 +27,7 @@ enum sc_request
     SC_SHUTDOWN,
     SC_REBOOT,
     SC_WATCH,
+    SC_APPEARANCE,
 };
 
 enum sc_kind
@@ -48,13 +51,15 @@ struct sc_reply
     int unconfigured;
     unsigned active;
     char text[SC_NAME];
+    char look[SS_LOOK_SIZE]; /* locked event only */
 };
 
 /* The request line with its LF: bytes, or 0 when an argument is not valid.
+ * `value` is an account name or, for APPEARANCE, the three digits.
  * `secret` is raw bytes; the line then holds it as hex: wipe it after use. */
 size_t sc_encode(
     enum sc_request request,
-    const char* user,
+    const char* value,
     unsigned id,
     const void* secret,
     size_t secret_length,
@@ -79,7 +84,7 @@ int sc_start(
     struct sc_call* call,
     const char* path,
     enum sc_request request,
-    const char* user,
+    const char* value,
     unsigned id,
     const void* secret,
     size_t secret_length

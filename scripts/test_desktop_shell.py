@@ -14,11 +14,11 @@ and the pointer travel QMP -> virtio-input -> seat0 -> the compositor.
              that user's home; the terminal is minimised
              and restored
   settings   Settings, started from the launcher, switches the running
-             desktop to Chinese and the wallpaper to the paper one
-  lock       the lock screen has the system's language and wallpaper; a wrong
+             desktop to Chinese, fun names and the paper wallpaper
+  lock       the lock screen uses all three choices; a wrong
              password leaves it locked, the right one shows the same terminal
   log out    Enter alone cancels; confirmed, every program ends and the
-             greeter lists the account
+             greeter lists the account with the system settings
   shut down  after a second login, from the desktop: QEMU exits by itself and
              e2fsck finds the root clean
 
@@ -196,19 +196,21 @@ def launch(g: Guest, name: str) -> None:
 
 
 def settings(g: Guest) -> None:
+    before = len(g.tasks())
     launch(g, "settings")
-    g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
+    g.until_tasks(lambda tasks: ("org.obfuscationos.settings", 1) in tasks, "Settings")
     g.quiet()
     g.expect(r"^OK_PREFS frame=1 .* locale=0 ", "no language of the user's own yet")
+    g.tap("left", delivered=("OK_PREFS ev=", 2))
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
-    g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 ", "the panel in Chinese")
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 style=1 ", "the panel in Chinese with fun names")
     for name in ("tab", "right"):
         g.tap(name, delivered=("OK_PREFS ev=", 2))
-    g.expect(r"^OK_DESKTOP frame=\d+ surface=background .* wallpaper=1$", "the paper wallpaper")
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=background .* locale=1 style=1 wallpaper=1$", "the paper wallpaper")
     g.screen("desktop", {"panel": (0, 0)}, [])
     g.tap("q", "ctrl")
-    g.until_tasks(lambda tasks: len(tasks) == 1, "Settings gone")
+    g.until_tasks(lambda tasks: len(tasks) == before, "Settings gone")
 
 
 def files(g: Guest) -> None:
@@ -230,7 +232,7 @@ def lock(g: Guest) -> None:
     g.quiet()
     g.tap("ret")
     g.expect(r"^OK_DESKTOP request=lock result=ok", "the lock")
-    g.expect(r"mode=lock message=none .* locale=0 .* wallpaper=0 ", "the lock screen with the system's settings")
+    g.expect(r"mode=lock message=none .* locale=1 style=1 wallpaper=1 ", "the lock screen with the user's settings")
     g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
     g.secret(WRONG)
     g.tap("ret")
@@ -276,7 +278,7 @@ def log_out(g: Guest) -> None:
     g.quiet()
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
-    login = r"mode=login message=none .*users=2 "
+    login = r"mode=login message=none .*users=2 .* locale=0 style=0 wallpaper=0 "
     before = g.count(login)
     power(g, 1, "log out", True)
     g.expect(r"^OK_DESKTOP exit=0 programs=[012]$", "the end of the session")

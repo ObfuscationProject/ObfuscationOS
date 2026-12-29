@@ -20,7 +20,8 @@ First boot
   chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
              closed, opened again from the launcher
   runaway    the task manager finds a busy loop and ends it
-  lock       while locked, a program of the session that starts and maps a
+  lock       the lock screen follows the user's language, names and wallpaper.
+             While locked, a program of the session that starts and maps a
              window is offered no clipboard and the greeter pastes nothing; a
              wrong password, then the right one; the clipboard is back
   accounts   a second, ordinary account, made on the serial console, which has
@@ -467,6 +468,7 @@ def runaway(g: Guest) -> dict:
 
 def lock(g: Guest) -> dict:
     """The clipboard still holds the word."""
+    gate.settings(g)
     show(g, "terminal")
     output(g, "(sleep 45; wledit late.txt) &", r"\$ *$", "an editor that starts later")
     editors, menus = g.count(r"^OK_EDIT ready "), g.count(r"^OK_DESKTOP frame=1 surface=power ")
@@ -476,7 +478,7 @@ def lock(g: Guest) -> dict:
     g.tap("ret")
     if not g.native():
         g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
-    g.expect(r"mode=lock message=none ", "the lock screen")
+    g.expect(r"mode=lock message=none .* locale=1 style=1 wallpaper=1 ", "the user's lock screen")
     if g.count(r"^OK_EDIT ready ") != editors:
         raise RuntimeError("the later editor started before the lock; this host is too slow for its delay")
     g.tap("v", "ctrl")
@@ -536,7 +538,7 @@ def ordinary_account(g: Guest) -> None:
 
 
 def log_out(g: Guest) -> None:
-    login = r"mode=login message=none .*users=3 "
+    login = r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 "
     ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
     before, ends = g.count(login), g.count(ended)
     gate.power(g, 1, "log out", True)
@@ -631,7 +633,7 @@ def recovery(g: Guest) -> None:
 def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
-    g.expect(r"mode=login message=none .*users=3 ", "the login screen")
+    g.expect(r"mode=login message=none .*users=3 .* locale=0 style=0 wallpaper=0 ", "the login screen")
     g.use_tablet()
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0

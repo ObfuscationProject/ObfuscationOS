@@ -382,6 +382,16 @@ class SessiondTests(unittest.TestCase):
                 expected = errno.EPIPE if count < 0 else errno.EIO
                 self.assertIn(f'request=users reason=send errno={expected} '.encode(), result.stdout)
 
+    def test_lock_appearance(self):
+        (self.base / 'wlgreeter-exits').touch()
+        for count, (case, expected) in enumerate((('valid', '111'), ('missing', None), ('invalid', None), ('login', None)), 1):
+            with self.subTest(case=case):
+                subprocess.run([self.program, 'appearance', case], check=True, timeout=10,
+                               env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+                entry = self.greeter(count, 'login' if case == 'login' else 'lock')
+                self.assertEqual(entry['env'].get('OK_GREETER_LOOK'), expected)
+                self.assertEqual((entry['uid'], entry['env']['HOME']), (72, '/'))
+
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
         desktop.unlink()
@@ -543,6 +553,7 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask(f'UNLOCK id={session} secret=6869', 72), ['OKSESS1 ERROR code=not-locked'])
         self.assertEqual(self.ask(f'LOCK id={session}', 1000), ['OKSESS1 OK'])
         lock = self.greeter(2, 'lock')
+        self.assertNotIn('OK_GREETER_LOOK', lock['env'])
         self.assertEqual((lock['env']['OK_SESSION_ID'], lock['env']['OK_GREETER_USER']), (str(session), 'bob'))
         for uid in (0, 1000, 1001):
             self.assertEqual(self.ask(f'UNLOCK id={session} secret=6869', uid), ['OKSESS1 ERROR code=permission'])

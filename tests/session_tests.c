@@ -21,6 +21,8 @@ static void protocol(void)
         "OKSESS1 ERROR code=no-seat-client\n",
         "OKSESS1 STATE\n",
         "OKSESS1 USERS\n",
+        "OKSESS1 APPEARANCE id=4294967295 look=112\n",
+        "OKSESS1 APPEARANCE id=1 look=000\n",
         "OKSESS1 LOCK id=1\n",
         "OKSESS1 LOGOUT id=1\n",
         "OKSESS1 SHUTDOWN\n",
@@ -34,6 +36,15 @@ static void protocol(void)
         "OKSESS1 CREATE tty=0123456789abcdef\n",
         "OKSESS1 LIST \n",
         "OKSESS1 LISTX\n",
+        "OKSESS1 APPEARANCE id=0 look=111\n",
+        "OKSESS1 APPEARANCE id=1\n",
+        "OKSESS1 APPEARANCE id=1 look=211\n",
+        "OKSESS1 APPEARANCE id=1 look=121\n",
+        "OKSESS1 APPEARANCE id=1 look=113\n",
+        "OKSESS1 APPEARANCE id=1 look=11\n",
+        "OKSESS1 APPEARANCE id=1 look=1111\n",
+        "OKSESS1 APPEARANCE id=1 look=111 look=000\n",
+        "OKSESS1 LOCK id=1 look=111\n",
         "OKSESS1 ACTIVATE id=0\n",
         "OKSESS1 ACTIVATE id=01\n",
         "OKSESS1 ACTIVATE id=4294967296\n",
@@ -193,7 +204,10 @@ static void graphical(void)
     assert(!ss_create_graphical(&t, ss_reserve(&t), 1001, 1001, 60, "bob") && errno == EBUSY);
     assert(!ss_create_graphical(&t, 1, 1001, 1001, 60, "bob") && errno == EINVAL);
     assert(!ss_create(&t, 1000, 1000, 50, 50, "pts0") && errno == EEXIST);
+    strcpy(g->look, "111");
     assert(ss_remove(&t, g) == 1 && !ss_find_graphical(&t));
+    g = ss_create_graphical(&t, 8, 1001, 1001, 60, "bob");
+    assert(g && !g->look[0]);
     assert(!ss_create_graphical(&t, 9, 1001, 1001, 60, "Bob") && errno == EINVAL);
 }
 

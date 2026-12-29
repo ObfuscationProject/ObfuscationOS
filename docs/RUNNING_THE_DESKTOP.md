@@ -156,8 +156,9 @@ console switches to the login prompt automatically.
    recovers, but what was not saved is lost.
 
 Language, wallpaper and the style of the programs' names are in Settings and
-hold for your account. The login and lock screens use the system's: change its
-language with `admin desktop-settings locale zh` (or `en`).
+hold for your account. The lock screen follows those choices. The login
+screen uses the system settings. Change its language with
+`admin desktop-settings locale zh` (or `en`).
 
 ## The administrator
 

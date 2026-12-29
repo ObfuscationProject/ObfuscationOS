@@ -24,6 +24,7 @@
  *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX [locale=en|zh]
  *                                  the same and the user's session (greeter)
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
+ *   OKSESS1 APPEARANCE id=N look=LSW   lock screen choices (graphical leader)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
  *   OKSESS1 LOGOUT id=N            (the graphical leader, root)
@@ -38,8 +39,11 @@
  *   OKSESS1 STATE accounts=unconfigured|ready greeter=0|1 active=N
  *   USER uid=U name=NAME
  *   OKSESS1 EVENT created|locked|unlocked|ended id=N | shutdown
+ *     locked may include look=LSW for the greeter only
  *   END
  */
+
+#include "appearance.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -71,6 +75,7 @@ enum ss_kind
     SS_ENROLL,
     SS_ENROLL_LOGIN,
     SS_AUTHENTICATE,
+    SS_APPEARANCE,
     SS_LOCK,
     SS_UNLOCK,
     SS_LOGOUT,
@@ -86,7 +91,7 @@ struct ss_message
 {
     enum ss_kind kind;
     uint64_t id;
-    char text[SS_NAME]; /* tty name, account name, or the error code */
+    char text[SS_NAME]; /* tty name, account name, appearance or error code */
     /* Raw bytes decoded from the line's hex. Whoever parsed the message clears
      * it (and the line) after use. */
     size_t secret_size;
@@ -111,7 +116,8 @@ struct ss_session
     int32_t leader, sid;
     enum ss_phase phase;
     char tty[SS_TTY];
-    char name[SS_NAME]; /* a graphical session's account */
+    char name[SS_NAME];      /* a graphical session's account */
+    char look[SS_LOOK_SIZE]; /* empty until the leader reports */
 };
 
 static inline int ss_can_end(const struct ss_session* graphical, uint32_t uid, int32_t pid, int login)

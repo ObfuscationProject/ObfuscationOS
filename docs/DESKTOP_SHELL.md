@@ -160,8 +160,10 @@ the secrets, stops issuing requests and exits with an error. The supervisor
 can restart it while the session remains locked.
 
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
-lock screen of a session; a running greeter also follows `sessiond`'s `WATCH`
-events. The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
+lock screen of a session. The optional `OK_GREETER_LOOK` supplies the session's
+appearance. A running greeter gets the same choices with the `locked` event
+on `WATCH` and restores its system settings when the session ends.
+The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
 come in through `gr_reply` and `gr_event`.
 
 Passwords: the bytes live in `gui_secret` buffers, go to `sessiond` as the
@@ -219,9 +221,18 @@ panel and every open popup; an open notice keeps what it said.
 
 `/etc/okgui/settings.conf` is the system's; every user but root also has
 `$HOME/.config/okgui/settings.conf`, which wins key by key and is the file
-written. A program that saves one key keeps the lines it does not know. The
-greeter reads the system's file only. `wlsettings` chooses names, language and
-wallpaper. Its Display page uses the compositor's `ok_display_v1` global.
+written. A program that saves one key keeps the lines it does not know.
+`wlsettings` chooses names, language and wallpaper.
+
+Login uses the system settings. The lock screen uses the desktop's current
+language, name style and wallpaper, including on an idle lock or a greeter
+restart. On both window backends the shell reports these choices at startup
+and when they change, over [OKSESS1](SEAT_SESSION.md). Only the session's
+leader can set them. The greeter reads only the system file and accepts
+only the three enumerated choices. Missing or invalid choices leave the
+system appearance in place. A lock never waits for a settings report.
+
+The Display page uses the compositor's `ok_display_v1` global.
 The compositor keeps the confirmed screen size in `/var/display/size` for
 all accounts. The greeter and panel resize with the output, including
 during a trial and its 15-second rollback.
@@ -263,7 +274,7 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   Chinese strings, marker parsing.
 - `scripts/test_desktop_shell.py` (scope=hardware): the shipped image from
   power on in QEMU, with the real sessiond: the first account, login, the
-  launcher, the terminal, Settings (language and wallpaper), Files in the
+  launcher, the terminal, Settings (names, language and wallpaper), Files in the
   chosen language, lock, a refused and a right password, log out, login, shut
   down. The frames are replayed by the hosted reference and the file system is
   checked at the end. It waits for a menu's first frame before it sends keys:
@@ -296,8 +307,7 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
 - The greeter's language is saved once, as the system's, by the enrollment of
   the first account. Later its button changes only the screen in front: a file
   the greeter may write (uid 72) would have to outrank the administrator's.
-- The login and lock screens use the system's settings, not those of the user
-  who locked. `admin desktop-settings locale zh|en` changes the language.
+  `admin desktop-settings locale zh|en` changes the login language.
 - A further account is made on the serial console (`:useradd`).
 - One output, one graphical session, no user switching.
 - No desktop icons, no search in the launcher, no calendar behind the clock.

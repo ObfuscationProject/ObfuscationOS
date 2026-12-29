@@ -89,6 +89,7 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `ENROLL user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `OK` |
 | `ENROLL_LOGIN user=NAME secret=HEX [locale=en\|zh]` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
+| `APPEARANCE id=N look=LSW` | running graphical leader with matching uid and pid | `OK` |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the graphical session leader or root | `OK` |
@@ -125,7 +126,11 @@ does not extend the launch, confirmation or removal deadlines.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
-`OK_GREETER_USER=NAME`, the account that locked it.
+`OK_GREETER_USER=NAME`, the account that locked it. Only the lock greeter
+receives the session's optional `OK_GREETER_LOOK=LSW`, also sent as
+`look=LSW` on the greeter's `locked` event. The three digits encode language,
+name style and wallpaper [as defined by OKSESS1](../SEAT_SESSION.md).
+Login and locks without a valid triple use the system settings.
 Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
 `LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
 `XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process

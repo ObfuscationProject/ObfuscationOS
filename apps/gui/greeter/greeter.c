@@ -65,14 +65,33 @@ static void check(gr_app* app, enum sc_request request)
     layout(app, 0);
 }
 
-void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
+static void appearance(gr_app* app, const char* look)
+{
+    if (ss_look_valid(look))
+    {
+        gui_names_configure((gui_name_style)(look[1] - '0'), (gui_locale)(look[0] - '0'));
+        app->wallpaper = look[2] - '0';
+    }
+    else
+    {
+        gui_names_configure(app->system_style, app->system_locale);
+        app->wallpaper = app->system_wallpaper;
+    }
+}
+
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user, const char* look)
 {
     app->loading = app->editing = app->retry_users = 0;
     app->enrollment_error = GR_NOTHING;
+    if (app->session && !(lock && session))
+    {
+        appearance(app, NULL);
+    }
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
     if (lock && session)
     {
+        appearance(app, look);
         enter(app, GR_LOCK, GR_NOTHING);
         return;
     }
@@ -130,7 +149,7 @@ static void failed(gr_app* app, enum gr_message message)
     }
     if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
     {
-        gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
+        gr_begin(app, 0, 0, NULL, NULL); /* The account may already be durable. */
         app->enrollment_error = message;
         return;
     }
@@ -323,6 +342,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         {
             app->lock_user[0] = 0; /* a session this greeter did not open */
         }
+        appearance(app, event->look);
         app->session = event->id;
         app->wanted = -1;
         enter(app, GR_LOCK, GR_NOTHING);
@@ -335,7 +355,7 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         !strcmp(event->text, "ended") && (app->mode == GR_OPENING || app->mode == GR_LOCK) && event->id == app->session
     )
     {
-        gr_begin(app, 0, 0, NULL);
+        gr_begin(app, 0, 0, NULL, NULL);
     }
     else
     {
@@ -811,7 +831,9 @@ int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int 
 {
     memset(app, 0, sizeof(*app));
     app->data = fonts;
-    app->wallpaper = wallpaper;
+    app->system_style = gui_names_style();
+    app->system_locale = gui_names_locale();
+    app->system_wallpaper = app->wallpaper = wallpaper;
     app->wanted = -1;
     app->ui_fonts = gui_font_data_open(fonts, GUI_FACE_UI, 15);
     app->bold = gui_font_data_open(fonts, GUI_FACE_BOLD, 15);
