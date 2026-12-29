@@ -57,9 +57,15 @@ inline ok::Status validate_transfer(BlockTransfer request, BlockLimits limits, o
 
 // On boards without a local spin service, one line wait admits the top
 // half. A refused wait leaves the caller responsible for the final check.
+// Shutdown retires the platform lines before the last storage barriers: a
+// binding made earlier then delivers nothing, and the caller has to poll.
 inline bool service_block_irqs(ok::interrupt::DeviceBinding& binding, const DeviceSignal& signal)
 {
     ok::smp::serve_while_spinning();
+    if (!ok::interrupt::platform_irqs_started())
+    {
+        return false;
+    }
     static_cast<void>(ok::interrupt::drain_platform_irqs());
     if (!ok::smp::spin_service && !signal.pending())
     {

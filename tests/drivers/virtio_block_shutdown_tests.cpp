@@ -217,13 +217,13 @@ Result<u64> monotonic_nanoseconds()
 
 namespace ok::interrupt
 {
-bool refuse{}, can_sleep{};
+bool refuse{}, can_sleep{}, started = true;
 unsigned binds{}, polled{}, driven{}, drains{};
 DeviceBinding* binding;
 
 bool platform_irqs_started()
 {
-    return true;
+    return started;
 }
 
 Status bind_device_irq(DeviceBinding& irq, IrqLine line, IrqTrigger)
@@ -411,6 +411,15 @@ int main()
     Model::wake_before_wait = true;
     const auto waits = Model::waits;
     assert(tagged.flush() && Model::waits == waits);
+
+    // The last barriers of a shutdown complete without any interrupt, although the line stays bound.
+    started = false;
+    flush = queue.submit({Kind::flush});
+    assert(flush);
+    Model::complete();
+    auto retired = queue.poll_tag(flush.value());
+    assert(retired && retired.value());
+    started = true;
 
     Model::offered = feature_flush;
     Model::max_size = 4096;
