@@ -5,6 +5,7 @@
 #include "store.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -20,12 +21,15 @@
 #define STREAMS 8
 #define SAVE_MS 2000
 
-static volatile sig_atomic_t stopping;
+static int stop_pipe[2] = {-1, -1};
 
 static void stop(int number)
 {
     (void)number;
-    stopping = 1;
+    /* A stop just before an indefinite poll must wake it too. */
+    int saved = errno;
+    (void)!write(stop_pipe[1], "", 1);
+    errno = saved;
 }
 
 /* The user's words. A slow disk must not hold a key, so a thread writes a copy;
@@ -156,23 +160,50 @@ static int drain(struct ime_service* service)
     }
 }
 
+static int wait_time(
+    int64_t now,
+    int64_t save,
+    int writing,
+    const ime_indicator* panel,
+    const struct pollfd* fds,
+    const struct ime_stream* streams,
+    const int64_t* admitted
+)
+{
+    /* Only a writer without a completion descriptor needs a periodic check. */
+    int64_t due = writing ? now + SAVE_MS : save;
+    if (panel->fd < 0 && panel->path[0] && (!due || (int64_t)panel->retry < due))
+    {
+        due = (int64_t)panel->retry;
+    }
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        if (fds[i].fd >= 0 && !streams[i].last.field && (!due || admitted[i] + SAVE_MS < due))
+        {
+            due = admitted[i] + SAVE_MS;
+        }
+    }
+    return !due ? -1 : due <= now ? 0 : (int)(due - now);
+}
+
 static int serve(struct ime_service* service, int listener, struct words* words)
 {
     static struct ime_stream streams[STREAMS];
     int64_t admitted[STREAMS] = {0};
-    struct pollfd fds[STREAMS + 3];
+    struct pollfd fds[STREAMS + 4];
     for (int i = 0; i < STREAMS; ++i)
     {
         fds[i] = (struct pollfd){.fd = -1, .events = POLLIN};
     }
     fds[STREAMS] = (struct pollfd){.fd = listener, .events = POLLIN};
     fds[STREAMS + 1] = (struct pollfd){.fd = service->windows, .events = POLLIN};
+    fds[STREAMS + 3] = (struct pollfd){.fd = stop_pipe[0], .events = POLLIN};
     ime_learn* learn = service->engine.learn;
     int64_t save = 0;
     int mode = service->engine.chinese;
     ime_indicator panel;
     ime_indicator_open(&panel, getenv("XDG_RUNTIME_DIR"));
-    while (!stopping)
+    for (;;)
     {
         int64_t now = ti_now();
         words_collect(words, learn, 0);
@@ -192,11 +223,11 @@ static int serve(struct ime_service* service, int listener, struct words* words)
         }
         ime_indicator_sync(&panel, mode, (uint64_t)now);
         fds[STREAMS + 2] = (struct pollfd){.fd = panel.fd, .events = POLLIN};
-        int timeout = save ? (int)(save - now) : SAVE_MS;
+        int timeout = wait_time(now, save, words->running, &panel, fds, streams, admitted);
 #ifndef OK_IME_HEADLESS
         timeout = ti_popup_timeout(&service->popup, timeout);
 #endif
-        if (poll(fds, STREAMS + 3, timeout) < 0)
+        if (poll(fds, STREAMS + 4, timeout) < 0)
         {
             if (errno == EINTR)
             {
@@ -206,7 +237,7 @@ static int serve(struct ime_service* service, int listener, struct words* words)
             return 1;
         }
         short events = fds[STREAMS + 1].revents;
-        if ((events & (POLLHUP | POLLERR | POLLNVAL)) || !drain(service))
+        if (fds[STREAMS + 3].revents || (events & (POLLHUP | POLLERR | POLLNVAL)) || !drain(service))
         {
             break;
         }
@@ -306,6 +337,11 @@ int main(int argc, char** argv)
     }
     static struct words words;
     words_open(&words, &learn, &dict);
+    if (pipe2(stop_pipe, O_CLOEXEC | O_NONBLOCK))
+    {
+        perror("input method stop pipe");
+        return 1;
+    }
     struct sigaction action = {.sa_handler = stop};
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);

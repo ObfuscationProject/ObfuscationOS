@@ -157,10 +157,15 @@ static int draw_surface(const char* surface, gui_canvas* canvas, const char* sta
     }
     else if (!strcmp(surface, "notice"))
     {
-        dk_notice notice;
+        dk_notice notice = {0};
         char title[256], body[400];
         if (sscanf(state, "title=%255s body=%399s", title, body) != 2
             || unhex(title, notice.title, sizeof(notice.title)) || unhex(body, notice.body, sizeof(notice.body)))
+        {
+            return -1;
+        }
+        const char* fault = strstr(state, " fault=");
+        if (fault && sscanf(fault, " fault=%d pressed=%d", &notice.fault, &notice.pressed) != 2)
         {
             return -1;
         }

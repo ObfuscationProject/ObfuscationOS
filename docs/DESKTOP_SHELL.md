@@ -181,15 +181,14 @@ above standard error, and clears the variable. It waits there for `G` before it
 opens a window or starts an application, and closes the descriptor. End of file
 means that the login was given up; the shell then exits (failure code `start`).
 
-Sessiond owns the graphical session. Today it ends the session when
-the shell leader exits. The planned job-based design keeps applications
-in the service's session across replacement of the shell.
+On Wayland the session ends with its shell leader. On native windows
+sessiond replaces the shell and retains the programs it launched.
 
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
-  (`OKPANEL1`, hidden without an engine); the network (`/run/netd/state` and
-  the interface's carrier); date and time; the power button.
+  (`OKPANEL1`, hidden without an engine); the network (`/run/netd/state`,
+  with an interface lookup if unavailable); date and time; the power button.
 - **Launcher**: the entries of `/usr/share/applications` in their order, by
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
   in the contract; `apps/gui/entries` holds the entries.
@@ -198,10 +197,13 @@ in the service's session across replacement of the shell.
   never ends the session. Confirmation requires a fresh key press or a
   completed click. Losing the pointer or keyboard focus cancels a held
   button without activating it.
-- **Notices**: six seconds, at the top right, for a program that did not
-  start, failed or was killed, and for a refused request.
+- **Notices** appear at the top right without taking focus. A failed
+  launch or refused request stays for six seconds. A fault stays until
+  the user chooses Open again or Close. Open again uses the launcher
+  entry. Close dismisses just that message. Each program has at most
+  one place in the queue. The lock screen shows none of them.
 - **Programs** start in the home directory with the session's environment
-  and a clean descriptor table and signal state. The leader reaps every
+  and a clean descriptor table and signal state. On Wayland the leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
   two seconds, sends SIGKILL, reaps without waiting and exits with 0.
   Sessiond reports processes that outlive the KILL once and keeps the
@@ -211,9 +213,21 @@ in the service's session across replacement of the shell.
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
-It follows its settings files (one-second poll) and the network state
-(five seconds) without a restart. New names and a new language reach the
-panel and every open popup; an open notice keeps what it said.
+The shell checks settings and network file metadata every five seconds.
+It reads a changed network report even if the size stayed the same.
+The next clock minute, notice expiry and close deadline can wake the
+shell sooner. See the [hosted idle measurements](qualification/DESKTOP_IDLE.md).
+
+### Program faults
+
+A launcher child that dies from SIGILL, SIGTRAP, SIGABRT, SIGBUS, SIGFPE
+or SIGSEGV gets a notice with its current display name. Language and
+name changes reach an open fault notice. Ordinary exits, including nonzero
+statuses, and termination by HUP, INT, TERM or KILL stay quiet. The wait
+status cannot distinguish a deliberately sent fault signal from a trap.
+The service records the launcher ID and signal in the
+[system log](SEAT_SESSION.md#native-windows). No file name, command line,
+window title or account name is part of the report.
 
 ## Settings
 
@@ -271,7 +285,8 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
 
 - `scripts/test_desktop_workflow.py` (scope=hardware): the whole day of a new
   user in the same image, with a network, Chinese input, the clipboard, a
-  runaway program, a second account and a second boot. Both guest tests
+  runaway program, a Files fault and reopen, a second account and a second
+  boot. The first disk check looks for the fault in the system log. Both guest tests
   enable [private reports](DESKTOP_APPS.md#markers-and-the-reference-renderer)
   on a disposable disk copy
   ([results](qualification/DESKTOP_SESSION.md)).

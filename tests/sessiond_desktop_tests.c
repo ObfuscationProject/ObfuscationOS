@@ -222,6 +222,18 @@ static int model_stat(const char* path, struct stat* info)
 /* The compositor's list of owners. */
 static int owner_fd = -1, owner_uid = OK_SYSTEM_DISPLAY_UID;
 
+static int log_peer = -1;
+
+int st_connect_to(const char* path)
+{
+    int pair[2];
+    CHECK(!strcmp(path, LG_PATH));
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    CHECK(log_peer < 0);
+    log_peer = pair[1];
+    return pair[0];
+}
+
 int st_socket(void)
 {
     int pair[2];
@@ -251,7 +263,7 @@ int st_peer(int fd, struct ok_ucred* peer)
 
 ssize_t st_send(int fd, const void* bytes, size_t size)
 {
-    return send(fd, bytes, size, MSG_NOSIGNAL);
+    return write(fd, bytes, size);
 }
 
 /* ---- Helpers ---- */
@@ -283,7 +295,7 @@ static struct cp_message request(enum cp_request kind, uint32_t id, uint32_t uid
 
 static void command(int fd, unsigned action, const char* exec)
 {
-    struct native_command c = {.action = action};
+    struct native_command c = {.action = action, .id = "editor"};
     snprintf(c.exec, sizeof(c.exec), "%s", exec);
     /* In two parts: a stream has no message borders. */
     CHECK(write(fd, &c, 7) == 7);
@@ -340,6 +352,25 @@ static void test_open(void)
     CHECK(request(CP_LOCK, 9, 0, 1).kind == CP_ERROR);
 }
 
+static void logged(void)
+{
+    unsigned char frame[LG_FRAME];
+    size_t size;
+    const char expected[] = "desktop fault app=editor signal=11";
+    ssize_t n = read(log_peer, frame, sizeof(frame));
+    CHECK(n > 0 && lg_request(frame, (size_t)n, &size) == 1);
+    CHECK(size == sizeof(expected) - 1 && !memcmp(frame + LG_HEADER, expected, size));
+    close(log_peer);
+    log_peer = -1;
+}
+
+static void notified(int fd)
+{
+    struct native_fault event;
+    CHECK(read(fd, &event, sizeof(event)) == sizeof(event));
+    CHECK(event.tag == '!' && !strcmp(event.id, "editor") && !heard(fd));
+}
+
 static void test_session(void)
 {
     pid_t pid;
@@ -362,7 +393,7 @@ static void test_session(void)
     close(engine_fd);
 
     /* It ends: the role is cleared, and it is started after a delay that grows. */
-    CHECK(dt_exited(engine_pid, now) && !role[1].pid && !dt_exited(engine_pid, now));
+    CHECK(dt_exited(engine_pid, 0, now) && !role[1].pid && !dt_exited(engine_pid, 0, now));
     unsigned before = starts;
     step(&launch);
     CHECK(starts == before && dt_timeout(-1, now) == BACKOFF_MS);
@@ -372,14 +403,14 @@ static void test_session(void)
     close(child.far); /* it died before its image */
     step(&launch);
     CHECK(last_killed == child.pid && killed == 1);
-    CHECK(dt_exited(child.pid, now) && dt_timeout(-1, now) == 2 * BACKOFF_MS);
+    CHECK(dt_exited(child.pid, 0, now) && dt_timeout(-1, now) == 2 * BACKOFF_MS);
     now += 2 * BACKOFF_MS;
     step(&launch);
     CHECK(starts == before + 2);
     now += START_MS; /* and this one never answers */
     step(&launch);
     CHECK(killed == 2 && last_killed == child.pid);
-    CHECK(dt_exited(child.pid, now) && dt_timeout(-1, now) == BACKOFF_MS); /* it had run long enough */
+    CHECK(dt_exited(child.pid, 0, now) && dt_timeout(-1, now) == BACKOFF_MS); /* it had run long enough */
     close(child.far);
     now += BACKOFF_MS;
     refuse_role = 1;
@@ -388,7 +419,7 @@ static void test_session(void)
     step(&launch);
     CHECK(killed == 3 && !heard(child.far)); /* no role, no permission */
     refuse_role = 0;
-    CHECK(dt_exited(child.pid, now));
+    CHECK(dt_exited(child.pid, 0, now));
     close(child.far);
     have_engine = 0;
     now += BACKOFF_CAP_MS;
@@ -396,6 +427,10 @@ static void test_session(void)
     step(&launch);
     step(&launch);
     CHECK(starts == before && no_engine);
+
+    /* One deadline for ten idle minutes, with no intermediate polls. */
+    CHECK(dt_timeout(-1, now) == (int)(session.active + 600000 - now));
+    CHECK(dt_timeout(300, now) == 300);
 
     /* Programs of the shell. */
     command(channel, NATIVE_RUN, "/bin/wledit --new notes.txt");
@@ -407,14 +442,39 @@ static void test_session(void)
     close(child.far);
     step(&launch);
     CHECK(heard(channel) == '+');
+    CHECK(!dt_exited(child.pid, SIGSEGV | 128, now));
+    logged();
+    step(&launch);
+    notified(channel);
+    const int quiet[] = {0, 1 << 8, 139 << 8, SIGINT, SIGHUP, SIGTERM, SIGKILL, SIGPIPE};
+    for (unsigned i = 0; i < sizeof(quiet) / sizeof(quiet[0]); ++i)
+    {
+        command(channel, NATIVE_RUN, "/bin/wledit");
+        close(child.far);
+        CHECK(!dt_exited(child.pid, quiet[i], now));
+        step(&launch);
+        CHECK(heard(channel) == '+' && !heard(channel) && log_peer < 0);
+    }
     command(channel, NATIVE_RUN, "/bin/missing");
     say(child.far, 'E');
     step(&launch);
     CHECK(heard(channel) == '-');
     close(child.far);
+    CHECK(!dt_exited(child.pid, SIGSEGV, now) && log_peer < 0);
+    command(channel, NATIVE_RUN, "/bin/wledit");
+    close(child.far);
+    CHECK(!dt_exited(child.pid, SIGSEGV, now));
+    logged();
+    step(&launch);
+    CHECK(heard(channel) == '+');
+    notified(channel);
     static const char* const bad[] =
         {"", "wledit", "/bin/a  b", "/bin/a ", "/a 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"};
     before = starts;
+    struct native_command invalid = {.action = NATIVE_RUN, .exec = "/bin/wledit", .id = "notes.txt"};
+    CHECK(write(channel, &invalid, sizeof(invalid)) == sizeof(invalid));
+    step(&launch);
+    CHECK(heard(channel) == '-' && starts == before);
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
     {
         command(channel, NATIVE_RUN, bad[i]);
@@ -423,6 +483,15 @@ static void test_session(void)
     command(channel, 77, "");
     CHECK(heard(channel) == '-');
 
+    pid_t behind[2];
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        command(channel, NATIVE_RUN, "/bin/wledit private.txt");
+        behind[i] = child.pid;
+        close(child.far);
+        step(&launch);
+        CHECK(heard(channel) == '+');
+    }
     /* Lock: complete only when the kernel says so; the shell keeps its question until the machine answers. */
     command(channel, NATIVE_LOCK, "");
     CHECK(dt_command() == NATIVE_LOCK);
@@ -444,12 +513,19 @@ static void test_session(void)
     struct cp_message m = request(CP_STATUS, 0, 0, 1);
     CHECK(m.kind == CP_STATUS_REPLY && m.active == 1 && m.locked && m.ready && m.sessions == 1);
 
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        CHECK(!dt_exited(behind[i], SIGSEGV, now));
+        logged();
+        step(0);
+        CHECK(!heard(channel));
+    }
     /* The shell dies behind the lock: started again only after the unlock, its windows stay. */
     killed = 0;
     close(channel);
     step(0);
     CHECK(shell.phase == GONE && !killed); /* TERM may be on its way */
-    CHECK(dt_exited(pid, now) && !role[0].pid && !dt_shell());
+    CHECK(dt_exited(pid, 0, now) && !role[0].pid && !dt_shell());
     now += BACKOFF_CAP_MS;
     before = starts;
     step(0);
@@ -468,9 +544,15 @@ static void test_session(void)
     say(channel, 'S');
     step(&launch);
     CHECK(shell.phase == SERVING && dt_shell() == pid);
+    notified(channel);
     find(dt_desktop())->shell_pid = (uint32_t)pid;
 
     /* Idle: from the last input. */
+    const unsigned count = kernel.count;
+    kernel.count = 0;
+    CHECK(!dt_event(now, 5, &m) && dt_timeout(-1, now) == RETRY_MS);
+    kernel.count = count;
+    now += RETRY_MS;
     find(dt_desktop())->activity_ns = now * 1000000u;
     CHECK(!dt_event(now, 5, &m) && dt_timeout(-1, now) == 5000);
     now += 3000;
@@ -488,7 +570,7 @@ static void test_session(void)
     killed = 0;
     dt_event(now, 600, &m);
     CHECK(killed == 1 && last_killed == pid);
-    CHECK(dt_exited(pid, now));
+    CHECK(dt_exited(pid, 0, now));
     close(channel);
     find(dt_desktop())->flags &= ~OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
 
@@ -517,7 +599,7 @@ static void test_greeter(void)
     killed = 0;
     step(0);
     CHECK(killed == 1 && last_killed == pids);
-    CHECK(dt_exited(pids, now));
+    CHECK(dt_exited(pids, 0, now));
     close(pair[1]);
 }
 
@@ -541,6 +623,7 @@ static void test_foreign_owner_service(void)
 
 int main(void)
 {
+    signal(SIGPIPE, SIG_IGN);
     CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, events));
     test_open();
     test_session();

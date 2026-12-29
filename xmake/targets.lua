@@ -141,6 +141,7 @@ local function define_app(name, login)
         if name == "sessiond" then
             -- The greeter's password checks use the console login's stores.
             add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
+                      path.join(project, "apps", "logging", "protocol.c"),
                       path.join(project, "apps", "sessiond", "accounts.c"),
                       path.join(project, "apps", "sessiond", "process.c"),
                       path.join(project, "apps", "sessiond", "runtime.c"),

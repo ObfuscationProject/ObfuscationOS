@@ -25,6 +25,7 @@ enum sc_request
     SC_SHUTDOWN,
     SC_REBOOT,
     SC_WATCH,
+    SC_FAULT,
 };
 
 enum sc_kind

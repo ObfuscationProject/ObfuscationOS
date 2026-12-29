@@ -44,6 +44,9 @@
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
 #include "sessiond.h"
+#ifndef SESSIOND_NATIVE
+#include "fault.h"
+#endif
 
 #include <errno.h>
 #include <fcntl.h>
@@ -88,6 +91,7 @@ enum
     SEAT_MS = 1000,    /* seatd status lookup */
     SWITCH_MS = 8000,  /* includes retirement of the previous holder */
     PROBE_MS = 100,
+    CONSOLE_MS = 1000,
     CLIENTS = 12,
     CLIENTS_PER_USER = 5,
     WATCHERS = 6,         /* they never leave: the greeter's own is not counted */
@@ -2150,6 +2154,22 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
     }
     switch (m->kind)
     {
+#ifndef SESSIOND_NATIVE
+        case SS_FAULT:
+            if (!g || g->phase == SS_ENDING || peer->uid != g->uid || peer->pid != g->leader)
+            {
+                refuse(c, "permission");
+            }
+            else if (!fault_signal(m->signal) || log_fault(m->text, m->signal))
+            {
+                refuse(c, "failed");
+            }
+            else
+            {
+                answer(c, SS_OK, 0, 0);
+            }
+            return;
+#endif
         case SS_CREATE:
             request_create(c, peer, m->text);
             return;
@@ -2414,7 +2434,7 @@ static void reap_children(void)
     {
         refresh_time();
 #ifdef SESSIOND_NATIVE
-        const int desktop_program = dt_exited(pid, now);
+        const int desktop_program = dt_exited(pid, status, now);
 #endif
         if (pid == worker.pid)
         {
@@ -2461,8 +2481,15 @@ static void reap_children(void)
     }
 }
 
+static uint64_t console_due;
+
 static void console_sessions(void)
 {
+    if (now < console_due)
+    {
+        return;
+    }
+    console_due = now + CONSOLE_MS;
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         struct ss_session* s = &table.sessions[i];
@@ -2611,9 +2638,13 @@ static int wait_timeout(void)
     {
         const struct ss_session* session = &table.sessions[i];
         /* A sweep can time out with nonchildren still alive. */
-        if (session->id && (session->phase == SS_CONSOLE || (session->phase == SS_ENDING && !control.ending)))
+        if (session->id && session->phase == SS_CONSOLE)
         {
-            timeout = PROBE_MS;
+            timeout = poll_until(timeout, now, console_due);
+        }
+        if (session->id && session->phase == SS_ENDING && !control.ending)
+        {
+            timeout = poll_until(timeout, now, now + PROBE_MS);
         }
     }
     for (unsigned i = 0; i < CLIENTS; ++i)

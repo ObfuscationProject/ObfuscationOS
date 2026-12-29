@@ -72,6 +72,11 @@ static void test_client(void)
         sc_encode(SC_UNLOCK, NULL, 7, "a", 1, line, sizeof(line)) && !strcmp(line, "OKSESS1 UNLOCK id=7 secret=61\n")
     );
     CHECK(sc_encode(SC_LOGOUT, NULL, 3, NULL, 0, line, sizeof(line)) && !strcmp(line, "OKSESS1 LOGOUT id=3\n"));
+    CHECK(
+        sc_encode(SC_FAULT, "files", 11, NULL, 0, line, sizeof(line))
+        && !strcmp(line, "OKSESS1 FAULT app=files signal=11\n")
+    );
+    CHECK(!sc_encode(SC_FAULT, "editor path=private", 11, NULL, 0, line, sizeof(line)));
     /* The longest valid request fits; nothing is cut. */
     char longest[GUI_SECRET_MAX];
     memset(longest, 'x', sizeof(longest));

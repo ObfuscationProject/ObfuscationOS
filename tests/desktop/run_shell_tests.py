@@ -504,7 +504,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until_tasks(lambda t: len(t) == 1, "the closed window gone")
     s.until("desktop", r"exit pid=\d+ id=files status=0", "the file manager's end")
 
-    # Programs that fail are notices; the desktop goes on.
+    # A failed launch gets a notice. An ordinary nonzero exit stays quiet.
     s.press_panel("menu")
     s.until("desktop", r"open=menu", "the launcher", 4)
     s.settle()
@@ -519,7 +519,9 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("end")
     s.tap("ret")
     s.until("desktop", r"exit pid=\d+ id=fails status=256", "the failing program")
-    s.until("desktop", r"frame=1 surface=notice", "its notice", 2)
+    s.settle()
+    if s.count("desktop", r"frame=1 surface=notice") != 1:
+        raise AssertionError("an ordinary exit produced a second notice")
 
     # The input method's slot.
     engine = socket.socket(socket.AF_UNIX)

@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SDK = os.environ.get('OK_TEST_KERNEL_SDK')
 
 SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/sessiond/runtime.c',
-           'apps/session/session.c',
+           'apps/session/session.c', 'apps/logging/protocol.c',
            'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
            'apps/login/system_users.c')
 

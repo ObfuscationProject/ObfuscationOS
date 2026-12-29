@@ -14,6 +14,7 @@ static void protocol(void)
     static const char* good[] = {
         "OKSESS1 CREATE tty=console\n",
         "OKSESS1 LIST\n",
+        "OKSESS1 FAULT app=files signal=11\n",
         "OKSESS1 ACTIVATE id=1\n",
         "OKSESS1 TERMINATE id=4294967295\n",
         "OKSESS1 CREATED id=7\n",
@@ -33,6 +34,10 @@ static void protocol(void)
         "OKSESS1 CREATE tty=../x\n",
         "OKSESS1 CREATE tty=0123456789abcdef\n",
         "OKSESS1 LIST \n",
+        "OKSESS1 FAULT app=/bin/wledit signal=11\n",
+        "OKSESS1 FAULT app=editor private signal=11\n",
+        "OKSESS1 FAULT app=editor signal=11 title=private\n",
+        "OKSESS1 FAULT app=editor signal=012\n",
         "OKSESS1 LISTX\n",
         "OKSESS1 ACTIVATE id=0\n",
         "OKSESS1 ACTIVATE id=01\n",

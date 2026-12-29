@@ -10,7 +10,7 @@
  * It starts the input method's engine once, when the image has one.
  *
  * On Wayland SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
- * then SIGKILL; exit status 0. A program that fails or dies becomes a notice.
+ * then SIGKILL; exit status 0. A fault offers to reopen the launcher entry.
  *
  * Markers (tests/desktop/shell_reference.c redraws a frame from its STATE):
  *   OK_DESKTOP ready output=WxH entries=N skipped=N session=N
@@ -22,6 +22,7 @@
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../session/fault.h"
 #include "client.h"
 #include "desktop.h"
 #ifdef OK_GUI_NATIVE
@@ -52,7 +53,7 @@
 #define NOTICE_SECONDS 6
 #define INPUT_METHOD "/bin/wlime"
 #define INPUT_METHOD_ENTRY DK_MAX_ENTRIES /* its place in the program table: no launcher entry */
-#define INPUT_METHOD_PRESENT 3            /* its exit status when the session already has an engine */
+#define REFRESH_MS 5000
 #define STOP_GRACE_MS 2000
 
 enum
@@ -109,14 +110,17 @@ struct desktop
     dk_notice notice;
     int listed, overflow, waiting, operation;
     uint64_t close_deadline;
-    int leaving;     /* sessiond granted a log out, restart or shut down */
-    int notice_left; /* seconds */
+    int leaving; /* sessiond granted a log out, restart or shut down */
+    uint64_t notice_due;
+    int faults[DK_MAX_ENTRIES], fault_count;
     dk_net net;
     const char *sessiond, *net_path;
     unsigned session;
     struct sc_call call;
 #ifdef OK_GUI_NATIVE
     int control, pending, entry;
+    struct native_fault event;
+    size_t received;
 #else
     pg_table programs;
 #endif
@@ -125,7 +129,8 @@ struct desktop
     char im_path[108], im_line[96];
     size_t im_used;
     struct file_stamp settings[2];
-    unsigned ticks;
+    struct file_stamp net_stamp;
+    uint64_t refresh_due, minute_due;
     int popup_was; /* the popup a press on the panel just dismissed */
 };
 
@@ -146,6 +151,8 @@ static void on_signal(int number)
 }
 
 /* ---- surfaces -------------------------------------------------------------------- */
+
+static void schedule(struct desktop* d);
 
 static void close_surface(struct desktop* d, int kind)
 {
@@ -225,7 +232,15 @@ static void describe(struct surface* s, char* out, size_t capacity)
             char title[2 * sizeof(d->notice.title)], body[2 * sizeof(d->notice.body)];
             gui_hex(title, d->notice.title, strlen(d->notice.title));
             gui_hex(body, d->notice.body, strlen(d->notice.body));
-            snprintf(out, capacity, "title=%s body=%s", title, body[0] ? body : "-");
+            snprintf(
+                out,
+                capacity,
+                "title=%s body=%s fault=%d pressed=%d",
+                title,
+                body[0] ? body : "-",
+                d->notice.fault,
+                d->notice.pressed
+            );
             break;
         }
     }
@@ -262,6 +277,17 @@ static void draw(void* user, gui_canvas* canvas)
             dk_confirm_draw(&d->confirm, &d->fonts, canvas);
             break;
         default:
+            if (d->notice.fault)
+            {
+                const dk_entry* entry = &d->entries[d->faults[0]];
+                snprintf(d->notice.title, sizeof(d->notice.title), "%s", gui_display_name(entry->name_key, entry->id));
+                snprintf(
+                    d->notice.body,
+                    sizeof(d->notice.body),
+                    "%s",
+                    gui_text("It closed unexpectedly.", "程序意外退出了。")
+                );
+            }
             dk_notice_draw(&d->notice, &d->fonts, canvas);
             break;
     }
@@ -341,6 +367,11 @@ static void surface_closed(void* user)
 static void surface_cancel(void* user)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_NOTICE && s->layer && s->desktop->notice.pressed)
+    {
+        s->desktop->notice.pressed = DK_NONE;
+        gui_layer_redraw(s->layer);
+    }
     if (s->kind == SURFACE_CONFIRM && s->layer)
     {
         gui_ui_pointer_cancel(&s->desktop->confirm.ui);
@@ -420,12 +451,8 @@ static void open_popup(struct desktop* d, int kind)
     }
 }
 
-static void notify(struct desktop* d, const char* title, const char* body)
+static void open_notice(struct desktop* d)
 {
-    close_surface(d, SURFACE_NOTICE);
-    snprintf(d->notice.title, sizeof(d->notice.title), "%s", title);
-    snprintf(d->notice.body, sizeof(d->notice.body), "%s", body);
-    d->notice_left = NOTICE_SECONDS;
     gui_layer_options options = {
         .layer = GUI_LAYER_OVERLAY,
         .anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT,
@@ -437,6 +464,45 @@ static void notify(struct desktop* d, const char* title, const char* body)
     };
     dk_notice_size(&d->notice, &d->fonts, &options.width, &options.height);
     open_surface(d, SURFACE_NOTICE, &options);
+}
+
+static void notify(struct desktop* d, const char* title, const char* body)
+{
+    close_surface(d, SURFACE_NOTICE);
+    d->notice = (dk_notice){0};
+    snprintf(d->notice.title, sizeof(d->notice.title), "%s", title);
+    snprintf(d->notice.body, sizeof(d->notice.body), "%s", body);
+    d->notice_due = gui_now_ms() + NOTICE_SECONDS * 1000;
+    open_notice(d);
+    schedule(d);
+}
+
+/* Keep faults on the user's non-focusing layer, including across a lock. */
+static void show_fault(struct desktop* d)
+{
+    if (d->fault_count && !d->surfaces[SURFACE_NOTICE].layer && !d->waiting && !d->leaving)
+    {
+        d->notice = (dk_notice){.fault = 1};
+        d->notice_due = 0;
+        open_notice(d);
+    }
+}
+
+static void queue_fault(struct desktop* d, int entry)
+{
+    if (entry < 0 || entry >= d->entry_count || d->leaving)
+    {
+        return;
+    }
+    for (int i = 0; i < d->fault_count; ++i)
+    {
+        if (d->faults[i] == entry)
+        {
+            return;
+        }
+    }
+    d->faults[d->fault_count++] = entry;
+    show_fault(d);
 }
 
 /* ---- programs ----------------------------------------------------------------------- */
@@ -488,6 +554,7 @@ static int submit(struct desktop* d, unsigned action, int entry)
             return EINVAL;
         }
         strcpy(command.exec, d->entries[entry].exec);
+        strcpy(command.id, d->entries[entry].id);
     }
     if (d->control < 0)
     {
@@ -586,23 +653,14 @@ static void reap(struct desktop* d)
         {
             entry = -1;
         }
-        if (status || gui_reporting())
+        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
+        unsigned fault = program_fault(status);
+        if (entry >= 0 && entry < d->entry_count && fault)
         {
-            gui_message("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
-        }
-        if (WIFSIGNALED(status))
-        {
-            program_failed(
-                d,
-                entry,
-                "It stopped unexpectedly (signal %d).",
-                "意外停止了（信号 %d）。",
-                WTERMSIG(status)
-            );
-        }
-        else if (WEXITSTATUS(status) && (entry != INPUT_METHOD_ENTRY || WEXITSTATUS(status) != INPUT_METHOD_PRESENT))
-        {
-            program_failed(d, entry, "It ended with an error (%d).", "出错退出了（%d）。", WEXITSTATUS(status));
+            struct sc_call report = {.fd = -1};
+            sc_start(&report, d->sessiond, SC_FAULT, d->entries[entry].id, fault, NULL, 0);
+            sc_stop(&report);
+            queue_fault(d, entry);
         }
     }
 }
@@ -637,13 +695,36 @@ static void ask_session(struct desktop* d, enum sc_request request)
 
 static void session_reply(struct desktop* d)
 {
-    char reply;
-    ssize_t n = read(d->control, &reply, 1);
+    size_t need = d->received ? sizeof(d->event) - d->received : 1;
+    ssize_t n = read(d->control, (char*)&d->event + d->received, need);
     if (n < 0 && (errno == EINTR || errno == EAGAIN))
     {
         return;
     }
-    if (n != 1 || !d->pending)
+    if (n <= 0)
+    {
+        gui_shell_quit(d->shell, 1);
+        return;
+    }
+    char reply = d->event.tag;
+    if (reply == '!')
+    {
+        d->received += (size_t)n;
+        if (d->received == sizeof(d->event))
+        {
+            d->received = 0;
+            for (int i = 0; i < d->entry_count; ++i)
+            {
+                if (!strncmp(d->entries[i].id, d->event.id, sizeof(d->entries[i].id)))
+                {
+                    queue_fault(d, i);
+                    break;
+                }
+            }
+        }
+        return;
+    }
+    if ((reply != '+' && reply != '-') || !d->pending)
     {
         gui_shell_quit(d->shell, 1);
         return;
@@ -803,6 +884,7 @@ static void confirm_answered(struct desktop* d)
         d->waiting = 1;
         d->operation = what;
         d->close_deadline = gui_now_ms() + 5000;
+        schedule(d);
         for (int i = 0; i < d->panel.task_count; ++i)
         {
             gui_shell_close_toplevel(d->shell, d->panel.tasks[i].id);
@@ -1019,11 +1101,42 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             confirm_answered(d);
             break;
         case SURFACE_NOTICE:
-            if (pressed)
+        {
+            if (!d->notice.fault)
             {
+                if (pressed)
+                {
+                    close_surface(d, SURFACE_NOTICE);
+                    show_fault(d);
+                }
+                break;
+            }
+            if (!s->shown || button != 0x110u)
+            {
+                break;
+            }
+            int hit = dk_notice_hit(x, y);
+            int previous = d->notice.pressed;
+            d->notice.pressed = pressed ? hit : DK_NONE;
+            if (!pressed && hit && hit == previous
+                && !(hit == DK_REOPEN && (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)))
+            {
+                int entry = d->faults[0];
+                --d->fault_count;
+                memmove(d->faults, d->faults + 1, (size_t)d->fault_count * sizeof(d->faults[0]));
                 close_surface(d, SURFACE_NOTICE);
+                if (hit == DK_REOPEN)
+                {
+                    menu_open_entry(d, entry);
+                }
+                show_fault(d);
+            }
+            else if (previous != d->notice.pressed)
+            {
+                gui_layer_redraw(s->layer);
             }
             break;
+        }
         default:
             break;
     }
@@ -1088,6 +1201,7 @@ static void toplevel_done(void* user)
 {
     struct desktop* d = user;
     d->listed = 1;
+    check_leave(d);
 }
 
 static void toplevel_removed(void* user, uint32_t id)
@@ -1267,16 +1381,26 @@ static int interface_up(void)
     return up;
 }
 
+static int stamp_changed(struct file_stamp* stamp, const char* path);
+
 static void read_net(struct desktop* d)
 {
+    if (!stamp_changed(&d->net_stamp, d->net_path) && d->net_stamp.size > 0)
+    {
+        return;
+    }
     char* text = NULL;
     size_t length;
     int error = gui_read_file(d->net_path, 4096, &text, &length);
     dk_net_parse(error ? NULL : text, &d->net);
     free(text);
-    if (error && interface_up())
+    if (error)
     {
-        d->net.state = DK_NET_UP;
+        d->net_stamp.size = -1;
+        if (interface_up())
+        {
+            d->net.state = DK_NET_UP;
+        }
     }
     if (d->panel.net != d->net.state)
     {
@@ -1336,13 +1460,30 @@ static void read_settings(struct desktop* d)
     }
 }
 
+static void schedule(struct desktop* d)
+{
+    uint64_t now = gui_now_ms();
+    uint64_t due = d->refresh_due < d->minute_due ? d->refresh_due : d->minute_due;
+    if (d->waiting && d->close_deadline < due)
+    {
+        due = d->close_deadline;
+    }
+    if (d->surfaces[SURFACE_NOTICE].layer && d->notice_due && d->notice_due < due)
+    {
+        due = d->notice_due;
+    }
+    gui_shell_set_timer(d->shell, due > now ? (int)(due - now) : 1);
+}
+
 static void tick(void* user)
 {
     struct desktop* d = user;
     check_leave(d);
+    uint64_t ms = gui_now_ms();
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
+    d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
     gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
@@ -1355,9 +1496,10 @@ static void tick(void* user)
     {
         d->panel.now = local;
     }
-    read_settings(d);
-    if (d->ticks++ % 5 == 0)
+    if (ms >= d->refresh_due)
     {
+        d->refresh_due = ms + REFRESH_MS;
+        read_settings(d);
         struct surface* background = &d->surfaces[SURFACE_BACKGROUND];
         read_net(d);
         if (background->layer && !background->shown)
@@ -1365,10 +1507,12 @@ static void tick(void* user)
             gui_layer_redraw(background->layer); /* there may be room for it by now */
         }
     }
-    if (d->surfaces[SURFACE_NOTICE].layer && --d->notice_left <= 0)
+    if (d->surfaces[SURFACE_NOTICE].layer && d->notice_due && ms >= d->notice_due)
     {
         close_surface(d, SURFACE_NOTICE);
     }
+    show_fault(d);
+    schedule(d);
 }
 
 static void ready(void* user, int fd, short revents)
@@ -1575,7 +1719,6 @@ int main(int argc, char** argv)
         skipped,
         d.session
     );
-    gui_shell_set_timer(d.shell, 1000);
     if (d.input_method && !access(d.input_method, X_OK))
     {
         start_program(&d, INPUT_METHOD_ENTRY);

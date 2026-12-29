@@ -238,11 +238,13 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
 | `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
+| `FAULT app=ID signal=N` | Wayland graphical leader with the session uid | `OK` on submission to logd |
 | `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
-`sessionctl` has a subcommand for each request without a secret.
+`FAULT` is internal to the Wayland shell. `sessionctl` has a subcommand
+for the other requests without a secret.
 
 The greeter uses one `USERS` request for both account state and names. The
 administrator is first, followed by published users under the same lock.
@@ -326,8 +328,18 @@ follow the same state machine for both.
 - **End.** The desktop goes first and with it every window, then the job gets
   its TERM and KILL like any session's.
 
-The shell asks for lock, log out and power over its start channel, and only
-the shell sessiond started has one.
+The shell asks for launches, lock, log out and power over its private start
+channel. A launch includes the launcher ID. Sessiond tracks up to 64 live
+application children by PID and ID across shell replacement. A fault sends
+`!` and a 32-byte zero-padded ID on that stream, independent of the single
+byte replies `+` and `-`. While locked or awaiting a shell, sessiond holds
+one pending event per entry. Ending the session clears the table.
+
+Both backends use sessiond to submit a short record to logd, for example
+`desktop fault app=files signal=11`. On Wayland the shell reaps its own
+children and reports faults via `FAULT`. The service checks the leader's
+credentials, launcher ID syntax and signal. Submission is nonblocking
+and best effort. A missing or busy logger cannot hold up the desktop.
 
 ### Wayland lifecycle
 
@@ -429,7 +441,8 @@ policy below still ends the session with its leader.
 
 Account workers, the compositor and console sessions are in neither job.
 Console sessions are registered from outside and keep group termination:
-sessiond asks `/proc/PID/stat` whether their leader is a zombie.
+sessiond checks `/proc/PID/stat` once per second for a zombie leader
+while a console session exists.
 
 ### Wayland failures
 

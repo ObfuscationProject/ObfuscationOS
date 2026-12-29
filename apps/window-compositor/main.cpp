@@ -205,7 +205,12 @@ public:
                 timeout = title_retry_.timeout(now, pictures_.timeout(now));
             }
             const int work_timeout = timeout;
-            if (check_at_)
+            bool watching = false;
+            for (const auto& peer : controls_.clients)
+            {
+                watching |= peer.fd >= 0;
+            }
+            if (check_at_ && watching)
             {
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
@@ -237,7 +242,8 @@ public:
             {
                 return;
             }
-            if (check_at_ && milliseconds() >= check_at_)
+            // Refresh a stale hint before the first Settings snapshot.
+            if (check_at_ && (watching || (count && sources[3].revents & POLLIN)) && milliseconds() >= check_at_)
             {
                 check_at_ = milliseconds() + 1000;
                 if (!refresh(true))

@@ -396,7 +396,8 @@ keys it does not use go back.
 - The input method names keys only with both `--trace` and the report
   marker. The learned file has its own policy.
 - An engine that hangs keeps the keys of the focused field until it is
-  killed; one that dies gives them back, and the desktop shows a notice.
+  killed. When it dies the field gets its keys back. The engine has no
+  launcher entry, so the shell offers no Open again action for it.
 
 ## wlfiles (apps/gui/files)
 
@@ -472,7 +473,7 @@ another process counts in both).
   The question's focus is on Cancel, so Enter alone, or a held key, ends
   nothing. The task gets SIGTERM. One that is still there after three
   seconds is offered "Force end" (SIGKILL), which Shift+Delete asks for at
-  once.
+  once. Neither action raises a [program fault notice](DESKTOP_SHELL.md#program-faults).
 - PID 1, an ended process, the kernel's own records and a process this user may not signal
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
   decides in the end. Before a signal the start time is read again, so a

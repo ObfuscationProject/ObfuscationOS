@@ -41,7 +41,7 @@ int dt_step(uint64_t now, const struct pr_launch* session);
 unsigned dt_poll(struct pollfd out[DT_POLLS]);
 int dt_timeout(int timeout, uint64_t now);
 /* 1: it was one of these programs. */
-int dt_exited(pid_t pid, uint64_t now);
+int dt_exited(pid_t pid, int status, uint64_t now);
 /* The shell now running, 0 between two. */
 pid_t dt_shell(void);
 /* The session's desktop, 0 without one. */

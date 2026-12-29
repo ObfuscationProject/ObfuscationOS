@@ -1,9 +1,11 @@
 #include "desktop.h"
 
 #include "../gui/session/native.h"
+#include "../lib/poll_deadline.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "fault.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +30,7 @@ enum
     STABLE_MS = 10000,
     RETRY_MS = 50,
     USERS_RETRY_MS = 1000,
+    APPLICATIONS = 64,
     ARGUMENTS = 16
 };
 
@@ -60,6 +63,14 @@ static struct
     int asked;                 /* LOCK was sent */
     uint64_t active;           /* the last input or the last time it was shown */
     uint64_t idle_check;
+
+    struct application
+    {
+        pid_t pid;
+        char id[32];
+    } apps[APPLICATIONS];
+    struct native_fault faults[32];
+    unsigned pending;
 } session;
 
 static struct program shell = {.name = "shell", .fd = -1}, engine = {.name = "input-method", .fd = -1},
@@ -73,6 +84,7 @@ static struct
 {
     struct native_command message;
     size_t used;
+    struct application* child;
     unsigned action; /* waits for the session machine */
     int start_fd;    /* the exec channel of the program it asked for, -1: none */
 } ask = {.start_fd = -1};
@@ -285,11 +297,45 @@ void dt_greeter_started(pid_t pid, int channel, uint64_t now)
     begin(&greeter, pid, channel, now);
 }
 
-int dt_exited(pid_t pid, uint64_t now)
+static void application_exit(pid_t pid, int status)
+{
+    for (unsigned i = 0; i < APPLICATIONS; ++i)
+    {
+        struct application* app = &session.apps[i];
+        if (app->pid != pid)
+        {
+            continue;
+        }
+        app->pid = 0;
+        unsigned fault = program_fault(status);
+        if (!fault)
+        {
+            return;
+        }
+        log_fault(app->id, fault);
+        for (unsigned j = 0; j < session.pending; ++j)
+        {
+            if (!strcmp(session.faults[j].id, app->id))
+            {
+                return;
+            }
+        }
+        if (session.pending < sizeof(session.faults) / sizeof(session.faults[0]))
+        {
+            struct native_fault* event = &session.faults[session.pending++];
+            *event = (struct native_fault){.tag = '!'};
+            strcpy(event->id, app->id);
+        }
+        return;
+    }
+}
+
+int dt_exited(pid_t pid, int status, uint64_t now)
 {
     struct program* p = pid == shell.pid ? &shell : pid == engine.pid ? &engine : pid == greeter.pid ? &greeter : 0;
     if (!p)
     {
+        application_exit(pid, status);
         return 0;
     }
     uint32_t desktop = p == &greeter ? greeter_desktop : session.desktop;
@@ -409,6 +455,7 @@ static void answer(int accepted)
 {
     memset(&ask.message, 0, sizeof(ask.message));
     ask.used = 0;
+    ask.child = 0;
     ask.action = 0;
     if (shell.phase == SERVING && st_send(shell.fd, accepted ? "+" : "-", 1) != 1)
     {
@@ -448,7 +495,35 @@ static int run(const struct pr_launch* like)
     launch.program = words[0];
     launch.arguments = words;
     launch.channel = 0;
-    return pr_add(PR_DESKTOP, &launch, &ask.start_fd) < 0 ? -1 : 0;
+    const char* id = ask.message.id;
+    if (!id[0] || id[sizeof(ask.message.id) - 1])
+    {
+        return -1;
+    }
+    for (unsigned i = 0; id[i]; ++i)
+    {
+        if (!strchr("abcdefghijklmnopqrstuvwxyz0123456789-", id[i]))
+        {
+            return -1;
+        }
+    }
+    for (unsigned i = 0; i < APPLICATIONS; ++i)
+    {
+        struct application* app = &session.apps[i];
+        if (!app->pid)
+        {
+            pid_t pid = pr_add(PR_DESKTOP, &launch, &ask.start_fd);
+            if (pid < 0)
+            {
+                return -1;
+            }
+            app->pid = pid;
+            strcpy(app->id, id);
+            ask.child = app;
+            return 0;
+        }
+    }
+    return -1;
 }
 
 static void listen_to_shell(const struct pr_launch* like)
@@ -464,6 +539,10 @@ static void listen_to_shell(const struct pr_launch* like)
         }
         close(ask.start_fd);
         ask.start_fd = -1;
+        if (count)
+        {
+            ask.child->pid = 0;
+        }
         answer(!count);
     }
     if (shell.phase != SERVING || ask.action)
@@ -725,8 +804,13 @@ int dt_event(uint64_t now, uint32_t idle_seconds, struct cp_message* m)
             }
         }
     }
-    if (session.shown && !session.asked && now >= session.idle_check && look(session.desktop, &info))
+    if (session.shown && !session.asked && now >= session.idle_check)
     {
+        if (!look(session.desktop, &info))
+        {
+            session.idle_check = now + RETRY_MS;
+            return 0;
+        }
         const uint64_t input = info.activity_ns / 1000000u, limit = (uint64_t)idle_seconds * 1000;
         if (input > session.active)
         {
@@ -794,6 +878,21 @@ int dt_step(uint64_t now, const struct pr_launch* like)
     if (shell.phase == SERVING)
     {
         listen_to_shell(like);
+        while (like && !session.asked && shell.phase == SERVING && session.pending && ask.start_fd < 0)
+        {
+            const size_t size = sizeof(session.faults[0]);
+            ssize_t n = st_send(shell.fd, session.faults, size);
+            if (n != (ssize_t)size)
+            {
+                if (n >= 0 || (errno != EAGAIN && errno != EINTR))
+                {
+                    leave(&shell, "channel");
+                }
+                break;
+            }
+            --session.pending;
+            memmove(session.faults, session.faults + 1, session.pending * size);
+        }
     }
     if (like && session.desktop)
     {
@@ -825,7 +924,10 @@ unsigned dt_poll(struct pollfd out[DT_POLLS])
     out[used++] = (struct pollfd){.fd = manager, .events = POLLIN};
     if (shell.fd >= 0 && ask.start_fd < 0 && !ask.action)
     {
-        out[used++] = (struct pollfd){.fd = shell.fd, .events = POLLIN};
+        out[used++] = (struct pollfd){
+            .fd = shell.fd,
+            .events = POLLIN | (shell.phase == SERVING && served && !session.asked && session.pending ? POLLOUT : 0)
+        };
     }
     if (ask.start_fd >= 0)
     {
@@ -847,13 +949,6 @@ unsigned dt_poll(struct pollfd out[DT_POLLS])
     return used;
 }
 
-static int sooner(int timeout, uint64_t now, uint64_t at)
-{
-    const uint64_t left = at > now ? at - now : 0;
-    const int wait = left > 60000 ? 60000 : (int)left;
-    return timeout < 0 || wait < timeout ? wait : timeout;
-}
-
 int dt_timeout(int timeout, uint64_t now)
 {
     const struct program* all[] = {&shell, &engine, &greeter};
@@ -861,27 +956,27 @@ int dt_timeout(int timeout, uint64_t now)
     {
         if (all[i]->phase == LOADING || all[i]->phase == STARTING)
         {
-            timeout = sooner(timeout, now, all[i]->deadline);
+            timeout = poll_until(timeout, now, all[i]->deadline);
         }
     }
     if (served && session.desktop)
     {
         if (!shell.pid)
         {
-            timeout = sooner(timeout, now, shell.next);
+            timeout = poll_until(timeout, now, shell.next);
         }
         if (!engine.pid && !no_engine && shell.phase == SERVING)
         {
-            timeout = sooner(timeout, now, engine.next);
+            timeout = poll_until(timeout, now, engine.next);
         }
     }
     if (session.shown && !session.asked)
     {
-        timeout = sooner(timeout, now, session.idle_check);
+        timeout = poll_until(timeout, now, session.idle_check);
     }
     if (session.shown && users.fd < 0)
     {
-        timeout = sooner(timeout, now, users.retry);
+        timeout = poll_until(timeout, now, users.retry);
     }
     return changed ? 0 : timeout;
 }

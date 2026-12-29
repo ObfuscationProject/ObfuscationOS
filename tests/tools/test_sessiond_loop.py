@@ -19,7 +19,7 @@ class SessionLoopTests(unittest.TestCase):
                             '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
                             '-D_GNU_SOURCE=', '-Wl,--wrap=st_send,--wrap=st_receive',
                             '-Wl,--wrap=st_connect', 'apps/sessiond/accounts.c',
-                            'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c',
+                            'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c', 'apps/logging/protocol.c',
                             'apps/seat/seat_transport.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),
                            check=True, timeout=10)
@@ -31,7 +31,7 @@ class SessionLoopTests(unittest.TestCase):
             subprocess.run(['cc', '-std=c11', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-DSESSIOND_NATIVE',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                             '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
-                            'tests/sessiond_desktop_tests.c', '-o', binary], cwd=ROOT, check=True)
+                            'tests/sessiond_desktop_tests.c', 'apps/logging/protocol.c', '-o', binary], cwd=ROOT, check=True)
             output = subprocess.run([binary], check=True, timeout=30, stdout=subprocess.PIPE, text=True).stdout
         self.assertRegex(output, r'(?m)^SESSIOND_DESKTOP_PASS checks=\d+ guest=0$')
 
@@ -70,7 +70,7 @@ class SessionLoopTests(unittest.TestCase):
                         '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
                         'tests/sessiond_loop_tests.c', 'tests/compositor/seat_client_tests.c', 'tests/seat_loop_model.c',
                         'apps/seat/seat_broker.c', 'apps/session/session.c',
-                        'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
+                        'apps/session/compositor_protocol.c', 'apps/logging/protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
         return binary
 
     def test_loop(self):

@@ -110,6 +110,11 @@ always requires a new stream. The engine accepts at most eight and
 expires incomplete bindings. A focused eligible field wakes the poll loop
 to retry a failed connection after one second, even with no application timer.
 
+The engine waits indefinitely on its descriptors when idle. A pending save,
+an incomplete binding, a panel reconnect or a candidate window retry sets
+a deadline. A running dictionary writer needs a completion check every
+two seconds.
+
 Protocol version 3 uses fixed, native-endian records defined in
 `textinput_protocol.h`. Client packets are 1584 bytes, replies 1832.
 Each names the window, field, version, kind, size, sequence and serial.

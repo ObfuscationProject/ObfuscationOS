@@ -23,8 +23,9 @@ The lease holder first checks for an interrupted trial in
 `/run/wayland/display-previous`, then for a confirmed machine choice in
 `/var/display/size`. Both use the same listed dimensions as the Wayland
 compositor. A failed startup mapping tries the boot mode and smaller modes.
-Once a second on virtio-gpu0, even when idle, the compositor checks for a
-new host suggestion. This never overrides the chosen size. On a switch or a `MODE_CHANGED`
+On virtio-gpu0 the compositor refreshes a stale host suggestion when
+Settings connects and checks once a second while a display client is
+connected. This never overrides the chosen size. On a switch or a `MODE_CHANGED`
 event, it checks the actual active mode, maps a replacement before dropping
 the old buffer, and calls `SET_SCREEN` again. This lets the window service
 clamp the pointer, scale tablets, move windows back into reach and resize
