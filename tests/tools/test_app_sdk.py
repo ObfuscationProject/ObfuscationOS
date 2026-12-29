@@ -239,14 +239,21 @@ def model_desktop(root: Path, tools: dict, musl: str, sdk: Path, kernel: dict) -
     return write(root / "manifest.json", app_sdk.encoded(apps))
 
 
-@unittest.skipUnless(os.getenv("OK_TEST_KERNEL_SDK"), "requires a Kernel SDK")
+def host_sdk():
+    sdk = os.getenv("OK_TEST_KERNEL_SDK")
+    if not sdk:
+        return False
+    kernel = json.loads((Path(sdk) / "manifest.json").read_bytes())
+    return (kernel["arch"], kernel["mode"]) == ("x86_64", "debug")
+
+
+# A decorator counts each skipped case; a skip in setUpClass would lose them.
+@unittest.skipUnless(host_sdk(), "the host linker model uses an x86_64 debug Kernel SDK")
 class ExportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         sdk = Path(os.environ["OK_TEST_KERNEL_SDK"])
         kernel = json.loads((sdk / "manifest.json").read_bytes())
-        if (kernel["arch"], kernel["mode"]) != ("x86_64", "debug"):
-            raise unittest.SkipTest("the host linker model uses x86_64 debug")
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.root = root = Path(temp.name).resolve()
