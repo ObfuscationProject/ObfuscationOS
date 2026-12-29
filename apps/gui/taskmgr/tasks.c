@@ -1441,6 +1441,14 @@ void tasks_key(tasks_app* app, const gui_key* key)
         update(app);
         return;
     }
+    /* From the search field straight to the first process found; Tab goes over the buttons. */
+    if (focused == app->search && !asking && (key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_ENTER))
+    {
+        gui_focus(&app->ui, app->list);
+        select_row(app, 0);
+        update(app);
+        return;
+    }
     int used = gui_ui_key(&app->ui, key);
     if (used < 0)
     {

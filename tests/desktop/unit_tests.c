@@ -3358,6 +3358,8 @@ static void test_tasks(gui_fontset* fonts)
     tasks_press(&app, 45, GUI_MOD_CTRL);
     CHECK(!strcmp(app.message, "Copy failed") && !strcmp(app.search->text, "nEt") && app.search->marked);
     CHECK(app.shown_count == 1 && !strcmp(task_at(&app, 0), "netd") && app.selected == 0 && app.end_button->disabled);
+    tasks_press(&app, DOWN, 0);
+    CHECK(gui_focused(&app.ui) == app.list && app.selected == app.rows[app.shown[0]].pid);
     tasks_press(&app, ESC, 0);
     CHECK(app.shown_count == 6 && gui_focused(&app.ui) == app.list);
     gui_set_text(app.search, "roo");

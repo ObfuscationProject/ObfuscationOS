@@ -559,7 +559,7 @@ def choose(g: Guest, pid: int) -> None:
     tasks_tap(g, "a", "ctrl")
     for qcode, _ in ds.key_strokes(str(pid)):
         tasks_tap(g, qcode)
-    tasks_tap(g, "tab")
+    tasks_tap(g, "down")
     for _ in range(4):
         tasks_tap(g, "home")
         for _ in range(tasks_state(g)["shown"]):

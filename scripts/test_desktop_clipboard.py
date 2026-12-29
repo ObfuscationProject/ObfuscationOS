@@ -223,7 +223,7 @@ def runaway_session(guest: Guest, reference: dict) -> dict:
         tap("a", "ctrl")
         for qcode, _ in ds.key_strokes(str(pid)):
             tap(qcode)
-        tap("tab")
+        tap("down")
         tap("home")
         drawn()
 
