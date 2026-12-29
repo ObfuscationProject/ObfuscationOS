@@ -41,6 +41,8 @@ int term_select_check(term_select* select, const vt* term);
 /* The selected text, malloc'd: wrapped lines joined, blanks after a line's
  * text dropped. NULL when empty or without memory. */
 char* term_select_text(const term_select* select, const vt* term, size_t* length);
+/* Also records each selected row's byte offset, including soft wraps. */
+char* term_select_rows(const term_select* select, const vt* term, size_t* length, size_t* starts);
 /* What a paste sends to the program, malloc'd: no controls but tab, line
  * ends as Return, inside ESC[200~ and ESC[201~ in bracketed paste mode. */
 char* term_paste_bytes(const char* text, size_t length, int bracketed, size_t* out_length);

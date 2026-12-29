@@ -11,6 +11,7 @@
 #ifndef OK_LOGS_H
 #define OK_LOGS_H
 
+#include "find.h"
 #include "gui.h"
 
 #include <stddef.h>
@@ -53,6 +54,9 @@ typedef struct logs_request
 typedef struct logs_app
 {
     gui_ui ui;
+    gui_find find;
+    gui_pattern filter;
+    int visible[LOGS_MAX_LINES], shown;
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     logs_io io;
@@ -80,6 +84,8 @@ void logs_tick(logs_app* app);
 void logs_key(logs_app* app, const gui_key* key);
 void logs_pointer_button(logs_app* app, int x, int y, unsigned button, int pressed);
 void logs_wheel(logs_app* app, int x, int y, int steps);
+void logs_text_edit(logs_app* app, const gui_text_edit* edit);
+void logs_paste(logs_app* app, const char* text, size_t length);
 void logs_draw(logs_app* app, gui_canvas* canvas);
 /* Decode one line for display: an OKLR1 record or OKLB1 checkpoint of logd,
  * else the text itself. Returns the length written to out. */

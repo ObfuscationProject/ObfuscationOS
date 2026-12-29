@@ -82,13 +82,13 @@ HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
-                                             "secret.c", "repeat.c", "preedit.c")]
+                                             "secret.c", "repeat.c", "preedit.c", "find.c")]
 GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
 GUI_NATIVE = [ROOT / "lib/gui/native" / name for name in ("window.c", "pictures.c", "popup.c", "input.c", "clipboard.c", "shell.c")]
 GUI_NATIVE += native_ime.CLIENT + native_ime.COMMON
 NATIVE_TEST = ROOT / "tests/desktop/native_tests.c"
 WINDOW_HEADER = "include/ok/uapi/window.h"
-TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
+TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c", "search.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
@@ -118,7 +118,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",

@@ -7,6 +7,7 @@
 #ifndef OK_EDITOR_H
 #define OK_EDITOR_H
 
+#include "find.h"
 #include "gui.h"
 
 #include <stddef.h>
@@ -48,6 +49,10 @@ typedef struct editor_change
 typedef struct editor
 {
     gui_ui ui;
+    gui_find find;
+    int crlf, mixed, indexed;
+    int lines[EDITOR_MAX_DOCUMENT / 1024 + 1];
+    size_t view_start;
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;

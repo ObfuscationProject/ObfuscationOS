@@ -43,6 +43,7 @@ C11, one header (`gui.h`), no global state:
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
 | `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with vi and ash on musl |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
+| `find.c` | shared find bar, literal UTF-8 matching on cluster boundaries, match offsets and navigation |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
 | `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (inline on Wayland, a popup on native windows), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
@@ -157,15 +158,16 @@ so a program that does not read cannot stop the window.
 
 A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
-in `zwp_text_input_v3`: the editor's text and its path entry and the file
-manager's name entry. The toolkit sends up to 256 bytes on each side of the
+in `zwp_text_input_v3`. These fields include the editor's text and path,
+the file manager's name entry and the search fields in Editor, Logs and
+Terminal. The toolkit sends up to 256 bytes on each side of the
 caret or the selection, at most 1024 bytes of it, cut at characters. It
 applies each `done` as one edit: delete, commit, preedit. The preedit is drawn
 inline, underlined, at the caret. It is no part of the document, undo or the
 selection, and goes with the focus. A selection is replaced by the commit,
 not while composing. If memory for a part of an edit is missing, none of it
 is applied and the editor reports refused input. A commit undoes as typing
-does. The terminal has a field on the native backend only, bound by the kernel to
+does. The PTY has an input method field only on the native backend, bound by the kernel to
 the program that reads ([native input method](NATIVE_IME.md#recipients-and-stream)).
 On Wayland nothing can protect a hidden line, so its keys stay direct. Passwords and open menus never supply a field.
 
@@ -209,6 +211,22 @@ the two font files once. The content, bold title and status faces share
 those bytes until the window closes. The terminal keeps its monospaced
 content face, and controls that need bold text still use the title face.
 
+## Finding text
+
+Editor, Logs and Terminal share a find bar. Type or paste a single line
+(up to 4096 bytes), or compose it with the input method. Only committed
+text changes the results. The counter shows the current match and total.
+Enter in Find or F3 goes forward, Shift+Enter or Shift+F3 goes back.
+The arrow buttons do the same. Navigation wraps at both ends.
+Use **Aa** or Alt+C to toggle case sensitivity. Esc or **×** closes the
+bar. Tab and Shift+Tab move between controls.
+
+Matches are literal and non-overlapping. The default folds ASCII letters
+only. Other characters, including Chinese, match exactly. A match must
+start and end on text cluster boundaries. An empty query has no matches.
+The matcher builds a prefix table for the query, scans the text in linear
+time and keeps byte offsets for subsequent steps.
+
 ## wlterm (apps/gui/terminal)
 
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
@@ -248,6 +266,13 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   selection. A paste sends line ends as Return and, when the program set
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
+- Ctrl+Shift+F or a right click in the grid opens Find. It starts with
+  the newest match in the retained history and current screen. Search
+  joins soft wraps using the same rules as Copy. It scrolls to and selects
+  the matching cells, including both halves of wide characters. New
+  output refreshes the results. Ctrl+Shift+C copies the selected match.
+  Find takes typing and paste while open. Close the bar to resume program
+  input. Ctrl+F still goes to the program with the bar closed.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
@@ -262,7 +287,7 @@ path starts a new file. Other read failures preserve the current document,
 save destination and undo history.
 
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
-15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
+15 px: a File menu (Save, Reload, Find, Replace, Go to line, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
 document shows a warning. Only a fresh Ctrl+Q after the warning frame
@@ -274,6 +299,21 @@ whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
+- Ctrl+F opens Find and Ctrl+H opens Replace. Find selects the first
+  match from the current selection or caret, wrapping if needed. Tab from
+  Find reaches the replacement. Enter there or **Replace** changes one
+  match. Ctrl+Enter in either field or **All** replaces every match.
+  An empty replacement deletes matches. Each action is one undo step.
+  Replace All builds the changed span once, without searching inserted
+  text. If it would exceed 1 MiB, the whole action is refused.
+- Ctrl+G opens Go to line. Enter a line number starting at 1 and press
+  Enter or click **Go**. The last empty line after a line break counts.
+- The status bar shows LF, CRLF or Mixed for the opened file. New files
+  use LF. A CRLF pair moves and deletes as one line break. Enter and
+  pasted line breaks use CRLF in a CRLF file. Mixed files retain existing
+  line endings and use LF for new ones. Both bytes of CRLF count toward
+  the size limit. The editor indexes line counts by KiB and shapes a
+  window of very long lines to keep distant matches visible.
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
@@ -334,7 +374,7 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   Later edits remain modified. A close during a save waits for success
   and keeps the window open if the document has changed.
 
-Not yet: search, line-ending conversion and autosave recovery.
+Explicit line-ending conversion and autosave recovery remain unimplemented.
 
 ## wlime (apps/gui/ime)
 
@@ -440,8 +480,16 @@ nonblocking and check the open descriptor. Only the two kernel log paths
 admit streams. An idle FIFO or terminal cannot hold up a document load,
 a copy or the log viewer. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
-decoded to sequence, time, PID and payload. Follow mode (on by default,
-Ctrl+F) checks the source's size every interval (okgui's window timer) and
+decoded to sequence, time, PID and payload.
+
+Ctrl+F or **Find** opens Find and Filter together. Ctrl+L focuses Filter.
+Filter keeps only displayed lines containing its text. Find searches
+within those lines, including the decoded fields of system records.
+**Aa** applies to both. An empty filter shows all lines. Closing the bar
+restores the full tail. The next open remembers the field contents.
+Updates and source changes reapply the filter and refresh the match count.
+
+Follow mode (on by default, Ctrl+Shift+F or the Follow button) checks the source's size every interval (okgui's window timer) and
 rereads it when it changed, keeping the newest line in view. A source without
 a readable file shows an error in the status bar and logs it once. Follow
 mode sleeps between retries for one interval, two, four and so on up to
@@ -512,8 +560,7 @@ the command line. Both replace the user's settings file durably
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Every window's own text follows the language too (`gui_text(en, zh)`): a
 window keeps the one it opened with, and its `ready` marker says which
-(`language=0|1`), for the replay. The terminal has no text of its own but its
-title. Text from the system (file names, log records) is never translated.
+(`language=0|1`), for the replay. The terminal reports the language of its search and close controls with the frame. Text from the system (file names, log records) is never translated.
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
@@ -599,6 +646,10 @@ report `unchanged=N drawn=M` when event N needs no redraw. A checkpoint
 still waits for the frame through M. Releases and modifiers stay in the
 replay stream. Terminal selection releases finish the selection without a
 frame and PTY output only sends a title when it changes.
+While Find is open, `OK_TERM find=` precedes each frame with the bar's
+language, focus, pressed button, case setting, entry selection and scroll,
+match index, composition and query. Replay searches the reported PTY
+stream and checks the selected cells before comparing the pixels.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.

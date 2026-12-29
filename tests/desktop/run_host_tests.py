@@ -254,6 +254,10 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     session.until(lambda t: any(r["text"].startswith("中文显示测试") for r in ds.terminal_script(t)[1]["screen"].values()),
                   "the CJK sample on the screen")
     session.settle()
+    session.tap("f", ("ctrl", "shift"))
+    session.type("desk42")
+    session.until(lambda t: re.search(r"OK_TERM find=.* 6465736b3432\n", t), "the terminal find bar")
+    session.settle()
     replay, summary = check_reference("terminal", ds.terminal_script, session, tools, ds.MAPPED.search(session.text()))
     first = next(row for row in summary["screen"].values() if row["text"].startswith("中文显示测试"))
     if first["wide"] != [0, 2, 4, 6, 8, 10] or ds.column_of(first, "ABC") != 13:
@@ -261,6 +265,9 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     if {k: v for k, v in replay["rows"].items() if v["text"]} != \
             {k: v for k, v in summary["screen"].items() if v["text"]}:
         raise AssertionError("the reference's screen differs from the terminal's report")
+    if summary["frames"][-1]["select"] == "-":
+        raise AssertionError("the terminal did not select the match")
+    session.tap("esc")
     session.type("exit\n")
     session.until(lambda t: "OK_TERM child=exited status=0" in t, "the shell's exit")
     code = session.finish()
@@ -326,6 +333,12 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
 
     def reopen(session: Session):
         reopened = editor_checkpoint(session, tools, "reopened")
+        session.tap("h", "ctrl")
+        session.type("desktop\twindow")
+        session.tap("ret", "ctrl")
+        replaced = editor_checkpoint(session, tools, "replaced")
+        session.tap("z", "ctrl")
+        session.tap("esc")
         session.tap("o", "ctrl")
         entry = str(tools["share"] / "desktop-apps/cjk-sample.txt")
         # The caret is at the end of the old path: erase it.
@@ -333,7 +346,7 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
             session.tap("backspace")
         session.type(entry + "\n")
         session.until(lambda t: t.count("OK_EDIT io=load") >= 2, "the CJK sample's load")
-        return [reopened, editor_checkpoint(session, tools, "cjk")]
+        return [reopened, replaced, editor_checkpoint(session, tools, "cjk")]
 
     first = editor_session(work / "write", compositor, tools, env, path, write)
     if path.read_text() != content or list(documents.iterdir()) != [path]:
@@ -638,6 +651,10 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
             stream.write(f"appended line {index}\n")
         session.until(lambda t, index=index: re.search(rf"OK_LOGS frame=\d+ events=\d+ source=3 lines={index} ", t)
                       is not None, f"line {index} followed")
+    session.tap("l", "ctrl")
+    session.type("appended")
+    session.tap("f", "ctrl")
+    session.type("line\n")
     checkpoint = app_checkpoint(session, tools, "OK_LOGS", "logs")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_LOGS exit=0" in t, "the log viewer's exit")
@@ -985,7 +1002,7 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
     # Only the native backend can protect a program that reads a hidden line, so here the
-    # terminal is no text field: its keys are the program's even in Chinese mode.
+    # PTY keys go directly to the program even in Chinese mode.
     session.type("nihao\n")
     session.until(lambda t: any(r["text"] == "nihao" for r in ds.terminal_script(t)[1]["screen"].values()),
                   "nihao echoed in the terminal")

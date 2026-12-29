@@ -179,6 +179,11 @@ int term_select_check(term_select* select, const vt* term)
 
 char* term_select_text(const term_select* select, const vt* term, size_t* length)
 {
+    return term_select_rows(select, term, length, NULL);
+}
+
+char* term_select_rows(const term_select* select, const vt* term, size_t* length, size_t* starts)
+{
     *length = 0;
     if (term_select_empty(select))
     {
@@ -202,6 +207,10 @@ char* term_select_text(const term_select* select, const vt* term, size_t* length
         {
             free(text);
             return NULL;
+        }
+        if (starts)
+        {
+            starts[line - select->from.line] = used;
         }
         int from = line == select->from.line ? select->from.col : 0;
         int to = line == select->to.line ? select->to.col : term->cols;

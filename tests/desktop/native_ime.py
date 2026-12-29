@@ -57,11 +57,12 @@ def main():
 
         protocol = ["lib/gui/textinput_protocol.c", "lib/gui/utf8.c"]
         run(build("selection", ["tests/desktop/native_ime_selection.c", "lib/gui/widget.c", "lib/gui/preedit.c",
-                                "lib/gui/utf8.c", "lib/gui/edit.c"],
+                                "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/find.c"],
                   "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         for backend in ([], ["-DOK_GUI_NATIVE", "-DOK_GUI_SERVER_FRAME"]):
             run(build("terminal", ["tests/desktop/native_ime_terminal.c", "apps/gui/terminal/select.c",
-                                   "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/preedit.c"],
+                                   "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/preedit.c", "lib/gui/widget.c",
+                                   "lib/gui/find.c", "apps/gui/terminal/search.c", "apps/gui/terminal/vt.c", "lib/gui/report.c"],
                       "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", *backend))
         field = ["lib/gui/textinput_field.c"]
         run(build("admission", ["tests/desktop/native_ime_admission.c", *field], "-DTI_START_MS=250", "-Wl,--wrap=open,--wrap=ioctl"))
