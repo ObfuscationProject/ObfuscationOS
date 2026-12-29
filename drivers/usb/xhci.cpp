@@ -306,7 +306,7 @@ public:
 
     Status shutdown(ModuleShutdownPhase phase)
     {
-        if (phase == ModuleShutdownPhase::stop && stopped_)
+        if (phase == ModuleShutdownPhase::stop && (stopped_ || closing_))
         {
             return disk_stop_;
         }
@@ -334,28 +334,30 @@ public:
             case ModuleShutdownPhase::stop:
                 for (auto& entry : disks_)
                 {
-                    if (entry.disk && attached(entry.index, entry.generation))
+                    if (!entry.disk || !attached(entry.index, entry.generation))
                     {
-                        if (auto s = entry.disk->eject(); !s)
-                        {
-                            // Quiesce DMA even when a disk refuses its final flush.
-                            disk_stop_ = s;
-                        }
+                        continue;
+                    }
+                    if (entry.disk->sealed())
+                    {
+                        closing_ = true;
+                    }
+                    else if (auto s = entry.disk->eject(); !s)
+                    {
+                        // Quiesce DMA even when a disk refuses its final flush.
+                        disk_stop_ = s;
                     }
                 }
-                running_ = false;
-                if (auto status = halt_reset(); !status)
-                {
-                    return status;
-                }
-                if (auto status = pci_.disable(); !status)
-                {
-                    return status;
-                }
-                stopped_ = true;
-                return disk_stop_;
+                // The disk below the filesystem seal keeps the controller until disk_sealed().
+                return closing_ ? disk_stop_ : finish();
         }
         return Status::unsupported();
+    }
+
+    // The seal ended the last disk after the producers had stopped.
+    Status disk_sealed()
+    {
+        return closing_ && !stopped_ ? finish() : Status{};
     }
 
     bool enter() override
@@ -370,7 +372,7 @@ public:
 
     Status service() override
     {
-        if (!running_)
+        if (!running_ || closing_)
         {
             return Status::no_device("xHCI submissions closed");
         }
@@ -511,7 +513,7 @@ public:
 
     Status control(usize index, const usb::Setup& setup, std::span<u8> data) override
     {
-        if (!running_)
+        if (!running_ || closing_)
         {
             return Status::no_device("xHCI submissions closed");
         }
@@ -543,7 +545,7 @@ public:
 
     Status start_interrupt(usize index) override
     {
-        if (!running_)
+        if (!running_ || closing_)
         {
             return Status::no_device("xHCI submissions closed");
         }
@@ -593,7 +595,7 @@ public:
 
     Result<usize> interrupt(usize index, std::span<u8> report) override
     {
-        if (!running_)
+        if (!running_ || closing_)
         {
             return Status::no_device("xHCI submissions closed");
         }
@@ -645,6 +647,21 @@ private:
     u64 dma(const void* pointer) const
     {
         return buffer_.bus + (reinterpret_cast<uptr>(pointer) - reinterpret_cast<uptr>(buffer_.cpu));
+    }
+
+    Status finish()
+    {
+        running_ = false;
+        if (auto status = halt_reset(); !status)
+        {
+            return status;
+        }
+        if (auto status = pci_.disable(); !status)
+        {
+            return status;
+        }
+        stopped_ = true;
+        return disk_stop_;
     }
 
     Status halt_reset()
@@ -2141,6 +2158,10 @@ public:
             {
                 return status;
             }
+            if (auto status = disk_sealed(); !status)
+            {
+                return status;
+            }
         }
         if (auto s = pci_.restore_window(); !s)
         {
@@ -2316,7 +2337,7 @@ private:
     Memory* memory_{};
     Pci pci_{};
     u32 bar0_{};
-    bool running_{}, uncertain_{}, stopped_{};
+    bool running_{}, uncertain_{}, stopped_{}, closing_{};
     Step step_{Step::idle};
     Device* active_{nullptr};
     Completion completion_{};

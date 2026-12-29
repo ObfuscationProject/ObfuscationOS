@@ -175,6 +175,14 @@ struct Bus
         return 13;
     }
 
+    unsigned seals{};
+
+    ok::Status disk_sealed()
+    {
+        ++seals;
+        return {};
+    }
+
     IsoRing rings[2]{};
 
     IsoRing* open_stream(const Stream& s, u8& slot)
@@ -251,6 +259,14 @@ void disks()
             auto calls = b.calls;
             assert(!disk.read_blocks(0, data) && !disk.write_blocks(0, data) && !disk.flush() && b.calls == calls);
         }
+        Bus root;
+        root.uas = p.uas;
+        root.streams = p.streams;
+        Disk<Bus> system;
+        assert(system.probe(root, 1, 42, p));
+        root.ready = true;
+        assert(!system.sealed() && system.preflight_shutdown() && system.sealed());
+        assert(system.stop_shutdown() && root.seals == 1 && !system.flush());
         Bus b;
         b.fault = true;
         b.uas = p.uas;

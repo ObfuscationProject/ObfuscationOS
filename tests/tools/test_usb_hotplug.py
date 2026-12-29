@@ -27,7 +27,7 @@ class UsbHotplugTests(unittest.TestCase):
                             "-I" + str(Path(SDK) / "include"), "-I" + str(ROOT),
                             str(ROOT / "tests/drivers/usb_hotplug_tests.cpp"), str(probe), "-o", str(binary)], check=True)
             for args in ([], ["limited"], ["retry"], ["priority"], ["gone"], ["disconnect"], ["late"], ["duplicate"],
-                         ["hub"], ["disk"], ["bounded"], ["pull"], ["reports"]):
+                         ["hub"], ["disk"], ["disk-root"], ["bounded"], ["pull"], ["reports"]):
                 with self.subTest(args=args):
                     run = subprocess.run([str(binary), *args], capture_output=True, text=True, timeout=300)
                     self.assertEqual(run.returncode, 0, run.stderr)

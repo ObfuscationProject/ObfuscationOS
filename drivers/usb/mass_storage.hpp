@@ -78,14 +78,28 @@ public:
         return {};
     }
 
+    // Only the storage seal asks this. The disk then outlives the host's own
+    // stop: the seal writes the last journal blocks and ends the disk itself.
     Status preflight_shutdown() const override
     {
+        sealed_ = true;
         return {};
     }
 
     Status stop_shutdown() override
     {
-        return eject();
+        const auto status = eject();
+        if (status.code() == ok::StatusCode::busy)
+        {
+            return status;
+        }
+        const auto host = bus_->disk_sealed();
+        return status ? host : status;
+    }
+
+    bool sealed() const
+    {
+        return sealed_;
     }
 
     bool probe(Bus& bus, usize index, u64 generation, Pipes pipes)
@@ -381,6 +395,7 @@ private:
     usize index_{};
     u64 generation_{};
     bool online_{};
+    mutable bool sealed_{};
     u32 tag_{};
     Pipes pipes_{};
     ok::driver::BlockGeometry geometry_{};

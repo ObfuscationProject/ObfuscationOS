@@ -1749,7 +1749,7 @@ void reserved_nodes()
 
 void boot(std::string_view scenario)
 {
-    if (scenario == "disk")
+    if (scenario == "disk" || scenario == "disk-root")
     {
         static os::drivers::BlockDriver* objects[2]{};
         controller.publish_ = [](const NativeModuleContext&,
@@ -1780,7 +1780,19 @@ void boot(std::string_view scenario)
         }
         CHECK(objects[1] && objects[1]->device().read_blocks(0, sector));
         CHECK(!old.flush() && !old.write_blocks(0, sector));
-        Model::fail_sync = true;
+        Model::fail_sync = scenario == "disk";
+        if (scenario == "disk-root")
+        {
+            // The seal still writes after the producers have stopped, then ends the host itself.
+            auto& root = *objects[1];
+            CHECK(root.shutdown_capability() && root.preflight_shutdown());
+            CHECK(controller.shutdown(ModuleShutdownPhase::stop) && Model::running);
+            CHECK(controller.service().code() == StatusCode::no_device);
+            CHECK(root.device().read_blocks(0, sector) && root.device().flush());
+            CHECK(root.stop_shutdown() && !Model::running && !root.device().flush());
+            CHECK(controller.shutdown(ModuleShutdownPhase::stop));
+            return;
+        }
         CHECK(!controller.shutdown(ModuleShutdownPhase::stop) && !Model::running);
         CHECK(!controller.shutdown(ModuleShutdownPhase::stop));
         return;
