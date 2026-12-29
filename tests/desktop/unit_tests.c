@@ -1607,6 +1607,8 @@ static void test_files(gui_fontset* fonts)
     };
     static files_app app;
     CHECK(files_init(&app, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y) == 0);
+    files_reveal(&app, "/root", "notes.txt");
+    CHECK(app.list->selected == 2 && !strcmp(app.name_entry->text, "notes.txt"));
     files_chdir(&app, "/root");
     /* Folders first, then names in byte order; the name field follows the selection. */
     CHECK(
@@ -1623,6 +1625,11 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.cwd, "/root/docs") && app.count == 1);
     press_mod(&app, 14, 0); /* Backspace: the parent */
     CHECK(!strcmp(app.cwd, "/root") && app.count == 3);
+    files_chdir(&app, "/root/docs/./..");
+    CHECK(!strcmp(app.cwd, "/root") && app.count == 3);
+    files_chdir(&app, "/root/../..//root/docs/");
+    CHECK(!strcmp(app.cwd, "/root/docs"));
+    files_chdir(&app, "/root");
     press_mod(&app, 107, 0); /* End: notes.txt */
     CHECK(!strcmp(app.name_entry->text, "notes.txt"));
     press_mod(&app, 28, 0);
@@ -2716,6 +2723,7 @@ static void test_names(const char* registry_path)
                                       "shutdown", "terminal",  "editor",   "files",    "settings", "tasks",
                                       "logs",     "statusbar", "greeter",  "native",   "linux",    "session-switch",
                                       "maliang",  "kernel",    "okgui",    "toolchain"};
+    CHECK(gui_name_kind_of("screenshot") == GUI_NAME_APP);
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
     {
         CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
@@ -2744,7 +2752,8 @@ static void test_names(const char* registry_path)
             plain_only += en_same;
         }
     }
-    CHECK(entries == 22 && apps == 16 && plain_only == 1);
+    CHECK(gui_name_kind_of("calc") == GUI_NAME_APP);
+    CHECK(entries >= 23 && apps == entries - 6 && plain_only == 1);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */
@@ -3655,8 +3664,33 @@ static void test_editor_find(gui_fontset* fonts)
     CHECK(bar->mode == GUI_FIND && ed.mark == 4 && damage.count == 1 && damage.rects[0].height == ed.height);
     editor_button(&ed, bar->match_case);
     CHECK(bar->count == 2 && ed.mark == 4);
+    /* A word ends before CR LF. Next and Previous start from the caret. */
+    int x, y;
+    point_of(&ed, 0, 0, 7, &x, &y);
+    editor_pointer_button(&ed, x + 40, y, 0x110, 2);
+    editor_pointer_button(&ed, x + 40, y, 0x110, 0);
+    CHECK(ed.mark == 4 && ed.caret == 7);
+    point_of(&ed, 1, 9, 12, &x, &y);
+    editor_pointer_button(&ed, x, y, 0x110, 1);
+    editor_pointer_button(&ed, x, y, 0x110, 0);
+    CHECK(ed.caret == 12);
+    editor_button(&ed, bar->next);
+    CHECK(ed.mark == 12 && ed.caret == 15);
+    editor_pointer_button(&ed, x, y, 0x110, 1);
+    editor_pointer_button(&ed, x, y, 0x110, 0);
+    editor_button(&ed, bar->previous);
+    CHECK(ed.mark == 4 && ed.caret == 7);
     ctrl(&ed, 35);
     CHECK(bar->mode == GUI_REPLACE);
+    /* Replace first shows a match that is not selected. */
+    point_of(&ed, 1, 9, 12, &x, &y); /* one more row of fields moved the text */
+    editor_pointer_button(&ed, x, y, 0x110, 1);
+    editor_pointer_button(&ed, x, y, 0x110, 0);
+    editor_button(&ed, bar->one);
+    CHECK(!ed.dirty && ed.mark == 12 && ed.caret == 15);
+    editor_button(&ed, bar->previous);
+    CHECK(ed.mark == 4);
+    gui_focus(&ed.ui, bar->query);
     editor_press(&ed, 15, 0);
     CHECK(gui_focused(&ed.ui) == bar->extra);
     gui_text_edit ime = {.commit = "猫", .commit_length = 3, .preedit = ""};
@@ -3790,7 +3824,23 @@ static void test_log_find(gui_fontset* fonts)
     CHECK(app.find.current == 1);
     strcat(fake.data, "error 中\n");
     logs_tick(&app);
-    CHECK(app.find.count == 3 && app.shown == 3 && app.line_count == 4);
+    CHECK(app.find.count == 3 && app.shown == 3 && app.line_count == 4 && app.find.current == 2);
+    /* Following stops at a match the user stepped back to, also when the
+     * lines before it go. */
+    logs_key(&app, &key);
+    gui_key previous;
+    gui_key_translate(28, GUI_MOD_SHIFT, 1, &previous);
+    logs_key(&app, &previous);
+    logs_key(&app, &previous);
+    CHECK(app.find.current == 1);
+    strcat(fake.data, "error 中!\n");
+    logs_tick(&app);
+    CHECK(app.find.count == 4 && app.find.current == 1);
+    strcpy(fake.data, "error 中中\nerror 中\nerror 中!\nerror 中?\n");
+    logs_tick(&app);
+    CHECK(app.find.count == 5 && app.find.current == 1);
+    strcpy(fake.data, "Error 你好\ninfo\nerror 中中\nerror 中\n");
+    logs_select(&app, 1);
     gui_widget* button = app.find.match_case;
     logs_pointer_button(&app, button->x + 3, button->y + 4, 0x110, 1);
     logs_pointer_button(&app, button->x + 3, button->y + 4, 0x110, 0);
@@ -3839,6 +3889,9 @@ static void test_term_find(gui_fontset* mono)
         )
     );
     free(text);
+    back = 0; /* Scrolled away: output brings the match up again, not the view. */
+    term_search_refresh(&search);
+    CHECK(search.bar.count == 1 && !term_select_empty(&selection) && !back);
     for (int i = 0; i < VT_SCROLLBACK; ++i)
     {
         feed(&term, "\r\nnew");

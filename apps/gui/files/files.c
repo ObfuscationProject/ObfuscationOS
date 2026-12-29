@@ -37,6 +37,33 @@ int files_join(char* out, size_t capacity, const char* directory, const char* na
     return used < 0 || (size_t)used >= capacity ? -1 : 0;
 }
 
+/* Resolve "." and ".." by name, like Up does. */
+static void clean_path(char* path)
+{
+    char *out = path, *in = path;
+    while (*in)
+    {
+        size_t length = strcspn(in + 1, "/") + 1;
+        if (length == 3 && !memcmp(in, "/..", 3))
+        {
+            while (out > path && *--out != '/')
+            {
+            }
+        }
+        else if (length > 1 && !(length == 2 && in[1] == '.'))
+        {
+            memmove(out, in, length);
+            out += length;
+        }
+        in += length;
+    }
+    if (out == path)
+    {
+        *out++ = '/';
+    }
+    *out = 0;
+}
+
 static int compare(const void* left, const void* right)
 {
     const files_entry *a = left, *b = right;
@@ -337,9 +364,25 @@ static void start(files_app* app, enum files_operation operation, const char* di
 
 void files_chdir(files_app* app, const char* path)
 {
+    files_reveal(app, path, NULL);
+}
+
+void files_reveal(files_app* app, const char* path, const char* name)
+{
     if (!app->pending)
     {
         app->request = (files_request){0};
+        if (name && strlen(name) < sizeof(app->request.name))
+        {
+            strcpy(app->request.name, name);
+        }
+        char clean[FILES_PATH_MAX];
+        if (path && *path == '/' && strlen(path) < sizeof(clean))
+        {
+            strcpy(clean, path);
+            clean_path(clean);
+            path = clean;
+        }
         start(app, FILES_LIST, path && *path ? path : "/");
     }
 }

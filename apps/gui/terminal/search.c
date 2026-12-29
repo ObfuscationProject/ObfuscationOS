@@ -41,11 +41,19 @@ void term_search_select(term_search* s)
         s->selection->from = edge_at(s, at, 0);
         s->selection->to = edge_at(s, at + bar->pattern.length - 1, 1);
         term_select_release(s->selection, s->term);
-        int back = (int)((long long)s->term->history_total - s->selection->from.line) + s->term->rows / 2;
-        *s->back = back < 0 ? 0 : back > s->term->history_count ? s->term->history_count : back;
     }
     gui_find_count(bar);
     s->ui.dirty = 1;
+}
+
+/* For the user's own steps only: new output leaves the view where it is. */
+static void show_match(term_search* s)
+{
+    if (s->bar.count)
+    {
+        int back = (int)((long long)s->term->history_total - s->selection->from.line) + s->term->rows / 2;
+        *s->back = back < 0 ? 0 : back > s->term->history_count ? s->term->history_count : back;
+    }
 }
 
 void term_search_refresh(term_search* s)
@@ -113,11 +121,13 @@ static void search_action(void* user, enum gui_find_action action)
     {
         term_select_clear(s->selection);
         term_search_refresh(s);
+        show_match(s);
     }
     else
     {
         gui_find_step(&s->bar, action == GUI_FIND_PREVIOUS ? -1 : 1);
         term_search_select(s);
+        show_match(s);
     }
 }
 

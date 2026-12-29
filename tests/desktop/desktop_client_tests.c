@@ -216,6 +216,18 @@ static void leave(struct desktop* d)
     assert(command.action == NATIVE_RUN && !strcmp(command.exec, "/bin/wledit"));
     assert(write(control[1], "+", 1) == 1);
     ready(d, d->control, POLLIN);
+    strcpy(d->entries[0].exec, SHOT_PROGRAM);
+    struct surface menu = {.desktop = d, .kind = SURFACE_MENU, .layer = (gui_layer*)d};
+    gui_key print = {.code = 99, .pressed = 2};
+    surface_key(&menu, &print);
+    assert(!d->pending);
+    print.pressed = 1;
+    print.mods = GUI_MOD_SHIFT;
+    surface_key(&menu, &print);
+    assert(read(control[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_RUN && !strcmp(command.exec, SHOT_PROGRAM) && command.shot == SHOT_AREA);
+    assert(write(control[1], "+", 1) == 1);
+    ready(d, d->control, POLLIN);
     d->entry_count = 0;
 #endif
     assert(open_windows(d) == -1);
@@ -363,7 +375,7 @@ static void idle(struct desktop* d)
     tick(d);
     assert(reads == 2 && !strcmp(d->net.address, "192.0.2.2") && !redraws[SURFACE_PANEL]);
     net_file("interface eth0\n");
-    wall_offset += 49;
+    wall_offset += 48; /* a second to the next minute */
     ms += 5000;
     tick(d);
     assert(d->panel.net == DK_NET_WAIT && redraws[SURFACE_PANEL] == 1 && interval == 1000);

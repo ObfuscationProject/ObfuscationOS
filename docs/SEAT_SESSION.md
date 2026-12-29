@@ -381,6 +381,11 @@ application children by PID and ID across shell replacement. A fault sends
 byte replies `+` and `-`. While locked or awaiting a shell, sessiond holds
 one pending event per entry. Ending the session clears the table.
 
+A Screenshot launch gets a [one-use compositor
+stream](WINDOW_COMPOSITOR.md#screenshots) after a fresh desktop check. Lock
+withdraws the compositor owner registration, including any delayed
+screenshot. Unlock registers the user again.
+
 Both backends use sessiond to submit a short record to logd, for example
 `desktop fault app=files signal=11`. On Wayland the shell reaps its own
 children and reports faults via `FAULT`. The service checks the leader's

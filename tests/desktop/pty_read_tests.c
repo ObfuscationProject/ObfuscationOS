@@ -26,7 +26,7 @@ int test_kill(pid_t pid, int sig)
 
 static pid_t check_wait(pid_t child, int* status, int flags)
 {
-    assert(child == 123 && flags == WNOHANG);
+    assert((child == 17 || child == 123) && flags == WNOHANG);
     *status = 0;
     return finished ? child : 0;
 }

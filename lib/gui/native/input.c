@@ -52,7 +52,7 @@ static void cursor(gui_window* window, int x, int y)
     {
         return;
     }
-    uint32_t shape = OK_WINDOW_CURSOR_ARROW;
+    uint32_t shape = window->handlers.text_cursor ? OK_WINDOW_CURSOR_TEXT : OK_WINDOW_CURSOR_ARROW;
     for (int i = ui->count - 1; i >= 0; --i)
     {
         gui_widget* widget = &ui->widgets[i];

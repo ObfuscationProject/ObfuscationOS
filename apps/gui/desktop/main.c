@@ -26,6 +26,7 @@
 #include "client.h"
 #include "desktop.h"
 #ifdef OK_GUI_NATIVE
+#include "../screenshot/shortcut.h"
 #include "../session/native.h"
 #else
 #include "programs.h"
@@ -547,9 +548,9 @@ static int ending(const struct desktop* d)
 }
 
 #ifdef OK_GUI_NATIVE
-static int submit(struct desktop* d, unsigned action, int entry)
+static int submit(struct desktop* d, unsigned action, int entry, unsigned shot)
 {
-    struct native_command command = {.action = action};
+    struct native_command command = {.action = action, .shot = shot};
     if (action == NATIVE_RUN)
     {
         if (entry < 0 || entry >= d->entry_count)
@@ -585,7 +586,7 @@ static void start_program(struct desktop* d, int entry)
         return;
     }
 #ifdef OK_GUI_NATIVE
-    int error = submit(d, NATIVE_RUN, entry);
+    int error = submit(d, NATIVE_RUN, entry, 0);
     if (error)
     {
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -690,7 +691,7 @@ static void ask_session(struct desktop* d, enum sc_request request)
                       : request == SC_LOGOUT ? NATIVE_LOGOUT
                       : request == SC_REBOOT ? NATIVE_REBOOT
                                              : NATIVE_SHUTDOWN;
-    if (submit(d, action, -1))
+    if (submit(d, action, -1, 0))
     {
         request_failed(d, request, "unavailable");
     }
@@ -916,6 +917,25 @@ static void surface_key(void* user, const gui_key* key)
     {
         return;
     }
+#ifdef OK_GUI_NATIVE
+    int mode = shot_shortcut(key);
+    if (mode && !ending(d) && !d->surfaces[SURFACE_CONFIRM].layer)
+    {
+        for (int i = 0; i < d->entry_count; ++i)
+        {
+            if (!strcmp(d->entries[i].exec, SHOT_PROGRAM))
+            {
+                close_popups(d);
+                int error = submit(d, NATIVE_RUN, i, mode);
+                if (error)
+                {
+                    program_failed(d, i, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+                }
+                return;
+            }
+        }
+    }
+#endif
     if (s->kind == SURFACE_MENU)
     {
         int before = d->menu.selected, result = dk_menu_key(&d->menu, key);

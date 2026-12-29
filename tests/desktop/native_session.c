@@ -22,6 +22,8 @@
 
 typedef int program(int, char**);
 extern program session_wldesktop, session_wlgreeter, session_wledit, session_wlterm, session_wlfiles;
+extern program session_wlcalc;
+extern program session_wlshot;
 extern program session_wllogs, session_wltasks, session_wlsettings, session_pinyin;
 
 void wayland_start(int fd, const char* xkb, const char* client);
@@ -40,6 +42,8 @@ enum app
     LOGS,
     TASKS,
     SETTINGS,
+    CALC,
+    SCREENSHOT,
     BRIDGE,
     ENGINE
 };
@@ -174,7 +178,7 @@ static int binding;
 uint64_t ti_begin(int fd, uint32_t window)
 {
     assert(fd == windows && window == seat->app[self].root && seat->focus == self);
-    assert(self == EDITOR || self == FILES);
+    assert(self == EDITOR || self == FILES || self == CALC);
     if (!seat->online)
     {
         return 0;
@@ -877,6 +881,8 @@ int main(int argc, char** argv)
     start(FILES, session_wlfiles, "files", NULL);
     start(LOGS, session_wllogs, "--source", "3");
     start(TASKS, session_wltasks, "--proc", "proc");
+    start(CALC, session_wlcalc, NULL, NULL);
+    start(SCREENSHOT, session_wlshot, NULL, NULL);
     start(SETTINGS, session_wlsettings, NULL, NULL);
     self = BRIDGE;
     windows = memfd_create("bridge", MFD_CLOEXEC);
@@ -886,6 +892,10 @@ int main(int argc, char** argv)
     struct client* ed = &seat->app[EDITOR];
     struct client* gr = &seat->app[GREETER];
     struct client* files = &seat->app[FILES];
+    focus(CALC);
+    key(3, 0);
+    key(28, 0);
+    assert(!strcmp(seat->app[CALC].text, "2"));
     focus(EDITOR);
     seat->paste = 1;
     key(47, OK_WINDOW_MODIFIER_CONTROL);
