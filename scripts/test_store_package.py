@@ -122,7 +122,7 @@ def pace(g: Guest, reboot: bool):
     result_lines(g, "pace-get", "Hello from /PACE")
     if reboot:
         return
-    cases = ("OS backend", "due timers make progress while ready work is queued",
+    cases = ("OS backend", "OS reactor fairness", "due timers make progress while ready work is queued",
              "cross-thread posts are not lost", "sleepers cancelled out of order leave surviving timers intact",
              "poller respects its output span and one-shot delivery",
              "network-order octets produce owned addresses and preserve mapped IPv6",

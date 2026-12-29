@@ -1,8 +1,9 @@
 Let the tutorial client fetch a URL and keep its original local round trip with no arguments.
+Flush before reporting success so buffered output errors reach the caller.
 
 --- a/examples/tutorial_http_client.cpp
 +++ b/examples/tutorial_http_client.cpp
-@@ -15,13 +15,16 @@
+@@ -15,29 +15,47 @@
      co_return result;
  }
  
@@ -22,7 +23,13 @@ Let the tutorial client fetch a URL and keep its original local round trip with 
      {
          throw std::runtime_error("HTTP client response mismatch");
      }
-@@ -30,14 +33,25 @@
+-    std::cout << response.body;
++    std::cout << response.body << std::flush;
++    if (!std::cout)
++    {
++        throw std::runtime_error("failed to write response body");
++    }
+     client.close();
      io.stop();
  }
  

@@ -18,6 +18,25 @@ permanent name is `io_backend::obfuscation`. The queue proposal in the
 paired kernel's `docs/plans/EVENT_QUEUE.md` describes a copying transport.
 There are no published SDK requests yet.
 
+Only ObfuscationOS recognizes `obfuscation` and `temporary_epoll`. On
+upstream platforms these settings still raise `invalid_argument`, and
+Windows retains its `ConnectEx` diagnostic.
+
+Temporary epoll uses the full output span up to 256 events. The persistent
+reactor supplies 256 slots. While the kernel reports in registration order,
+all ready entries fit in one wait if there are at most 256, counting the
+eventfd when ready. Beyond that, continuously ready earlier registrations
+can still starve later ones. Once the kernel rotates the ready list,
+repeated waits can serve a stable ready set larger than one batch. The
+256-event cap stays in place. Verify rotation separately with a short
+output span.
+
+On `epoll_wait` returning `ENOMEM`, the temporary poller sleeps for 1 ms
+and returns an empty batch so the reactor can check timers and posted work.
+It allows three such waits per poller, then propagates the fourth error.
+A successful wait, including a timeout, resets the count. An interrupted
+wait still returns an empty batch.
+
 The new `poller_obfuscation.cpp` owns the operation table, dispatches six
 socket opcodes and retires a suspended operation through `socket_io::complete`.
 Instantiate it with a device wrapper once available. Remove the temporary
@@ -207,13 +226,15 @@ producer. `packages/pace-1.3.11.okpkg` installs under
 `paced check -c /var/pkg/store/pace/cur/files/share/pace/static.toml`.
 The sample is a single-worker IPv4 static site. `pace-get URL` prints
 a successful response body. Without a URL it serves and fetches a chunked
-HTTP/1.1 response with a trailer over loopback. Both names share one
-static binary to fit the store payload limit.
+HTTP/1.1 response with a trailer over loopback. Both modes flush stdout
+and return a nonzero status if writing the body fails. `paced` and
+`pace-get` share one static binary to fit the store payload limit.
 
 For development run `base64 -d share/pace/sdk.tar.xz.b64 | tar -xJ`
-from an extracted package on the build host. The builder checks paths
-before compression and uses Base64 to avoid accidental drive paths in
-the store's byte audit. It also writes `OUT/sdk.tar.xz`.
+from an extracted package on the build host. Before compression the builder
+checks each SDK file for paths to the checkout, output, archive directories,
+musl and libstdc++ builds and toolchain. It uses Base64 to avoid accidental
+drive paths in the store's byte audit. It also writes `OUT/sdk.tar.xz`.
 The unpacked SDK is also in `OUT/sdk`. Use the same ABI flags, musl and
 libstdc++ headers as the builder, plus `@SDK/pace.flags -I SDK/include`.
 Link the needed `SDK/lib/libpace_*.a`, libssl.a, libcrypto.a, libz.a,
@@ -235,6 +256,12 @@ python3 -B scripts/test_store_package.py --arch x86_64 --qemu "$QEMU" \
 ```
 
 The hosted tests also run without archives, skipping the source test.
+With archives, the source test checks upstream platform branches. On Linux
+it also exercises the client's output code against a full device and a
+closed pipe. The hosted reactor uses seven local socket pairs and a wrapped
+`epoll_wait` that returns ready readers in registration order. It also
+injects transient and persistent memory failures.
+
 On a compatible x86_64 host run `OUT/checks/queue-model` separately.
 It drives real PACE coroutine suspension, a declined request, short send,
 gather writes, watch removal, 64-bit IDs and cancellation through a fake device. This gives no evidence
@@ -248,11 +275,13 @@ one client. The public test key never enters the store. Set the guest
 clock within the fixture validity period (2020–2040) and provide trusted
 entropy. The suite checks gateway configuration, HTTP, selected upstream
 reactor, address, TCP rearming, accept and read cancellation, UDP tests,
-fragmented WebSocket echo, verified
-TLS and 100 separate TCP echo connections in ten batches of ten. The
+fragmented WebSocket echo, verified TLS and 100 separate TCP echo
+connections in ten batches of ten. The
 128 user stream slots in native_tcp_stream.hpp cannot hold 100 simultaneous
-loopback pairs. The suite
-repeats HTTP after reboot, verifies and removes the signed installation.
+loopback pairs. In `OS reactor fairness`, six TCP readers each have 32 bytes
+queued and take one byte per notification. A seventh connection sends
+one byte. It must be served before any busy reader takes 16 bytes.
+The suite repeats HTTP after reboot, verifies and removes the signed installation.
 
 Still qualify DNS against a real resolver, public-root TLS against a
 trusted endpoint, HTTP/2, proxy, QUIC and HTTP/3 against peers, and

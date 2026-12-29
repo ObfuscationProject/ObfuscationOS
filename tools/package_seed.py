@@ -132,9 +132,14 @@ def check_embedded_recipe(filename: str, blob: bytes, record: dict) -> None:
             raise ValueError(f"producer differs from package recipe for {filename}")
 
 
-def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=None) -> dict:
+def profile_roots(profile: dict) -> list:
     roots = [flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0] for flag in profile["prefix_maps"]]
     roots.extend(Path(path).parent for path in profile.get("supplements", []))
+    return roots
+
+
+def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=None) -> dict:
+    roots = profile_roots(profile)
     blob = package.read_bytes()
     item = recipe(package.name, ports.load(), blob)
     if item["ports"] != archives:
