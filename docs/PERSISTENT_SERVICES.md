@@ -71,7 +71,8 @@ operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
 On a freshly installed desktop, automatic netd startup waits for publication
 of the first ordinary account and removal of the offline marker. Choosing
-Skip network leaves that marker in place. Explicit netd commands still run.
+Skip network leaves that marker in place. Explicit netd commands still run,
+and a request on `/run/netd.sock` ends the wait until the next start.
 
 [PID1](native-init.md#maintenance-console-and-service-supervision) waits for
 exits and descriptor events between graph actions. The single-client servers
@@ -119,6 +120,7 @@ switches the link atomically between manual.conf and lease.conf and
 answers OKR1 OK or OKR1 ERROR. When manual DNS is already active, replacing
 manual.conf alone commits a change. A request whose peer is already gone
 at dispatch leaves the selection intact. Renewal leaves manual DNS in effect.
+Replacing /etc/net.user makes netd point the link at lease.conf again.
 The image's /etc/resolv.conf follows the active link. The hosts lookup
 protocol remains local.
 

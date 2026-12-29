@@ -257,6 +257,10 @@ static void network_read(void* context, prefs_network* policy, gui_widget* statu
             {
                 gui_list_add(status, gui_text("Link down", "链路已断开"));
             }
+            if (!strcmp(line, "link") && !strcmp(value, "unplugged"))
+            {
+                gui_list_add(status, gui_text("Cable unplugged", "网线未插好"));
+            }
         }
         free(data);
     }

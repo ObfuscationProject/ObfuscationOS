@@ -70,9 +70,12 @@ NICs. Existing static-peer, routed probe and netd DHCP policy still apply.
 - Interrupts acknowledge causes and post the network event. A one-shot
   module timer also posts for lost interrupts. Intel uses ITR or EITR0.
   RTL8111B masks its causes after service until the next 1 ms interval.
-  The service samples carrier and withholds TX credit while unplugged.
+  The service samples carrier, withholds TX credit while unplugged and
+  reports the state to the kernel with each transmit poll (IFF_RUNNING).
   The driver logs changes and maintains frame, byte, error, drop, reset
   and carrier counters. Stop logs low 32 bits of frame and error totals.
+- Only DD tells that an igb transmit is done: its writeback replaces the
+  address and length. The other TX rings keep them, and the driver compares.
 - A pending TX ledger with no progress for five seconds, or corrupt
   descriptor identity, triggers bounded recovery. Interrupts are masked
   and detached, the controller reset is acknowledged and PCI bus mastering

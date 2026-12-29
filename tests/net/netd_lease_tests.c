@@ -5,12 +5,169 @@
 #include <assert.h>
 #include <stdlib.h>
 
-static struct netcfg_view view = {.up = 1, .have_mac = 1, .mac = {2, 1, 2, 3, 4, 5}};
+static struct netcfg_view view = {.up = 1, .running = 1, .have_mac = 1, .mac = {2, 1, 2, 3, 4, 5}};
 static struct np_dhcp_message request;
 static unsigned sent, received, writes, gateway, probes, installed, down;
 static int retry(void);
 static uint64_t now;
 static char state[NET_FILE_MAX], resolver[1024];
+
+/* Scenes: one server or cable that misbehaves, over a simulated minute or more. */
+static const char* scene;
+static unsigned discovers, assigned, host_route, last_type;
+static uint64_t discover_at, request_at;
+
+static int is(const char* name)
+{
+    return !strcmp(scene, name);
+}
+
+static void finish(void)
+{
+    const int leased = strstr(state, "address 192.0.2.50/") != NULL;
+    if (is("bad-router") || is("bad-route"))
+    {
+        assert(leased && assigned == 1 && discovers == 1 && strstr(state, "applied yes"));
+        assert(strstr(resolver, "nameserver 192.0.2.2") && !strstr(state, "route "));
+        assert((strstr(state, "gateway 192.0.2.1\n") != NULL) == is("bad-route"));
+    }
+    else if (is("refused") || is("ignored"))
+    {
+        assert(strstr(state, "method static") && strstr(state, "address 192.0.2.9/24") && assigned == 1);
+        assert(strstr(state, "refused attempts=3") && sent <= 12);
+    }
+    else if (is("host"))
+    {
+        assert(leased && strstr(state, "address 192.0.2.50/32\n") && host_route && gateway == 1);
+    }
+    else if (is("static"))
+    {
+        assert(assigned == 2 && strstr(state, "applied yes") && !sent);
+    }
+    exit(0);
+}
+
+static void cable(void)
+{
+    if (is("boot"))
+    {
+        /* Plugged in well after the retry pauses have grown. */
+        view.running = now >= 100000;
+        if (now >= 104000)
+        {
+            assert(discover_at >= 100000 && discover_at <= 102000 && strstr(state, "address 192.0.2.50/24"));
+            exit(0);
+        }
+        return;
+    }
+    if (!is("replug"))
+    {
+        return;
+    }
+    view.running = !((now >= 10000 && now < 20000) || (now >= 40000 && now < 50000));
+    if ((now >= 12000 && now < 20000) || (now >= 42000 && now < 50000))
+    {
+        assert(strstr(state, "link unplugged") && strstr(state, "address 192.0.2.50/24") && discovers == 1);
+    }
+    if (now >= 22000 && now < 40000)
+    {
+        /* The same network: the lease is confirmed and its name server renewed. */
+        assert(request_at >= 20000 && request_at <= 21000 && discovers == 1 && assigned == 1);
+        assert(strstr(state, "link up") && strstr(resolver, "nameserver 192.0.2.7"));
+    }
+    if (now >= 53000)
+    {
+        /* Another network: refused, then a new lease without a pause. */
+        assert(discovers == 2 && discover_at <= 51000 && assigned == 2 && strstr(state, "link up"));
+        exit(0);
+    }
+}
+
+static int scene_wait(struct pollfd* fd, nfds_t count, int timeout)
+{
+    cable();
+    if (now >= 120000)
+    {
+        finish();
+    }
+    if (count && fd->fd == 99 && sent > received && view.running)
+    {
+        if (!is("ignored") || last_type == NP_DHCP_DISCOVER)
+        {
+            return 1;
+        }
+    }
+    received = sent;
+    assert(timeout >= 0);
+    now += (unsigned)timeout;
+    return 0;
+}
+
+static void scene_answer(struct np_dhcp_message* m)
+{
+    m->type = request.type == NP_DHCP_DISCOVER ? NP_DHCP_OFFER : NP_DHCP_ACK;
+    m->lease_s = 86400;
+    if (is("bad-router"))
+    {
+        m->router_count = 3;
+        memcpy(m->routers, (uint8_t[3][4]){{0}, {192, 0, 2, 50}, {10, 0, 0, 1}}, 12);
+    }
+    if (is("bad-route"))
+    {
+        m->route_count = 2;
+        m->routes[0] = (struct np_dhcp_route){.gateway = {192, 0, 2, 1}};
+        m->routes[1] = (struct np_dhcp_route){.prefix = 8, .destination = {10}, .gateway = {172, 16, 0, 1}};
+    }
+    if (is("host"))
+    {
+        memset(m->mask, 255, 4);
+    }
+    if (request.type != NP_DHCP_REQUEST)
+    {
+        return;
+    }
+    const int confirms = request.has_requested && !request.has_server_id;
+    if (is("refused") || (confirms && now >= 50000))
+    {
+        m->type = NP_DHCP_NAK;
+    }
+    if (confirms)
+    {
+        assert(is("replug") && request.requested[3] == 50 && !request.ciaddr[0]);
+        request_at = now;
+        m->dns[0][3] = 7;
+    }
+}
+
+/* The kernel's answers: ok/user/linux_interface_ioctl.hpp. */
+static int scene_route(int add, const uint8_t* dst, unsigned prefix, const uint8_t* via)
+{
+    if (!add)
+    {
+        return 0;
+    }
+    if (!via)
+    {
+        assert(prefix == 32 && dst[3] == 1);
+        host_route = 1;
+        return 0;
+    }
+    if (!via[0] || !memcmp(via, view.address, 4))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (memcmp(via, view.address, 3) || (view.prefix == 32 && !host_route))
+    {
+        errno = ENETUNREACH;
+        return -1;
+    }
+    if (!prefix)
+    {
+        gateway = via[3];
+    }
+    return 0;
+}
 
 static int tick(uint64_t* time)
 {
@@ -20,6 +177,10 @@ static int tick(uint64_t* time)
 
 static int wait_reply(struct pollfd* fd, nfds_t count, int timeout)
 {
+    if (scene)
+    {
+        return scene_wait(fd, count, timeout);
+    }
     if (!count)
     {
         if (!view.up && !down)
@@ -59,6 +220,12 @@ static ssize_t transmit(const void* data, size_t size)
 {
     assert(!np_dhcp_parse(data, size, &request));
     ++sent;
+    last_type = request.type;
+    if (request.type == NP_DHCP_DISCOVER)
+    {
+        ++discovers;
+        discover_at = now;
+    }
     return (ssize_t)size;
 }
 
@@ -66,7 +233,7 @@ static ssize_t reply(int fd, void* data, size_t size, int flags, struct sockaddr
 {
     *(struct sockaddr_in*)peer = (struct sockaddr_in){.sin_family = AF_INET, .sin_port = htons(67)};
     *length = sizeof(struct sockaddr_in);
-    assert(fd == 99 && !flags && ++received == sent);
+    assert(fd == 99 && !flags && (scene ? (received = sent) : ++received) == sent);
     struct np_dhcp_message m = {
         .type = sent == 1   ? NP_DHCP_OFFER
                 : sent == 5 ? NP_DHCP_NAK
@@ -88,6 +255,11 @@ static ssize_t reply(int fd, void* data, size_t size, int flags, struct sockaddr
         .domain = "old.test"
     };
     memcpy(m.chaddr, request.chaddr, 6);
+    if (scene)
+    {
+        scene_answer(&m);
+        return np_dhcp_build_reply(&m, data, size);
+    }
     if (sent == 2)
     {
         m.route_count = 2;
@@ -140,6 +312,10 @@ static int save_file(const char* path, const char* bytes, size_t size)
 
 static int route(int add, const uint8_t* dst, unsigned prefix, const uint8_t* address)
 {
+    if (scene)
+    {
+        return scene_route(add, dst, prefix, address);
+    }
     if (prefix)
     {
         assert(prefix == 17 && dst[2] == 128 && address && address[3] == 1);
@@ -161,7 +337,13 @@ static int route(int add, const uint8_t* dst, unsigned prefix, const uint8_t* ad
 
 static int configure(const uint8_t* address, unsigned prefix)
 {
-    assert(!view.have_address && probes >= 3);
+    ++assigned;
+    if (scene && is("static") && assigned == 1)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    assert(!view.have_address && (scene || probes >= 3));
     view.have_address = 1;
     memcpy(view.address, address, 4);
     view.prefix = prefix;
@@ -186,6 +368,10 @@ static int mode;
 
 static int probe(const uint8_t* ip)
 {
+    if (scene)
+    {
+        return 0;
+    }
     assert(!view.have_address && ip[3] == 50);
     if (mode)
     {
@@ -227,7 +413,7 @@ static int snapshot(enum net6_dump kind, unsigned index, struct net6_snapshot* o
 #define net_dump6 snapshot
 #define netcfg_probe_lease(name, addr) probe(addr)
 #define netcfg_read(name, out) ((void)(name), read_link(out))
-#define netcfg_set_address(name, address, prefix, step) configure(address, prefix)
+#define netcfg_set_address(name, address, prefix, step) (*(step) = "SIOCSIFADDR", configure(address, prefix))
 #define netcfg_set_up(name, up) 0
 #define netcfg_clear_address(name) (view.have_address = 0)
 #define netcfg_route(add, dst, prefix, address, metric, name) ((void)(name), route(add, dst, prefix, address))
@@ -264,7 +450,7 @@ static void test_publication(void)
         .nameserver_count = 3,
         .nameservers = {{4, {192, 0, 2, 2}}, {4, {192, 0, 2, 3}}, {4, {192, 0, 2, 4}}}
     };
-    kernel_view = (struct netcfg_view){.up = 1, .index = 1};
+    kernel_view = (struct netcfg_view){.up = 1, .running = 1, .index = 1};
     advertised = 1;
     publish(&config, &result);
     assert(strstr(state, "address6 2001:db8::1/64\ntemporary6 yes\ngateway6 fe80::1"));
@@ -294,6 +480,11 @@ int main(int argc, char** argv)
     {
         view.up = 0;
         return netd_main(argc - 1, argv + 1);
+    }
+    if (argc == 5 && !strcmp(argv[1], "--scene"))
+    {
+        scene = argv[2];
+        return netd_main(argc - 2, argv + 2);
     }
     test_publication();
     char data[512];

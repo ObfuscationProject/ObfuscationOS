@@ -519,7 +519,8 @@ void np_dhcp_client_init(struct np_dhcp_client* c, const uint8_t mac[6], uint32_
 
 const char* np_dhcp_state_name(enum np_dhcp_state state)
 {
-    static const char* const names[] = {"init", "selecting", "requesting", "bound", "renewing", "rebinding", "failed"};
+    static const char* const names[] =
+        {"init", "selecting", "requesting", "bound", "renewing", "rebinding", "rebooting", "failed"};
     return (unsigned)state <= NP_DHCP_FAILED ? names[state] : "unknown";
 }
 
@@ -543,6 +544,12 @@ static enum np_dhcp_event emit(struct np_dhcp_client* c, uint64_t now, uint8_t t
             m.has_requested = m.has_server_id = 1;
             memcpy(m.requested, c->offer.address, 4);
             memcpy(m.server_id, c->offer.server, 4);
+            memcpy(out->destination, broadcast4, 4);
+            break;
+        case NP_DHCP_REBOOTING:
+            m.flags = 0x8000;
+            m.has_requested = 1;
+            memcpy(m.requested, c->lease.address, 4);
             memcpy(out->destination, broadcast4, 4);
             break;
         case NP_DHCP_RENEWING:
@@ -569,6 +576,32 @@ static void restart(struct np_dhcp_client* c, uint64_t now)
     c->state = NP_DHCP_INIT;
     c->next_ms = now;
     memset(&c->offer, 0, sizeof(c->offer));
+}
+
+/* A server can offer what it never grants. The pause keeps the exchange from
+ * running at the speed of the network. */
+static enum np_dhcp_event refuse(struct np_dhcp_client* c, uint64_t now, enum np_dhcp_event event)
+{
+    if (++c->refused >= c->max_attempts && c->max_attempts)
+    {
+        c->state = NP_DHCP_FAILED;
+        return NP_DHCP_EVENT_FAILED;
+    }
+    restart(c, now + backoff(c, c->refused - 1));
+    return event;
+}
+
+int np_dhcp_client_confirm(struct np_dhcp_client* c, uint64_t now)
+{
+    if (c->state < NP_DHCP_BOUND || c->state > NP_DHCP_REBOOTING)
+    {
+        return -1;
+    }
+    c->state = NP_DHCP_REBOOTING;
+    c->xid = next_random(c);
+    c->started_ms = c->next_ms = now;
+    c->attempt = 0;
+    return 0;
 }
 
 int np_dhcp_decline(struct np_dhcp_client* c, uint64_t now, struct np_dhcp_output* out)
@@ -623,6 +656,13 @@ enum np_dhcp_event np_dhcp_client_poll(struct np_dhcp_client* c, uint64_t now, s
             /* fall through */
         case NP_DHCP_SELECTING:
         case NP_DHCP_REQUESTING:
+        case NP_DHCP_REBOOTING:
+            if (c->state == NP_DHCP_REBOOTING && now >= lease_at(c, c->lease.lease_s))
+            {
+                restart(c, now);
+                memset(&c->lease, 0, sizeof(c->lease));
+                return NP_DHCP_EVENT_EXPIRED;
+            }
             if (now < c->next_ms && c->attempt)
             {
                 return NP_DHCP_EVENT_NONE;
@@ -631,15 +671,14 @@ enum np_dhcp_event np_dhcp_client_poll(struct np_dhcp_client* c, uint64_t now, s
             {
                 if (c->state == NP_DHCP_REQUESTING)
                 {
-                    restart(c, now);
-                    return NP_DHCP_EVENT_NONE;
+                    return refuse(c, now, NP_DHCP_EVENT_NONE);
                 }
                 c->state = NP_DHCP_FAILED;
                 return NP_DHCP_EVENT_FAILED;
             }
             c->next_ms = now + backoff(c, c->attempt);
             ++c->attempt;
-            if (c->state == NP_DHCP_REQUESTING)
+            if (c->state != NP_DHCP_SELECTING)
             {
                 c->request_ms = now;
             }
@@ -700,7 +739,7 @@ static void lease_from(struct np_dhcp_lease* lease, const struct np_dhcp_message
         memcpy(lease->server, m->server_id, 4);
     }
     int prefix = m->has_mask ? np_ipv4_mask_prefix(m->mask) : -1;
-    if (prefix < 1 || prefix > 30)
+    if (prefix < 1)
     {
         prefix = 24;
     }
@@ -745,8 +784,7 @@ enum np_dhcp_event np_dhcp_client_receive(
 {
     struct np_dhcp_message m;
     if (np_dhcp_parse(bytes, size, &m) < 0 || m.op != 2 || m.xid != c->xid || memcmp(m.chaddr, c->mac, 6)
-        || !m.has_server_id || !usable_address(m.server_id)
-        || (m.has_mask && (np_ipv4_mask_prefix(m.mask) < 1 || np_ipv4_mask_prefix(m.mask) > 30)))
+        || !m.has_server_id || !usable_address(m.server_id) || (m.has_mask && np_ipv4_mask_prefix(m.mask) < 1))
     {
         return NP_DHCP_EVENT_NONE;
     }
@@ -754,7 +792,8 @@ enum np_dhcp_event np_dhcp_client_receive(
     {
         uint32_t host_mask = m.has_mask ? ~be32(m.mask) : 255;
         uint32_t host = be32(m.yiaddr) & host_mask;
-        if (!usable_address(m.yiaddr) || !host || host == host_mask)
+        /* /31 and /32 have no network or broadcast address (RFC 3021). */
+        if (!usable_address(m.yiaddr) || (host_mask > 1 && (!host || host == host_mask)))
         {
             return NP_DHCP_EVENT_NONE;
         }
@@ -775,15 +814,21 @@ enum np_dhcp_event np_dhcp_client_receive(
         case NP_DHCP_REQUESTING:
         case NP_DHCP_RENEWING:
         case NP_DHCP_REBINDING:
+        case NP_DHCP_REBOOTING:
         {
             const struct np_dhcp_lease* expected = c->state == NP_DHCP_REQUESTING ? &c->offer : &c->lease;
-            if ((c->state != NP_DHCP_REBINDING && memcmp(m.server_id, expected->server, 4))
+            if ((c->state != NP_DHCP_REBINDING && c->state != NP_DHCP_REBOOTING
+                 && memcmp(m.server_id, expected->server, 4))
                 || (c->state != NP_DHCP_REQUESTING && now >= lease_at(c, c->lease.lease_s)))
             {
                 return NP_DHCP_EVENT_NONE; /* another server's answer to our broadcast */
             }
             if (m.type == NP_DHCP_NAK)
             {
+                if (c->state == NP_DHCP_REQUESTING)
+                {
+                    return refuse(c, now, NP_DHCP_EVENT_NAK);
+                }
                 restart(c, now);
                 memset(&c->lease, 0, sizeof(c->lease));
                 return NP_DHCP_EVENT_NAK;
@@ -798,7 +843,7 @@ enum np_dhcp_event np_dhcp_client_receive(
             lease.acquired_ms = c->request_ms;
             c->lease = lease;
             c->state = NP_DHCP_BOUND;
-            c->attempt = 0;
+            c->attempt = c->refused = 0;
             return NP_DHCP_EVENT_BOUND;
         }
         default:

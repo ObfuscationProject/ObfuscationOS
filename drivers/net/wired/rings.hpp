@@ -169,6 +169,11 @@ public:
             return Completion::pending;
         }
         fence(); // No reuse before completion, even on a different CPU.
+        if constexpr (advanced)
+        {
+            // The advanced writeback overlays the address, the length and the error bits.
+            return Completion::done;
+        }
         if (!d.points_to(rtl ? 2 : 0, output(i)))
         {
             return Completion::corrupt;

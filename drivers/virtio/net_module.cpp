@@ -38,7 +38,9 @@ public:
 
     Result<usize> poll_transmit(usize budget) override
     {
-        return device().poll_transmit(budget);
+        auto completed = device().poll_transmit(budget);
+        carrier_ = device().carrier();
+        return completed;
     }
 
     usize transmit_credit() const override

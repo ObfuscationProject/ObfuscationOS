@@ -1077,6 +1077,7 @@ and Esc to go back. Apply sends one request. Network and clock controls use
 [admind](ADMIN.md#desktop-controls). The connection summary comes from netd
 and the active resolver configuration. The summary can show an IPv6 DNS
 server. The temporary override accepts IPv4 or a blank for automatic DNS.
+Saving the Network settings ends it.
 Reopen to see the outcome of DHCP or
 clock synchronisation. A fixed address can interrupt a DHCP attempt.
 Settings shows the setup time zone until a runtime offset overrides it.

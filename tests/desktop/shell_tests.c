@@ -332,6 +332,8 @@ static void test_network(void)
     CHECK(net.state == DK_NET_UP && !strcmp(net.address6, "2001:db8::1/64") && !strcmp(net.gateway6, "fe80::1"));
     dk_net_parse("link down\naddress6 2001:db8::1/64\n", &net);
     CHECK(net.state == DK_NET_OFF);
+    dk_net_parse("link unplugged\naddress 10.0.2.15/24\n", &net);
+    CHECK(net.state == DK_NET_OFF);
     dk_net_parse(NULL, &net);
     CHECK(net.state == DK_NET_OFF);
 }

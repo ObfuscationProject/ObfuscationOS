@@ -84,6 +84,7 @@ int netcfg_read(const char* name, struct netcfg_view* view)
         goto done;
     }
     view->up = (request.ifr_flags & IFF_UP) != 0;
+    view->running = (request.ifr_flags & IFF_RUNNING) != 0;
     name_request(&request, name);
     if (ioctl(fd, SIOCGIFINDEX, &request) < 0)
     {

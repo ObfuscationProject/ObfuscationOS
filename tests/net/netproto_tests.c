@@ -607,6 +607,80 @@ static void test_dhcp_client(void)
     CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3 && c.state == NP_DHCP_FAILED);
     CHECK(now >= 1000 - 250 + 2000 - 250 + 4000 - 250 && now <= 1250 + 2250 + 4250);
     CHECK(np_dhcp_client_wait_ms(&c, now) == UINT64_MAX);
+
+    /* A server that offers and then refuses, or never answers the REQUEST. */
+    for (int silent = 0; silent < 2; ++silent)
+    {
+        np_dhcp_client_init(&c, client_mac, 7, 0);
+        c.base_ms = 1000;
+        c.max_attempts = 3;
+        now = 0;
+        sent = 0;
+        do
+        {
+            event = np_dhcp_client_poll(&c, now, &out);
+            if (event == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_SELECTING)
+            {
+                ++sent;
+                size = server_reply(NP_DHCP_OFFER, c.xid, offered_ip, 100, reply);
+                CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_SEND);
+                if (!silent)
+                {
+                    size = server_reply(NP_DHCP_NAK, c.xid, (const uint8_t[]){0, 0, 0, 0}, 0, reply);
+                    event = np_dhcp_client_receive(&c, now, reply, size, &out);
+                    CHECK(event == (sent < 3 ? NP_DHCP_EVENT_NAK : NP_DHCP_EVENT_FAILED));
+                }
+            }
+            now += event == NP_DHCP_EVENT_FAILED ? 0 : np_dhcp_client_wait_ms(&c, now);
+        } while (event != NP_DHCP_EVENT_FAILED && now < 100000);
+        CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3 && c.state == NP_DHCP_FAILED && c.refused == 3);
+        CHECK(now >= 750 + 1750 && now < 60000);
+    }
+}
+
+static void test_dhcp_confirm(void)
+{
+    struct np_dhcp_client c;
+    struct np_dhcp_output out;
+    struct np_dhcp_message m;
+    uint8_t reply[NP_DHCP_MESSAGE_MAX];
+    np_dhcp_client_init(&c, client_mac, 42, 0);
+    CHECK(np_dhcp_client_confirm(&c, 0) == -1);
+    CHECK(np_dhcp_client_poll(&c, 0, &out) == NP_DHCP_EVENT_SEND);
+    size_t size = server_reply(NP_DHCP_OFFER, c.xid, offered_ip, 100, reply);
+    CHECK(np_dhcp_client_receive(&c, 0, reply, size, &out) == NP_DHCP_EVENT_SEND);
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    CHECK(np_dhcp_client_receive(&c, 0, reply, size, &out) == NP_DHCP_EVENT_BOUND);
+    c.max_attempts = 3;
+    const struct np_dhcp_client bound = c;
+
+    CHECK(!np_dhcp_client_confirm(&c, 1000) && c.xid != bound.xid);
+    CHECK(np_dhcp_client_poll(&c, 1000, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_REBOOTING);
+    CHECK(!np_dhcp_parse(out.bytes, out.size, &m) && m.type == NP_DHCP_REQUEST && !m.ciaddr[0] && m.flags == 0x8000);
+    CHECK(m.has_requested && !memcmp(m.requested, offered_ip, 4) && !m.has_server_id && out.destination[0] == 255);
+    /* Any server of the network may answer. */
+    size = server_reply(NP_DHCP_ACK, c.xid, offered_ip, 100, reply);
+    reply[248] ^= 1;
+    CHECK(np_dhcp_client_receive(&c, 1001, reply, size, &out) == NP_DHCP_EVENT_BOUND && c.lease.acquired_ms == 1000);
+
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 1000) && np_dhcp_client_poll(&c, 1000, &out) == NP_DHCP_EVENT_SEND);
+    size = server_reply(NP_DHCP_NAK, c.xid, (const uint8_t[]){0, 0, 0, 0}, 0, reply);
+    CHECK(np_dhcp_client_receive(&c, 1001, reply, size, &out) == NP_DHCP_EVENT_NAK && c.state == NP_DHCP_INIT);
+
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 1000));
+    uint64_t now = 1000;
+    enum np_dhcp_event event;
+    unsigned sent = 0;
+    while ((event = np_dhcp_client_poll(&c, now, &out)) != NP_DHCP_EVENT_FAILED && now < 90000)
+    {
+        sent += event == NP_DHCP_EVENT_SEND;
+        now += np_dhcp_client_wait_ms(&c, now);
+    }
+    CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3);
+    c = bound;
+    CHECK(!np_dhcp_client_confirm(&c, 99999) && np_dhcp_client_poll(&c, 100000, &out) == NP_DHCP_EVENT_EXPIRED);
 }
 
 /* ---- NTP ------------------------------------------------------------------- */
@@ -833,6 +907,7 @@ int main(void)
     test_dns();
     test_dhcp_codec();
     test_dhcp_client();
+    test_dhcp_confirm();
     test_ntp();
     test_http();
     test_sha256();

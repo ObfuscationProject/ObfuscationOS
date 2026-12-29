@@ -15,7 +15,10 @@ bounded queue notification offset. It rejects legacy-only devices. If BAR
 placement or capability validation fails, discovery restores the original
 BARs and command and clears tentative mappings before returning. Both
 transports require VERSION_1 and a stable MAC, negotiate no checksum or
-segmentation offloads, and use two eight-entry split rings. Once the kernel's
+segmentation offloads, and use two eight-entry split rings. VIRTIO_NET_F_STATUS
+is optional: with it the driver reads the link state after a configuration
+interrupt, or on every poll without a line, and reports it as the carrier.
+Without it the link counts as up. Once the kernel's
 interrupt service runs, the kernel network service gate protects start
 and delayed attachment of the typed transmit binding
 (`virtio_mmio_line`, `pci_intx_line`), clears `VIRTQ_AVAIL_F_NO_INTERRUPT`

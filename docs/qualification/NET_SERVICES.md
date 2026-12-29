@@ -119,6 +119,16 @@ admission requires ABI 84 and refuses 83 and 85.
   the same address. If the address and prefix stay put, netd removes a
   changed or withdrawn default gateway with `SIOCDELRT` before applying
   the new route.
+- A router or classless route the kernel refuses is reported and left out
+  of the state. The address, the other routes and DNS stay. Unusable
+  routers (0.0.0.0, the own address) are skipped. A /32 lease reaches its
+  router through a host route.
+- A server that offers an address and then refuses or ignores the request
+  `dhcp-attempts` times counts as a failure, with a growing pause between
+  the attempts.
+- A static address that could not be applied is tried again after the same
+  growing pauses as DHCP. An invalid `/etc/net.user` is reported and
+  ignored in favour of the image configuration.
 - On lease loss netd clears the address (`SIOCSIFADDR 0.0.0.0`) and
   publishes the static fallback. Without one it publishes `method none`,
   clears dynamic resolver entries and retries DHCP.

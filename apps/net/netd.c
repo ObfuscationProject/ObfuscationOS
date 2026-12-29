@@ -15,6 +15,9 @@
  * machine without a network is no reason to exit and be started again.
  * -n exits after that many renewals (a test hook).
  *
+ * An unplugged cable changes nothing but the state's link line. When it is
+ * back, a held lease is confirmed and a missing one acquired at once.
+ *
  * The DHCP transport is a UDP socket bound to 0.0.0.0:68 with SO_BROADCAST
  * (root only: port 68 is privileged); while the interface has no address its
  * datagrams leave from 0.0.0.0, and the client asks for broadcast replies
@@ -75,6 +78,8 @@ struct outcome
     int have_gateway;
     struct np_dhcp_route routes[NP_DHCP_ROUTES_MAX];
     size_t route_count;
+    uint32_t bad_routes; /* bit per route the kernel refused */
+    int bad_gateway;
     int down;
     struct np_address nameservers[NP_NAMESERVERS_MAX], ntp[NP_DHCP_LIST_MAX];
     size_t nameserver_count, ntp_count;
@@ -87,6 +92,7 @@ static uint8_t mac[6];
 static const char* mac_source = "none";
 static struct netcfg_view kernel_view;
 static int kernel_error;
+static int carrier = 1, replugged; /* replugged: the cable came back and nobody has reacted yet */
 
 static void fail_line(const char* what, const char* value)
 {
@@ -199,6 +205,22 @@ static int policy_text(struct np_text* text, char* const* args)
     return text->overflow ? -1 : 0;
 }
 
+/* The marker must not return after a power cut: it holds netd although the policy is saved. */
+static int online(void)
+{
+    if (unlink("/etc/okgui/offline"))
+    {
+        return errno != ENOENT;
+    }
+    int dir = open("/etc/okgui", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int failed = dir < 0 || fsync(dir);
+    if (dir >= 0)
+    {
+        close(dir);
+    }
+    return failed;
+}
+
 static int save_policy(char* const* args)
 {
     char data[512], tmp[] = "/etc/.nXXXXXX";
@@ -229,7 +251,7 @@ static int save_policy(char* const* args)
         }
         else
         {
-            failed = fsync(dir) || (unlink("/etc/okgui/offline") && errno != ENOENT);
+            failed = fsync(dir) || online();
         }
     }
     close(dir);
@@ -246,11 +268,11 @@ static int load_policy(struct config* config)
     {
         return errno == ENOENT ? 0 : -1;
     }
+    config->policy = info.st_ino;
     if (net_read_file(NET_POLICY_PATH, data, sizeof(data), &size))
     {
         return -1;
     }
-    config->policy = info.st_ino;
     const char* keys[] = {"address", "gateway", "dns4", "address6", "gateway6", "dns6"};
     if (!net_config_value(data, size, "ipv6", 0, config->ipv6, sizeof(config->ipv6))
         || (strcmp(config->ipv6, "auto") && strcmp(config->ipv6, "on") && strcmp(config->ipv6, "off")))
@@ -405,8 +427,11 @@ static int load_config(const char* path, struct config* config, struct config* b
     struct config image = *config;
     if (!strcmp(path, NET_CONFIG_PATH) && load_policy(config) < 0)
     {
-        fail_line("invalid network policy ", NET_POLICY_PATH);
-        return -1;
+        /* No network at all would be worse, and Settings can save a new one. */
+        fail_line("ignoring the invalid network policy ", NET_POLICY_PATH);
+        image.watch_policy = 1;
+        image.policy = config->policy;
+        *config = image;
     }
     if (!config->dhcp && !config->have_address)
     {
@@ -465,6 +490,19 @@ static void find_hwaddr(const struct config* config)
 static void probe_kernel(const struct config* config)
 {
     kernel_error = netcfg_read(config->interface, &kernel_view) < 0 ? errno : 0;
+    if (!kernel_error && kernel_view.up && kernel_view.running != carrier)
+    {
+        carrier = kernel_view.running;
+        replugged = carrier;
+        net_print(1, program, carrier ? "link: cable connected" : "link: cable unplugged");
+    }
+}
+
+static int take_replugged(void)
+{
+    int taken = replugged;
+    replugged = 0;
+    return taken;
 }
 
 static int kernel_runs(const struct outcome* result)
@@ -473,8 +511,28 @@ static int kernel_runs(const struct outcome* result)
            && kernel_view.prefix == result->prefix;
 }
 
+/* One bad route from the server must not cost the address. */
+static int refused(const char* what, const uint8_t ip[4])
+{
+    int error = errno;
+    if (error == ENODEV || error == ENETDOWN)
+    {
+        return 0;
+    }
+    struct net_line line;
+    net_line_begin(&line, program);
+    np_text_str(&line.text, "ignoring ");
+    np_text_str(&line.text, what);
+    np_text_char(&line.text, ' ');
+    np_text_ipv4(&line.text, ip);
+    np_text_str(&line.text, ": ");
+    np_text_str(&line.text, net_errno_name(error));
+    net_line_end(&line, 2);
+    return 1;
+}
+
 /* Install direct routes before gateways. The connected subnet belongs to the kernel. */
-static int classless_routes(const struct config* config, const struct outcome* result, int add)
+static int classless_routes(const struct config* config, struct outcome* result, int add)
 {
     for (int pass = 0; pass < 2; pass++)
     {
@@ -501,7 +559,11 @@ static int classless_routes(const struct config* config, const struct outcome* r
             if (netcfg_route(add, r->destination, r->prefix, direct ? NULL : r->gateway, 0, config->interface) < 0
                 && errno != (add ? EEXIST : ESRCH))
             {
-                return -1;
+                if (!add || !refused("route", r->destination))
+                {
+                    return -1;
+                }
+                result->bad_routes |= 1u << i;
             }
         }
     }
@@ -511,12 +573,14 @@ static int classless_routes(const struct config* config, const struct outcome* r
 /* Applies an outcome: the interface up, its address and prefix (the kernel
  * flushes the IPv4 routes when either changes, as Linux does), then the
  * default route. Returns 0 when the kernel runs the address. */
-static int apply(const struct config* config, struct outcome* result, const struct outcome* previous)
+static int apply(const struct config* config, struct outcome* result, struct outcome* previous)
 {
     static const uint8_t any[4];
     const char* step = "SIOCSIFFLAGS";
     result->apply_step = NULL;
     result->apply_error = 0;
+    result->bad_routes = 0;
+    result->bad_gateway = 0;
     probe_kernel(config);
     if (kernel_error)
     {
@@ -558,9 +622,17 @@ static int apply(const struct config* config, struct outcome* result, const stru
     {
         goto failed;
     }
-    if (result->have_gateway && netcfg_route(1, any, 0, result->gateway, 0, NULL) < 0 && errno != EEXIST)
+    /* A /32 lease has no subnet to hold its router. */
+    if (result->have_gateway
+        && ((result->prefix == 32 && netcfg_route(1, result->gateway, 32, NULL, 0, config->interface) < 0
+             && errno != EEXIST)
+            || (netcfg_route(1, any, 0, result->gateway, 0, NULL) < 0 && errno != EEXIST)))
     {
-        goto failed;
+        if (!refused("router", result->gateway))
+        {
+            goto failed;
+        }
+        result->bad_gateway = 1;
     }
     probe_kernel(config);
     result->applied = kernel_runs(result);
@@ -726,6 +798,11 @@ static int wait_dhcp(int fd, const struct np_dhcp_client* client, int limit)
     return client != NULL;
 }
 
+static int usable_router(const uint8_t ip[4], const struct np_dhcp_lease* lease)
+{
+    return ip[0] && ip[0] != 127 && ip[0] < 224 && memcmp(ip, lease->address, 4);
+}
+
 static void use_lease(const struct np_dhcp_lease* lease, struct outcome* result)
 {
     struct np_text text;
@@ -738,15 +815,15 @@ static void use_lease(const struct np_dhcp_lease* lease, struct outcome* result)
     result->method = "dhcp";
     memcpy(result->address, lease->address, 4);
     result->prefix = lease->prefix;
-    result->have_gateway = lease->router_count > 0;
-    if (result->have_gateway)
+    for (size_t i = 0; i < lease->router_count && !result->have_gateway; i++)
     {
-        memcpy(result->gateway, lease->routers[0], 4);
+        result->have_gateway = usable_router(lease->routers[i], lease);
+        memcpy(result->gateway, lease->routers[i], 4);
     }
     for (size_t i = 0; i < lease->route_count; i++)
     {
         const struct np_dhcp_route* route = &lease->routes[i];
-        if (!route->prefix && memcmp(route->gateway, (uint8_t[4]){0}, 4) && !result->have_gateway)
+        if (!route->prefix && usable_router(route->gateway, lease) && !result->have_gateway)
         {
             result->have_gateway = 1;
             memcpy(result->gateway, route->gateway, 4);
@@ -887,6 +964,13 @@ static int check_lease(
     }
 }
 
+static void begin_dhcp(const struct config* config, struct np_dhcp_client* client)
+{
+    np_dhcp_client_init(client, mac, net_random32(), net_now_ms());
+    client->base_ms = config->dhcp_timeout_ms;
+    client->max_attempts = config->dhcp_attempts;
+}
+
 /* Runs the client until BOUND, FAILED or the transport fails. */
 static int run_dhcp(
     const struct config* boot,
@@ -909,19 +993,25 @@ static int run_dhcp(
         text_error(&text, "broadcast-send", t->send_error);
         return -1;
     }
-    np_dhcp_client_init(client, mac, net_random32(), net_now_ms());
-    client->base_ms = config->dhcp_timeout_ms;
-    client->max_attempts = config->dhcp_attempts;
+    begin_dhcp(config, client);
     struct np_dhcp_output out;
     uint8_t datagram[NP_DHCP_MESSAGE_MAX + 64];
+    enum np_dhcp_event event = NP_DHCP_EVENT_NONE;
     for (;;)
     {
         if (changed(config, current, 0))
         {
             return -2;
         }
-        uint64_t now = net_now_ms();
-        enum np_dhcp_event event = np_dhcp_client_poll(client, now, &out);
+        if (take_replugged())
+        {
+            begin_dhcp(config, client);
+            event = NP_DHCP_EVENT_NONE;
+        }
+        if (event != NP_DHCP_EVENT_FAILED)
+        {
+            event = np_dhcp_client_poll(client, net_now_ms(), &out);
+        }
         if (event == NP_DHCP_EVENT_SEND && send_dhcp(t, &out) < 0)
         {
             np_text_str(&text, "unavailable ");
@@ -930,7 +1020,7 @@ static int run_dhcp(
         }
         if (event == NP_DHCP_EVENT_FAILED)
         {
-            np_text_str(&text, "no-answer attempts=");
+            np_text_str(&text, client->refused ? "refused attempts=" : "no-answer attempts=");
             np_text_u64(&text, config->dhcp_attempts);
             return -1;
         }
@@ -1174,7 +1264,7 @@ static void publish(const struct config* config, const struct outcome* result)
     np_text_str(&s, result->method);
     np_text_str(&s, "\ndhcp ");
     np_text_str(&s, result->dhcp[0] ? result->dhcp : "disabled");
-    np_text_str(&s, result->down ? "\nlink down" : "\nlink up");
+    np_text_str(&s, result->down ? "\nlink down" : carrier ? "\nlink up" : "\nlink unplugged");
     if (result->applied)
     {
         np_text_str(&s, "\naddress ");
@@ -1184,6 +1274,10 @@ static void publish(const struct config* config, const struct outcome* result)
         for (size_t i = 0; i < result->route_count; i++)
         {
             const struct np_dhcp_route* route = &result->routes[i];
+            if (result->bad_routes & (1u << i))
+            {
+                continue;
+            }
             np_text_str(&s, "\nroute ");
             if (route->prefix)
             {
@@ -1202,7 +1296,7 @@ static void publish(const struct config* config, const struct outcome* result)
             }
         }
     }
-    if (result->applied && result->have_gateway)
+    if (result->applied && result->have_gateway && !result->bad_gateway)
     {
         np_text_str(&s, "\ngateway ");
         np_text_ipv4(&s, result->gateway);
@@ -1254,6 +1348,17 @@ static void publish(const struct config* config, const struct outcome* result)
     }
 }
 
+/* A saved policy replaces the temporary name server that resolved selected. */
+static void select_lease_dns(void)
+{
+    static const char staging[] = NET_STATE_DIR "/policy.new";
+    unlink(staging);
+    if ((symlink("lease.conf", staging) || rename(staging, NET_RESOLV_DYNAMIC)) && errno != ENOENT)
+    {
+        fail_line("cannot link " NET_RESOLV_DYNAMIC " ", net_errno_name(errno));
+    }
+}
+
 static void report(const struct config* config, const struct outcome* result)
 {
     struct net_line line;
@@ -1281,7 +1386,7 @@ static void report(const struct config* config, const struct outcome* result)
     np_text_ipv4(&line.text, result->address);
     np_text_char(&line.text, '/');
     np_text_u64(&line.text, result->prefix);
-    if (result->have_gateway)
+    if (result->have_gateway && !result->bad_gateway)
     {
         np_text_str(&line.text, " gateway ");
         np_text_ipv4(&line.text, result->gateway);
@@ -1317,7 +1422,7 @@ static void usage(void)
 }
 
 /* Applies, publishes and reports one outcome. */
-static void settle(const struct config* config, struct outcome* result, const struct outcome* previous)
+static void settle(const struct config* config, struct outcome* result, struct outcome* previous)
 {
     apply(config, result, previous);
     publish(config, result);
@@ -1524,29 +1629,48 @@ int main(int argc, char** argv)
             usage();
         }
     }
-    if (argc == 1)
-    {
-        // Only a freshly installed desktop can defer automatic network configuration.
-        int wait;
-        while ((wait = setup_wait()) > 0)
-        {
-            sleep(1);
-        }
-        if (wait < 0)
-        {
-            return 1;
-        }
-    }
     struct config config, boot;
     struct transport transport = {.fd = -1};
     struct outcome result;
     struct np_dhcp_client client;
-    if (load_config(path, &config, &boot) < 0)
+    listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
+    int asked = 0, waited = 0;
+    if (argc == 1)
+    {
+        // Only a freshly installed desktop can defer automatic network configuration.
+        int wait;
+        while (!asked && (wait = setup_wait()))
+        {
+            if (wait < 0)
+            {
+                return 1;
+            }
+            waited = 1;
+            int ready = wait_dhcp(-1, NULL, 1000);
+            if (ready < 0)
+            {
+                sleep(1);
+            }
+            if (ready == 2)
+            {
+                if (load_config(path, &config, &boot) < 0)
+                {
+                    return 1;
+                }
+                // A temporary choice ends the wait, but only until the next start.
+                asked = reconfigure(&boot, &config);
+            }
+        }
+    }
+    if (!asked && load_config(path, &config, &boot) < 0)
     {
         return 1;
     }
+    if (waited && !asked)
+    {
+        select_lease_dns(); // A policy saved meanwhile ended the wait.
+    }
     STARTUP("netd", "config");
-    listener = !once && !strcmp(path, NET_CONFIG_PATH) ? control_open() : -1;
     int reported_down = 0;
     for (;;)
     {
@@ -1556,6 +1680,7 @@ int main(int argc, char** argv)
             {
                 return 1;
             }
+            select_lease_dns();
         }
         probe_kernel(&config);
         find_hwaddr(&config);
@@ -1616,7 +1741,7 @@ int main(int argc, char** argv)
                 STARTUP("netd", "configured");
             }
             int bound = acquired == 0;
-            if (bound || (first && fallback))
+            if (bound || (fallback && !result.applied))
             {
                 if (!bound)
                 {
@@ -1662,11 +1787,21 @@ int main(int argc, char** argv)
                 {
                     goto reset;
                 }
+                if (take_replugged())
+                {
+                    np_dhcp_client_confirm(&client, net_now_ms());
+                }
+                const int confirming = client.state == NP_DHCP_REBOOTING;
                 struct np_dhcp_output out;
                 enum np_dhcp_event event = np_dhcp_client_poll(&client, net_now_ms(), &out);
                 if (event == NP_DHCP_EVENT_SEND)
                 {
                     send_dhcp(&transport, &out);
+                }
+                if (event == NP_DHCP_EVENT_FAILED)
+                {
+                    net_print(1, program, "dhcp: lease not confirmed");
+                    goto reset;
                 }
                 if (event == NP_DHCP_EVENT_EXPIRED)
                 {
@@ -1700,6 +1835,10 @@ int main(int argc, char** argv)
                 if (event == NP_DHCP_EVENT_NAK)
                 {
                     net_print(1, program, "dhcp: lease refused");
+                    if (confirming)
+                    {
+                        goto reset;
+                    }
                     break;
                 }
                 if (event != NP_DHCP_EVENT_BOUND)
@@ -1747,7 +1886,8 @@ int main(int argc, char** argv)
                     publish(&config, &result);
                 }
             }
-            unsigned delay = fallback || retry_s > config.dhcp_retry_s ? config.dhcp_retry_s : retry_s;
+            const int again = config.dhcp || (fallback && !result.applied);
+            unsigned delay = result.applied || retry_s > config.dhcp_retry_s ? config.dhcp_retry_s : retry_s;
             retry_s = delay * 2;
             uint64_t retry = net_now_ms() + delay * 1000u;
             for (;;)
@@ -1757,11 +1897,16 @@ int main(int argc, char** argv)
                     goto reset;
                 }
                 uint64_t now = net_now_ms();
-                if (config.dhcp && now >= retry)
+                if (take_replugged())
+                {
+                    retry_s = RETRY_FIRST_S;
+                    retry = now;
+                }
+                if (again && now >= retry)
                 {
                     break;
                 }
-                int ms = config.dhcp && retry - now < 1000 ? (int)(retry - now) : 1000;
+                int ms = again && retry - now < 1000 ? (int)(retry - now) : 1000;
                 int ready = wait_dhcp(-1, NULL, ms);
                 if (ready == 2 && reconfigure(&boot, &config))
                 {

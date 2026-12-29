@@ -258,7 +258,7 @@ Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(K
     {
         return completed.status();
     }
-    return net::NativeUdpTransmitState{completed.value(), device->transmit_credit()};
+    return net::NativeUdpTransmitState{completed.value(), device->transmit_credit(), device->carrier()};
 }
 
 Status DistributionRuntime::shutdown_capability(Kernel& kernel)

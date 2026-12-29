@@ -141,8 +141,16 @@ public:
     [[nodiscard]] virtual ok::Status shutdown_transmit_idle(ok::usize& pending) = 0;
     [[nodiscard]] virtual ok::Status shutdown_preflight() const = 0;
 
+    // The cable as of the last poll_transmit. No call into the driver: it is read on every pass.
+    [[nodiscard]] bool carrier() const
+    {
+        return carrier_;
+    }
+
 protected:
     ~EthernetDriver() = default;
+    // Stays true for a device that cannot tell.
+    bool carrier_{true};
 };
 
 } // namespace os::drivers

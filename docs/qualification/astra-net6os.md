@@ -10,9 +10,11 @@ remain useful for the compatibility checks below.
 In Settings open Network. Status lists the active addresses, default
 routers and DNS servers. The panel summarizes the first address and
 router of each family. IPv6 entries come from usable address records
-and include temporary and deprecated flags in Settings. Link down
-clears the published configuration. A link-local address alone gives
-no assurance of Internet access.
+and include temporary and deprecated flags in Settings. Taking the
+interface down (`ip link set eth0 down`) clears the published
+configuration. An unplugged cable keeps it, and Settings shows Cable
+unplugged. A link-local address alone gives no assurance of Internet
+access.
 
 The IPv4 and IPv6 tabs edit one address with prefix, one router and
 one DNS server per family. Leave IPv4 blank for the image policy
@@ -73,7 +75,17 @@ the lease. Option 121 replaces option 3, even without a default. Up
 to 15 classless routes fit beside the connected subnet. Direct routes
 precede gateways. Changes at renewal remove obsolete routes. Lease
 loss clears the IPv4 configuration and restores any image fallback.
-Link or policy changes close the old transport and restart acquisition.
+Taking the interface down or changing the policy closes the old transport
+and restarts acquisition.
+
+Netd samples the carrier once per second, so a shorter interruption can
+pass unseen. When the cable is back it asks for the held address again
+(RFC 2131 INIT-REBOOT). A refusal, or no answer to `dhcp-attempts`
+requests, starts a new acquisition at once. Without a lease the DHCP
+retry follows at once instead of after its pause. The kernel solicits
+routers itself; IPv6 routes, name servers and preferred addresses that no
+router repeats within 15 seconds go away. This needs a driver that reports
+its carrier: the wired drivers and virtio-net do.
 
 Netd checks the link and IPv6 snapshots about once per second and only
 rewrites changed files. It interleaves DHCP and advertised recursive
