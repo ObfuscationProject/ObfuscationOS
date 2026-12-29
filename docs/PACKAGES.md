@@ -12,6 +12,7 @@ one operation. Everything below builds on that. Results per profile are in
 | --- | --- | --- |
 | Format reference, signing, repository index | `tools/okpkg.py` | host |
 | Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
+| Package Manager window `wlpkg` | `apps/gui/packages` (static musl) | desktop |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
 | Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
 | Demonstration package `greet` | `apps/pkg/greet.c` | guest |
@@ -194,7 +195,7 @@ The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.
 Use `-r DIR` for an explicit local repository. The first remote update
 requires an operator-supplied HTTP directory. No server is built in.
 
-Anyone may run `search`, `list`, `info` and `verify`. The rest changes the
+Anyone may run `search`, `list`, `info`, `verify` and `--records catalog`. The rest changes the
 system and is the administrator's: in the terminal of an ordinary account put
 [`admin`](ADMIN.md) in front, as in `admin pkg install tool`.
 
@@ -262,6 +263,41 @@ leaves the prior snapshot or the new one. Recovery clears unselected cache
 directories, including partial transfers. Never reuse a serial for different
 index contents. A newer serial also retires older offline repositories.
 HTTP offers no privacy or availability guarantee. Use only public packages.
+
+## Desktop records
+
+`pkg --records catalog` reads installed manifests and the latest store
+version per name in the selected signed index. It never downloads.
+A missing or rejected index leaves installed rows usable. The product
+image includes `/etc/pkg/licenses`, one manifest SHA-256 and producer
+licence per line, regenerated from the admitted seed at release checks.
+Only an exact manifest match gets that label. Other packages may
+provide notice paths under `share/licenses/`. OKPKG 1 indexes contain
+neither descriptions nor exports. Uncached rows show their indexed
+size and the remaining fields become available after download.
+
+- `OK_PKG_ITEM` gives kind (installed, system, install, upgrade, current or
+  newer), name, version, opaque token, size, download, entries, summary and
+  license. Text fields summary and license are hex or `-` when absent.
+  Installed sizes count payload bytes. Available sizes count archive bytes.
+  The space estimate adds the archive size for the new tree and any download
+  for the cache. Block rounding and filesystem overhead are extra.
+- Following `OK_PKG_ADD` records give one command or notice path each.
+  `OK_PKG_SOURCE` gives the download and staging bounds for an online
+  index refresh when an origin is configured. A usable listing requires
+  both `OK_PKG_END state=complete` and a successful exit.
+- `pkg --records apply install TOKEN`, `apply remove TOKEN` and
+  `apply upgrade TOKEN...` recheck each selection with the writer lock.
+  The token binds the installed version and, for new content, its signed
+  archive hash and permission to download. A changed selection requires a
+  new review. A batch uses one transaction per package and skips anything
+  absent from the review. `apply update index` refreshes the saved origin.
+  These commands require the same administrator rights as their CLI forms.
+- `OK_PKG_PROGRESS` identifies the phase and package. `OK_PKG op=...`
+  records completion. `OK_PKG_ERROR reason=...` reports refusals. Sending
+  `q` on standard input requests a stop before the next transaction or
+  index publication. A transfer can finish and leave its verified bytes in
+  the cache. Recovery after a killed writer follows the usual rules.
 
 ## Store and transactions
 

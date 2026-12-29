@@ -337,6 +337,17 @@ class PackageSeed(unittest.TestCase):
             self.assertEqual((root / "var/pkg/serial").read_text(), "7\n")
             self.assertEqual(len(list((root / "etc/pkg/keys").iterdir())), 2)
             self.assertEqual(len(list((root / "var/pkg/repo").iterdir())), 4)
+            import release_records
+            release_records.product_seed(root, manifest)
+            labels = (root / "etc/pkg/licenses").read_text().splitlines()
+            self.assertEqual(len(labels), 2)
+            for archive in (root / "var/pkg/repo").glob("*.okpkg"):
+                _, header, data = archive.read_bytes().split(b"\n", 2)
+                digest = hashlib.sha256(data[:int(header.split()[1])]).hexdigest()
+                self.assertIn(f"{digest} GPL-3.0-only", labels)
+            (root / "etc/pkg/licenses").write_text("changed")
+            with self.assertRaisesRegex(SystemExit, "package inventory"):
+                release_records.product_seed(root, manifest)
             self.assertFalse((root / "srv").exists())
             self.assertFalse(list(root.rglob("*.key")))
             (build / "stage/var/pkg/repo/INDEX").write_text("wrong")

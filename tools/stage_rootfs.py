@@ -230,6 +230,18 @@ def desktop_service_config(config: bytes, network: bool, backend: str = "wayland
     return b"\n".join(kept)
 
 
+def seed_licenses(root: Path, seed: dict) -> bytes:
+    """Bind each public licence to the manifest that pkg also saves at installation."""
+    labels = []
+    for name, item in sorted(seed["sources"]["catalogue"]["packages"].items()):
+        with (root / "var/pkg/repo" / name).open("rb") as archive:
+            archive.readline()
+            size = int(archive.readline().split()[1])
+            digest = hashlib.sha256(archive.read(size)).hexdigest()
+        labels.append(f"{digest} {item['license']}\n")
+    return "".join(labels).encode("ascii")
+
+
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """Stage public keys and the signed seed, or full-profile gate fixtures."""
     if manifest["key"]["source"] == "public":
@@ -248,6 +260,9 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
         for name in manifest["files"]:
             if name != "stage/bin/pkg":
                 copy_admitted(build, manifest, name, out / name.removeprefix("stage/"), 0o644)
+        licenses = out / "etc/pkg/licenses"
+        licenses.write_bytes(seed_licenses(out, manifest["seed"]))
+        licenses.chmod(0o644)
         (out / "var/pkg/serial").write_text(f"{manifest['seed']['serial']}\n")
         (out / "var/pkg/serial").chmod(0o644)
         return

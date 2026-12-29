@@ -197,7 +197,11 @@ sessiond replaces the shell and retains the programs it launched.
   with an interface lookup if unavailable); date and time; the power button.
 - **Launcher**: the entries of `/usr/share/applications` in their order, by
   pointer or with the arrows, Home, End, Tab, Enter and Escape. The format is
-  in the contract; `apps/gui/entries` holds the entries.
+  in the contract. `apps/gui/entries` holds the image inventory, including
+  Package Manager. The shell loads it at startup. Store packages export
+  commands, with no trusted window or launcher declaration. Live discovery
+  would need a verified entry bound to an active export, collision rules
+  for IDs and a refresh after commit, removal and rollback.
   With a native menu focused, Print, Alt+Print and Shift+Print close the
   menu and start [Screenshot](DESKTOP_APPS.md#wlshot-appsguiscreenshot)
   for the screen, active window or rectangle. Confirmation dialogs ignore

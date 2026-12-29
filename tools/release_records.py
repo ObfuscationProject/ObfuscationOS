@@ -22,7 +22,7 @@ from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
 from release_paths import check_paths
-from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config
+from stage_rootfs import ACCEPTANCE_APPS, VERSION, desktop_service_config, seed_licenses
 
 ROOT = Path(__file__).resolve().parents[1]
 ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "arm", "rv64": "riscv64", "rv32": "riscv32",
@@ -98,8 +98,11 @@ def product_seed(root: Path, manifest: dict) -> dict:
         for path in (root / directory).rglob("*"):
             if path.is_symlink() or not path.is_dir():
                 actual.add(path.relative_to(root).as_posix())
-    if (set(files) != actual or any((root / name).is_symlink() or not (root / name).is_file() or
+    labels = "etc/pkg/licenses"
+    if (set(files) | {labels} != actual or any((root / name).is_symlink() or not (root / name).is_file() or
                                      digest(root / name) != expected for name, expected in files.items())
+            or (root / labels).is_symlink() or not (root / labels).is_file()
+            or (root / labels).read_bytes() != seed_licenses(root, seed)
             or not (root / "bin/pkg").stat().st_mode & 0o111
             or any((root / "srv" / name).exists() for name in build_packages.REPOSITORIES)):
         raise SystemExit("product package inventory mismatch")

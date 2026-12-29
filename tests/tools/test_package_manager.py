@@ -1334,6 +1334,90 @@ class HostedPackages(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_pkg(*args, repo=repo, records=False).stdout, words + "\n")
 
+    def test_desktop_catalog_and_review(self):
+        def item(repo, kind):
+            listing = self.run_pkg("catalog", repo=repo, PKG_UNPRIVILEGED="1").stdout
+            self.assertTrue(listing.endswith("OK_PKG_END state=complete\n"))
+            self.assertIn("OK_PKG_ADD command=greet\n", listing)
+            line, = [line for line in listing.splitlines() if line.startswith(f"OK_PKG_ITEM kind={kind} ")]
+            return dict(field.split("=", 1) for field in line.split()[1:])
+
+        archive = (self.repo1 / "greet-1.0.okpkg").read_bytes()
+        _, header, rest = archive.split(b"\n", 2)
+        digest = hashlib.sha256(rest[:int(header.split()[1])]).hexdigest()
+        labels = self.root / "etc/pkg/licenses"
+        labels.parent.mkdir(parents=True)
+        labels.write_text(f"{digest} Test License\n")
+        first = item(self.repo1, "install")
+        self.assertEqual(bytes.fromhex(first["license"]), b"Test License")
+        self.assertEqual((int(first["size"]), first["download"]), (len(archive), "0"))
+        for repo, reason, env in ((self.repo2, "changed", {}), (self.repo1, "space", {"PKG_BLOCKS": "1"})):
+            result = self.run_pkg("apply", "install", first["token"], repo=repo, ok=False, **env)
+            self.assertIn("reason=" + reason, result.stdout)
+        self.run_pkg("apply", "install", first["token"], repo=self.repo1)
+        self.assertEqual(item(self.repo2, "installed")["license"], first["license"])
+        update = item(self.repo2, "upgrade")
+        self.assertEqual((update["version"], update["license"]), ("2.0", "-"))
+        cmd = [self.pkg, "-R", self.root, "-K", self.keys, "-r", self.repo2, "--records", "apply", "upgrade", update["token"]]
+        stopped = subprocess.run(cmd, input=b"q\n", capture_output=True)
+        self.assertIn(b"reason=cancel", stopped.stdout)
+        self.assertEqual(self.greet(), "1.0")
+        result = self.run_pkg("apply", "upgrade", update["token"], repo=self.repo2)
+        self.assertIn("phase=commit", result.stdout)
+        self.assertIn("reason=newer", self.run_pkg("apply", "upgrade", update["token"], repo=self.repo2,
+                                                   ok=False).stdout)
+        self.assertIn("reason=changed", self.run_pkg("apply", "remove", "greet=1.0", ok=False).stdout)
+        self.assertEqual(self.greet(), "2.0")
+        bad = self.work / "bad"
+        bad.mkdir()
+        (bad / "INDEX").write_bytes(b"bad")
+        self.assertIn("reason=signature", self.run_pkg("catalog", repo=bad).stdout)
+        self.run_pkg("apply", "remove", item(bad, "installed")["token"])
+        self.assertIsNone(self.state()[0])
+
+    def test_desktop_update_batch(self):
+        repo = self.work / "batch"
+        repo.mkdir()
+        for name in ("edit", "viewer", "tools"):
+            for version in ("1", "2"):
+                tree = make_tree(self.work / (name + version), {"bin/" + name: version, "share/licenses/NOTICE": "text"})
+                blob = okpkg.pack(name, version, ARCH, "store", tree, ["bin/" + name], "Tool = " + name)
+                (repo / okpkg.package_filename(name, version)).write_bytes(blob)
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        for name in ("edit", "viewer"):
+            self.run_pkg("install", name + "=1", repo=repo)
+        catalog = self.run_pkg("catalog", repo=repo).stdout
+        self.assertIn("summary=" + b"Tool = edit".hex(), catalog)
+        self.assertIn("OK_PKG_ADD notice=share/licenses/NOTICE", catalog)
+        tokens = [line.split("token=")[1].split()[0] for line in catalog.splitlines() if "kind=upgrade " in line]
+        self.assertEqual(len(tokens), 2)
+        self.run_pkg("install", "tools=1", repo=repo)
+        changed = self.run_pkg("apply", "upgrade", *tokens, repo=repo)
+        self.assertEqual(changed.stdout.count("OK_PKG op=upgrade "), 2)
+        self.assertEqual([self.state(name)[0] for name in ("edit", "viewer", "tools")], ["2", "2", "1"])
+
+    def test_desktop_download(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        listing = self.run_pkg("catalog").stdout
+        self.assertIn("OK_PKG_SOURCE download=33280 space=66560", listing)
+        refreshed = self.run_pkg("apply", "update", "index", HTTP_PEER=str(peer))
+        self.assertIn("OK_PKG op=update serial=1", refreshed.stdout)
+        self.assertIn(f"download={(self.repo1 / 'greet-1.0.okpkg').stat().st_size}", listing)
+        token = listing.split("token=")[1].split()[0]
+        failed = self.run_pkg("apply", "install", token, HTTP_PEER=str(peer), HTTP_DELAY="60", ok=False)
+        self.assertIn("reason=network", failed.stdout)
+        self.run_pkg("apply", "install", token, HTTP_PEER=str(peer))
+        self.run_pkg("apply", "remove", "greet=1.0")
+        cached = self.run_pkg("catalog").stdout
+        self.assertIn("download=0", cached)
+        (self.root / "var/pkg/cache/1/greet-1.0.okpkg").unlink()
+        refused = self.run_pkg("apply", "install", cached.split("token=")[1].split()[0], HTTP_PEER=str(peer), ok=False)
+        self.assertIn("reason=changed", refused.stdout)
+
     def test_install_upgrade_rollback_remove(self):
         self.assertIn("version=1.0 from=- serial=1", self.run_pkg("install", "greet", repo=self.repo1).stdout)
         self.assertEqual(self.greet(), "1.0")

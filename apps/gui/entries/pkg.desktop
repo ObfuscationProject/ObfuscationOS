@@ -1,0 +1,4 @@
+ID=pkg
+EXEC=/bin/wlpkg
+NAME_KEY=pkg
+ORDER=80

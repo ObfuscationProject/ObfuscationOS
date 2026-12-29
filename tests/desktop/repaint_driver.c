@@ -186,6 +186,17 @@ pid_t __wrap_fork(void)
 /* Every other program starts, and ends at once. */
 int __wrap_execv(const char* path, char* const* arguments)
 {
+    if (!strcmp(path, "/bin/pkg"))
+    {
+        assert(!strcmp(arguments[1], "--records") && !strcmp(arguments[2], "catalog"));
+        static const char catalog[] =
+            "OK_PKG_ITEM kind=system name=base version=1 token=- size=500 download=0 entries=3 summary=- license=-\n"
+            "OK_PKG_ITEM kind=current name=demo version=1 token=- size=100 download=0 entries=2 summary=4869 "
+            "license=4d4954\n"
+            "OK_PKG_ADD command=example\nOK_PKG_END state=complete\n";
+        assert(__real_write(1, catalog, sizeof(catalog) - 1) == sizeof(catalog) - 1);
+        _exit(0);
+    }
     if (repaint_below(2))
     {
         _exit(0);

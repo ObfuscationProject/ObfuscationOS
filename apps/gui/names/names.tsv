@@ -22,7 +22,7 @@ maliang	reserved	马良	Maliang	马良图形接口	Maliang graphics API
 desktop	app	桌面	Desktop	桌面	Desktop
 installer	app	装机	Setup	安装器	Installer
 recovery	app	回魂模式	Reincarnation	恢复模式	Recovery
-pkg	app	包治百病	Packacea	包管理器	Package Manager
+pkg	app	包治百病	Packacea	软件包管理器	Package Manager
 repo	app	藏库	Stash	软件仓库	Repository
 lockscreen	app	障眼屏	Mock Screen	锁屏	Lock Screen
 shutdown	app	装死	Play Dead	关机	Shut Down

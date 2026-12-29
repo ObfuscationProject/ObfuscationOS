@@ -16,6 +16,7 @@ First boot
   administrator  `admin` in the terminal: a wrong password, then the right one;
              the command's exit status; a root shell; a client that is ended
              restores its terminal and takes its command along
+  packages    launch Package Manager and compare its catalogue with the reference
   calculator  evaluate a decimal expression and check its window against the reference
   password   Settings changes the first user's password, passwd changes it
              again. The old password must fail at unlock
@@ -422,6 +423,22 @@ def screenshot(g: Guest) -> dict:
     return {"frames": replay["frames"], "picture": name, "copied": int(saved[4])}
 
 
+def packages(g: Guest) -> dict:
+    started(g, "pkg", "OK_PACKAGES")
+    g.expect_since("OK_PACKAGES ready", r"^OK_PACKAGES frame=.* browse=1 ", "the package list")
+    g.move(g.mode[0] // 2, 5)
+    report, dump = window_picture(g, "packages", "OK_PACKAGES")
+    script, _ = ds.app_script(report, "OK_PACKAGES")
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, "packages")
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"package manager replay failed: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "pkg")
+    if ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y):
+        raise RuntimeError("package manager differs from the reference")
+    closed(g, "OK_PACKAGES")
+    return {"frames": replay["frames"]}
+
+
 def calculator(g: Guest) -> dict:
     started(g, "calc", "OK_CALC")
     for key, shift in ds.key_strokes("0.1+0.2\n"):
@@ -787,6 +804,7 @@ def first_session(step) -> None:
     step("desktop", lambda g: gate.desktop(g, 1))
     step("network", network)
     step("screenshot", screenshot)
+    step("packages", packages)
     step("clock", lambda g: {"shown": clock(g, g.offset)})
     for name, action in (("administrator", administrator), ("calculator", calculator), ("password", password),
                          ("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("fault", fault), ("lock", lock),
@@ -813,7 +831,7 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    apps.FAILURES += (b"OK_CALC fail=",)
+    apps.FAILURES += (b"OK_CALC fail=", b"OK_PACKAGES fail=")
     apps.FAILURES += (b"OK_WINDOW_COMPOSITOR fail=", b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),

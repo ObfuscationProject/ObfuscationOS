@@ -280,10 +280,12 @@ static void test_entries(const char* directory)
     }
     int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
     CHECK(count >= 7 && skipped == 0 && !strcmp(all[0].id, "terminal"));
-    int screenshot = 0, calculators = 0;
+    int screenshot = 0, calculators = 0, packages = 0;
     for (int index = 0; index < count; ++index)
     {
         screenshot += !strcmp(all[index].id, "screenshot") && !strcmp(all[index].exec, "/bin/wlshot");
+        packages += !strcmp(all[index].id, "pkg") && !strcmp(all[index].exec, "/bin/wlpkg")
+                    && !strcmp(all[index].name_key, "pkg") && !strcmp(all[index].icon, "pkg");
         calculators += !strcmp(all[index].id, "calc") && !strcmp(all[index].exec, "/bin/wlcalc");
         CHECK(gui_icon_find(all[index].icon) >= 0);
         CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
@@ -291,6 +293,7 @@ static void test_entries(const char* directory)
     }
     CHECK(screenshot == 1);
     CHECK(calculators == 1);
+    CHECK(packages == 1);
     dk_net net;
     dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
     CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
