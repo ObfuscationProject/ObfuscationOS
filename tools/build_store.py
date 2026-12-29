@@ -71,9 +71,12 @@ class Build:
     def library(self, name, objects):
         target = self.out / name
         self.log.run([self.prefix + "ar", "rcsD", target, *objects], self.out)
+        self.strip_library(target)
+        return target
+
+    def strip_library(self, target):
         # An installed library is package payload; debug information alone can pass its limit.
         self.log.run([self.prefix + "strip", "--strip-debug", "--enable-deterministic-archives", target], self.out)
-        return target
 
     def program(self, name, inputs):
         target = self.out / name
@@ -189,6 +192,8 @@ def mbedtls(b: Build, source: Path, cacert: Path):
     entropy = b.compile(TLS_DIR / "store_entropy.c", flags)
     libraries = [lib / name for name in ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a")]
     b.log.run([b.prefix + "ar", "rcsD", libraries[-1], entropy], lib)
+    for library in libraries:
+        b.strip_library(library)
     objects = [b.compile(path, flags) for path in FETCH]
     fetch = b.program("https-fetch", [*objects, *libraries])
     # Some PSA header names exceed the package format's component limit.

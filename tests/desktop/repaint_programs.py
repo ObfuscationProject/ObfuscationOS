@@ -37,7 +37,7 @@ def arguments(program: str, seed: int, work: Path) -> tuple[list[str], dict]:
     """The surroundings of one run: files in `work`, arguments and environment."""
     (work / "settings").write_text("locale=en\n")
     if program == "wlterm":
-        return ["--", "/bin/sh"], {}
+        return ["--", "/bin/sh"], {"REPAINT_WORLD": "shell"}
     if program == "wledit":
         (work / "note.txt").write_text("".join(f"line {n} of the document fj gQ\n" for n in range(60)))
         return ["note.txt"], {}
@@ -82,12 +82,13 @@ def run_one(build: Path, fonts: Path, out: Path, program: str, seed: int, steps:
         done = subprocess.run([str(build / f"stage/bin/repaint_{program}"), "--font-dir", str(fonts), *extra], cwd=work,
                               env=env, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, timeout=600)
     text = log.read_text(errors="replace")
-    summary = re.search(r"^repaint: \d+ steps, (\d+) frames, 0 stale$", text, re.M)
-    if done.returncode or not summary or "runtime error" in text:
+    summary = re.search(r"^repaint: (\d+) steps, (\d+) frames, 0 stale$", text, re.M)
+    # Closing is one of the events, but a run that ends at the start shows nothing.
+    if done.returncode or not summary or int(summary[1]) < steps // 20 or "runtime error" in text:
         raise AssertionError(f"{program}, seed {seed}, status {done.returncode}:\n{text[-3000:]}")
     if not trace:
         shutil.rmtree(work)
-    return summary.group(1)
+    return summary[2]
 
 
 def compare(build: Path, fonts: Path, out: Path, programs: tuple[str, ...], seeds: int, first: int = 1,

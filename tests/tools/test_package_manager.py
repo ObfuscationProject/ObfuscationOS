@@ -1983,6 +1983,11 @@ class RecoveryTree(unittest.TestCase):
         self.assertTrue((out / "disk").is_dir())
         base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
+        with self.assertRaisesRegex(ValueError, "together"):
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
+        (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
 
     def test_live_programs_carry_no_debug_information(self):
         import recovery_repo
@@ -1999,11 +2004,6 @@ class RecoveryTree(unittest.TestCase):
         self.assertNotIn(b".debug_info", (tree / "bin/probe").read_bytes())
         self.assertEqual((tree / "bin/probe").stat().st_mode & 0o7777, 0o4755)
         self.assertEqual((tree / "bin/script").read_text(), "echo\n")
-        with self.assertRaisesRegex(ValueError, "together"):
-            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
-        (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
-        with self.assertRaisesRegex(ValueError, "mismatch"):
-            ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
 
     def test_mode_and_configure_inputs(self):
         import json

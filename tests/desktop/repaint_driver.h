@@ -26,7 +26,8 @@
 int repaint_open(int flags);
 ssize_t repaint_read(void* data, size_t size);
 void repaint_world(void);
-void repaint_terminal(int fd);
+/* Whether it is the terminal's own descriptor: that one is played, the others are real. */
+int repaint_terminal(int fd);
 void repaint_tick(void);
 #else
 struct gui_window
