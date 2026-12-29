@@ -32,7 +32,7 @@ class DesktopDrivers(unittest.TestCase):
         self.run_driver("virtio_rng_queue", "-fno-access-control")
 
     def test_storage(self):
-        self.run_driver("storage")
+        self.run_driver("storage", "-fno-access-control")
 
     def test_block_queue(self):
         self.run_driver("virtio_block_queue", "-fno-access-control")

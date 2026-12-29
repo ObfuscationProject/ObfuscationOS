@@ -181,7 +181,11 @@ public:
         auto status = io.locked(
             [&]
             {
-                if (!live || !p.online || removed(p) || p.generation == (~u64{} >> 10))
+                if (!live || !p.online || removed(p))
+                {
+                    return Status::no_device("SATA disk removed");
+                }
+                if (p.generation == (~u64{} >> 10))
                 {
                     return Status::io_error("SATA disk unavailable");
                 }
@@ -301,7 +305,7 @@ public:
         if (!p.online || removed(p))
         {
             p.online = false;
-            return Status::io_error("SATA disk removed");
+            return Status::no_device("SATA disk removed");
         }
         bind();
         const bool write = op == Op::write;
@@ -326,8 +330,9 @@ public:
         for (usize i = 0; i < count; ++i)
         {
             const auto& p = ports_[media[i].id];
-            if (!p.online || occupied(p) || removed(p) || io.read(p.base + ci) || io.read(p.base + sact)
-                || (io.read(p.base + cmd) & 17) != 17 || (io.read(p.base + pis) & errors))
+            // A disk that broke or left has no work, and its neighbour on this
+            // controller may be the root that still needs its seal.
+            if (occupied(p) || (p.online && !removed(p) && (io.read(p.base + ci) || io.read(p.base + sact))))
             {
                 return false;
             }

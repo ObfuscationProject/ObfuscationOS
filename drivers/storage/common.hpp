@@ -413,7 +413,7 @@ private:
             {
                 if (!owner_->available(media_))
                 {
-                    return Status::io_error("disk controller offline");
+                    return Status::no_device("disk controller offline");
                 }
                 if (op == Op::flush)
                 {

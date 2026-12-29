@@ -136,10 +136,16 @@ public:
 private:
     Status check(bool quick, bool stop)
     {
+        Status result{};
         for (usize i = 0; i < controllers_; ++i)
         {
             auto& controller = controllers[i];
             auto& pci = controller.io.pci;
+            // An unplugged controller reads as all ones, and has nothing to stop.
+            if (!quick && pci.config32(8) == ~u32{})
+            {
+                continue;
+            }
             auto status = controller.io.locked(
                 [&]() -> Status
                 {
@@ -169,12 +175,12 @@ private:
                 },
                 quick
             );
-            if (!status)
+            if (!status && result)
             {
-                return status;
+                result = status;
             }
         }
-        return {};
+        return result;
     }
 
     static constexpr usize max_controllers = 4;

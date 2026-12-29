@@ -366,7 +366,9 @@ public:
 
     bool idle() const
     {
-        return !closed_.load() && !occupied() && live && (io.read(csts) & 15) == 1 && (io.read(cc) & 0xc001) == 1;
+        // A controller that failed or left has no work. It must not hold back the
+        // shutdown of another one.
+        return !closed_.load() && !occupied();
     }
 
     Status halt(bool shutdown)
