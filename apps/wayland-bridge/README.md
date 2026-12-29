@@ -21,7 +21,9 @@ xmake wayland-bridge-build --arch="$ARCH" --mode=debug --musl-build="$MUSL" \
 
 Add the compositor build's --ppc-clang or --softfp-build and
 --softfp-manifest-sha256 as appropriate. BUILD must be new. The result
-is wayland-bridge-1.0.okpkg and its hash in manifest.json. Use the
+is wayland-bridge-1.0.okpkg and its hash in manifest.json. Keep the manifest
+private. Its `package.producer` record supplies the signing catalogue with
+all six port pins, musl, notice hashes and local build paths. Use the
 [repository signing and installation procedure](../../docs/PACKAGES.md)
 for the target architecture. Only bin/wayland-bridge is exported. Its
 keymap data lives under the package's cur/files/share/X11/xkb. The
@@ -32,7 +34,7 @@ The store also holds `share/licenses` with the OS licence, musl copyright,
 the Wayland, pixman, libxkbcommon and keyboard data licences and notices,
 the copyrights of the four generated protocols and, on mips64, the
 soft-fp runtime licences. For a signed product seed, merge the build
-manifest's `catalogue` mapping into the catalogue's `packages` object.
+manifest's `package.producer` record under the file's name into the catalogue's `packages` object.
 After `admin pkg install wayland-bridge`, log out and back in. Package
 selection happens at login.
 

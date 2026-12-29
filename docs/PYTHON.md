@@ -37,7 +37,9 @@ python3 -B tools/build_python.py package --arch x86_64 --mode release --archives
 ```
 
 `OUT/packages/python-3.15.3.okpkg` goes into a repository like every other
-package ([PACKAGES](PACKAGES.md)). ppc also needs `--ppc-clang` and mips64 the
+package. Keep `OUT/manifest.json` private and use `package.producer` in the
+[signing catalogue](PACKAGES.md#product-seed). It records the Python, zlib
+and musl inputs, notice hashes and producer paths. ppc also needs `--ppc-clang` and mips64 the
 soft-float runtime, as for the other ports.
 
 mips, ppc and rv32 have no 64-bit atomic operation and their bare-metal

@@ -62,6 +62,9 @@ Date: 2026-12-15. Status: accepted.
 - Store packages cannot place files outside their tree (no `/etc` drop-ins);
   configuration ownership and package dependencies are later work.
 - Product images take public keys and signed snapshots for a compatible
-  release track. Disposable keys are confined to qualification fixtures.
+  release track. Host public files carry an explicit tag. The OS repository
+  pins primary and rotation fingerprints separately. Disposable keys are
+  confined to qualification fixtures. The producer catalogue stays private
+  and the guest formats remain unchanged.
 - The installer needs an empty journalled volume. Use `rootfs-blank` on
   the host or `pkg format` on the recovery image with guest e2fsprogs.

@@ -9,6 +9,7 @@ import random
 import sys
 import types
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -47,6 +48,21 @@ class DesktopWorkflowTests(unittest.TestCase):
             for report in (secret, encoded, pieces, "OK_TERM key=30 mods=0 bytes=1\n"):
                 with self.assertRaisesRegex(RuntimeError, "password|key codes"):
                     day.replays(types.SimpleNamespace(text=lambda: report), "boot")
+
+    def test_offset_clock_before_network_time(self):
+        for arch in ("ppc", "loongarch64"):
+            guest = types.SimpleNamespace(args=types.SimpleNamespace(arch=arch), offset=timedelta(minutes=317))
+            steps = []
+
+            def step(name, action):
+                steps.append(name)
+                if name == "clock":
+                    action(guest)
+
+            with self.subTest(arch=arch), patch.object(day, "clock") as clock:
+                day.first_session(step)
+                clock.assert_called_once_with(guest, guest.offset)
+                self.assertLess(steps.index("clock"), steps.index("fetch"))
 
     def test_the_clock_is_read_as_utc_to_two_minutes(self):
         def panel(moment: datetime):

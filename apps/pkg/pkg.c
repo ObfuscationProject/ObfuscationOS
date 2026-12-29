@@ -510,7 +510,10 @@ static int snapshot(const char* path, struct names* names)
     DIR* dir = opendir(path);
     if (!dir)
     {
-        return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+        int saved = errno;
+        int result = saved == ENOENT ? 0 : error("open %s: %s", path, strerror(saved));
+        errno = saved;
+        return result;
     }
     size_t capacity = 0;
     for (;;)
@@ -1527,14 +1530,21 @@ static int collect_garbage(const char* name)
     return status;
 }
 
-static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked);
+struct verification
+{
+    size_t checked;
+    int unreadable;
+    int bad;
+};
+
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct verification* result);
 
 static int verify_generation(const struct okpkg_manifest* manifest)
 {
     char base[PATH_CAPACITY];
-    size_t checked = 0;
+    struct verification result = {0};
     if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version)
-        || verify_tree(manifest, base, &checked))
+        || verify_tree(manifest, base, &result) || result.unreadable)
     {
         return error("damaged generation %s %s", manifest->name, manifest->version);
     }
@@ -2605,13 +2615,18 @@ static int command_info(const char* name)
     return 0;
 }
 
+static int denied(void)
+{
+    return errno == EACCES || errno == EPERM;
+}
+
 /* Every listed path is checked separately. Count children to catch extras. */
 static int check_children(const struct okpkg_manifest* manifest, const char* path, const char* directory)
 {
     struct names names;
     if (snapshot(path, &names))
     {
-        return -1;
+        return denied() ? 1 : -1;
     }
     free_names(&names);
     size_t expected = 0;
@@ -2629,7 +2644,7 @@ static int check_children(const struct okpkg_manifest* manifest, const char* pat
 }
 
 /* Re-hash every installed entry against the stored manifest. */
-static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked)
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct verification* result)
 {
     int bad = 0;
     if (directories(base, REQUIRE) || check_children(manifest, base, ""))
@@ -2645,7 +2660,14 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t
             return ++bad;
         }
         struct stat st;
-        if (lstat(path, &st) || (entry->kind == OKPKG_DIR && !S_ISDIR(st.st_mode))
+        int missing = lstat(path, &st);
+        if (missing && denied())
+        {
+            error("unreadable entry %s", path);
+            ++result->unreadable;
+            continue;
+        }
+        if (missing || (entry->kind == OKPKG_DIR && !S_ISDIR(st.st_mode))
             || (entry->kind == OKPKG_FILE && !S_ISREG(st.st_mode))
             || (entry->kind == OKPKG_SYMLINK && !S_ISLNK(st.st_mode))
             || (entry->kind != OKPKG_SYMLINK && (st.st_mode & 07777) != entry->mode))
@@ -2653,9 +2675,19 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t
             error("changed type or mode %s", path);
             return 1;
         }
-        if (entry->kind == OKPKG_DIR && check_children(manifest, path, entry->path))
+        if (entry->kind == OKPKG_DIR)
         {
-            return 1;
+            int children = check_children(manifest, path, entry->path);
+            if (children < 0)
+            {
+                return 1;
+            }
+            if (children > 0)
+            {
+                error("unreadable directory %s", path);
+                ++result->unreadable;
+                continue;
+            }
         }
         if (entry->kind == OKPKG_SYMLINK)
         {
@@ -2670,6 +2702,12 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t
             size_t size;
             uint8_t digest[32];
             uint8_t* data = read_file(path, OKPKG_PACKAGE_MAX, &size);
+            if (!data && denied())
+            {
+                error("unreadable file %s", path);
+                ++result->unreadable;
+                continue;
+            }
             if (data)
             {
                 sha256(data, size, digest);
@@ -2681,14 +2719,14 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t
             }
             free(data);
         }
-        ++*checked;
+        ++result->checked;
     }
     return bad;
 }
 
 static int verify_one(const char* name, void* context)
 {
-    int* bad = context;
+    struct verification* total = context;
     char cur[32], base[PATH_CAPACITY];
     if (current_link(name, "cur", cur, sizeof(cur)))
     {
@@ -2702,9 +2740,9 @@ static int verify_one(const char* name, void* context)
     {
         return -1;
     }
-    size_t checked = 0;
+    struct verification result = {0};
     int problems = check_activation(&manifest_old) || check_export_directory(ALLOW_MISSING)
-                   || verify_tree(&manifest_old, base, &checked);
+                   || verify_tree(&manifest_old, base, &result);
     for (size_t i = 0; !problems && i < manifest_old.count; ++i)
     {
         if (!manifest_old.entries[i].exported)
@@ -2724,23 +2762,39 @@ static int verify_one(const char* name, void* context)
             error("export %s is wrong", path);
             ++problems;
         }
-        ++checked;
+        ++result.checked;
+    }
+    if (result.unreadable)
+    {
+        error("%d unreadable entries, run admin pkg verify %s", result.unreadable, name);
     }
     if (records)
     {
-        out("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
+        out("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n",
+            name,
+            cur,
+            result.checked,
+            problems            ? "fail"
+            : result.unreadable ? "unreadable"
+                                : "ok");
     }
     else
     {
-        out("%s %s: %s\n", name, cur, problems ? "damaged" : "ok");
+        out("%s %s: %s\n", name, cur, problems ? "damaged" : result.unreadable ? "unreadable" : "ok");
     }
-    *bad += problems;
+    total->bad += problems;
+    total->unreadable += result.unreadable;
     return 0;
 }
 
+enum
+{
+    VERIFY_UNREADABLE = 3
+};
+
 static int command_verify(const char* name)
 {
-    int bad = 0;
+    struct verification total = {0};
     if (name)
     {
         if (okpkg_check_name(name))
@@ -2756,16 +2810,20 @@ static int command_verify(const char* name)
         {
             return error("%s is not installed", name);
         }
-        if (verify_one(name, &bad))
+        if (verify_one(name, &total))
         {
             return -1;
         }
     }
-    else if (for_each_installed(verify_one, &bad))
+    else if (for_each_installed(verify_one, &total))
     {
         return -1;
     }
-    return bad ? error("%d entries differ from their manifests", bad) : 0;
+    if (total.bad)
+    {
+        return error("%d entries differ from their manifests", total.bad);
+    }
+    return total.unreadable ? VERIFY_UNREADABLE : 0;
 }
 
 static int fresh_root(void)
@@ -3159,6 +3217,10 @@ int main(int argc, char** argv)
     else if (!strcmp(command, "verify") && rest <= 1)
     {
         status = command_verify(rest ? args[0] : NULL);
+        if (status == VERIFY_UNREADABLE)
+        {
+            return status;
+        }
     }
     else if (!strcmp(command, "recover") && !rest)
     {

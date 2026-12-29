@@ -78,6 +78,12 @@ int __wrap_open(const char* path, int flags, ...)
     }
     if (!(flags & O_CREAT))
     {
+        const char* denied = getenv("PKG_UNREADABLE");
+        if (denied && strstr(path, denied))
+        {
+            errno = EACCES;
+            return -1;
+        }
         return __real_open(path, flags);
     }
     int create = missing(path);

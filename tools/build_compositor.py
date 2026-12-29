@@ -421,7 +421,7 @@ def bridge_inputs() -> dict:
     files = [*BRIDGE, *BRIDGE_HEADERS, *BRIDGE_NOTICES.values(), *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py"]
+             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py", ROOT / "tools/package_seed.py"]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
@@ -477,11 +477,6 @@ def bridge_package(out: Path, arch: str) -> Path:
     package = out / okpkg.package_filename("wayland-bridge", "1.0")
     package.write_bytes(blob)
     return package
-
-
-def bridge_catalogue(package: Path) -> dict:
-    return {package.name: {"sha256": digest(package), "license": "GPL-3.0-only", "notice": "LICENSE",
-                           "recipe": "tools/build_compositor.py", "ports": sorted(BRIDGE_LICENCES)}}
 
 
 def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path | None, backend_flags: list[str]) -> dict:
@@ -711,9 +706,13 @@ def command_build(args) -> int:
             manifest["files"].update(stage_xkb(prepared["trees"]["xkeyboard-config"], out / "stage/share/X11/xkb"))
             if args.bridge:
                 manifest["files"].update(bridge_licences(out / "stage", prepared["trees"], musl, args.softfp_build))
+                import package_seed
                 package = bridge_package(out, args.arch)
-                manifest["catalogue"] = bridge_catalogue(package)
-                manifest["package"] = {"name": package.name, "sha256": manifest["catalogue"][package.name]["sha256"]}
+                archives = {name: item["sha256"] for name, item in manifest["ports"].items()}
+                archives["musl"] = musl_manifest["archive_sha256"]
+                producer = package_seed.producer(package, profile, archives, args.scanner, args.archives,
+                                                 trees=prepared["trees"])
+                manifest["package"] = {"name": package.name, "sha256": digest(package), "producer": producer}
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"
