@@ -355,6 +355,9 @@ class DistroMarkerTests(unittest.TestCase):
                 return distro.run_until_marker([sys.executable, "-u", "-c", code], 1.0, True)
         self.assertEqual(run(native), 124)
         self.assertEqual(run([*DRIVER_MODULE_MARKERS, *native]), 0)
+        for nic in ("e1000", "e1000e", "igb", "rtl8168"):
+            self.assertEqual(run([*DRIVER_MODULE_MARKERS[:2], f"OK_DRIVER_MODULE name={nic} state=loaded\n", *native]), 0)
+        self.assertEqual(run([*DRIVER_MODULE_MARKERS[:2], "OK_DRIVER_MODULE name=rtl8139 state=loaded\n", *native]), 124)
         absent_rng = [DRIVER_MODULE_MARKERS[0], "OK_DRIVER_MODULE name=virtio-rng state=absent\n",
                       DRIVER_MODULE_MARKERS[2]]
         self.assertEqual(run([*absent_rng, *native]), 0)

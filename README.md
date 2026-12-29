@@ -13,6 +13,13 @@ the proposed path to a user-space desktop, POSIX.1-2024, musl, modern/full-scope
 ext4, IPv4/IPv6 networking and supervised services on all ten profiles. It is a
 design and acceptance roadmap; the sections below describe current support.
 
+## Wired Ethernet
+
+Add `--wired_nics=all` to `xmake f` for PCI selection at boot, or choose
+`e1000`, `e1000e`, `igb` or `rtl8168` for a smaller archive. The default
+`none` keeps the Virtio network image unchanged. See [wired NICs](docs/qualification/WIRED_NICS.md)
+for the supported identities, SDK limits and guest checks.
+
 ## Application SDK
 
 To build and package a static musl program outside this repository, use the

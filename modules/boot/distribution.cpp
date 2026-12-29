@@ -127,7 +127,7 @@ Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel&)
     {
         return Status::busy("distribution shutdown closed ordinary admission");
     }
-    // The NIC driver is the native module /lib/modules/virtio-net.okmod.
+    // Boot retained the selected Ethernet module before switching roots.
     auto driver = os::boot::acquire_ethernet_driver();
     if (!driver)
     {

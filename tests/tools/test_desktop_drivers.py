@@ -72,6 +72,18 @@ class DesktopDrivers(unittest.TestCase):
     def test_network_events(self):
         self.run_driver("virtio_net_events")
 
+    def test_wired(self):
+        self.run_driver("wired", "-fno-access-control")
+
+    def test_wired_order(self):
+        self.run_driver("wired_order")
+
+    def test_wired_boot(self):
+        self.run_driver("wired_boot", "-fno-access-control")
+
+    def test_wired_irq(self):
+        self.run_driver("wired_irq", "-fno-access-control")
+
     def test_ps2(self):
         self.run_driver("ps2_queue")
         self.run_driver("ps2_queue", "-DTEST_MALTA")

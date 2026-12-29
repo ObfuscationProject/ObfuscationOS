@@ -7,6 +7,10 @@
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
 #include <ok/smp/bringup.hpp>
+#include "../../drivers/net/wired/cards.hpp"
+#if defined(OS_WIRED_NICS)
+#include "../../drivers/pci/pci.hpp"
+#endif
 #include "../../drivers/pci/window.hpp"
 #include "../../drivers/usb/usb.hpp"
 
@@ -118,6 +122,12 @@ private:
 constinit BlockDevices block_devices;
 DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
+constexpr drivers::wired::Names fallback{drivers::ethernet_module, drivers::ethernet_device};
+#if defined(OS_WIRED_NICS)
+constinit auto network = fallback;
+#else
+constexpr auto network = fallback;
+#endif
 DriverSlot<drivers::usb::Host> usb_host_slot;
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
@@ -196,23 +206,20 @@ void report(std::string_view text)
 }
 
 #if defined(OK_ENABLE_TEST_POINTS)
-// The module lifecycle on a real device: unload (exit resets the Virtio RNG
-// and the module's frames are released), then load again (a fresh probe in
-// fresh memory). The unload refusal is checked once the glue holds the device
-// (modules/boot/entropy.cpp).
-ok::Status cycle_entropy_module()
+// Check frame release and a fresh probe before retaining a device reference.
+ok::Status cycle_module(std::string_view module)
 {
     auto& loader = ok::native_module_loader();
     const auto pages = loader.pages_in_use();
-    if (auto status = loader.unload(drivers::entropy_module); !status)
+    if (auto status = loader.unload(module); !status)
     {
         return status;
     }
-    if (loader.info(drivers::entropy_module) || loader.pages_in_use() >= pages)
+    if (loader.info(module) || loader.pages_in_use() >= pages)
     {
         return ok::Status::fault("unloaded driver module kept its table slot or frames");
     }
-    return load_driver_module(drivers::entropy_module);
+    return load_driver_module(module);
 }
 #endif
 } // namespace
@@ -309,17 +316,50 @@ ok::Status unused_playback_status()
 
 ok::Status preload_driver_modules()
 {
-    for (const auto module : {drivers::block_module, drivers::entropy_module, drivers::ethernet_module})
+#if defined(OS_WIRED_NICS)
+    drivers::pci::Function pci;
+    if (auto card = drivers::wired::select(pci, OS_WIRED_NICS))
+    {
+        network = drivers::wired::names(card->family);
+    }
+#endif
+    for (auto module : {drivers::block_module, drivers::entropy_module, network.module})
     {
         auto status = load_driver_module(module);
-#if defined(OK_ENABLE_TEST_POINTS)
-        if (status && module == drivers::entropy_module)
+#if defined(OS_WIRED_NICS)
+        if (module == network.module && module != drivers::ethernet_module)
         {
-            status = cycle_entropy_module();
+            if (!status && status.code() == ok::StatusCode::unsupported && !ok::native_module_loader().info(module))
+            {
+                report_load(module, status);
+                network = fallback;
+                module = network.module;
+                status = load_driver_module(module);
+            }
+            else if (!status)
+            {
+                report("OK_DRIVER_MODULE name=");
+                report(module);
+                report(" state=failed\n");
+                return status;
+            }
+        }
+#endif
+#if defined(OK_ENABLE_TEST_POINTS)
+        if (status
+            && (module == drivers::entropy_module || (module == network.module && module != drivers::ethernet_module)))
+        {
+            status = cycle_module(module);
             if (!status)
             {
-                report("OK_DRIVER_MODULE name=virtio-rng cycle=fail\n");
+                report("OK_DRIVER_MODULE name=");
+                report(module);
+                report(" cycle=fail\n");
                 return status;
+            }
+            if (module == network.module)
+            {
+                report("OK_WIRED unload=pass reload=pass\n");
             }
         }
 #endif
@@ -335,7 +375,7 @@ ok::Status preload_driver_modules()
             {
                 entropy_slot.remember_absence(status);
             }
-            else if (module == drivers::ethernet_module)
+            else if (module == network.module)
             {
                 ethernet_slot.remember_absence(status);
             }
@@ -559,9 +599,9 @@ ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver()
 {
     return acquire(
         ethernet_slot,
-        drivers::ethernet_module,
+        network.module,
         ok::ModuleDeviceClass::network,
-        drivers::ethernet_device,
+        network.device,
         drivers::ethernet_interface
     );
 }
@@ -589,8 +629,7 @@ ok::Status shutdown_driver_inventory()
     {
         return status;
     }
-    if (auto status = ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
-        !status)
+    if (auto status = ethernet_slot.check(network.module, loader.info(network.module), true); !status)
     {
         return status;
     }

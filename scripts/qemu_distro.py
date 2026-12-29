@@ -349,7 +349,8 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
                 driver_states[fields.get("name", "")] = fields["state"]
             if fields.get("unload_refusal") == "pass" and fields.get("reload") == "pass":
                 observed.add("driver-cycle")
-        if (driver_states.get("virtio-blk" if storage == "virtio" else storage) == "loaded" and driver_states.get("virtio-net") == "loaded" and
+        if (driver_states.get("virtio-blk" if storage == "virtio" else storage) == "loaded" and
+                any(driver_states.get(nic) == "loaded" for nic in ("virtio-net", "e1000", "e1000e", "igb", "rtl8168")) and
                 driver_states.get("virtio-rng") in ("loaded", "absent")):
             observed.add("driver-modules")
         if cpus > 1 and (fields := smp_fields(line)) is not None:

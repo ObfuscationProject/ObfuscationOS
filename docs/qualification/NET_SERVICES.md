@@ -48,6 +48,9 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
   distribution with the programs (debug sections stripped) and
   `/etc/netd.conf` in its rescue root, without `/etc/resolv.conf`
   (`tools/package_net_services_fixture.py`).
+  With wired modules enabled the fixture also builds a one-connection
+  [test listener](WIRED_NICS.md) from the pinned build's musl inputs.
+  This program stays out of distribution roots.
 - **DHCP fixture**: `xmake net-services-dhcp-fixture-image` is the same
   fixture built with `OS_NET_DHCP`: the extension activates the link without
   IPv4 (`fixtures/net-services-dhcp/distro`), the kernel link probe checks the

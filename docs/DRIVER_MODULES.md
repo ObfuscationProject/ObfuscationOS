@@ -15,6 +15,10 @@ into `distro_image` or the fixture images.
 | `ahci` | `drivers/storage/ahci.cpp` | `ahci` (block inventory) | `os.driver.disks.v1` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
+| `e1000` | `drivers/net/wired/e1000.cpp` | `e1000-0` (network) | `os.driver.ethernet.v4` |
+| `e1000e` | `drivers/net/wired/e1000e.cpp` | `e1000e-0` (network) | `os.driver.ethernet.v4` |
+| `igb` | `drivers/net/wired/igb.cpp` | `igb0` (network) | `os.driver.ethernet.v4` |
+| `rtl8168` | `drivers/net/wired/rtl8168.cpp` | `rtl8168-0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
@@ -138,6 +142,11 @@ directories in `boot.product.okar`. The development rescue tree and its
 fixture archives carry the same drivers alongside the rescue programs.
 SimpleFS images omit the modules.
 
+`--wired_nics=none` (default) omits the four wired modules and their PCI
+scan. Select one by module name or use `--wired_nics=all`. Only the first
+matching Ethernet function gets a module and a DMA pool. See the
+[PCI identity table and qualification procedure](qualification/WIRED_NICS.md).
+
 ## Interfaces
 
 `drivers/module_interfaces.hpp` declares the interfaces the modules publish and
@@ -160,12 +169,14 @@ provisional charge. A coherent queue carries its own charge until release.
 Only the kernel walks the registered callbacks.
 
 1. The kernel mounts the boot archive as the root.
-2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`: each
-   module is loaded from `/lib/modules/<name>.okmod` and reported as
+2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`. Each
+   selected module is loaded from `/lib/modules/<name>.okmod` and reported as
    `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. Only live
    modules satisfy a repeated load. Sound reports `absent` only for a
    discovery miss (`no_device`), logged as `discovery=absent`. A missing
    sound module, incompatible device or defunct owner reports `failed`.
+   When a wired card matches, a missing module or a failed rollback is fatal.
+   A clean unsupported probe falls back to Virtio, as does an empty scan.
    Other drivers treat `not_found` and `unsupported` as absence. Other
    failures of storage, entropy and network probes stop boot. Display, input,
    USB and sound failures are diagnostic. Preload then
@@ -192,9 +203,13 @@ Only the kernel walks the registered callbacks.
    memory), and after the entropy glue holds the device, require the unload to
    be refused. The result is
    `OK_DRIVER_MODULE name=virtio-rng load=pass unload=pass reload=pass unload_refusal=pass`.
+   A selected wired module also unloads and probes again before acquisition.
+   `OK_WIRED unload=pass reload=pass` covers register reset, DMA allocation,
+   release of the first instance and a second publication. Network traffic
+   starts on the retained second instance.
 
 `scripts/qemu_distro.py --require-native` (`xmake qemu-distro --require-native`)
-requires the selected storage module (default `virtio-blk`) and `virtio-net` loaded, `virtio-rng` loaded or absent,
+requires the selected storage module (default `virtio-blk`) and one Ethernet module loaded, `virtio-rng` loaded or absent,
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
 
@@ -461,7 +476,7 @@ The probe retries both with the bounded delays used by
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
   `os.usb.host.v8` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper. All Virtio PCI transports and xHCI access configuration space
+  helper, also used by the wired drivers. Virtio PCI, wired Ethernet and xHCI access configuration space
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
   that preserves latched status. Bus mastering starts only after the module

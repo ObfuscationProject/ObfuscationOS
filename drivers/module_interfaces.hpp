@@ -90,7 +90,7 @@ protected:
     ~DiskDriver() = default;
 };
 
-// The network service gate serializes the Ethernet link of drivers/virtio/net.hpp.
+// The network service gate serializes the selected Ethernet link.
 class EthernetDriver
 {
 public:
