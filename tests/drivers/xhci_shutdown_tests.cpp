@@ -175,6 +175,15 @@ ok::Status ok::native_module_publish_device(
     return refuse_publish ? Status::busy("publication") : Status{};
 }
 
+void ok::native_module_log(const NativeModuleContext&, std::string_view)
+{
+}
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    return {};
+}
+
 int main()
 {
     using enum ModuleShutdownPhase;

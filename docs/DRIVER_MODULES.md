@@ -21,11 +21,12 @@ into `distro_image` or the fixture images.
 | `rtl8168` | `drivers/net/wired/rtl8168.cpp` | `rtl8168-0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
+| `intel-hda` | `drivers/audio/intel_hda.cpp` | `intel-hda0` (audio), `hda-controls` (generic) | `ok.audio.playback.v1`, `os.audio.controls.v1` |
 | `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v8`; `ok.input.device.v2` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0`, `usb-block0` through `usb-block3`, `pc-sound0`, `usb-audio` | `os.usb.host.v9`, `os.driver.block.v2`, `ok.audio.playback.v1`, `os.audio.controls.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v9`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -213,6 +214,32 @@ requires the selected storage module (default `virtio-blk`) and one Ethernet mod
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
 
+## PC sound
+
+After seat binding, boot probes Intel HD Audio and Virtio sound. With xHCI,
+`pc-sound0` chooses the newest supported USB stream on prepare, then HDA
+or Virtio as the internal output. A change does not redirect submitted PCM.
+The optional `usb-audio` control accepts `auto`, `usb` or `internal` between
+streams. Without xHCI the service binds the internal output directly.
+The SDK attaches a single output during boot. If there was no playback
+candidate then, hotplug cannot create the first user node later.
+
+The HDA module uses polled CORB/RIRB verbs, bounded connection lists,
+cycle-safe route search and two independent DMA stream descriptors.
+It checks converter PCM capabilities, configures S16LE stereo at 48 kHz
+and periodically senses pins while streaming. Present headphones take
+priority over speakers and line out. The control interface provides
+amplifier level and mute and explicit microphone start, read and stop.
+A stream position older than a buffer lap cannot prove consumption.
+
+USB Audio 1 and 2 use Type I PCM alternate settings and isochronous
+rings. The service accepts stereo S16LE at 48 kHz. Mono devices use
+the left playback channel and duplicate input to stereo. UAC2 requires a
+direct terminal clock. Capture for both drivers is a distribution interface
+(`drivers/audio/controls.hpp`). ABI 107 has no user capture node.
+See [PC device qualification](qualification/PC_DEVICES.md) for bounds,
+remaining integration and guest steps.
+
 ## Virtio sound
 
 The SDK must supply `native_audio_profile=ok.audio.playback.v1` and
@@ -220,8 +247,7 @@ the matching hashed playback, PCI and IRQ headers. The module joins the
 rescue and product boot archives and stays out of SimpleFS. Sound hardware
 is optional. The normal QEMU launcher adds it only on request.
 
-After the seat devices, before the code synchronization check, boot tries
-`virtio-snd`. A counted attachment prints
+When Virtio is attached directly the boot report includes
 `OK_AUDIO device=virtio-snd0 attached=pass`. The kernel registers
 `/dev/audio0` after the boot hooks. The user probe checks that it opens.
 A missing device, failed probe or unavailable node leaves boot running.
@@ -474,8 +500,8 @@ The probe retries both with the bounded delays used by
   Neither counter measures events lost inside hardware.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
-  descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v8` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  descriptors, SET_CONFIGURATION and downstream hub discovery. It publishes
+  `os.usb.host.v9` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper, also used by the wired drivers. Virtio PCI, wired Ethernet and xHCI access configuration space
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
@@ -499,7 +525,8 @@ The probe retries both with the bounded delays used by
   HID bounds synchronous setup on both moving and frozen clocks and
   withdraws earlier nodes when publication fails. Boot skips HID attachment
   on a failed bind.
-- `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
+- `usb-hid` reads report descriptors for keyboards, mice and tablets. Boot
+  keyboard and mouse layouts remain a fallback. It binds to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
   that is neither but whose report descriptor describes a pointer with
@@ -528,7 +555,7 @@ again, which empties its own queue, and it keeps its place meanwhile.
   out instead: its reports are dropped until eight polls and 50 ms passed
   without one, or 32 were dropped. The state they leave is what the next report
   is compared with.
-- Event Ring Full. The xHCI ring has 64 entries; when nobody polls for long the
+- Event Ring Full. The xHCI ring has 256 entries; when nobody polls for long the
   controller drops events, also completions that carry a buffer. Every device
   with a running interrupt endpoint is reset.
 
@@ -545,39 +572,23 @@ duplicate that waits for the node get them only if the first device
 disconnects, or if its Disable Slot, reset or setup fails.
 
 Seat0 polls during service while a lease is held and on reads. With no
-lease, changes wait for acquisition. Boot alone drives setup synchronously.
-At runtime the host and HID share one outstanding setup or retirement
-request. Each service call submits at most one port reset, command or
-EP0 transfer and returns without waiting. A later call checks for
-completion or the one-second deadline. A port event requests a scan,
-as does the 10 ms timer. Scans resume at the next port. A latched
-connection change retires the old attachment even if the port already
-reads connected.
+lease, changes wait for acquisition. Root setup advances one request
+at a time. The event budget is 16 and a root scan visits eight ports per
+pass. Hub queries, downstream reset and disk discovery do bounded
+synchronous work on the same gate. Port scans continue on later polls.
+Connection change invalidates the old identity even after a fast reconnect.
+Enumeration stops after three failures until a connection change.
 
-One runtime HID service call, including the host, has the following upper
-bounds. They count work under the kernel lock, independent of device latency.
+The host admits eight physical slots, twelve interface records, five
+downstream route nibbles and 64 downstream port records. It validates
+configurations up to 2048 bytes and HID layouts up to 1024 bytes.
+HID interfaces of a composite share EP0 and a generation. Storage uses
+the bulk endpoints of the selected SCSI interface and prefers UAS.
+Each published block object belongs to its original generation. A pull
+makes later I/O fail and a retained reference prevents reuse of that
+publication. The storage service owns device nodes and partition names.
 
-- At most 56 32-bit xHCI register accesses. Up to 16 events cost at most
-  one port read and one interrupt doorbell each, plus two writes for the
-  event dequeue pointer. Four live ports can be checked. A scan reads and
-  acknowledges at most eight ports, with at most one recheck and one
-  submission. A recheck requires a free device slot, so at most three
-  live ports were checked in that case. A class submission uses up to two
-  accesses. Advancing an outstanding request skips the scan. There are
-  at most two monotonic clock samples, and one more while a tablet is read out.
-- Interrupt completions queue buffer indices without copying payloads.
-  Class setup copies at most one 256-byte descriptor or eight slot words.
-  A descriptor request clears at most 256 bytes before DMA.
-  Addressing can clear two 2,112-byte contexts and one 512-byte ring.
-  A setup step writes at most four new TRBs in addition to interrupt
-  replenishment and ring links.
-- The enclosing input poll can then make 13 more port reads and four
-  replenishment writes (73 accesses total), copy up to twelve 64-byte
-  reports and return at most 128 eight-byte input records, limited by the
-  caller's span. A kernel seat pass can call several input polls.
-
-The host supports four configured root devices, one interrupt IN endpoint
-per device and no downstream hubs. Its indices are sparse. Each enumeration
+Its indices are sparse. Each enumeration
 gets a new generation when probing starts. On removal or failed setup the
 host stops reposting transfers, drops buffered reports and issues Disable Slot. The
 completion on the single event ring fences outstanding transfers before the
@@ -986,9 +997,8 @@ read-only disks and legacy MMIO where clean shutdown is unavailable.
 
 - Display and input modules are never unloaded at run time: seat0 holds
   their devices (and the glue the USB host and class driver) for the rest of
-  the boot. xhci drives root-hub devices only (no hubs, no bulk or
-  isochronous endpoints) and is polled, as are Malta's i8042 and virtio-gpu;
-  virtio-input binds its own handle and PC PS/2 shares both rescue lines.
+  the boot. xHCI is polled, as are Malta's i8042 and virtio-gpu.
+  Virtio input binds its own handle and PC PS/2 shares both rescue lines.
 
 - `virtio-blk`, `nvme` and `ahci` have no exit because they can own the root.
   The `virtio-net` exit refuses

@@ -87,7 +87,9 @@ enum Peripheral : u8
     keyboard,
     mouse,
     tablet,
-    other
+    other,
+    storage,
+    hub
 };
 
 constexpr u8 pointer_descriptor[]{5, 1,    9, 0x30, 9, 0x31, 0x15, 0,    0x25, 100,  0x75, 8,    0x95,
@@ -127,14 +129,17 @@ struct Slot
 {
     bool active{};
     u8 port{};
-    Consumer control{}, interrupt{};
+    Consumer control{}, interrupt{}, bulk_in{}, bulk_out{};
+    u8 tag[4]{}, opcode{};
 };
 
 struct Controller
 {
     static constexpr uptr base = 0x1000, op = base + 0x40, first_port = op + 0x400, bells = 0x3000;
     static constexpr u32 power = 1u << 9;
-    static inline bool ignore_halt{};
+    static inline bool ignore_halt{}, pull_read{}, fail_sync{};
+    static inline u16 child[3]{0, 257, 257}, changed[3]{0, 1, 1};
+    static inline unsigned powered{}, resets{};
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
     static inline Peripheral kind[256]{};
     // As QEMU's, a keyboard or tablet keeps reports that found no transfer, or
@@ -269,6 +274,48 @@ struct Controller
                 ++submissions;
                 transfer(slot);
             }
+            else if (kind[slots[slot].port] == storage)
+            {
+                auto& s = slots[slot];
+                CHECK(value == 2 || value == 3);
+                auto* trb = (value == 2 ? s.bulk_out : s.bulk_in).take(trb_normal);
+                auto* bytes = reinterpret_cast<u8*>(little(trb->parameter));
+                const auto n = little(trb->status);
+                if (value == 2)
+                {
+                    CHECK(n == 31 && !std::memcmp(bytes, "USBC", 4));
+                    std::memcpy(s.tag, bytes + 4, 4);
+                    s.opcode = bytes[15];
+                }
+                else if (n == 13)
+                {
+                    std::memset(bytes, 0, n);
+                    std::memcpy(bytes, "USBS", 4);
+                    std::memcpy(bytes + 4, s.tag, 4);
+                    if (s.opcode == 0x35 && fail_sync)
+                    {
+                        bytes[12] = 1;
+                    }
+                }
+                else if (n == 8)
+                {
+                    CHECK(s.opcode == 0x25);
+                    std::memset(bytes, 0, n);
+                    bytes[3] = 63;
+                    bytes[6] = 2;
+                }
+                else
+                {
+                    CHECK(n == 512 && s.opcode == 0x28);
+                    std::memset(bytes, 42, n);
+                    if (pull_read)
+                    {
+                        change(s.port, empty);
+                        return;
+                    }
+                }
+                event(dma(trb), 1u << 24, (u32{slot} << 24) | (value << 16) | (trb_transfer_event << 10));
+            }
             else
             {
                 CHECK(value == 3 && slots[slot].interrupt.next);
@@ -313,6 +360,13 @@ struct Controller
             if (type == trb_address_device)
             {
                 slot.port = little(words[9]) >> 16;
+                const auto route = little(words[8]) & 0xfffff;
+                if (route)
+                {
+                    CHECK(route <= 2 && slot.port == 1);
+                    CHECK((little(words[10]) & 0xffff) == (1 | (route << 8)));
+                    slot.port = route + 1;
+                }
                 CHECK(slot.port && slot.port <= 5 && kind[slot.port]);
                 slot.control = endpoint(words + 16);
                 if (slot.port == delay_address)
@@ -323,7 +377,21 @@ struct Controller
             }
             else if (type == trb_configure_endpoint)
             {
-                slot.interrupt = endpoint(words + 32);
+                if (kind[slot.port] == storage)
+                {
+                    CHECK(little(words[1]) == 13);
+                    slot.bulk_out = endpoint(words + 24);
+                    slot.bulk_in = endpoint(words + 32);
+                }
+                else if (kind[slot.port] == hub)
+                {
+                    CHECK(little(words[8]) & (1u << 26));
+                    CHECK(little(words[9]) >> 24 == 2);
+                }
+                else
+                {
+                    slot.interrupt = endpoint(words + 32);
+                }
             }
             else
             {
@@ -365,15 +433,70 @@ struct Controller
         const auto* request = slot.control.take(trb_setup);
         const auto setup = little(request->parameter);
         const auto length = setup >> 48;
-        if (length)
+        if (device == hub && (setup & 32))
+        {
+            const auto p = (setup >> 32) & 65535;
+            CHECK(p <= 2);
+            if (length)
+            {
+                auto* bytes = reinterpret_cast<u8*>(little(slot.control.take(trb_data)->parameter));
+                if (!p)
+                {
+                    u8 desc[]{9, 41, 2, 1, 0, 1, 0, 0, 255};
+                    CHECK(length == 7 || length == 9);
+                    std::memcpy(bytes, desc, length);
+                }
+                else
+                {
+                    CHECK(length == 4);
+                    bytes[0] = child[p];
+                    bytes[1] = child[p] >> 8;
+                    bytes[2] = changed[p];
+                    bytes[3] = 0;
+                }
+            }
+            else
+            {
+                const auto feature = (setup >> 16) & 65535;
+                if ((setup & 65535) == 0x323)
+                {
+                    if (feature == 8)
+                    {
+                        ++powered;
+                        child[p] |= 256;
+                    }
+                    else
+                    {
+                        CHECK(feature == 4);
+                        ++resets;
+                        child[p] |= 2;
+                        changed[p] |= 16;
+                    }
+                }
+                else if (feature >= 16)
+                {
+                    changed[p] &= ~(1u << (feature - 16));
+                }
+                else
+                {
+                    CHECK(feature == 8);
+                    child[p] &= ~256;
+                }
+            }
+        }
+        else if (length)
         {
             auto* bytes = reinterpret_cast<u8*>(little(slot.control.take(trb_data)->parameter));
             u8 config[]{9, 2, 34, 0,    1, 1, 0,    128, 50, 9, 4, 0,    0,
                         1, 3, 1,  1,    0, 9, 0x21, 0,   1,  0, 1, 0x22, sizeof(pointer_descriptor),
                         0, 7, 5,  0x81, 3, 8, 0,    1};
-            config[14] = device == other ? 8 : 3;
+            config[14] = device == hub ? 9 : device == other ? 8 : 3;
             config[15] = device != tablet;
             config[16] = device;
+            if (device != tablet)
+            {
+                config[25] = 0; // Exercise the boot fallback.
+            }
             if (bad_length)
             {
                 config[27] = 8;
@@ -385,11 +508,27 @@ struct Controller
             switch ((setup >> 24) & 255)
             {
                 case 1:
-                    CHECK(length == 18);
-                    std::memset(bytes, 0, 18);
+                    CHECK(length == 8 || length == 18);
+                    std::memset(bytes, 0, length);
+                    bytes[0] = 18;
+                    bytes[1] = 1;
+                    bytes[7] = 8;
+                    if (length == 8)
+                    {
+                        break;
+                    }
+                    bytes[17] = 1;
                     bytes[10] = device;
                     break;
                 case 2:
+                    if (device == storage)
+                    {
+                        const u8 disk[]{9,  2, 32, 0, 1, 1, 0,  128, 50, 9, 4, 0,   0, 2,  8, 6,
+                                        80, 0, 7,  5, 1, 2, 64, 0,   0,  7, 5, 129, 2, 64, 0, 0};
+                        CHECK(length == 9 || length == sizeof(disk));
+                        std::memcpy(bytes, disk, length);
+                        break;
+                    }
                     CHECK(length == 9 || length == sizeof(config));
                     std::memcpy(bytes, config, length);
                     break;
@@ -531,9 +670,9 @@ struct ModelPci
         return Model::base;
     }
 
-    u32 config32(u16) const
+    u32 config32(u16 offset) const
     {
-        return 0;
+        return offset == 4 && master ? 0x406 : offset == 8 ? 0x0c033000 : 0;
     }
 
     bool pending_window() const
@@ -812,7 +951,7 @@ void failures()
     }
     Model::bad_length = true;
     Model::change(1, keyboard);
-    CHECK(!poll() && !controller.device(0)->endpoint);
+    CHECK(!poll() && !controller.device(0));
     Model::bad_length = false;
     Model::bad_packet = true;
     Model::change(1, keyboard);
@@ -1610,6 +1749,139 @@ void reserved_nodes()
 
 void boot(std::string_view scenario)
 {
+    if (scenario == "disk")
+    {
+        static os::drivers::BlockDriver* objects[2]{};
+        controller.publish_ = [](const NativeModuleContext&,
+                                 ModuleDeviceClass kind,
+                                 std::string_view name,
+                                 std::string_view interface,
+                                 void* object)
+        {
+            CHECK(kind == ModuleDeviceClass::block && interface == os::drivers::block_interface);
+            CHECK(name == "usb-block0" || name == "usb-block1");
+            objects[name.back() - '0'] = static_cast<os::drivers::BlockDriver*>(object);
+            return Status{};
+        };
+        controller.withdraw_ = [](const NativeModuleContext&, std::string_view) { return Status::busy(); };
+        Model::change(1, storage);
+        CHECK(controller.initialize({}) && objects[0]);
+        auto& old = objects[0]->device();
+        CHECK(old.geometry().block_count == 64);
+        std::byte sector[512]{};
+        CHECK(old.read_blocks(1, sector) && sector[0] == std::byte{42});
+        Model::pull_read = true;
+        CHECK(!old.read_blocks(0, sector));
+        Model::pull_read = false;
+        Model::change(1, storage);
+        for (unsigned n = 0; n < 32; ++n)
+        {
+            controller.service();
+        }
+        CHECK(objects[1] && objects[1]->device().read_blocks(0, sector));
+        CHECK(!old.flush() && !old.write_blocks(0, sector));
+        Model::fail_sync = true;
+        CHECK(!controller.shutdown(ModuleShutdownPhase::stop) && !Model::running);
+        CHECK(!controller.shutdown(ModuleShutdownPhase::stop));
+        return;
+    }
+    if (scenario == "hub")
+    {
+        Model::change(1, hub, true, usb::Speed::high);
+        Model::kind[2] = keyboard;
+        Model::kind[3] = mouse;
+        CHECK(controller.initialize({}) && controller.device_count() == 3);
+        CHECK(Model::powered == 2 && Model::resets == 2);
+        CHECK(class_driver->bind(controller, 3));
+        Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
+        display::InputSample data[8]{};
+        CHECK(inputs[0]->poll(data) == 2 && data[0].record.code == 30);
+        Model::child[1] = 265;
+        Model::changed[1] = 8;
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            inputs[0]->poll(data);
+        }
+        CHECK(!(Model::child[1] & 256) && controller.device_count() == 2);
+        Model::change(1, empty);
+        for (unsigned i = 0; i < 12; ++i)
+        {
+            inputs[0]->poll(data);
+        }
+        CHECK(!controller.device_count() && Model::disabled == 3);
+        return;
+    }
+    if (scenario == "bounded")
+    {
+        Model::bad_length = true;
+        Model::change(1, keyboard);
+        CHECK(controller.initialize({}));
+        for (unsigned i = 0; i < 6; ++i)
+        {
+            ticks += timeout_ns;
+            for (unsigned n = 0; n < 32; ++n)
+            {
+                controller.service();
+            }
+        }
+        CHECK(Model::allocated == 3 && !controller.device_count());
+        Model::bad_length = false;
+        Model::change(1, keyboard);
+        for (unsigned n = 0; n < 32; ++n)
+        {
+            controller.service();
+        }
+        CHECK(controller.device_count() == 1);
+        return;
+    }
+    if (scenario == "pull")
+    {
+        CHECK(controller.initialize({}));
+        for (unsigned pull = 0; pull <= 12; ++pull)
+        {
+            Model::change(1, keyboard);
+            for (unsigned i = 0; i <= pull; ++i)
+            {
+                controller.service();
+            }
+            Model::change(1, empty);
+            for (unsigned n = 0; n < 32; ++n)
+            {
+                controller.service();
+            }
+            CHECK(!controller.device_count() && Model::allocated == Model::disabled);
+        }
+        return;
+    }
+    if (scenario == "reports")
+    {
+        HidDevice<display::InputDevice> device;
+        constexpr u8 keyboard_fields[]{5,    7, 0x85, 1,    0x19, 0xe0, 0x29, 0xe7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8,
+                                       0x81, 2, 0x19, 0,    0x29, 127,  0x25, 127,  0x75, 8, 0x95, 6, 0x81, 0, 5,    12,
+                                       0x85, 2, 9,    0xe9, 0x25, 1,    0x75, 1,    0x95, 1, 0x81, 2};
+        CHECK(usb::hid::parse_pointer(keyboard_fields, device.layout_, &device.keyboard_, true));
+        u8 keys[]{1, 2, 4, 4, 0, 0, 0, 0};
+        device.keyboard_report(keys, sizeof(keys));
+        CHECK(device.queue_.count == 3 && device.queue_.records[0].code == 42 && device.queue_.records[1].code == 30);
+        u8 volume[]{2, 1};
+        device.keyboard_report(volume, 2);
+        CHECK(device.queue_.count == 5 && device.queue_.records[3].code == 115);
+        device.keyboard_report(keys, 3);
+        CHECK(device.queue_.count == 5);
+        constexpr u8 mouse_fields[]{5,    9,  0x19, 1,   0x29, 5,   0x15, 0, 0x25, 1, 0x75, 1,  0x95, 5,
+                                    0x81, 2,  0x75, 3,   0x95, 1,   0x81, 1, 5,    1, 9,    48, 9,    49,
+                                    9,    56, 0x15, 129, 0x25, 127, 0x75, 8, 0x95, 3, 0x81, 6};
+        CHECK(usb::hid::parse_pointer(mouse_fields, device.layout_, nullptr, true));
+        u8 wheel[]{16, 4, 254, 255};
+        device.queue_.count = 0;
+        device.mouse_report(wheel, 3);
+        CHECK(!device.queue_.count);
+        device.mouse_report(wheel, 4);
+        CHECK(
+            device.queue_.count == 5 && device.queue_.records[0].code == 0x114 && device.queue_.records[3].value == -1
+        );
+        return;
+    }
     Model::change(1, tablet);
     if (scenario == "duplicate")
     {
@@ -1875,6 +2147,10 @@ Result<u64> arch::monotonic_nanoseconds()
 {
     ticks += 1'000'000;
     return ticks;
+}
+
+void native_module_log(const NativeModuleContext&, std::string_view)
+{
 }
 
 Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
