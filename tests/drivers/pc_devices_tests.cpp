@@ -79,7 +79,7 @@ void descriptors()
 struct Bus
 {
     unsigned calls{}, pull{}, phase{};
-    bool online{true}, fault{}, uas{}, streams{}, held{};
+    bool online{true}, fault{}, uas{}, streams{}, held{}, ready{};
     u8 opcode{}, tag[4]{};
 
     bool enter()
@@ -99,9 +99,11 @@ struct Bus
         return index == 1 && generation == 42 && online;
     }
 
-    usize bulk(usize index, Endpoint ep, std::span<u8> bytes, bool stream)
+    usize bulk(usize index, Endpoint ep, std::span<u8> bytes, bool stream, u64 patience)
     {
         assert(online && index == 1);
+        // Discovery stays short. A ready disk may take its time, above all to flush.
+        assert(patience == (ready ? disk_request_ns : disk_probe_ns));
         if (++calls == pull)
         {
             online = false;
@@ -233,7 +235,7 @@ void disks()
             b.streams = p.streams;
             Disk<Bus> disk;
             std::byte data[512]{};
-            bool ok = disk.probe(b, 1, 42, p);
+            bool ok = b.ready = disk.probe(b, 1, 42, p);
             if (ok)
             {
                 assert(disk.geometry().block_count == 32 && disk.geometry().block_size == 512);

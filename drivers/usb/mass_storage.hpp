@@ -281,7 +281,13 @@ private:
             {
                 return 0;
             }
-            auto result = bus_->bulk(index_, ep, {bytes, n}, p.streams && ep.pipe != 1);
+            auto result = bus_->bulk(
+                index_,
+                ep,
+                {bytes, n},
+                p.streams && ep.pipe != 1,
+                geometry_.block_count ? disk_request_ns : disk_probe_ns
+            );
             if (!result || !present() || result > n)
             {
                 removed();

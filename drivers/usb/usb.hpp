@@ -26,6 +26,9 @@ static_assert(class_interface.ends_with(host_interface.substr(host_interface.rfi
 
 constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 12;
+// A disk that answered discovery can still take many seconds for a cache flush
+// or a block erase. A timeout ends the disk, so only a dead one should see it.
+inline constexpr ok::u64 disk_probe_ns = 1'000'000'000, disk_request_ns = 30 * disk_probe_ns;
 
 enum class Speed : ok::u8
 {

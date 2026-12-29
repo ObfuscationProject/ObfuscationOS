@@ -704,7 +704,7 @@ private:
     }
 
     template <typename Predicate>
-    static bool wait(Predicate&& predicate)
+    static bool wait(Predicate&& predicate, u64 patience = timeout_ns)
     {
         auto start = arch::monotonic_nanoseconds();
         if (!start)
@@ -719,7 +719,7 @@ private:
                 return true;
             }
             auto now = arch::monotonic_nanoseconds();
-            if (!now || limit.expired(now.value()) || now.value() - start.value() > timeout_ns)
+            if (!now || limit.expired(now.value()) || now.value() - start.value() > patience)
             {
                 return predicate();
             }
@@ -2044,7 +2044,7 @@ public:
         return info && info->generation == generation && present(memory_->devices[index]);
     }
 
-    usize bulk(usize index, usb::Endpoint ep, std::span<u8> bytes, bool stream)
+    usize bulk(usize index, usb::Endpoint ep, std::span<u8> bytes, bool stream, u64 patience)
     {
         auto& d = memory_->devices[index];
         if (bytes.empty() || bytes.size() > sizeof(d.bounce) || !d.live || !present(d))
@@ -2071,7 +2071,8 @@ public:
                         {
                             process_events();
                             return !io_trb_ || !d.live || !present(d);
-                        }
+                        },
+                        patience
                     )
                     || io_trb_ || (io_status_ >> 24 != code_success && io_status_ >> 24 != code_short_packet)
                     || (io_status_ & 0xffffff) > bytes.size() || !d.live || !present(d))

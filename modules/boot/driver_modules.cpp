@@ -121,7 +121,7 @@ public:
             },
             [] { return ok::arch::monotonic_nanoseconds(); },
             start.value(),
-            1'000'000'000
+            drivers::usb::disk_request_ns
         );
         return status ? result : status;
     }
