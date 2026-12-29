@@ -321,7 +321,7 @@ static int control(void* context, const struct disk_row* row, unsigned action, u
     const struct media_command cmd = {info.generation, row->start, row->length, action, row->part, uid, row->fs};
     ssize_t n = write(fd, &cmd, sizeof(cmd));
     error = n < 0 ? disk_error(errno) : n == sizeof(cmd) ? DISK_OK : DISK_IO;
-    if (n < 0 && errno == ENODEV && action == DISK_UNMOUNT)
+    if (n < 0 && (errno == ENXIO || errno == ENODEV) && action == DISK_UNMOUNT)
     {
         error = DISK_LOST;
     }

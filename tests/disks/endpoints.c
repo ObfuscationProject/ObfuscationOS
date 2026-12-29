@@ -156,9 +156,9 @@ int main(void)
     int fd = __real_open("info", O_RDONLY);
     assert(fd >= 0 && read(fd, &cmd, sizeof(cmd)) == sizeof(cmd) && !close(fd));
     assert(cmd.uid == 1000 && cmd.generation == 7 && cmd.action == DISK_UNMOUNT && cmd.length == info.sectors * 512);
-    // Only the unmount of a lost disk tells of lost data.
+    // Only the unmount of a lost disk tells of lost data. The kernel says ENXIO.
     record("info", &info, sizeof(info));
-    refused = ENODEV;
+    refused = ENXIO;
     assert(disk_serve(&s, 1000, &change) == DISK_LOST);
     refused = EIO;
     assert(disk_serve(&s, 1000, &change) == DISK_IO);

@@ -553,7 +553,8 @@ private:
             {
                 return status;
             }
-            if (sense.code == 0x3a)
+            // As a unit attention it can also tell of the time before the card came.
+            if (sense.code == 0x3a && (sense.key != 6 || opened_))
             {
                 return lose();
             }
