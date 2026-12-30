@@ -12,7 +12,7 @@ import tarfile
 import app_build
 import app_sdk
 import musl_cc
-import okpkg
+import oap
 from static_elf import inspect_static_elf
 
 

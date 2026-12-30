@@ -7,7 +7,7 @@ import re
 import subprocess
 
 import app_sdk
-import okpkg
+import oap
 
 INCLUDE = app_sdk.USR + "include/"
 LIB = app_sdk.USR + "lib/"
@@ -68,13 +68,13 @@ def generate(root: Path, sdk: dict, nm: str) -> None:
         "launcher": {"required": ["ID", "EXEC", "NAME_EN", "NAME_ZH", "ORDER"], "optional": ["APP_ID", "ICON"],
                      "directory": "share/applications", "extension": ".desktop", "encoding": "UTF-8",
                      "bytes": 4096, "icon_bytes": 32768, "icon_side": 64, "export": "/usr/pkg/bin/"},
-        "package": {"magic": okpkg.MAGIC.decode(), "extension": okpkg.EXTENSION, "index": okpkg.INDEX_MAGIC,
+        "package": {"magic": oap.MAGIC.decode(), "extension": oap.EXTENSION, "index": oap.INDEX_MAGIC,
                     "manifest": ["name", "version", "arch", "layout", "summary?", "dir|file|symlink*", "export*", "end"],
                     "row": "pkg name version layout filename size sha256", "signature": "ed25519 key-id signature",
-                    "producer": ["sha256", "build_roots"], "layout": "store", "entries": okpkg.FILES_MAX,
+                    "producer": ["sha256", "build_roots"], "layout": "store", "entries": oap.FILES_MAX,
                     "app_sdk": sorted(app_sdk.package_target(sdk)),
-                    "payload": okpkg.PAYLOAD_MAX, "component": okpkg.COMPONENT_MAX, "path": okpkg.PATH_MAX,
-                    "manifest_bytes": okpkg.MANIFEST_MAX, "rows": okpkg.ROWS_MAX, "index_bytes": okpkg.INDEX_MAX}
+                    "payload": oap.PAYLOAD_MAX, "component": oap.COMPONENT_MAX, "path": oap.PATH_MAX,
+                    "manifest_bytes": oap.MANIFEST_MAX, "rows": oap.ROWS_MAX, "index_bytes": oap.INDEX_MAX}
     }
     (root / "interface.json").write_bytes(app_sdk.encoded(record))
 

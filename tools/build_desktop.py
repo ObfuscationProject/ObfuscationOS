@@ -148,7 +148,7 @@ SETUP_FILES = [*SETUP_COMMON, SETUP / "main.c", SETUP / "setup.h", SETUP / "inst
                ROOT / "apps/setupd/protocol.h", ROOT / "apps/setupd/media.h"]
 GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
 SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c", "store.c")]
-SHELL_CORE += [ROOT / "lib/okpkg/src" / name for name in ("format.c", "text.c")]
+SHELL_CORE += [ROOT / "lib/oap/src" / name for name in ("format.c", "text.c")]
 SHELL_CORE += [ROOT / "lib/netproto/src/sha256.c"]
 SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.c")]
 # The input method (docs/DESKTOP_APPS.md).
@@ -170,7 +170,7 @@ HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/de
            ROOT / "lib/gui/gui.h", ROOT / "lib/gui/find.h", ROOT / "apps/gui/terminal/search.h", ROOT / "lib/gui/display_client.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/filewatch.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/files/view.h", ROOT / "apps/gui/files/operations.h", ROOT / "lib/archive/archive.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/session/appearance.h", ROOT / "apps/gui/session/client.h", ROOT / "apps/gui/session/native.h", ROOT / "apps/gui/session/fault.h",
-           ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h",
+           ROOT / "lib/oap/include/oap/oap.h", ROOT / "lib/netproto/include/netproto/netproto.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h", ROOT / "apps/gui/desktop/workspace.h", ROOT / "apps/gui/desktop/actions.h",
            ROOT / "apps/gui/packages/packages.h", ROOT / "apps/gui/admin_client.h",
            ROOT / "apps/gui/calc/calc.h", ROOT / "apps/gui/calc/decimal.h", ROOT / "apps/gui/calc/evaluate.h",
@@ -362,7 +362,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     installer = builder.objects("installer", [SETUP / "main.c"], app_flags) + setup
     about = builder.objects("about", [ABOUT_MAIN], app_flags)
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags) + setup
-    store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("okpkg", "netproto")]
+    store_flags = ["-I" + str(ROOT / "lib" / lib / "include") for lib in ("oap", "netproto")]
     shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags + store_flags) + image + probe
     desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client + disk_client
     if sdk is None:

@@ -71,7 +71,7 @@ its recorded ELF description. The release record rechecks their staged hashes.
 Before a product build, add the reviewed SHA-256 fingerprints of the raw
 public keys to [config/package-keys.json](../config/package-keys.json),
 under `primary` and, if used, `rotation`. Both lists start empty. Use the
-tagged host files from `okpkg.py keygen`. Keep the secret on the signing host.
+tagged host files from `oap.py keygen`. Keep the secret on the signing host.
 Disposable fixture builds cannot supply product trust. All profiles in one
 release set use the same source closure and track. Include the archives for
 all package ports and their dependencies in `$A`. Include the pinned Vim and
@@ -79,7 +79,7 @@ ncurses archives even when the seed has no editors. Both enter the source tar
 and both licences enter the ZIP. The disk also carries the Vim patch. BUILD.json records the
 per-package inventory, source pins, recipes, notices and minimum ABI.
 Build the private catalogue from each package builder's producer record.
-Pass the same catalogue to `okpkg.py sign` and `xmake packages-build`.
+Pass the same catalogue to `oap.py sign` and `xmake packages-build`.
 Both check the package bytes against the producer's build roots. The roots
 remain in local build records and join the final image path checks.
 The product record pins the public catalogue by SHA-256. Repackaging

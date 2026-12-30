@@ -47,8 +47,8 @@ The independent template calls the exported CLI directly.
   an x86_64 Linux build host. The tools select target names from the
   ledger. No build requires a target process to run.
 * **Store** means Descriptors + Static + Clean environment,
-  `PATH=/usr/bin:/bin`, `HOME=OUT`, `tools/{build_store,build_python,build_neovim,static_elf,release_paths,okpkg,package_seed}.py`,
-  `lib/okpkg/include/okpkg/okpkg.h`, `LICENSE`, `ports/musl/NOTICES`
+  `PATH=/usr/bin:/bin`, `HOME=OUT`, `tools/{build_store,build_python,build_neovim,static_elf,release_paths,oap,package_seed}.py`,
+  `lib/oap/include/oap/oap.h`, `LICENSE`, `ports/musl/NOTICES`
   and the musl COPYRIGHT. The Python helpers are imported even for a
   single recipe. The native store builder constructs its own cc shim.
   `build_python.ARCH_CFLAGS` adds `-mno-explicit-relocs` on loongarch64.
@@ -60,13 +60,13 @@ The independent template calls the exported CLI directly.
   descriptors for exceptions to upstream version naming.
 * **Parser** runs for aggregate store indexing, PACE package admission,
   SDK publication and repository signing. It needs host C11 `cc`,
-  `tests/packages/okpkg_cli.c`, `lib/okpkg/include/okpkg/okpkg.h`,
-  `lib/okpkg/src/{crypto,format,text}.c`, `lib/netproto/include/netproto/netproto.h`
+  `tests/packages/oap_cli.c`, `lib/oap/include/oap/oap.h`,
+  `lib/oap/src/{crypto,format,text}.c`, `lib/netproto/include/netproto/netproto.h`
   and `lib/netproto/src/sha256.c`. Launcher validation also reads
   `lib/image/{image,internal,inflate}.h` and
   `lib/image/{image,probe,png,inflate,jpeg,gif}.c`. The SDK inventories all
-  of them. `OKPKG_EXTENSION` in that header is the filename suffix source.
-  Use `okpkg.package_filename` or query `sdk pkg extension` in shell.
+  of them. `OAP_EXTENSION` in that header is the filename suffix source.
+  Use `oap.package_filename` or query `sdk pkg extension` in shell.
 
 ## Order and remaining dependencies
 
@@ -77,16 +77,16 @@ The independent template calls the exported CLI directly.
 | 3. SQLite 3.50.4 | Store and sqlite. `build_store.sqlite`, `sqlite_notice` read the amalgamation, shell and headers. No local patch file. | Direct compiler and deterministic ar. | Copy the public domain notice extraction and installed-header URI rewrite. Set `source_dir` to `sqlite-autoconf-3500400`. Check transactions after restart. |
 | 4. Mbed TLS 3.6.8 and https-fetch | Store, mbedtls and cacert. `build_store.TLS_INPUTS` adds `ports/mbedtls/{store_config.h,store_entropy.c}`, `ports/cacert/NOTICE`, `apps/https-fetch/main.c`, `apps/net/net.{c,h}`, `lib/netproto/include/netproto/netproto.h`, `lib/netproto/src/{text,dns,http}.c`. | GNU make static with CC, AR, ARFLAGS=rcsD and CFLAGS. Use the release with generated source files. The dated PEM is a raw file. | Move client, entropy hook, config and CA policy. Use the SDK network sources at their exact pin. Preserve the header tar, third-party notices and the Apache choice. Verify guest entropy, clock, DNS and trust failures. |
 | 5. Neovim 0.13.0 | Store and `tools/build_neovim.py`. Inputs are neovim, libuv, lua-compat-5.3, lua51, luv, utf8proc, tree-sitter and tree-sitter-{c,diff,lua,markdown,query,vim,vimdoc}. Read `ports/neovim/include/linux/errqueue.h`, `ports/neovim/patches/{0001-static-parsers,0002-runtime-examples,0003-preload-name,0004-vt100}.patch` and `ports/python/runtime.c`. Dependencies can fall back to `nvim/`. | patch, gcc, host Lua 5.1.5 and nlua0.so built from those inputs. Clear LUA_INIT and set LUA_PATH and LUA_CPATH empty. No system Lua or CMake. | Move the generators, source lists, compact runtime, patches and shim. Use SDK arithmetic and atomic supplements. Preserve all eight parser checks, PTY tests and the 256-entry bound. |
-| 6. CPython 3.15.3 | Descriptors, Static, `tools/build_python.py` host and package, python and zlib, `ports/python/runtime.c`, `tools/{okpkg,package_seed,static_elf}.py`, the format header, `LICENSE` and `ports/musl/NOTICES`. The producer also imports build_store and build_neovim. | Clean environment with PATH=/usr/bin:/bin. Host gcc, configure, make, host zlib development files, matching host Python build and manifest for compileall. Target sets CC, AR, RANLIB, READELF, STRIP, CFLAGS, LDFLAGS, LINKFORSHARED, MODULE_BUILDTYPE, ZLIB_CFLAGS, ZLIB_LIBS, LIBS and CONFIGURE_CACHE. | Port the two stages, cache answers, path remapping and deterministic ZIP. Use `source_dir=Python-3.15.3`, SDK readelf and runtime supplements. Use manual staging for the python link to python3. |
+| 6. CPython 3.15.3 | Descriptors, Static, `tools/build_python.py` host and package, python and zlib, `ports/python/runtime.c`, `tools/{oap,package_seed,static_elf}.py`, the format header, `LICENSE` and `ports/musl/NOTICES`. The producer also imports build_store and build_neovim. | Clean environment with PATH=/usr/bin:/bin. Host gcc, configure, make, host zlib development files, matching host Python build and manifest for compileall. Target sets CC, AR, RANLIB, READELF, STRIP, CFLAGS, LDFLAGS, LINKFORSHARED, MODULE_BUILDTYPE, ZLIB_CFLAGS, ZLIB_LIBS, LIBS and CONFIGURE_CACHE. | Port the two stages, cache answers, path remapping and deterministic ZIP. Use `source_dir=Python-3.15.3`, SDK readelf and runtime supplements. Use manual staging for the python link to python3. |
 | 7. PACE 1.3.11 | Descriptors, pace, libstdcxx, openssl, cacert, zlib, tomlplusplus and doctest. See the exact PACE file list below. Takes pinned shared-musl and hosted libstdc++ builds, including GCC work-tree notices. | Clean environment also dropping CXX, CXXFLAGS, AR, RANLIB, LD and OPENSSL_LOCAL_CONFIG_DIR. patch, Perl Configure, GNU make, recorded GCC and g++, ar and ranlib. Sets `__OBFUSCATIONOS__` and undefines Linux selectors. | Require a hosted C++ export for each profile. Compare startup, unwinder and static link layout first. Move the OpenSSL target and patches. Separate the fixtures, alias and compressed SDK payload. Exercise temporary epoll and TLS in guests. |
-| 8. Vim 9.2.1617 | Descriptors, Static, `tools/{build_vim,build_store,build_python,build_neovim,static_elf,okpkg,package_seed}.py`, format header, vim and ncurses. Reads nano's wlterm input and `ports/vim/{patches/0001-console-policy.patch,runtime.txt,vimrc}`. | Same environment, tic and make as nano, plus patch. `compile_vim` uses relative CC and include paths, vim_cv_* answers, COMPILEDBY, VIMRCLOC and VIMRUNTIMEDIR. | Export an image stage with the runtime list, filtered tags, notices and system terminfo. Change `build_vim.admit` and rootfs validation together. The vi, view and vimdiff links are OS policy. |
+| 8. Vim 9.2.1617 | Descriptors, Static, `tools/{build_vim,build_store,build_python,build_neovim,static_elf,oap,package_seed}.py`, format header, vim and ncurses. Reads nano's wlterm input and `ports/vim/{patches/0001-console-policy.patch,runtime.txt,vimrc}`. | Same environment, tic and make as nano, plus patch. `compile_vim` uses relative CC and include paths, vim_cv_* answers, COMPILEDBY, VIMRCLOC and VIMRUNTIMEDIR. | Export an image stage with the runtime list, filtered tags, notices and system terminfo. Change `build_vim.admit` and rootfs validation together. The vi, view and vimdiff links are OS policy. |
 | 9. BusyBox 1.37.0 | Descriptors, Static and `ports.py:build_kconfig`. Reads busybox, `ports/busybox/{busybox.config,NOTICES}` and `patches/{0003-runtest-link-only-the-applets-under-test,0006-ash-cell-boundaries,0007-ash-history}.patch` there. | Clean environment, patch, make and host gcc as HOSTCC. Kconfig uses O, CC and CROSS_COMPILE, allnoconfig and oldconfig. PowerPC adds `-DBB_GLOBAL_CONST=`. | Keep config convergence and exact applet checks. Agree on a signed stage for busybox, applets, resolved config, testsuite and notices. Preserve rescue precedence and guest shell tests. |
 | 10. Wayland libraries | Descriptors, Static, `tools/{build_compositor,freetype_sources,startup_flags}.py`, wayland 1.26.0, wayland-protocols 1.50, pixman 0.46.4, libxkbcommon 1.7.0, xkeyboard-config 2.43 and freetype 2.14.3. See the coupled inputs below. | Host cc with Expat, patch, Bison, admitted wayland-scanner and its manifest. Commands inherit the host environment. `OK_STARTUP_TRACE=1` changes the compositor. The driver takes the matching Kernel SDK. | Extract scanner, generated public headers, library archives and keymap stage first. Untangle private protocols, image and bridge admission from the library build. Keep session roles and desktop tests in the OS. |
 
 ## Coupled inputs
 
 **PACE** hashes `build_pace.recipe_files()` even for conditional sources.
-These are `tools/{build_pace,build_libstdcxx,build_python,build_shared_musl_tests,release_paths,static_elf,ports,package_seed,okpkg}.py`,
+These are `tools/{build_pace,build_libstdcxx,build_python,build_shared_musl_tests,release_paths,static_elf,ports,package_seed,oap}.py`,
 `tests/musl/shared/{cxx_crt,ppc_eabi}.c`,
 `tests/pace/{guest.cpp,fairness.hpp,queue_model.cpp}`,
 `ports/{cacert/NOTICE,python/runtime.c,libstdcxx/i386-alltypes.h,openssl/obfuscation.conf}`.
@@ -126,7 +126,7 @@ require a checkout.
   `apps/wayland-bridge/{bridge,bridge_protocol,picture}.h`,
   `lib/gui/{canvas,names}.c`, `lib/gui/{native/desktop_keys,shortcuts,native,access}.h`, `LICENSE`
   and `ports/{musl,wayland,pixman,libxkbcommon,xkeyboard-config}/NOTICES`.
-  It also reads `tools/{okpkg,package_seed}.py`, the format header and the
+  It also reads `tools/{oap,package_seed}.py`, the format header and the
   store imports for producer review. It stages upstream licence files and
   XML copyrights. The bridge uses window and input UAPI, the compositor
   uses display and input. Neither role belongs in a client SDK.

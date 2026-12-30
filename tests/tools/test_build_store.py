@@ -22,7 +22,7 @@ import build_vim  # noqa: E402
 import build_neovim as nvim  # noqa: E402
 import build_store as store  # noqa: E402
 import build_release as release  # noqa: E402
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 import package_seed  # noqa: E402
 import ports  # noqa: E402
 import test_store_package as guest  # noqa: E402
@@ -91,12 +91,12 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(producer["ports"], manifest["archives"])
         self.assertEqual(producer["recipe_sha256"], ports.digest(ROOT / "tools/build_store.py"))
         self.assertEqual(set(producer["build_roots"]), {str(self.out), str(self.work)})
-        okpkg.check_producer(path.name, path.read_bytes(), producer)
+        oap.check_producer(path.name, path.read_bytes(), producer)
         notices = release.licences(self.work, {name: self.ports[name] for name in producer["ports"]})
         release.package_notices({"packages": {path.name: producer}}, notices)
         secret = bytes(range(32))
-        okpkg.write_index(path.parent, self.args.arch, 1, secret)
-        rows = okpkg.verify_repo(path.parent, okpkg.public_key(secret))
+        oap.write_index(path.parent, self.args.arch, 1, secret)
+        rows = oap.verify_repo(path.parent, oap.public_key(secret))
         self.assertEqual([row["name"] for row in rows], [self.args.name])
         with self.assertRaises(ValueError):
             guest.admit(path, "ppc")
@@ -109,7 +109,7 @@ class StoreTests(unittest.TestCase):
         return entries
 
     def test_profiles_and_pins(self):
-        self.assertEqual(set(store.ARCH_TRIPLES), set(okpkg.ARCHES))
+        self.assertEqual(set(store.ARCH_TRIPLES), set(oap.ARCHES))
         self.assertEqual(set(store.RECIPES) | {"pace"}, set(guest.CHECKS))
         for name in ports.order(self.ports, list(store.RECIPES)):
             if name == "musl":
@@ -123,7 +123,7 @@ class StoreTests(unittest.TestCase):
 
     def test_store_architectures(self):
         supported = {"i386", "x86_64", "arm32", "aarch64"}
-        for arch in okpkg.ARCHES:
+        for arch in oap.ARCHES:
             for name, recipe in store.RECIPES.items():
                 self.assertEqual(arch in recipe.offered, name != "tcc" or arch in supported, (arch, name))
             if arch not in supported:
@@ -173,8 +173,8 @@ class StoreTests(unittest.TestCase):
         (tree / "bin/tcc").write_bytes(b"compiler")
         (tree / "bin/tcc").chmod(0o755)
         version = self.ports["tcc"]["version"]
-        blob = okpkg.pack("tcc", version, "mips", "store", tree, ["bin/tcc"], "test")
-        package = self.work / okpkg.package_filename("tcc", version)
+        blob = oap.pack("tcc", version, "mips", "store", tree, ["bin/tcc"], "test")
+        package = self.work / oap.package_filename("tcc", version)
         package.write_bytes(blob)
         with self.assertRaisesRegex(ValueError, "not offered"):
             package_seed.recipe(package.name, self.ports, blob)
@@ -183,7 +183,7 @@ class StoreTests(unittest.TestCase):
 
     def test_all_reports_unavailable_compiler(self):
         self.args.arch, self.args.track, self.args.name = "rv32", None, "all"
-        with patch.dict(store.RECIPES, {"tcc": store.RECIPES["tcc"]}, clear=True), patch.object(okpkg, "index_text"):
+        with patch.dict(store.RECIPES, {"tcc": store.RECIPES["tcc"]}, clear=True), patch.object(oap, "index_text"):
             report = store.build_all(self.args)
         self.assertEqual(report["not_offered"], ["tcc"])
         self.assertEqual(report["packages"], {})
@@ -443,10 +443,10 @@ printf 'curl: ../lib/.libs/libcurl.a\n\t$(CC) -static main.c -o $@\n' >> src/Mak
             self.assertEqual(pins[key.removesuffix("_URL") + "_SHA256"], digest, name)
         path = self.out / manifest["package"]["file"]
         info = guest.admit(path, "x86_64")
-        self.assertLess(path.stat().st_size, okpkg.PAYLOAD_MAX)
+        self.assertLess(path.stat().st_size, oap.PAYLOAD_MAX)
         self.assertFalse(any(row["path"].endswith(".so") for row in info["entries"]))
         self.assertEqual(manifest["package"]["producer"]["ports"], manifest["archives"])
-        okpkg.check_producer(path.name, path.read_bytes(), manifest["package"]["producer"])
+        oap.check_producer(path.name, path.read_bytes(), manifest["package"]["producer"])
         tree = self.out / "tree"
         exe = tree / "bin/nvim"
         env = dict(PATH="/bin", TERM="vt100", HOME=str(self.work), LANG="C.UTF-8", TMPDIR=str(self.work),
@@ -532,11 +532,11 @@ printf 'curl: ../lib/.libs/libcurl.a\n\t$(CC) -static main.c -o $@\n' >> src/Mak
         readme = tree / "share/licenses/lua/readme.html"
         for data in (b"unrelated", b""):
             readme.write_bytes(data)
-            blob = okpkg.pack("lua", self.ports["lua"]["version"], self.args.arch, "store", tree,
+            blob = oap.pack("lua", self.ports["lua"]["version"], self.args.arch, "store", tree,
                               item["exports"], store.RECIPES["lua"].summary)
             updated = {**item["producer"], "sha256": hashlib.sha256(blob).hexdigest()}
             with self.subTest(data=data), self.assertRaises(ValueError):
-                okpkg.check_producer(package.name, blob, updated)
+                oap.check_producer(package.name, blob, updated)
 
     def ncurses(self, terminfo):
         self.archive("ncurses", {"configure": r"""#!/bin/sh
@@ -734,14 +734,14 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
         path = self.out / "catalogue.json"
         catalogue = json.loads(path.read_bytes())
         packages = catalogue["packages"]
-        public = okpkg.keygen(self.work / "key")
+        public = oap.keygen(self.work / "key")
         policy = self.work / "keys.json"
         policy.write_text(json.dumps({"primary": [hashlib.sha256(public).hexdigest()], "rotation": []}))
-        okpkg.unsigned_index(repo, self.args.arch, 9)
+        oap.unsigned_index(repo, self.args.arch, 9)
         key = self.work / "key/signing.key"
         for filename, item in packages.items():
             blob = (repo / filename).read_bytes()
-            info = okpkg.parse(blob)
+            info = oap.parse(blob)
             name = info["name"]
             self.assertEqual(item["license"], self.ports[name]["license"])
             self.assertEqual(set(item["ports"]), set(ports.order(self.ports, [name])))
@@ -749,24 +749,24 @@ printf 'vim:\n\ttest "$(VIMRUNTIMEDIR)" = /usr/share/vim\n\t$(CC) -static main.c
             for field in ("recipe", "recipe_sha256", "license", "ports", "notices", "build_roots", "sha256"):
                 with self.subTest(name=name, missing=field), patch.dict(item), self.assertRaises(ValueError):
                     del item[field]
-                    okpkg.check_producer(filename, blob, item)
+                    oap.check_producer(filename, blob, item)
             for field in ("recipe", "recipe_sha256", "license"):
                 with self.subTest(name=name, wrong=field), patch.dict(item, {field: "wrong"}), self.assertRaises(ValueError):
-                    okpkg.check_producer(filename, blob, item)
+                    oap.check_producer(filename, blob, item)
             for field in ("notices", "ports"):
                 for entry in item[field]:
                     with self.subTest(name=name, wrong=entry), patch.dict(item[field], {entry: "0" * 64}), \
                             self.assertRaises(ValueError):
-                        okpkg.check_producer(filename, blob, item)
+                        oap.check_producer(filename, blob, item)
             self.assertIn("musl/COPYRIGHT", item["notices"])
-        sqlite = okpkg.package_filename("sqlite", self.ports["sqlite"]["version"])
+        sqlite = oap.package_filename("sqlite", self.ports["sqlite"]["version"])
         with patch.dict(packages), self.assertRaises(ValueError):
             del packages[sqlite]
             path.write_text(json.dumps(catalogue))
-            okpkg.sign_index(repo, key, path)
+            oap.sign_index(repo, key, path)
         self.assertFalse((repo / "INDEX.sig").exists())
         path.write_text(json.dumps(catalogue))
-        okpkg.sign_index(repo, key, path)
+        oap.sign_index(repo, key, path)
         with patch.object(package_seed, "KEYS", policy):
             seed = package_seed.stage(repo, self.work / "stage", [public.hex()], self.args.arch, path)
             with patch.dict(packages[sqlite]["notices"], {"sqlite/NOTICE": "0" * 64}), self.assertRaises(ValueError):

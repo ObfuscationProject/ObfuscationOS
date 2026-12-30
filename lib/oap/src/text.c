@@ -2,7 +2,7 @@
  * stdio: musl's printf family links the long double conversions, which
  * MIPS64 N64 cannot link without the binary128 compiler-runtime supplement
  * (tools/mips64_softfp.py). */
-#include <okpkg/okpkg.h>
+#include <oap/oap.h>
 #include <string.h>
 
 struct sink
@@ -36,7 +36,7 @@ static void put_unsigned(struct sink* sink, unsigned long long value)
     }
 }
 
-size_t okpkg_vformat(char* out, size_t capacity, const char* format, va_list args)
+size_t oap_vformat(char* out, size_t capacity, const char* format, va_list args)
 {
     struct sink sink = {out, capacity, 0};
     for (const char* p = format; *p; ++p)
@@ -108,11 +108,11 @@ size_t okpkg_vformat(char* out, size_t capacity, const char* format, va_list arg
     return sink.length;
 }
 
-size_t okpkg_format(char* out, size_t capacity, const char* format, ...)
+size_t oap_format(char* out, size_t capacity, const char* format, ...)
 {
     va_list args;
     va_start(args, format);
-    size_t length = okpkg_vformat(out, capacity, format, args);
+    size_t length = oap_vformat(out, capacity, format, args);
     va_end(args);
     return length;
 }

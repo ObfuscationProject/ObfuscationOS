@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 
 import build_pace as pace  # noqa: E402
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 import package_seed  # noqa: E402
 import ports  # noqa: E402
 import test_store_package as guest  # noqa: E402
@@ -39,7 +39,7 @@ class PaceTests(unittest.TestCase):
         self.assertEqual(self.pins["pace"], "fbc738b4c51326af98248eafe018873362a056768ac2af0ed4e6ddd4f70389cd")
         self.assertEqual(self.port["build"]["patches"],
                          sorted(str(p.relative_to(pace.PORT)) for p in (pace.PORT / "patches").glob("*.patch")))
-        self.assertEqual(set(okpkg.ARCHES), ports.PROFILES)
+        self.assertEqual(set(oap.ARCHES), ports.PROFILES)
         self.assertIn("-D__OBFUSCATIONOS__=1", pace.PLATFORM)
         self.assertIn("-U__linux__", pace.PLATFORM)
 
@@ -130,8 +130,8 @@ static_assert(__is_same(ptrdiff_t, __PTRDIFF_TYPE__));
             with self.assertRaisesRegex(ValueError, "build directory path"):
                 pace.write_sdk(sdk, out / "leak.xz", [out])
             secret = bytes(range(32))
-            public = okpkg.public_key(secret)
-            okpkg.write_index(path.parent, "mips", 1, secret)
+            public = oap.public_key(secret)
+            oap.write_index(path.parent, "mips", 1, secret)
             policy = out / "keys.json"
             policy.write_text(json.dumps({"primary": [hashlib.sha256(public).hexdigest()], "rotation": []}))
             item = dict(record["producer"])

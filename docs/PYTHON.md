@@ -36,7 +36,7 @@ python3 -B tools/build_python.py package --arch x86_64 --mode release --archives
     --host-python HOST --musl-build MUSL --toolchain TOOLCHAIN --out OUT
 ```
 
-`OUT/packages/python-3.15.3.okpkg` goes into a repository like every other
+`OUT/packages/python-3.15.3.oap` goes into a repository like every other
 package. Keep `OUT/manifest.json` private and use `package.producer` in the
 [signing catalogue](PACKAGES.md#product-seed). It records the Python, zlib
 and musl inputs, notice hashes and producer paths. ppc also needs `--ppc-clang` and mips64 the

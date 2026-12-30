@@ -12,7 +12,7 @@ import tempfile
 import app_build
 import app_sdk
 import musl_cc
-import okpkg
+import oap
 import sdk_port
 
 SYSTEMS = ("autoconf", "cmake", "make")
@@ -27,8 +27,8 @@ LICENSE = re.compile(rf"{LICENSE_ID}(?: (?:AND|OR) {LICENSE_ID})*")
 
 
 def new(root: Path, arch: str, name: str, template: str, system: str, directory: Path) -> None:
-    okpkg.check_identity(name, "1.0", arch, "store")
-    okpkg.package_filename(name, "1.0")
+    oap.check_identity(name, "1.0", arch, "store")
+    oap.package_filename(name, "1.0")
     window = template.startswith("window")
     if name in BUILTINS or (window and not re.fullmatch("[a-z0-9-]+", name)):
         raise ValueError("reserved command or invalid launcher name")
@@ -81,7 +81,7 @@ def lint_sources(paths, surface, *, upstream=False):
             elif name.startswith(("bits/", "sysroot/")):
                 raise ValueError(f"implementation header: {name}")
             elif name not in surface["headers"] and (name.startswith(("gui/", "image/", "ok/", "appkit/", "lib/",
-                    "okpkg/", "netproto/", "kernel/", "okcrt", "freetype", "harfbuzz", "wayland", "linux/", "bits/"))
+                    "oap/", "netproto/", "kernel/", "okcrt", "freetype", "harfbuzz", "wayland", "linux/", "bits/"))
                     or name in ("hb.h", "hb-ft.h", "ft2build.h", "windows.h")):
                 raise ValueError(f"private include: {name}")
             elif (not upstream and name not in surface["headers"] and name not in COMPILER_HEADERS
@@ -97,12 +97,12 @@ def lint_sources(paths, surface, *, upstream=False):
 
 def validate(project, arch, surface):
     name, version = project["name"], project["version"]
-    okpkg.check_identity(name, version, arch, "store")
-    okpkg.package_filename(name, version)
+    oap.check_identity(name, version, arch, "store")
+    oap.package_filename(name, version)
     exports = project["exports"]
     system = project["system"]
     if (not isinstance(exports, list) or not exports or len(set(exports)) != len(exports)
-            or any(not okpkg.NAME.fullmatch(x) or x in BUILTINS for x in exports)
+            or any(not oap.NAME.fullmatch(x) or x in BUILTINS for x in exports)
             or (system != "recipe" and exports != [name])):
         raise ValueError("invalid or reserved command exports")
     if not LICENSE.fullmatch(project["license"]):
@@ -190,7 +190,7 @@ def pack(root, project, arch, files, stage):
             files["share/licenses/" + notice] = notices / notice
     add_assets(Path("assets"), files)
     for target, source in files.items():
-        okpkg.check_path(target)
+        oap.check_path(target)
         if target.startswith("share/licenses/") and not source.read_bytes().strip():
             raise ValueError(f"empty notice: {target}")
         path = stage / target
@@ -200,7 +200,7 @@ def pack(root, project, arch, files, stage):
     for path in stage.rglob("*"):
         if path.is_dir():
             path.chmod(0o755)
-    return okpkg.pack(name, version, arch, "store", stage, exports, project["summary"])
+    return oap.pack(name, version, arch, "store", stage, exports, project["summary"])
 
 
 def lint(root, project, arch):
@@ -215,7 +215,7 @@ def lint(root, project, arch):
 def build(root, sdk, tools, clang, project, out, archives, package):
     arch = sdk["arch"]
     name = project["name"]
-    filename = okpkg.package_filename(name, project["version"])
+    filename = oap.package_filename(name, project["version"])
     inputs = {"name": name, "version": project["version"], "license": project["license"],
               "app_json_sha256": app_sdk.digest(Path("app.json"))}
     if project["system"] == "recipe":
@@ -238,11 +238,11 @@ def build(root, sdk, tools, clang, project, out, archives, package):
             files = sdk_port.build(root, sdk, driver, work, project, archives, commands)
         if package:
             blob = pack(root, project, arch, files, temp / "stage")
-            okpkg.admit_bytes("package", blob)
-            record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, archives])
+            oap.admit_bytes("package", blob)
+            record = oap.producer_record(blob, [root, tools, Path.cwd(), out, archives])
             record["app_sdk"] = app_sdk.package_target(sdk)
             record["project"] = inputs
-            okpkg.check_producer(filename, blob, record)
+            oap.check_producer(filename, blob, record)
         products = {}
         for cmd in project["exports"]:
             binary = temp / "bin" / cmd

@@ -414,8 +414,8 @@ It reads `/bin/pkg --records catalog` over a pipe and goes through admind
 for privileged changes. The same [pkg](../apps/pkg/pkg.c) handles command
 line requests. No store daemon is needed.
 
-1. [The host tool](../tools/okpkg.py) builds archives and a signed index.
-   [The guest parser](../lib/okpkg) checks the format. The guest verifies
+1. [The host tool](../tools/oap.py) builds archives and a signed index.
+   [The guest parser](../lib/oap) checks the format. The guest verifies
    `INDEX` and `INDEX.sig` against trusted keys in `/etc/pkg/keys`, the
    architecture, serial and archive identities. Release desktop staging requires a signed
    seed in `/var/pkg/repo`. A configured HTTP repository can supply updates.

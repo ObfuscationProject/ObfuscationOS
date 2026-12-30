@@ -6,7 +6,7 @@
  * only, so it does not need to be constant time; the selects stay
  * branch-free anyway. */
 #include <netproto/netproto.h>
-#include <okpkg/okpkg.h>
+#include <oap/oap.h>
 #include <string.h>
 
 /* ---- SHA-512 --------------------------------------------------------------- */
@@ -77,7 +77,7 @@ static void sha512_block(uint64_t state[8], const uint8_t block[128])
     }
 }
 
-void okpkg_sha512_init(struct okpkg_sha512* hash)
+void oap_sha512_init(struct oap_sha512* hash)
 {
     static const uint64_t initial[8] = {
         0x6a09e667f3bcc908ULL,
@@ -94,7 +94,7 @@ void okpkg_sha512_init(struct okpkg_sha512* hash)
     hash->used = 0;
 }
 
-void okpkg_sha512_update(struct okpkg_sha512* hash, const uint8_t* bytes, size_t size)
+void oap_sha512_update(struct oap_sha512* hash, const uint8_t* bytes, size_t size)
 {
     hash->bytes += size;
     while (size)
@@ -116,7 +116,7 @@ void okpkg_sha512_update(struct okpkg_sha512* hash, const uint8_t* bytes, size_t
     }
 }
 
-void okpkg_sha512_final(struct okpkg_sha512* hash, uint8_t digest[64])
+void oap_sha512_final(struct oap_sha512* hash, uint8_t digest[64])
 {
     uint64_t bits = hash->bytes * 8;
     hash->block[hash->used++] = 0x80;
@@ -571,7 +571,7 @@ static int scalar_canonical(const uint8_t s[32])
     return 0;
 }
 
-int okpkg_ed25519_verify(const uint8_t signature[64], const uint8_t* message, size_t size, const uint8_t public_key[32])
+int oap_ed25519_verify(const uint8_t signature[64], const uint8_t* message, size_t size, const uint8_t public_key[32])
 {
     gf p[4], q[4];
     uint8_t h[64], check[32];
@@ -579,12 +579,12 @@ int okpkg_ed25519_verify(const uint8_t signature[64], const uint8_t* message, si
     {
         return -1;
     }
-    struct okpkg_sha512 hash;
-    okpkg_sha512_init(&hash);
-    okpkg_sha512_update(&hash, signature, 32);
-    okpkg_sha512_update(&hash, public_key, 32);
-    okpkg_sha512_update(&hash, message, size);
-    okpkg_sha512_final(&hash, h);
+    struct oap_sha512 hash;
+    oap_sha512_init(&hash);
+    oap_sha512_update(&hash, signature, 32);
+    oap_sha512_update(&hash, public_key, 32);
+    oap_sha512_update(&hash, message, size);
+    oap_sha512_final(&hash, h);
     reduce(h);
     scalarmult(p, q, h);           /* p = -h A */
     scalarbase(q, signature + 32); /* q = S B */
@@ -593,7 +593,7 @@ int okpkg_ed25519_verify(const uint8_t signature[64], const uint8_t* message, si
     return memcmp(check, signature, 32) == 0 ? 0 : -1;
 }
 
-void okpkg_key_id(const uint8_t public_key[32], char key_id[17])
+void oap_key_id(const uint8_t public_key[32], char key_id[17])
 {
     static const char digits[] = "0123456789abcdef";
     struct np_sha256 hash;

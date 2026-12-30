@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Account for staged regular files, OKPKG contents and writable ELF loads."""
+"""Account for staged regular files, OAP contents and writable ELF loads."""
 import argparse
 from collections import Counter, defaultdict
 import hashlib
@@ -9,7 +9,7 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 
 BOOT = set("init pkg getty login devd logd seatd sessiond timed resolved netd admind audiod setupd".split())
 DISPLAY = set("window-compositor compositor greeter desktop shell wlgreeter wldesktop wlime pinyin".split())
@@ -76,7 +76,7 @@ def part(path):
         return "applications"
     if name in ("busybox", "vim") or "vim" in path.parts:
         return name if name == "busybox" else "vim"
-    if name.endswith(okpkg.EXTENSION):
+    if name.endswith(oap.EXTENSION):
         return "archives"
     if "bin" in path.parts or "sbin" in path.parts:
         return "other-programs"
@@ -116,9 +116,9 @@ def inventory(root):
     for path, source in sorted(files(root)):
         data = source.read_bytes()
         record(path, data, str(path), "root")
-        if path.suffix == okpkg.EXTENSION:
+        if path.suffix == oap.EXTENSION:
             payload = 0
-            for entry in okpkg.parse(data)["entries"]:
+            for entry in oap.parse(data)["entries"]:
                 if entry["kind"] == "file":
                     member = Path(entry["path"])
                     record(member, entry["data"], f"{path}!{member}", str(path))

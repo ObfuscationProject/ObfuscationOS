@@ -15,7 +15,7 @@ import time
 import urllib.request
 
 import app_sdk
-import okpkg
+import oap
 from qemu_distro import command_for
 from static_elf import inspect_static_elf
 
@@ -75,10 +75,10 @@ def image(args, work, window):
 def stage(work, disk, arch, window):
     repo = work / "repo"
     secret = secrets.token_bytes(32)
-    public = okpkg.public_key(secret)
-    okpkg.write_index(repo, arch, 1, secret)
-    okpkg.verify_repo(repo, public)
-    key = work / (okpkg.key_id(public) + ".pub")
+    public = oap.public_key(secret)
+    oap.write_index(repo, arch, 1, secret)
+    oap.verify_repo(repo, public)
+    key = work / (oap.key_id(public) + ".pub")
     # Guest pkg reads raw hex, while host key files carry a format tag.
     key.write_bytes(public.hex().encode("ascii") + b"\n")
     files = [*sorted(repo.iterdir()), key]

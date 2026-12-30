@@ -8,7 +8,7 @@ import re
 import shutil
 import xml.etree.ElementTree as ET
 
-import okpkg
+import oap
 import ports
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,11 +63,11 @@ def copyright_text(xml: bytes, name: str) -> bytes:
 
 def store_name(filename: str) -> str | None:
     from build_store import RECIPES
-    if not filename.endswith(okpkg.EXTENSION):
+    if not filename.endswith(oap.EXTENSION):
         return None
     for name in RECIPES:
         prefix = name + "-"
-        if filename.startswith(prefix) and okpkg.VERSION.fullmatch(filename[len(prefix):].removesuffix(okpkg.EXTENSION)):
+        if filename.startswith(prefix) and oap.VERSION.fullmatch(filename[len(prefix):].removesuffix(oap.EXTENSION)):
             return name
     return None
 
@@ -77,19 +77,19 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
     from build_store import RECIPES
     store = store_name(filename)
     embedded = {}
-    if store and filename == okpkg.package_filename(store, descriptors[store]["version"]):
+    if store and filename == oap.package_filename(store, descriptors[store]["version"]):
         builder, license, direct = "build_store", descriptors[store]["license"], [store]
         embedded = {name: name for name in (*RECIPES[store].notices, "musl/COPYRIGHT")}
-    elif filename == okpkg.package_filename("python", descriptors["python"]["version"]):
+    elif filename == oap.package_filename("python", descriptors["python"]["version"]):
         builder, license, direct = "build_python", descriptors["python"]["license"], ["python"]
         embedded = {name: "python/" + leaf for name, leaf in PYTHON_NOTICES.items()}
-    elif "pace" in descriptors and filename == okpkg.package_filename("pace", descriptors["pace"]["version"]):
+    elif "pace" in descriptors and filename == oap.package_filename("pace", descriptors["pace"]["version"]):
         builder, license, direct = "build_pace", descriptors["pace"]["license"], ["pace"]
         embedded = {name: name for name in PACE_NOTICES}
-    elif filename == okpkg.package_filename("wayland-bridge", "1.0"):
+    elif filename == oap.package_filename("wayland-bridge", "1.0"):
         from build_compositor import PORT_NAMES
         builder, license, direct = "build_compositor", "GPL-3.0-only", list(PORT_NAMES)
-    elif filename in (okpkg.package_filename("greet", "1.0"), okpkg.package_filename("greet", "2.0")):
+    elif filename in (oap.package_filename("greet", "1.0"), oap.package_filename("greet", "2.0")):
         builder, license, direct = "build_packages", "GPL-3.0-only", []
     else:
         raise ValueError(f"no reviewed package recipe for {filename}")
@@ -108,7 +108,7 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
             if isinstance(source, Path):
                 notices[name] = ports.digest(source)
     if embedded and blob is not None:
-        offered = RECIPES[store].offered if store else okpkg.ARCHES
+        offered = RECIPES[store].offered if store else oap.ARCHES
         for name, value in embedded_notices(blob, embedded, offered).items():
             if notices[name] is not None and notices[name] != value:
                 raise ValueError(f"changed package notice: {name}")
@@ -117,8 +117,8 @@ def recipe(filename: str, descriptors: dict, blob: bytes | None = None) -> dict:
             "ports": {name: descriptors[name]["sha256"] for name in closure}, "notices": notices}
 
 
-def embedded_notices(blob: bytes, paths: dict, offered=okpkg.ARCHES) -> dict:
-    info = okpkg.parse(blob)
+def embedded_notices(blob: bytes, paths: dict, offered=oap.ARCHES) -> dict:
+    info = oap.parse(blob)
     if info["arch"] not in offered:
         raise ValueError(f"{info['name']} is not offered on {info['arch']}")
     entries = {e["path"]: e["data"] for e in info["entries"] if e["kind"] == "file"}
@@ -156,7 +156,7 @@ def producer(package: Path, profile: dict, archives: dict, *extra: Path, trees=N
                 raise ValueError(f"missing protocol sources for {name}")
             text = copyright_text((trees[name] / path).read_bytes(), path)
             item["notices"][f"{name}/{Path(path).name}.txt"] = hashlib.sha256(text).hexdigest()
-    return {**okpkg.producer_record(blob, [*roots, *extra]), **item}
+    return {**oap.producer_record(blob, [*roots, *extra]), **item}
 
 
 def source_inventory(catalogue: dict) -> dict:
@@ -217,14 +217,14 @@ def inspect(repo: Path, trusted: list[str], arch: str, catalogue: dict) -> dict:
     fingerprints = product_keys(trusted)
     if repo.is_symlink() or any(p.is_symlink() or not p.is_file() for p in repo.iterdir()):
         raise ValueError("seed requires regular files")
-    keys = {okpkg.key_id(bytes.fromhex(key)): bytes.fromhex(key) for key in trusted}
+    keys = {oap.key_id(bytes.fromhex(key)): bytes.fromhex(key) for key in trusted}
     signer = (repo / "INDEX.sig").read_bytes()[8:24].decode("ascii")
     if signer not in keys:
         raise ValueError("seed not signed by this release track")
     packages = catalogue.get("packages") if isinstance(catalogue, dict) else None
     if not isinstance(packages, dict) or not packages:
         raise ValueError("missing package producers")
-    rows = okpkg.verify_repo(repo, keys[signer], packages)
+    rows = oap.verify_repo(repo, keys[signer], packages)
     index = (repo / "INDEX").read_text().splitlines()
     if index[1] != f"arch {arch}" or any(row["layout"] != "store" for row in rows):
         raise ValueError("seed requires store packages for this architecture")

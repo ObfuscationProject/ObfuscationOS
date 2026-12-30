@@ -89,7 +89,7 @@ out="build/$OK_APP_ARCH/$OK_APP_MODE"
 set -- "$out"/repo/*
 test "$#" = 1
 oksdk check-package "$1" --record "$out/records/${1##*/}.json"
-python3 -IB "$OK_APP_SDK/tools/okpkg.py" inspect "$1"
+python3 -IB "$OK_APP_SDK/tools/oap.py" inspect "$1"
 oksdk repo build --serial 1
 oksdk keygen keys
 oksdk sign --key keys/signing.key

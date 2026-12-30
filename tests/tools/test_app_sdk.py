@@ -29,7 +29,7 @@ import export_app_sdk as producer
 import kernel_sdk
 import musl_cc
 import musl_source
-import okpkg
+import oap
 import ports
 import sdk_contract
 import sdk_cross
@@ -77,7 +77,7 @@ class ProfileTests(unittest.TestCase):
             data["ppc"]["ppc_clang"] = "clang"
             write(options.profiles, app_sdk.encoded(data))
             result = profiles(options)
-            self.assertEqual([row.arch for row in result], list(okpkg.ARCHES))
+            self.assertEqual([row.arch for row in result], list(oap.ARCHES))
             self.assertEqual(len({row.out for row in result}), 10)
             self.assertEqual(result[-1].ppc_clang, root / "clang")
             del data["rv32"]
@@ -103,7 +103,7 @@ class ProfileTests(unittest.TestCase):
     def test_cross_and_guest_profiles(self):
         ledger = json.loads((ROOT / "docs/plans/contracts/ledger.json").read_bytes())
         targets = {row["id"]: row["linux_target"] for row in ledger["architectures"]}
-        self.assertEqual(set(app_sdk.TRIPLES), set(okpkg.ARCHES))
+        self.assertEqual(set(app_sdk.TRIPLES), set(oap.ARCHES))
         for arch in app_sdk.TRIPLES:
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -253,8 +253,8 @@ class ProfileTests(unittest.TestCase):
             write(root / "loader.bin", "model")
             write(root / "stage/bin/demo", "program")
             (root / "stage/bin/demo").chmod(0o755)
-            package = okpkg.pack("demo", "1", "x86_64", "store", root / "stage", ["bin/demo"])
-            write(work / "repo" / okpkg.package_filename("demo", "1"), package)
+            package = oap.pack("demo", "1", "x86_64", "store", root / "stage", ["bin/demo"])
+            write(work / "repo" / oap.package_filename("demo", "1"), package)
             args = argparse.Namespace(image=None, kernel=root / "loader.bin", rootfs=disk, arch="x86_64",
                                       probe=root / "probe")
             write(args.probe, static_elf("x86_64"))
@@ -266,9 +266,9 @@ class ProfileTests(unittest.TestCase):
             raw = (work / f"check-{key_id}.pub").read_bytes()
             self.assertIsNotNone(re.fullmatch(rb"[0-9a-f]{64}\n?", raw))
             public = bytes.fromhex(raw[:64].decode("ascii"))
-            self.assertEqual(okpkg.key_id(public), key_id)
-            self.assertTrue(okpkg.verify(public, (work / "check-INDEX").read_bytes(), bytes.fromhex(signature)))
-            self.assertEqual(len(okpkg.verify_repo(work / "repo", public)), 1)
+            self.assertEqual(oap.key_id(public), key_id)
+            self.assertTrue(oap.verify(public, (work / "check-INDEX").read_bytes(), bytes.fromhex(signature)))
+            self.assertEqual(len(oap.verify_repo(work / "repo", public)), 1)
             self.assertEqual((work / "check-window-probe").read_bytes(), args.probe.read_bytes())
             args.image, args.kernel, args.rootfs, args.probe = "https://example.invalid/sdk", None, None, None
             args.image_sha256 = None
@@ -448,7 +448,7 @@ class ProfileTests(unittest.TestCase):
                 write(root / "assets/share/data", "asset")
                 with patch("os.scandir", side_effect=unreadable), self.assertRaisesRegex(PermissionError, "assets/share"):
                     pack("unreadable")
-                self.assertIn("share/data", [entry["path"] for entry in okpkg.parse(pack("complete"))["entries"]])
+                self.assertIn("share/data", [entry["path"] for entry in oap.parse(pack("complete"))["entries"]])
             finally:
                 os.chdir(previous)
 
@@ -457,7 +457,7 @@ class ProfileTests(unittest.TestCase):
             root = Path(tmp)
             out = root / "out"
             out.mkdir()
-            name = okpkg.package_filename("demo", "1")
+            name = oap.package_filename("demo", "1")
             stage = root / "stage"
             package = out / "repo" / name
             record = out / "records" / (name + ".json")
@@ -466,12 +466,12 @@ class ProfileTests(unittest.TestCase):
                 program = stage / "bin/demo"
                 write(program, text)
                 program.chmod(0o755)
-                blob = okpkg.pack("demo", "1", "x86_64", "store", stage, ["bin/demo"])
+                blob = oap.pack("demo", "1", "x86_64", "store", stage, ["bin/demo"])
                 products = {program: out / "bin/demo"}
                 for target in ("symbols/demo.debug", "compile_commands.json"):
                     write(root / target, text)
                     products[root / target] = out / target
-                app_build.publish(out, name, blob, okpkg.producer_record(blob, [root]), products)
+                app_build.publish(out, name, blob, oap.producer_record(blob, [root]), products)
 
             publish("old")
             replace = Path.replace
@@ -489,7 +489,7 @@ class ProfileTests(unittest.TestCase):
                 with patch.object(Path, "replace", fail_last), self.assertRaisesRegex(OSError, "no space"):
                     publish("new")
                 self.assertEqual(app_sdk.inventory(out), original)
-                okpkg.index_text(out / "repo", "x86_64", 1, {name: json.loads(record.read_bytes())})
+                oap.index_text(out / "repo", "x86_64", 1, {name: json.loads(record.read_bytes())})
 
     def test_compare_aggregates_and_frontend(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -503,7 +503,7 @@ class ProfileTests(unittest.TestCase):
                 write(root / sdk_contract.INCLUDE / "types.h", source)
                 driver = dict(frontend=front, abi_flags=app_sdk.ABI_FLAGS["ppc"], elf_abi_version=0,
                               user_base="0x40000000", ldflags=[], defines=app_sdk.DEFINES)
-                manifest = dict(arch="ppc", mode="debug", backend="native", interface=1, package_format=okpkg.FORMAT,
+                manifest = dict(arch="ppc", mode="debug", backend="native", interface=1, package_format=oap.FORMAT,
                                 driver=driver, kernel_sdk=dict(window_version=1), files=app_sdk.inventory(root))
                 write(root / "manifest.json", app_sdk.encoded(manifest))
 
@@ -748,7 +748,7 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "kernel SDK"):
             app_sdk.admit(self.sdk, self.pin, "x86_64", "debug", 1, "0" * 64)
         other = self.args.out
-        for name in ("tools/okpkg.py", app_sdk.USR + "lib/libc.a", "xmake/app.lua", "manifest.json"):
+        for name in ("tools/oap.py", app_sdk.USR + "lib/libc.a", "xmake/app.lua", "manifest.json"):
             item = other / name
             original = item.read_bytes()
             item.write_bytes(original + b"x")
@@ -819,10 +819,10 @@ class ExportTests(unittest.TestCase):
             app_sdk.admit(self.sdk, self.pin, "x86_64", "debug", 1, target_release="9.0")
         contract = json.loads((self.sdk / "interface.json").read_bytes())
         self.assertEqual(set(contract["files"]), app_sdk.required_files("x86_64", None))
-        self.assertEqual(self.manifest["package_format"], okpkg.FORMAT)
-        self.assertEqual(contract["package"]["magic"], okpkg.MAGIC.decode())
-        self.assertEqual(contract["package"]["index"], okpkg.INDEX_MAGIC)
-        self.assertEqual(contract["package"]["extension"], okpkg.EXTENSION)
+        self.assertEqual(self.manifest["package_format"], oap.FORMAT)
+        self.assertEqual(contract["package"]["magic"], oap.MAGIC.decode())
+        self.assertEqual(contract["package"]["index"], oap.INDEX_MAGIC)
+        self.assertEqual(contract["package"]["extension"], oap.EXTENSION)
 
     def test_export_boundary(self):
         files = self.manifest["files"]
@@ -976,7 +976,7 @@ int main(void) { return 0; }
         with self.assertRaisesRegex(ValueError, r"\.ctors"):
             self.build_app(out, source)
         self.assertFalse((out / "bin/demo").exists())
-        self.assertFalse((out / "repo" / okpkg.package_filename("demo", "1")).exists())
+        self.assertFalse((out / "repo" / oap.package_filename("demo", "1")).exists())
 
     def test_gui_c_dialect(self):
         source = self.root / "gui.c"
@@ -999,9 +999,9 @@ int main(void) { return 0; }
             self.build_app(out, source)
         finally:
             os.chdir(previous)
-        blob = (out / "repo" / okpkg.package_filename("demo", "1")).read_bytes()
+        blob = (out / "repo" / oap.package_filename("demo", "1")).read_bytes()
         self.assertIn(b"/usr/src/source0/file.c", blob)
-        record = json.loads((out / "records" / (okpkg.package_filename("demo", "1") + ".json")).read_bytes())
+        record = json.loads((out / "records" / (oap.package_filename("demo", "1") + ".json")).read_bytes())
         self.assertIn(str(source.parent), record["build_roots"])
 
     def test_publication(self):
@@ -1009,8 +1009,8 @@ int main(void) { return 0; }
         source = self.root / "demo.c"
         write(source, "int main(void) { return 0; }")
         self.build_app(out, source, "demo-2")
-        package = out / "repo" / okpkg.package_filename("demo-2", "1")
-        record = out / "records" / (okpkg.package_filename("demo-2", "1") + ".json")
+        package = out / "repo" / oap.package_filename("demo-2", "1")
+        record = out / "records" / (oap.package_filename("demo-2", "1") + ".json")
         program = out / "bin/demo-2"
         original = [path.read_bytes() for path in (package, record, program)]
         write(source, "int main(void) { return 1; }")
@@ -1027,7 +1027,7 @@ int main(void) { return 0; }
             finally:
                 os.close(fd)
 
-        replace, index_text = Path.replace, okpkg.index_text
+        replace, index_text = Path.replace, oap.index_text
 
         def publish(path, target):
             check_locked()
@@ -1041,9 +1041,9 @@ int main(void) { return 0; }
             self.build_app(out, source, "demo-2")
             self.assertEqual([old_package.read(), old_record.read()], original[:2])
         self.assertNotEqual(package.read_bytes(), original[0])
-        okpkg.check_producer(package.name, package.read_bytes(), json.loads(record.read_bytes()))
-        with patch.object(okpkg, "index_text", index):
-            okpkg.unsigned_index(out / "repo", "x86_64", 1)
+        oap.check_producer(package.name, package.read_bytes(), json.loads(record.read_bytes()))
+        with patch.object(oap, "index_text", index):
+            oap.unsigned_index(out / "repo", "x86_64", 1)
         snapshot = app_sdk.inventory(out)
         write(source, "int main(void) { return 2; }")
         with self.assertRaisesRegex(ValueError, "indexed"):
@@ -1058,13 +1058,13 @@ int main(void) { return 0; }
                                   launcher=launcher, out=out, toolchain=self.args.toolchain, ppc_clang=None)
         with patch.dict(os.environ):
             app_build.run(self.sdk, self.manifest, args)
-            blob = (out / "repo" / okpkg.package_filename("sdk-welcome", "1")).read_bytes()
+            blob = (out / "repo" / oap.package_filename("sdk-welcome", "1")).read_bytes()
             self.assertIn(b"share/applications/sdk-welcome.desktop 0644", blob)
             self.assertIn(launcher.read_bytes(), blob)
             args.name = "another"
             with self.assertRaises(ValueError):
                 app_build.run(self.sdk, self.manifest, args)
-            self.assertFalse((out / "repo" / okpkg.package_filename("another", "1")).exists())
+            self.assertFalse((out / "repo" / oap.package_filename("another", "1")).exists())
 
     def environment(self, project, sdk=None):
         env = dict(os.environ, OK_APP_SDK=str(sdk or self.sdk), OK_APP_ARCH="x86_64", OK_APP_MODE="debug",
@@ -1097,15 +1097,15 @@ int main(void) { return 0; }
                                                 env=env, cwd=project, text=True)
                 self.assertIn("-lokgui -lharfbuzz -lfreetype", flags)
                 self.assertIn("-limage", flags)
-            public = okpkg.read_public(project / "keys/signing.pub")
+            public = oap.read_public(project / "keys/signing.pub")
             names = re.findall(r"^oksdk new (\S+) ", script, re.M)
             self.assertEqual(len(names), 2)
             for name in names:
                 out = project / name / "build/x86_64/debug"
-                rows = okpkg.verify_repo(out / "repo", public)
+                rows = oap.verify_repo(out / "repo", public)
                 self.assertEqual([row["name"] for row in rows], [name])
                 blob = (out / "repo" / rows[0]["file"]).read_bytes()
-                package = okpkg.parse(blob)
+                package = oap.parse(blob)
                 self.assertEqual(package["exports"], ["bin/" + name])
                 self.assertNotIn(name, stage_rootfs.APPS)
                 entries = {e["path"]: e.get("data") for e in package["entries"]}
@@ -1197,7 +1197,7 @@ int main(void) { return 0; }
         self.assertIn("indexed", self.cli(project, "package", success=False))
         self.assertEqual(snapshot, app_sdk.inventory(out))
         self.cli(project, "keygen", "keys")
-        package = out / "repo" / okpkg.package_filename("console", "1.0")
+        package = out / "repo" / oap.package_filename("console", "1.0")
         package.write_bytes(package.read_bytes() + b"changed")
         self.cli(project, "sign", "--key", "keys/signing.key", success=False)
         self.assertFalse((out / "repo/INDEX.sig").exists())
@@ -1212,7 +1212,7 @@ int main(void) { return 0; }
         pin = write(old / "manifest.json", app_sdk.encoded(dict(self.manifest, files=app_sdk.inventory(old))))
         self.cli(project, "package", "--sdk", old, "--sha256", pin)
         out = project / "build/x86_64/debug"
-        name = okpkg.package_filename(project.name, "1.0")
+        name = oap.package_filename(project.name, "1.0")
         package = out / "repo" / name
         record = out / "records" / (name + ".json")
         data = json.loads(record.read_bytes())
@@ -1337,7 +1337,7 @@ int main(void) { return 0; }
         sdk("configure", "--out", "local")
         sdk("build", "--name", "sdk-welcome", "--version", "1", "--gui", "--launcher", "sdk-welcome.desktop",
             "--out", "with-launcher", "hello.c")
-        welcome = project / "with-launcher/repo" / okpkg.package_filename("sdk-welcome", "1")
+        welcome = project / "with-launcher/repo" / oap.package_filename("sdk-welcome", "1")
         self.assertIn(b"share/applications/sdk-welcome.desktop", welcome.read_bytes())
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-fsyntax-only", "button.c")
         run(sys.executable, "-IB", self.sdk / "tools/musl_cc.py", "local/driver.json", "-g", "hello.c", "-o", "raw")
@@ -1345,10 +1345,10 @@ int main(void) { return 0; }
             app_build.check(project / "raw", "x86_64")
         run("xmake", "build", "-P", ".", "-j1", "sdk-hello")
         sdk("check", "build/bin/sdk-hello")
-        filename = okpkg.package_filename("sdk-hello", "1.0")
+        filename = oap.package_filename("sdk-hello", "1.0")
         package = project / "build/repo" / filename
         blob = package.read_bytes()
-        self.assertEqual(okpkg.parse(blob)["exports"], ["bin/sdk-hello"])
+        self.assertEqual(oap.parse(blob)["exports"], ["bin/sdk-hello"])
         sdk("build", "--name", "sdk-hello", "--version", "1.0", "--out", "repeat", "hello.c")
         self.assertEqual(blob, (project / "repeat/repo" / filename).read_bytes())
         record = json.loads((project / "build/records" / (filename + ".json")).read_bytes())

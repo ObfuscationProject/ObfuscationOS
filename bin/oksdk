@@ -18,7 +18,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
 
 import app_build
 import app_sdk
-import okpkg
+import oap
 import sdk_contract
 import sdk_guest
 import sdk_project
@@ -132,24 +132,24 @@ def repository(args, out, sdk):
     if args.command == "repo" and args.operation == "check":
         if not args.pub:
             raise ValueError("repo check requires --pub")
-        rows = okpkg.verify_repo(repo, okpkg.read_public(args.pub))
+        rows = oap.verify_repo(repo, oap.read_public(args.pub))
         if (repo / "INDEX").read_text().splitlines()[1] != "arch " + args.arch:
             raise ValueError("repository architecture mismatch")
         print(f"Verified {len(rows)} packages")
     elif args.command == "sign":
-        with okpkg.repository_lock(repo):
+        with oap.repository_lock(repo):
             if (repo / "INDEX").read_text().splitlines()[1] != "arch " + args.arch:
                 raise ValueError("repository architecture mismatch")
-            okpkg.sign_index(repo, args.key, catalogue, sdk=sdk)
+            oap.sign_index(repo, args.key, catalogue, sdk=sdk)
     else:
         if not args.serial or catalogue.resolve().is_relative_to(repo.resolve()):
             raise ValueError("repo build requires --serial and a private catalogue outside the repository")
-        with okpkg.repository_lock(repo):
+        with oap.repository_lock(repo):
             producers = {p.stem: json.loads(p.read_bytes())
-                         for p in (out / "records").glob("*" + okpkg.EXTENSION + ".json")}
+                         for p in (out / "records").glob("*" + oap.EXTENSION + ".json")}
             for filename, producer in producers.items():
                 app_sdk.check_target(filename, producer, sdk)
-            text = okpkg.index_text(repo, args.arch, args.serial, producers)
+            text = oap.index_text(repo, args.arch, args.serial, producers)
             with catalogue.open("xb") as stream:
                 stream.write(app_sdk.encoded({"packages": producers}))
             with (repo / "INDEX").open("x") as stream:
@@ -176,11 +176,11 @@ def execute(args):
         name = args.package.name
         app_sdk.check_target(name, record, sdk)
         blob = args.package.read_bytes()
-        okpkg.check_producer(name, blob, record)
-        okpkg.admit_bytes("package", blob)
-        info = okpkg.parse(blob)
+        oap.check_producer(name, blob, record)
+        oap.admit_bytes("package", blob)
+        info = oap.parse(blob)
         if (info["arch"] != args.arch or info["layout"] != "store"
-                or name != okpkg.package_filename(info["name"], info["version"])):
+                or name != oap.package_filename(info["name"], info["version"])):
             raise ValueError(f"{name} does not match its store identity or the target architecture.")
         print(f"Accepted {name} for ObfuscationOS {sdk['target_release']} on {args.arch}/{args.mode}.")
     else:
@@ -212,7 +212,7 @@ def main():
         print(f"{len(changes)} incompatible changes")
         return bool(changes)
     if args.command == "keygen":
-        print("Key ID", okpkg.key_id(okpkg.keygen(args.directory)))
+        print("Key ID", oap.key_id(oap.keygen(args.directory)))
         return 0
     results = [execute(row) for row in profiles(args)]
     return any(results)

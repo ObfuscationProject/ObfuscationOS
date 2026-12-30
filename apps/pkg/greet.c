@@ -1,6 +1,6 @@
 /* greet: the demonstration payload of the package gate (decision 0005).
  * Each packaged version prints its own version, so a guest can tell which
- * one the live symlinks resolve to. No stdio (see lib/okpkg/src/text.c). */
+ * one the live symlinks resolve to. No stdio (see lib/oap/src/text.c). */
 #include <unistd.h>
 
 #include <string.h>

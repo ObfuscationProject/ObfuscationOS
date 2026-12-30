@@ -9,7 +9,7 @@
  *   pkg  -R ROOT  -r REPO [-K KEYDIR] bootstrap [NAME...]
  *   pkg format DEVICE        mke2fs (product features) and e2fsck -fn
  *
- * A repository is a local or HTTP directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
+ * A repository is a local or HTTP directory with INDEX, INDEX.sig and NAME-VERSION.oap
  * files. The index must carry an Ed25519 signature by a key in KEYDIR
  * (default /etc/pkg/keys, never relative to ROOT), name this build's
  * architecture and a serial no older than the newest one this root accepted;
@@ -49,14 +49,14 @@
 
 #include <dirent.h>
 #include <netproto/netproto.h>
-#include <okpkg/okpkg.h>
+#include <oap/oap.h>
 #include <stdarg.h>
 #include <stdio.h> /* rename() only: output never uses stdio */
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef OKPKG_ARCH
-#error "OKPKG_ARCH names the architecture profile this build installs packages for"
+#ifndef OAP_ARCH
+#error "OAP_ARCH names the architecture profile this build installs packages for"
 #endif
 
 #define PATH_CAPACITY 512
@@ -73,10 +73,10 @@ static int records; /* --records: one line of KEY=VALUE for each result, for pro
 static int catalog, applying, allow_download;
 static const char* reason;
 
-static struct okpkg_manifest manifest_new;
-static struct okpkg_manifest manifest_old;
+static struct oap_manifest manifest_new;
+static struct oap_manifest manifest_old;
 static uint8_t index_hash[32];
-static struct okpkg_index index_loaded;
+static struct oap_index index_loaded;
 
 /* ---- utilities ------------------------------------------------------------- */
 
@@ -91,8 +91,8 @@ static struct
 static void emit(int fd, const char* prefix, const char* format, va_list args)
 {
     char line[1024];
-    size_t used = okpkg_format(line, sizeof(line), "%s", prefix);
-    size_t length = okpkg_vformat(line + used, sizeof(line) - used, format, args);
+    size_t used = oap_format(line, sizeof(line), "%s", prefix);
+    size_t length = oap_vformat(line + used, sizeof(line) - used, format, args);
     used = used + length >= sizeof(line) ? sizeof(line) - 1 : used + length;
     if (fd == STDOUT_FILENO && view.check)
     {
@@ -129,7 +129,7 @@ static void emit(int fd, const char* prefix, const char* format, va_list args)
     }
 }
 
-/* stdout lines; the package tools use no stdio (see lib/okpkg/src/text.c). */
+/* stdout lines; the package tools use no stdio (see lib/oap/src/text.c). */
 static void out(const char* format, ...)
 {
     va_list args;
@@ -253,13 +253,13 @@ static int rpath(char* result, const char* format, ...)
     char relative[PATH_CAPACITY];
     va_list args;
     va_start(args, format);
-    size_t n = okpkg_vformat(relative, sizeof(relative), format, args);
+    size_t n = oap_vformat(relative, sizeof(relative), format, args);
     va_end(args);
     if (n >= sizeof(relative))
     {
         return error("path too long");
     }
-    if (okpkg_format(result, PATH_CAPACITY, "%s%s", root, relative) >= PATH_CAPACITY)
+    if (oap_format(result, PATH_CAPACITY, "%s%s", root, relative) >= PATH_CAPACITY)
     {
         return error("path too long");
     }
@@ -380,7 +380,7 @@ static uint8_t* read_file(const char* path, size_t limit, size_t* size)
 static int write_atomic(const char* path, const void* data, size_t size, unsigned mode)
 {
     char temporary[PATH_CAPACITY];
-    if (okpkg_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary))
+    if (oap_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary))
     {
         return error("path too long");
     }
@@ -433,7 +433,7 @@ static int read_link(const char* path, char* out, size_t capacity)
 static int set_link(const char* path, const char* target)
 {
     char temporary[PATH_CAPACITY];
-    if (okpkg_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary))
+    if (oap_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary))
     {
         return error("path too long");
     }
@@ -829,7 +829,7 @@ static int store_serial(uint32_t serial)
     {
         return -1;
     }
-    size_t n = okpkg_format(text, sizeof(text), "%u\n", serial);
+    size_t n = oap_format(text, sizeof(text), "%u\n", serial);
     if (write_atomic(path, text, n, 0644) || commit())
     {
         return -1;
@@ -861,7 +861,7 @@ static void clean_unselected(const char* directory)
     }
     if (names.count && !stored_serial(&seen))
     {
-        okpkg_format(keep, sizeof(keep), "%u", seen);
+        oap_format(keep, sizeof(keep), "%u", seen);
         for (size_t i = 0; i < names.count; ++i)
         {
             char path[PATH_CAPACITY];
@@ -987,10 +987,10 @@ static int select_repo(int refresh)
         }
         return 0;
     }
-    if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || prepare_state()
+    if (set_origin(repository) || check_space(OAP_INDEX_MAX * 2, 8) || prepare_state()
         || make_directories("/var/pkg/cache/new") || rpath(location, "/var/pkg/cache/new")
-        || stage_metadata("INDEX", OKPKG_INDEX_MAX) || stage_metadata("INDEX.sig", 512)
-        || join(path, location, "origin") || write_atomic(path, origin, strlen(origin), 0644))
+        || stage_metadata("INDEX", OAP_INDEX_MAX) || stage_metadata("INDEX.sig", 512) || join(path, location, "origin")
+        || write_atomic(path, origin, strlen(origin), 0644))
     {
         return -1;
     }
@@ -1074,14 +1074,13 @@ static int compare_accepted(uint32_t serial)
     {
         return error("unknown index at accepted serial");
     }
-    uint8_t* old = read_file(path, OKPKG_INDEX_MAX, &size);
+    uint8_t* old = read_file(path, OAP_INDEX_MAX, &size);
     if (!old)
     {
         return error("cannot compare current index");
     }
     char header[96];
-    size_t length =
-        okpkg_format(header, sizeof(header), OKPKG_INDEX_MAGIC "\narch %s\nserial %u\n", OKPKG_ARCH, serial);
+    size_t length = oap_format(header, sizeof(header), OAP_INDEX_MAGIC "\narch %s\nserial %u\n", OAP_ARCH, serial);
     if (size < length || memcmp(old, header, length))
     {
         free(old);
@@ -1093,7 +1092,7 @@ static int compare_accepted(uint32_t serial)
     return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
 }
 
-static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row, int cached)
+static uint8_t* read_archive(const char* path, const struct oap_index_row* row, int cached)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC | (cached ? O_NOFOLLOW | O_NONBLOCK : 0));
     if (fd < 0)
@@ -1131,7 +1130,7 @@ static int carry_archives(uint32_t seen, char* destination)
     char source[PATH_CAPACITY], target[PATH_CAPACITY];
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
-        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        const struct oap_index_row* row = &index_loaded.rows[i];
         if (rpath(source, "/var/pkg/cache/%u/%s", seen, row->file)
             || (destination && join(target, destination, row->file)))
         {
@@ -1169,7 +1168,7 @@ static int load_index(int refresh)
     {
         return -1;
     }
-    uint8_t* index = read_file(path, OKPKG_INDEX_MAX, &index_size);
+    uint8_t* index = read_file(path, OAP_INDEX_MAX, &index_size);
     if (!index)
     {
         return error("read %s: %s", path, strerror(errno));
@@ -1185,7 +1184,7 @@ static int load_index(int refresh)
         free(index);
         return refuse("signature", "read %s: %s", path, strerror(errno));
     }
-    int status = okpkg_parse_signature((char*)sig, sig_size, key_id, signature);
+    int status = oap_parse_signature((char*)sig, sig_size, key_id, signature);
     free(sig);
     if (status)
     {
@@ -1193,7 +1192,7 @@ static int load_index(int refresh)
         return refuse("signature", "malformed index signature");
     }
     char key_name[24];
-    okpkg_format(key_name, sizeof(key_name), "%s.pub", key_id);
+    oap_format(key_name, sizeof(key_name), "%s.pub", key_id);
     if (join(path, key_directory, key_name))
     {
         free(index);
@@ -1205,30 +1204,30 @@ static int load_index(int refresh)
         free(index);
         return refuse("signature", "index signed by untrusted key %s", key_id);
     }
-    status = key_size < 64 || okpkg_parse_hex((char*)key, 64, public_key)
+    status = key_size < 64 || oap_parse_hex((char*)key, 64, public_key)
              || (key_size > 64 && !(key_size == 65 && key[64] == '\n'));
     free(key);
-    okpkg_key_id(public_key, expected);
+    oap_key_id(public_key, expected);
     if (status || strcmp(expected, key_id))
     {
         free(index);
         return refuse("signature", "trusted key %s is malformed", key_id);
     }
-    if (okpkg_ed25519_verify(signature, index, index_size, public_key))
+    if (oap_ed25519_verify(signature, index, index_size, public_key))
     {
         free(index);
         return refuse("signature", "index signature does not verify");
     }
     sha256(index, index_size, index_hash);
-    status = okpkg_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
+    status = oap_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
     free(index);
     if (status)
     {
         return error("index: %s", err);
     }
-    if (strcmp(index_loaded.arch, OKPKG_ARCH))
+    if (strcmp(index_loaded.arch, OAP_ARCH))
     {
-        return error("index is for %s, this system is %s", index_loaded.arch, OKPKG_ARCH);
+        return error("index is for %s, this system is %s", index_loaded.arch, OAP_ARCH);
     }
     uint32_t seen;
     if (stored_serial(&seen))
@@ -1251,7 +1250,7 @@ static int load_index(int refresh)
     {
         for (size_t i = 0; i < index_loaded.count; ++i)
         {
-            if (index_loaded.rows[i].layout != OKPKG_LAYOUT_STORE)
+            if (index_loaded.rows[i].layout != OAP_LAYOUT_STORE)
             {
                 return error("remote system package");
             }
@@ -1293,8 +1292,8 @@ static int search(const char* query)
     }
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
-        const struct okpkg_index_row* row = &index_loaded.rows[i];
-        if (row->layout == OKPKG_LAYOUT_STORE && strstr(row->name, query))
+        const struct oap_index_row* row = &index_loaded.rows[i];
+        if (row->layout == OAP_LAYOUT_STORE && strstr(row->name, query))
         {
             if (records)
             {
@@ -1309,12 +1308,12 @@ static int search(const char* query)
     return 0;
 }
 
-static const struct okpkg_index_row* find_row(const char* name, const char* version, enum okpkg_layout layout)
+static const struct oap_index_row* find_row(const char* name, const char* version, enum oap_layout layout)
 {
-    const struct okpkg_index_row* best = NULL;
+    const struct oap_index_row* best = NULL;
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
-        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        const struct oap_index_row* row = &index_loaded.rows[i];
         if (strcmp(row->name, name) || row->layout != layout)
         {
             continue;
@@ -1326,7 +1325,7 @@ static const struct okpkg_index_row* find_row(const char* name, const char* vers
                 return row;
             }
         }
-        else if (!best || okpkg_version_compare(row->version, best->version) > 0)
+        else if (!best || oap_version_compare(row->version, best->version) > 0)
         {
             best = row;
         }
@@ -1335,11 +1334,11 @@ static const struct okpkg_index_row* find_row(const char* name, const char* vers
 }
 
 /* The single-byte staging component is no longer than any version. */
-static int check_paths(const struct okpkg_manifest* manifest)
+static int check_paths(const struct oap_manifest* manifest)
 {
     char base[PATH_CAPACITY];
     size_t prefix = strlen(root);
-    if (manifest->layout == OKPKG_LAYOUT_STORE)
+    if (manifest->layout == OAP_LAYOUT_STORE)
     {
         if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version))
         {
@@ -1360,8 +1359,8 @@ static int check_paths(const struct okpkg_manifest* manifest)
 /* Read a package named by the verified index and check it completely. The
  * caller frees *blob; the manifest text is blob + *text_offset. */
 static int fetch(
-    const struct okpkg_index_row* row,
-    struct okpkg_manifest* manifest,
+    const struct oap_index_row* row,
+    struct oap_manifest* manifest,
     uint8_t** blob,
     const uint8_t** payload,
     size_t* text_offset,
@@ -1408,13 +1407,13 @@ static int fetch(
     {
         return refuse("archive", "%s missing or differs from the signed index (size or SHA-256)", row->file);
     }
-    if (okpkg_parse_package(data, (size_t)row->size, manifest, payload, text_offset, text_size, err, sizeof(err)))
+    if (oap_parse_package(data, (size_t)row->size, manifest, payload, text_offset, text_size, err, sizeof(err)))
     {
         free(data);
         return error("%s: %s", row->file, err);
     }
-    if (strcmp(manifest->name, row->name) || strcmp(manifest->version, row->version)
-        || strcmp(manifest->arch, OKPKG_ARCH) || manifest->layout != row->layout)
+    if (strcmp(manifest->name, row->name) || strcmp(manifest->version, row->version) || strcmp(manifest->arch, OAP_ARCH)
+        || manifest->layout != row->layout)
     {
         free(data);
         return error("%s: manifest identity differs from the index", row->file);
@@ -1449,11 +1448,11 @@ static int current_link(const char* name, const char* which, char* version, size
         {
             return error("readlink %s: %s", path, strerror(errno));
         }
-        okpkg_format(version, capacity, "-");
+        oap_format(version, capacity, "-");
         return 0;
     }
     struct stat st;
-    if (okpkg_check_version(version) || rpath(path, "/var/pkg/store/%s/%s", name, version) || lstat(path, &st)
+    if (oap_check_version(version) || rpath(path, "/var/pkg/store/%s/%s", name, version) || lstat(path, &st)
         || !S_ISDIR(st.st_mode))
     {
         return error("%s/%s points at an invalid generation", name, which);
@@ -1502,7 +1501,7 @@ static void license_for(char label[121], const uint8_t* text, size_t size)
     }
 }
 
-static int load_installed(const char* name, const char* version, struct okpkg_manifest* manifest)
+static int load_installed(const char* name, const char* version, struct oap_manifest* manifest)
 {
     char path[PATH_CAPACITY], err[160];
     size_t size;
@@ -1515,7 +1514,7 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         return error("bad manifest %s", path);
     }
-    uint8_t* text = read_file(path, OKPKG_MANIFEST_MAX, &size);
+    uint8_t* text = read_file(path, OAP_MANIFEST_MAX, &size);
     if (!text)
     {
         return error("read %s: %s", path, strerror(errno));
@@ -1524,29 +1523,29 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         license_for(installed_license, text, size);
     }
-    int status = okpkg_decode_manifest((char*)text, size, manifest, err, sizeof(err));
+    int status = oap_decode_manifest((char*)text, size, manifest, err, sizeof(err));
     free(text);
     if (status)
     {
         return error("%s: %s", path, err);
     }
-    if (strcmp(manifest->name, name) || strcmp(manifest->version, version) || strcmp(manifest->arch, OKPKG_ARCH)
-        || manifest->layout != OKPKG_LAYOUT_STORE)
+    if (strcmp(manifest->name, name) || strcmp(manifest->version, version) || strcmp(manifest->arch, OAP_ARCH)
+        || manifest->layout != OAP_LAYOUT_STORE)
     {
         return error("%s: identity differs from its location", path);
     }
     return 0;
 }
 
-static int check_activation(const struct okpkg_manifest* manifest)
+static int check_activation(const struct oap_manifest* manifest)
 {
     char err[160];
-    return okpkg_check_activation(manifest, err, sizeof(err)) ? error("%s: %s", manifest->name, err) : 0;
+    return oap_check_activation(manifest, err, sizeof(err)) ? error("%s: %s", manifest->name, err) : 0;
 }
 
 static void export_target(char* out, size_t capacity, const char* name, const char* command)
 {
-    okpkg_format(out, capacity, LINK_PREFIX "%s/cur/files/bin/%s", name, command);
+    oap_format(out, capacity, LINK_PREFIX "%s/cur/files/bin/%s", name, command);
 }
 
 /* The package owning an export link, or "" for a foreign entry. */
@@ -1607,16 +1606,16 @@ static int check_export_directory(enum directory_action action)
 static int for_each_installed(int (*visit)(const char* name, void* context), void* context);
 
 /* A desktop file may be ordinary upstream data. Only declarations reserve IDs. */
-static int declares_launcher(const struct okpkg_manifest* m, const struct okpkg_entry* e, const uint8_t* payload)
+static int declares_launcher(const struct oap_manifest* m, const struct oap_entry* e, const uint8_t* payload)
 {
-    struct okpkg_launcher app;
-    if (e->kind != OKPKG_FILE || e->size > OKPKG_LAUNCHER_MAX)
+    struct oap_launcher app;
+    if (e->kind != OAP_FILE || e->size > OAP_LAUNCHER_MAX)
     {
         return 0;
     }
     if (payload)
     {
-        return !okpkg_parse_launcher(m, e, payload + e->offset, &app);
+        return !oap_parse_launcher(m, e, payload + e->offset, &app);
     }
     char path[PATH_CAPACITY];
     struct stat st;
@@ -1627,18 +1626,18 @@ static int declares_launcher(const struct okpkg_manifest* m, const struct okpkg_
     }
     size_t size;
     uint8_t digest[32];
-    uint8_t* data = read_file(path, OKPKG_LAUNCHER_MAX, &size);
+    uint8_t* data = read_file(path, OAP_LAUNCHER_MAX, &size);
     if (data)
     {
         sha256(data, size, digest);
     }
-    int valid = data && size == e->size && !memcmp(digest, e->sha256, sizeof(digest))
-                && !okpkg_parse_launcher(m, e, data, &app);
+    int valid =
+        data && size == e->size && !memcmp(digest, e->sha256, sizeof(digest)) && !oap_parse_launcher(m, e, data, &app);
     free(data);
     return valid;
 }
 
-static const struct okpkg_entry* manifest_entry(const struct okpkg_manifest* m, const char* path)
+static const struct oap_entry* manifest_entry(const struct oap_manifest* m, const char* path)
 {
     for (size_t i = 0; m && i < m->count; ++i)
     {
@@ -1653,7 +1652,7 @@ static const struct okpkg_entry* manifest_entry(const struct okpkg_manifest* m, 
 struct launchers
 {
     const char* owner;
-    const char* paths[OKPKG_ENTRIES_MAX];
+    const char* paths[OAP_ENTRIES_MAX];
     size_t count;
 };
 
@@ -1662,22 +1661,22 @@ static int launcher_owner(const char* name, void* context)
     const struct launchers* added = context;
     char cur[32];
     if (!strcmp(name, added->owner) || current_link(name, "cur", cur, sizeof(cur)) || !strcmp(cur, "-")
-        || load_installed(name, cur, &manifest_old) || okpkg_check_activation(&manifest_old, NULL, 0))
+        || load_installed(name, cur, &manifest_old) || oap_check_activation(&manifest_old, NULL, 0))
     {
         return 0;
     }
     for (size_t i = 0; i < added->count; ++i)
     {
-        const struct okpkg_entry* e = manifest_entry(&manifest_old, added->paths[i]);
+        const struct oap_entry* e = manifest_entry(&manifest_old, added->paths[i]);
         if (e && declares_launcher(&manifest_old, e, NULL))
         {
-            return refuse("launcher", "launcher %s already belongs to package %s", okpkg_launcher_file(e->path), name);
+            return refuse("launcher", "launcher %s already belongs to package %s", oap_launcher_file(e->path), name);
         }
     }
     return 0;
 }
 
-static int check_export_conflicts(const struct okpkg_manifest* manifest, const struct okpkg_manifest* live)
+static int check_export_conflicts(const struct oap_manifest* manifest, const struct oap_manifest* live)
 {
     if (check_export_directory(ALLOW_MISSING))
     {
@@ -1685,13 +1684,13 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest, const s
     }
     for (size_t i = 0; i < manifest->count; ++i)
     {
-        const struct okpkg_entry* entry = &manifest->entries[i];
+        const struct oap_entry* entry = &manifest->entries[i];
         if (!entry->exported)
         {
             continue;
         }
-        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1];
-        const struct okpkg_entry* old = manifest_entry(live, entry->path);
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OAP_NAME_MAX + 1];
+        const struct oap_entry* old = manifest_entry(live, entry->path);
         if ((!old || !old->exported) && check_command(entry->path + 4))
         {
             return -1;
@@ -1720,9 +1719,9 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest, const s
 }
 
 /* The writer lock covers the check through publication of cur. */
-static int check_conflicts(const struct okpkg_manifest* incoming, const char* cur, const uint8_t* payload)
+static int check_conflicts(const struct oap_manifest* incoming, const char* cur, const uint8_t* payload)
 {
-    const struct okpkg_manifest* live = NULL;
+    const struct oap_manifest* live = NULL;
     if (strcmp(cur, "-"))
     {
         if (load_installed(incoming->name, cur, &manifest_old))
@@ -1738,13 +1737,13 @@ static int check_conflicts(const struct okpkg_manifest* incoming, const char* cu
     struct launchers added = {.owner = incoming->name};
     for (size_t i = 0; i < incoming->count; ++i)
     {
-        const struct okpkg_entry* e = &incoming->entries[i];
-        const char* file = okpkg_launcher_file(e->path);
+        const struct oap_entry* e = &incoming->entries[i];
+        const char* file = oap_launcher_file(e->path);
         if (!file || !declares_launcher(incoming, e, payload))
         {
             continue;
         }
-        const struct okpkg_entry* old = manifest_entry(live, e->path);
+        const struct oap_entry* old = manifest_entry(live, e->path);
         if (old && declares_launcher(live, old, NULL))
         {
             continue;
@@ -1760,12 +1759,12 @@ static int check_conflicts(const struct okpkg_manifest* incoming, const char* cu
     return added.count ? for_each_installed(launcher_owner, &added) : 0;
 }
 
-static int add_exports(const struct okpkg_manifest* manifest)
+static int add_exports(const struct oap_manifest* manifest)
 {
     int ready = 0;
     for (size_t i = 0; i < manifest->count; ++i)
     {
-        const struct okpkg_entry* entry = &manifest->entries[i];
+        const struct oap_entry* entry = &manifest->entries[i];
         if (!entry->exported)
         {
             continue;
@@ -1795,7 +1794,7 @@ static int add_exports(const struct okpkg_manifest* manifest)
 }
 
 /* Remove the exports of `name` that `keep` (NULL: none) does not export. */
-static int prune_exports(const char* name, const struct okpkg_manifest* keep)
+static int prune_exports(const char* name, const struct oap_manifest* keep)
 {
     char directory_path[PATH_CAPACITY];
     if (rpath(directory_path, "/usr/pkg/bin") || directories(directory_path, CLEANUP))
@@ -1811,8 +1810,8 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
     for (size_t j = 0; !status && j < names.count; ++j)
     {
         const char* command = names.items[j];
-        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
-        if (strlen(command) > OKPKG_NAME_MAX)
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OAP_NAME_MAX + 1], exported[PATH_CAPACITY];
+        if (strlen(command) > OAP_NAME_MAX)
         {
             continue;
         }
@@ -1838,7 +1837,7 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
             continue;
         }
         int kept = 0;
-        okpkg_format(exported, sizeof(exported), "bin/%s", command);
+        oap_format(exported, sizeof(exported), "bin/%s", command);
         for (size_t i = 0; keep && i < keep->count; ++i)
         {
             if (keep->entries[i].exported && !strcmp(keep->entries[i].path, exported))
@@ -1897,9 +1896,9 @@ struct verification
     int bad;
 };
 
-static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct verification* result);
+static int verify_tree(const struct oap_manifest* manifest, char* base, struct verification* result);
 
-static int verify_generation(const struct okpkg_manifest* manifest)
+static int verify_generation(const struct oap_manifest* manifest)
 {
     char base[PATH_CAPACITY];
     struct verification result = {0};
@@ -1916,7 +1915,7 @@ static int verify_generation(const struct okpkg_manifest* manifest)
 struct transaction
 {
     char op[8];
-    char name[OKPKG_NAME_MAX + 1];
+    char name[OAP_NAME_MAX + 1];
     char from[32], to[32], prev_before[32], prev_after[32];
     int fresh;
     int legacy;
@@ -1925,10 +1924,10 @@ struct transaction
 static int valid_transaction(const struct transaction* t)
 {
     int removal = !strcmp(t->op, "remove");
-    if (okpkg_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
-        || (strcmp(t->from, "-") && okpkg_check_version(t->from))
-        || (removal ? strcmp(t->to, "-") : okpkg_check_version(t->to))
-        || (strcmp(t->prev_before, "-") && okpkg_check_version(t->prev_before))
+    if (oap_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
+        || (strcmp(t->from, "-") && oap_check_version(t->from))
+        || (removal ? strcmp(t->to, "-") : oap_check_version(t->to))
+        || (strcmp(t->prev_before, "-") && oap_check_version(t->prev_before))
         || strcmp(t->prev_after, removal ? "-" : t->from) || (t->fresh && (removal || !strcmp(t->to, t->prev_before)))
         || (!removal && strcmp(t->prev_before, "-") && (!strcmp(t->from, "-") || !strcmp(t->prev_before, t->from))))
     {
@@ -1939,7 +1938,7 @@ static int valid_transaction(const struct transaction* t)
 
 enum
 {
-    SLOT_FLAG = sizeof("OKPKGTXN 2\n") - 1,
+    SLOT_FLAG = sizeof("OAPTXN 2\n") - 1,
     SLOT_BODY = SLOT_FLAG + 1,
     SLOT_SIZE = 256
 };
@@ -1986,10 +1985,10 @@ static int write_transaction(const struct transaction* t)
     {
         return -1;
     }
-    size_t n = okpkg_format(
+    size_t n = oap_format(
         text,
         sizeof(text),
-        "OKPKGTXN 2\n+op %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+        "OAPTXN 2\n+op %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
         t->op,
         t->name,
         t->from,
@@ -2049,10 +2048,10 @@ static int read_transaction(struct transaction* t, int* present)
     {
         return error("cannot read transaction %s", path);
     }
-    t->legacy = size >= SLOT_FLAG && !memcmp(data, "OKPKGTXN 1\n", SLOT_FLAG);
+    t->legacy = size >= SLOT_FLAG && !memcmp(data, "OAPTXN 1\n", SLOT_FLAG);
     if (!t->legacy)
     {
-        if (size != SLOT_SIZE || memcmp(data, "OKPKGTXN 2\n", SLOT_FLAG) || (st.st_mode & 0022) || st.st_nlink != 1
+        if (size != SLOT_SIZE || memcmp(data, "OAPTXN 2\n", SLOT_FLAG) || (st.st_mode & 0022) || st.st_nlink != 1
             || (data[SLOT_FLAG] != '+' && data[SLOT_FLAG] != '-'))
         {
             free(data);
@@ -2168,7 +2167,7 @@ static int publish_previous(const struct transaction* t)
  * must not hold up every other package and the boot. */
 static int settle_exports(const char* name, const char* version)
 {
-    const struct okpkg_manifest* live = NULL;
+    const struct oap_manifest* live = NULL;
     if (strcmp(version, "-"))
     {
         /* Without the manifest, stale commands wait for the next switch or removal. */
@@ -2362,11 +2361,11 @@ static int recover(int verbose)
 }
 
 /* An export spans the cur rename. It may be absent on one side, never private. */
-static int check_public_paths(const struct okpkg_manifest* source, const struct okpkg_manifest* other)
+static int check_public_paths(const struct oap_manifest* source, const struct oap_manifest* other)
 {
     for (size_t i = 0; i < source->count; ++i)
     {
-        const struct okpkg_entry* entry = &source->entries[i];
+        const struct oap_entry* entry = &source->entries[i];
         if (!entry->exported)
         {
             continue;
@@ -2397,7 +2396,7 @@ static int abandon_switch(const struct transaction* t)
     return uncertain || undo_switch(t) ? error("incomplete cleanup, run pkg recover") : -1;
 }
 
-static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
+static int run_switch(const struct transaction* t, const struct oap_manifest* target, uint32_t serial)
 {
     if (strcmp(t->from, "-")
         && (check_public_paths(target, &manifest_old) || check_public_paths(&manifest_old, target)))
@@ -2432,17 +2431,17 @@ static int run_switch(const struct transaction* t, const struct okpkg_manifest* 
 
 /* ---- unpacking ---------------------------------------------------------------- */
 
-static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payload, const char* base, int system)
+static int lay_down(const struct oap_manifest* manifest, const uint8_t* payload, const char* base, int system)
 {
     for (size_t i = 0; i < manifest->count; ++i)
     {
-        const struct okpkg_entry* entry = &manifest->entries[i];
+        const struct oap_entry* entry = &manifest->entries[i];
         char path[PATH_CAPACITY];
         if (join(path, base, entry->path))
         {
             return -1;
         }
-        if (entry->kind == OKPKG_DIR)
+        if (entry->kind == OAP_DIR)
         {
             if (mkdir(path, entry->mode & 07777))
             {
@@ -2454,7 +2453,7 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
                 }
             }
         }
-        else if (entry->kind == OKPKG_SYMLINK)
+        else if (entry->kind == OAP_SYMLINK)
         {
             if (symlink(entry->target, path))
             {
@@ -2487,7 +2486,7 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
  * An existing NAME/VERSION (the previous version) is reused when its
  * manifest is byte-identical. */
 static int unpack_store(
-    const struct okpkg_manifest* manifest,
+    const struct oap_manifest* manifest,
     const uint8_t* payload,
     const uint8_t* text,
     size_t text_size,
@@ -2512,7 +2511,7 @@ static int unpack_store(
         {
             return error("invalid retained manifest");
         }
-        uint8_t* existing = read_file(info, OKPKG_MANIFEST_MAX, &size);
+        uint8_t* existing = read_file(info, OAP_MANIFEST_MAX, &size);
         int same = existing && size == text_size && !memcmp(existing, text, size);
         free(existing);
         if (!same)
@@ -2522,7 +2521,7 @@ static int unpack_store(
         return 0;
     }
     char store[PATH_CAPACITY];
-    okpkg_format(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
+    oap_format(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
     if (make_directories(store))
     {
         return -1;
@@ -2584,12 +2583,12 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    const struct okpkg_index_row* row = find_row(name, version, OKPKG_LAYOUT_STORE);
+    const struct oap_index_row* row = find_row(name, version, OAP_LAYOUT_STORE);
     if (!row)
     {
         return error("%s%s%s is not in the repository", name, version ? "=" : "", version ? version : "");
     }
-    if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
+    if (strcmp(cur, "-") && oap_version_compare(row->version, cur) < 0)
     {
         return refuse("newer", "%s %s is older than the installed %s; use rollback", name, row->version, cur);
     }
@@ -2645,15 +2644,15 @@ static int install(const char* name, const char* version, int upgrade_only)
     }
     if (!strcmp(cur, "-"))
     {
-        okpkg_format(prev, sizeof(prev), "-");
+        oap_format(prev, sizeof(prev), "-");
     }
     const int fresh = strcmp(prev, row->version) != 0;
     struct transaction t = {.op = "switch", .fresh = fresh};
-    okpkg_format(t.name, sizeof(t.name), "%s", name);
-    okpkg_format(t.from, sizeof(t.from), "%s", cur);
-    okpkg_format(t.to, sizeof(t.to), "%s", row->version);
-    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
-    okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
+    oap_format(t.name, sizeof(t.name), "%s", name);
+    oap_format(t.from, sizeof(t.from), "%s", cur);
+    oap_format(t.to, sizeof(t.to), "%s", row->version);
+    oap_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    oap_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
     if (check_space(
             fresh ? manifest_new.payload + text_size : 0,
             (fresh ? manifest_new.count : 0) + manifest_new.exports
@@ -2712,7 +2711,7 @@ static int for_each_installed(int (*visit)(const char* name, void* context), voi
     int status = 0;
     for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (!okpkg_check_name(names.items[i]))
+        if (!oap_check_name(names.items[i]))
         {
             status = visit(names.items[i], context);
         }
@@ -2740,12 +2739,12 @@ static int upgrade_one(const char* name, int* changed)
     {
         return 0;
     }
-    const struct okpkg_index_row* row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+    const struct oap_index_row* row = find_row(name, NULL, OAP_LAYOUT_STORE);
     if (row && !strcmp(row->version, cur))
     {
         return install(name, cur, 1);
     }
-    if (!row || okpkg_version_compare(row->version, cur) <= 0)
+    if (!row || oap_version_compare(row->version, cur) <= 0)
     {
         return 0;
     }
@@ -2779,7 +2778,7 @@ static int command_upgrade(const char* name)
     if (name)
     {
         char cur[32];
-        if (okpkg_check_name(name) || current_link(name, "cur", cur, sizeof(cur)))
+        if (oap_check_name(name) || current_link(name, "cur", cur, sizeof(cur)))
         {
             return error("bad package name");
         }
@@ -2835,11 +2834,11 @@ static int command_rollback(const char* name)
         return -1;
     }
     struct transaction t = {.op = "switch", .fresh = 0};
-    okpkg_format(t.name, sizeof(t.name), "%s", name);
-    okpkg_format(t.from, sizeof(t.from), "%s", cur);
-    okpkg_format(t.to, sizeof(t.to), "%s", prev);
-    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
-    okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
+    oap_format(t.name, sizeof(t.name), "%s", name);
+    oap_format(t.from, sizeof(t.from), "%s", cur);
+    oap_format(t.to, sizeof(t.to), "%s", prev);
+    oap_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    oap_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
     if (collect_garbage(name) || write_transaction(&t))
     {
         return -1;
@@ -2872,11 +2871,11 @@ static int command_remove(const char* name)
         return error("%s is not installed", name);
     }
     struct transaction t = {.op = "remove", .fresh = 0};
-    okpkg_format(t.name, sizeof(t.name), "%s", name);
-    okpkg_format(t.from, sizeof(t.from), "%s", cur);
-    okpkg_format(t.to, sizeof(t.to), "-");
-    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
-    okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
+    oap_format(t.name, sizeof(t.name), "%s", name);
+    oap_format(t.from, sizeof(t.from), "%s", cur);
+    oap_format(t.to, sizeof(t.to), "-");
+    oap_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    oap_format(t.prev_after, sizeof(t.prev_after), "-");
     if (check_export_directory(CLEANUP) || write_transaction(&t))
     {
         return -1;
@@ -2902,7 +2901,7 @@ static void describe(
     const char* name,
     const char* version,
     const char* token,
-    const struct okpkg_manifest* m,
+    const struct oap_manifest* m,
     const char* label,
     size_t bytes,
     size_t download
@@ -2924,12 +2923,12 @@ static void describe(
         *license ? license : "-");
     for (size_t i = 0; m && i < m->count; ++i)
     {
-        const struct okpkg_entry* entry = &m->entries[i];
+        const struct oap_entry* entry = &m->entries[i];
         if (entry->exported)
         {
             out("OK_PKG_ADD command=%s\n", entry->path + 4);
         }
-        if (!*label && entry->kind == OKPKG_FILE && !strncmp(entry->path, "share/licenses/", 15))
+        if (!*label && entry->kind == OAP_FILE && !strncmp(entry->path, "share/licenses/", 15))
         {
             out("OK_PKG_ADD notice=%s\n", entry->path);
         }
@@ -2954,7 +2953,7 @@ static int list_one(const char* name, void* context)
         if (catalog)
         {
             char token[64];
-            okpkg_format(token, sizeof(token), "%s=%s", name, cur);
+            oap_format(token, sizeof(token), "%s=%s", name, cur);
             int bad = load_installed(name, cur, &manifest_old);
             if (bad)
             {
@@ -3005,14 +3004,14 @@ static int list_system(void)
     int status = 0;
     for (size_t i = 0; !status && i < names.count; ++i)
     {
-        if (okpkg_check_name(names.items[i]))
+        if (oap_check_name(names.items[i]))
         {
             continue;
         }
         char record[PATH_CAPACITY];
         size_t size;
-        uint8_t* text = join(record, path, names.items[i]) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
-        if (!text || okpkg_parse_manifest((char*)text, size, &manifest_old, err, sizeof(err)))
+        uint8_t* text = join(record, path, names.items[i]) ? NULL : read_file(record, OAP_MANIFEST_MAX, &size);
+        if (!text || oap_parse_manifest((char*)text, size, &manifest_old, err, sizeof(err)))
         {
             if (catalog)
             {
@@ -3075,7 +3074,7 @@ static int command_catalog(void)
     size_t size;
     if (!rpath(path, "/etc/pkg/licenses"))
     {
-        licenses = (char*)read_file(path, OKPKG_INDEX_MAX, &size);
+        licenses = (char*)read_file(path, OAP_INDEX_MAX, &size);
     }
     if (command_list())
     {
@@ -3084,7 +3083,7 @@ static int command_catalog(void)
     int failed = load_index(0);
     if (*origin)
     {
-        out("OK_PKG_SOURCE download=%u space=%u\n", OKPKG_INDEX_MAX + 512u, 2u * OKPKG_INDEX_MAX + 1024u);
+        out("OK_PKG_SOURCE download=%u space=%u\n", OAP_INDEX_MAX + 512u, 2u * OAP_INDEX_MAX + 1024u);
     }
     if (failed)
     {
@@ -3094,8 +3093,8 @@ static int command_catalog(void)
     }
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
-        const struct okpkg_index_row* row = &index_loaded.rows[i];
-        if (find_row(row->name, NULL, OKPKG_LAYOUT_STORE) != row)
+        const struct oap_index_row* row = &index_loaded.rows[i];
+        if (find_row(row->name, NULL, OAP_LAYOUT_STORE) != row)
         {
             continue;
         }
@@ -3104,7 +3103,7 @@ static int command_catalog(void)
         {
             continue; /* Already reported by the installed listing. */
         }
-        int order = !strcmp(cur, "-") ? 1 : okpkg_version_compare(row->version, cur);
+        int order = !strcmp(cur, "-") ? 1 : oap_version_compare(row->version, cur);
         uint8_t* blob = NULL;
         const uint8_t* payload;
         size_t offset, length;
@@ -3121,7 +3120,7 @@ static int command_catalog(void)
         }
         const char* kind = !strcmp(cur, "-") ? "install" : order > 0 ? "upgrade" : order < 0 ? "newer" : "current";
         hex_text(hash, row->sha256, sizeof(row->sha256));
-        okpkg_format(token, sizeof(token), "%s=%s:%d:%s", row->name, cur, remote, hash);
+        oap_format(token, sizeof(token), "%s=%s:%d:%s", row->name, cur, remote, hash);
         describe(
             kind,
             row->name,
@@ -3145,7 +3144,7 @@ static int apply_one(char* name, int remove, int upgrade)
     }
     *expected++ = 0;
     char cur[32];
-    if (okpkg_check_name(name) || current_link(name, "cur", cur, sizeof(cur)) || stop_requested())
+    if (oap_check_name(name) || current_link(name, "cur", cur, sizeof(cur)) || stop_requested())
     {
         return -1;
     }
@@ -3158,19 +3157,19 @@ static int apply_one(char* name, int remove, int upgrade)
         out("OK_PKG_PROGRESS phase=commit name=%s\n", name);
         return command_remove(name);
     }
-    const struct okpkg_index_row* row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+    const struct oap_index_row* row = find_row(name, NULL, OAP_LAYOUT_STORE);
     char hash[65], check[104];
     if (!row || (upgrade ? !strcmp(cur, "-") : strcmp(cur, "-")))
     {
         return refuse("changed", "package selection changed");
     }
-    if (upgrade && okpkg_version_compare(row->version, cur) <= 0)
+    if (upgrade && oap_version_compare(row->version, cur) <= 0)
     {
         return refuse("newer", "already up to date");
     }
     hex_text(hash, row->sha256, sizeof(row->sha256));
     allow_download = strstr(expected, ":1:") != NULL;
-    okpkg_format(check, sizeof(check), "%s:%d:%s", cur, allow_download, hash);
+    oap_format(check, sizeof(check), "%s:%d:%s", cur, allow_download, hash);
     if (strcmp(expected, check))
     {
         return refuse("changed", "package selection changed");
@@ -3184,7 +3183,7 @@ static int apply_one(char* name, int remove, int upgrade)
 static int command_apply(const char* op, int count, char** specs)
 {
     int remove = !strcmp(op, "remove"), upgrade = !strcmp(op, "upgrade");
-    if ((!remove && !upgrade && strcmp(op, "install")) || (!upgrade && count != 1) || count > (int)OKPKG_INDEX_ROWS_MAX
+    if ((!remove && !upgrade && strcmp(op, "install")) || (!upgrade && count != 1) || count > (int)OAP_INDEX_ROWS_MAX
         || (repository && !strncmp(repository, "http://", 7)))
     {
         return error("invalid package request");
@@ -3249,7 +3248,7 @@ static int denied(void)
 }
 
 /* Every listed path is checked separately. Count children to catch extras. */
-static int check_children(const struct okpkg_manifest* manifest, const char* path, const char* directory)
+static int check_children(const struct oap_manifest* manifest, const char* path, const char* directory)
 {
     struct names names;
     if (snapshot(path, &names))
@@ -3272,7 +3271,7 @@ static int check_children(const struct okpkg_manifest* manifest, const char* pat
 }
 
 /* Re-hash every installed entry against the stored manifest. */
-static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct verification* result)
+static int verify_tree(const struct oap_manifest* manifest, char* base, struct verification* result)
 {
     int bad = 0;
     if (directories(base, REQUIRE) || check_children(manifest, base, ""))
@@ -3281,7 +3280,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct
     }
     for (size_t i = 0; i < manifest->count; ++i)
     {
-        const struct okpkg_entry* entry = &manifest->entries[i];
+        const struct oap_entry* entry = &manifest->entries[i];
         char path[PATH_CAPACITY], link[PATH_CAPACITY];
         if (join(path, base, entry->path))
         {
@@ -3295,15 +3294,14 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct
             ++result->unreadable;
             continue;
         }
-        if (missing || (entry->kind == OKPKG_DIR && !S_ISDIR(st.st_mode))
-            || (entry->kind == OKPKG_FILE && !S_ISREG(st.st_mode))
-            || (entry->kind == OKPKG_SYMLINK && !S_ISLNK(st.st_mode))
-            || (entry->kind != OKPKG_SYMLINK && (st.st_mode & 07777) != entry->mode))
+        if (missing || (entry->kind == OAP_DIR && !S_ISDIR(st.st_mode))
+            || (entry->kind == OAP_FILE && !S_ISREG(st.st_mode)) || (entry->kind == OAP_SYMLINK && !S_ISLNK(st.st_mode))
+            || (entry->kind != OAP_SYMLINK && (st.st_mode & 07777) != entry->mode))
         {
             error("changed type or mode %s", path);
             return 1;
         }
-        if (entry->kind == OKPKG_DIR)
+        if (entry->kind == OAP_DIR)
         {
             int children = check_children(manifest, path, entry->path);
             if (children < 0)
@@ -3317,7 +3315,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct
                 continue;
             }
         }
-        if (entry->kind == OKPKG_SYMLINK)
+        if (entry->kind == OAP_SYMLINK)
         {
             if (read_link(path, link, sizeof(link)) || strcmp(link, entry->target))
             {
@@ -3325,11 +3323,11 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, struct
                 ++bad;
             }
         }
-        else if (entry->kind == OKPKG_FILE)
+        else if (entry->kind == OAP_FILE)
         {
             size_t size;
             uint8_t digest[32];
-            uint8_t* data = read_file(path, OKPKG_PACKAGE_MAX, &size);
+            uint8_t* data = read_file(path, OAP_PACKAGE_MAX, &size);
             if (!data && denied())
             {
                 error("unreadable file %s", path);
@@ -3425,7 +3423,7 @@ static int command_verify(const char* name)
     struct verification total = {0};
     if (name)
     {
-        if (okpkg_check_name(name))
+        if (oap_check_name(name))
         {
             return error("bad package name");
         }
@@ -3482,7 +3480,7 @@ static int fresh_root(void)
 static int command_bootstrap(char** names, int count)
 {
     char path[PATH_CAPACITY];
-    if (!repository || !strncmp(repository, "http://", 7) || count > (int)OKPKG_INDEX_ROWS_MAX)
+    if (!repository || !strncmp(repository, "http://", 7) || count > (int)OAP_INDEX_ROWS_MAX)
     {
         return error("bootstrap needs a local repository and bounded selection");
     }
@@ -3495,13 +3493,13 @@ static int command_bootstrap(char** names, int count)
     {
         return -1;
     }
-    const struct okpkg_index_row* rows[OKPKG_INDEX_ROWS_MAX];
+    const struct oap_index_row* rows[OAP_INDEX_ROWS_MAX];
     size_t selected = 0;
     if (count)
     {
         for (int i = 0; i < count; ++i)
         {
-            const struct okpkg_index_row* row = find_row(names[i], NULL, OKPKG_LAYOUT_SYSTEM);
+            const struct oap_index_row* row = find_row(names[i], NULL, OAP_LAYOUT_SYSTEM);
             if (!row)
             {
                 return error("system package %s is not in the repository", names[i]);
@@ -3513,8 +3511,8 @@ static int command_bootstrap(char** names, int count)
     {
         for (size_t i = 0; i < index_loaded.count; ++i)
         {
-            const struct okpkg_index_row* row = &index_loaded.rows[i];
-            if (row->layout == OKPKG_LAYOUT_SYSTEM && find_row(row->name, NULL, OKPKG_LAYOUT_SYSTEM) == row)
+            const struct oap_index_row* row = &index_loaded.rows[i];
+            if (row->layout == OAP_LAYOUT_SYSTEM && find_row(row->name, NULL, OAP_LAYOUT_SYSTEM) == row)
             {
                 rows[selected++] = row;
             }
@@ -3656,7 +3654,7 @@ static int command_format(const char* device)
     {
         return -1;
     }
-    okpkg_format(options, sizeof(options), "lazy_itable_init=0,lazy_journal_init=0,nodiscard,hash_seed=%s", seed);
+    oap_format(options, sizeof(options), "lazy_itable_init=0,lazy_journal_init=0,nodiscard,hash_seed=%s", seed);
     char* const mkfs[] = {
         "/bin/mke2fs",
         "-F",
@@ -3692,8 +3690,8 @@ static int command_format(const char* device)
     char* env[] = {"PATH=/bin", NULL, NULL, NULL};
     if (!clock_ok)
     {
-        okpkg_format(epoch, sizeof(epoch), "SOURCE_DATE_EPOCH=%lu", (unsigned long)PROVISIONAL_EPOCH);
-        okpkg_format(fake, sizeof(fake), "E2FSPROGS_FAKE_TIME=%lu", (unsigned long)PROVISIONAL_EPOCH);
+        oap_format(epoch, sizeof(epoch), "SOURCE_DATE_EPOCH=%lu", (unsigned long)PROVISIONAL_EPOCH);
+        oap_format(fake, sizeof(fake), "E2FSPROGS_FAKE_TIME=%lu", (unsigned long)PROVISIONAL_EPOCH);
         env[1] = epoch;
         env[2] = fake;
     }
@@ -3741,12 +3739,12 @@ static int parse_spec(char* spec, char** name, char** version)
     {
         *equals = '\0';
         *version = equals + 1;
-        if (okpkg_check_version(*version))
+        if (oap_check_version(*version))
         {
             return error("bad version: %s", *version);
         }
     }
-    if (okpkg_check_name(*name))
+    if (oap_check_name(*name))
     {
         return error("bad package name: %s", *name);
     }
@@ -3885,7 +3883,7 @@ int main(int argc, char** argv)
     }
     else if (!strcmp(command, "info") && rest == 1)
     {
-        status = okpkg_check_name(args[0]) ? error("bad package name") : command_info(args[0]);
+        status = oap_check_name(args[0]) ? error("bad package name") : command_info(args[0]);
     }
     else if (!strcmp(command, "verify") && rest <= 1)
     {
@@ -3951,11 +3949,11 @@ int main(int argc, char** argv)
     }
     else if (!strcmp(command, "rollback") && rest == 1)
     {
-        status = okpkg_check_name(args[0]) ? error("bad package name") : command_rollback(args[0]);
+        status = oap_check_name(args[0]) ? error("bad package name") : command_rollback(args[0]);
     }
     else if (!strcmp(command, "remove") && rest == 1)
     {
-        status = okpkg_check_name(args[0]) ? error("bad package name") : command_remove(args[0]);
+        status = oap_check_name(args[0]) ? error("bad package name") : command_remove(args[0]);
     }
     else
     {

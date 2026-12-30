@@ -16,7 +16,7 @@ from typing import Callable
 
 import build_neovim
 import musl_cc
-import okpkg
+import oap
 import package_seed
 import ports
 from build_musl_probe import admit_musl_build
@@ -454,8 +454,8 @@ def package(out: Path, port: dict, arch: str, files: dict) -> dict:
     for directory in (tree, *(p for p in tree.rglob("*") if p.is_dir())):
         directory.chmod(0o755)
     name, version = port["name"], port["version"]
-    blob = okpkg.pack(name, version, arch, "store", tree, exports, RECIPES[name].summary)
-    target = out / "packages" / okpkg.package_filename(name, version)
+    blob = oap.pack(name, version, arch, "store", tree, exports, RECIPES[name].summary)
+    target = out / "packages" / oap.package_filename(name, version)
     target.parent.mkdir()
     target.write_bytes(blob)
     return {"file": target.relative_to(out).as_posix(), "bytes": len(blob), "sha256": ports.digest(target),
@@ -505,7 +505,7 @@ def build(args):
     b, manifest = prepare(args)
     out, musl = b.out, args.musl_build.resolve()
     recipe = RECIPES[args.name]
-    inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "okpkg.py", "package_seed.py",
+    inputs = [ROOT / "tools" / name for name in ("build_store.py", "build_python.py", "oap.py", "package_seed.py",
                                                 "release_paths.py", "static_elf.py")]
     inputs.extend(recipe.inputs)
     inputs.extend(path for path in recipe.notices.values() if isinstance(path, Path))
@@ -538,7 +538,7 @@ def build(args):
         path = out / item["file"]
         archives = {**manifest["archives"], "musl": b.musl_archive}
         item["producer"] = package_seed.producer(path, b.profile, archives, args.archives)
-        okpkg.check_producer(path.name, path.read_bytes(), item["producer"])
+        oap.check_producer(path.name, path.read_bytes(), item["producer"])
         manifest["package"] = item
         manifest["status"] = "built-not-executed"
     except (OSError, ValueError, tarfile.TarError, SystemExit) as error:
@@ -593,7 +593,7 @@ def build_all(args):
             report["packages"][name] = {"status": manifest["status"], "file": item["file"],
                                         "bytes": item["bytes"], "sha256": item["sha256"]}
         # Exercise the guest parser and the whole repository's signing checks.
-        okpkg.index_text(repo, args.arch, 1, producers)
+        oap.index_text(repo, args.arch, 1, producers)
         if args.track is not None:
             catalogue = {"track": args.track, "minimum_abi": args.minimum_abi, "packages": producers}
             package_seed.source_inventory(package_seed.public_catalogue(catalogue))

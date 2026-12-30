@@ -221,7 +221,7 @@ engines, async stack switching or external providers. PACE uses OpenSSL
 primitives for its own TLS and QUIC protocols.
 
 The manifest records commands, inputs, ELF metadata and the package
-producer. `packages/pace-1.3.11.okpkg` installs under
+producer. `packages/pace-1.3.11.oap` installs under
 `/var/pkg/store/pace/cur/files`. Run `paced --features` or
 `paced check -c /var/pkg/store/pace/cur/files/share/pace/static.toml`.
 The sample is a single-worker IPv4 static site. `pace-get URL` prints
@@ -252,7 +252,7 @@ A missing or empty store is an error.
 PACE_ARCHIVES="$STORE:$STORE/pace:$ARCHIVES" python3 -B tests/tools/test_build_pace.py
 python3 -B scripts/test_store_package.py --arch x86_64 --qemu "$QEMU" \
     --kernel "$KERNEL" --rootfs "$ROOTFS" --packages-build "$PACKAGES" \
-    --package "$OUT/packages/pace-1.3.11.okpkg" --out "$EVIDENCE"
+    --package "$OUT/packages/pace-1.3.11.oap" --out "$EVIDENCE"
 ```
 
 The hosted tests also run without archives, skipping the source test.

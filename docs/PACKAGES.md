@@ -12,14 +12,14 @@ that produces store packages and private producer records. The
 [oksdk tutorial](SDK_TUTORIAL.md) creates a bilingual launcher, signs
 the index and checks the publishable directory. The host SDK and guest
 parser share the format name, version and filename suffix in
-`lib/okpkg/include/okpkg/okpkg.h`. Use `okpkg.package_filename` in builders.
+`lib/oap/include/oap/oap.h`. Use `oap.package_filename` in builders.
 
 ## Components
 
 | Piece | Where | Runs on |
 | --- | --- | --- |
-| Format reference, signing, repository index | `tools/okpkg.py` | host |
-| Format parser, SHA-512, Ed25519 verify, version order | `lib/okpkg` (C11, no stdio) | guest and host tests |
+| Format reference, signing, repository index | `tools/oap.py` | host |
+| Format parser, SHA-512, Ed25519 verify, version order | `lib/oap` (C11, no stdio) | guest and host tests |
 | Package Manager window `wlpkg` | `apps/gui/packages` (static musl) | desktop |
 | Package manager `pkg` | `apps/pkg/pkg.c` (static musl) | guest |
 | Optional Wayland bridge | [apps/wayland-bridge](../apps/wayland-bridge/README.md), `xmake wayland-bridge-build` | guest with a native desktop |
@@ -37,7 +37,7 @@ an admitted musl build, one build per profile, admitted by manifest hash.
 ### Optional Wayland bridge
 
 The [bridge build](../apps/wayland-bridge/README.md#package) produces
-`wayland-bridge-1.0.okpkg` and a `package.producer` record in its manifest.
+`wayland-bridge-1.0.oap` and a `package.producer` record in its manifest.
 Add that record under the file's name to the product catalogue's `packages` and include the
 archive in the signed seed. Install with `admin pkg install wayland-bridge`
 and log in again. The bridge exports one executable and keeps its keymap
@@ -59,7 +59,7 @@ executable into its private disk copy.
 ## Package format
 
 ```text
-OKPKG 1
+OAP 1
 manifest <length>
 name greet
 version 2.0
@@ -79,7 +79,7 @@ end
 
 - The manifest is ASCII, one entry per line, sorted by path, every parent
   directory before its children. Paths are relative, without `.`, `..` or
-  empty components. Components are at most 31 bytes in OKPKG 1,
+  empty components. Components are at most 31 bytes in OAP 1,
   paths at most 200. The manager checks the 255-byte guest limit including
   the selected root before journalling. Single-byte staging and verification
   by version allow the full entry length under `/target`.
@@ -100,7 +100,7 @@ end
 - `layout store` packages live in the store (below). `layout system` packages
   (the base system) are laid down at their own paths by `pkg bootstrap` only.
 
-Installed OKPKG 1 manifests remain structurally readable for info, recovery,
+Installed OAP 1 manifests remain structurally readable for info, recovery,
 upgrade away from an old version and removal. Already committed version 1
 transactions can finish under the old policy. Verify reports legacy exports
 such as a 0700 command. Upgrade to a compliant version or remove it. New
@@ -133,8 +133,8 @@ Put the PNG in `share/icons/paint.png`, or use a built-in such as
 repository as usual.
 
 ```sh
-suffix=$(python3 -IB tools/okpkg.py extension)
-python3 -IB tools/okpkg.py pack --name paint --version 1 --arch x86_64 \
+suffix=$(python3 -IB tools/oap.py extension)
+python3 -IB tools/oap.py pack --name paint --version 1 --arch x86_64 \
   --layout store --root "$TREE" --export bin/draw --out "$REPO/paint-1$suffix"
 ```
 
@@ -161,7 +161,7 @@ with `sdk pkg pack --record` to retain the release target.
   to 32 KiB and 64 by 64 pixels. Make the declaration and picture readable
   by everyone and their directories searchable, for example 0644 and 0755.
 
-These files use the ordinary OKPKG 1 manifest, hashes and payload. The packer
+These files use the ordinary OAP 1 manifest, hashes and payload. The packer
 requires each store `.desktop` file in this directory to pass the declaration,
 export and picture checks. Older archives may contain freedesktop files or
 malformed declarations. The guest treats each such file as ordinary data.
@@ -179,10 +179,10 @@ The [desktop shell](DESKTOP_SHELL.md) decodes pictures as the desktop user.
 
 ```text
 srv/repo2/
-  INDEX        OKPKGINDEX 1 / arch x86_64 / serial 2 / pkg greet 2.0 store greet-2.0.okpkg <size> <sha256> / end
+  INDEX        OAPINDEX 1 / arch x86_64 / serial 2 / pkg greet 2.0 store greet-2.0.oap <size> <sha256> / end
   INDEX.sig    ed25519 <key id> <signature>
-  greet-1.0.okpkg
-  greet-2.0.okpkg
+  greet-1.0.oap
+  greet-2.0.oap
 ```
 
 - `INDEX.sig` is an Ed25519 signature of the exact `INDEX` bytes. The key id
@@ -197,9 +197,9 @@ srv/repo2/
 - Give each incompatible release track a distinct trusted key. During a
   planned rotation include a second public key for that same track. Serials
   increase per track and architecture, including across key rotation.
-- On the signing host, `python3 tools/okpkg.py keygen --out DIR` creates
+- On the signing host, `python3 tools/oap.py keygen --out DIR` creates
   `signing.key` and `signing.pub`. The host public file is one ASCII line,
-  `okpkg-ed25519-public`, one space, 64 lowercase hex digits and LF.
+  `oap-ed25519-public`, one space, 64 lowercase hex digits and LF.
   Both the verifier's `--pub` and the builder's public key options require
   that tag. Never add it to an unidentified file. The guest still reads
   just the hex digits and LF.
@@ -253,9 +253,9 @@ index, transfer the repository and private catalogue to the signing host,
 then sign and verify there.
 
 ```sh
-python3 tools/okpkg.py index --repo "$REPO" --arch "$ARCH" --serial "$SERIAL"
-python3 tools/okpkg.py sign --repo "$REPO" --key "$KEY/signing.key" --catalogue "$CATALOGUE"
-python3 tools/okpkg.py verify --repo "$REPO" --pub "$KEY/signing.pub"
+python3 tools/oap.py index --repo "$REPO" --arch "$ARCH" --serial "$SERIAL"
+python3 tools/oap.py sign --repo "$REPO" --key "$KEY/signing.key" --catalogue "$CATALOGUE"
+python3 tools/oap.py verify --repo "$REPO" --pub "$KEY/signing.pub"
 ```
 
 Signing checks each package against its producer hash and scans the bytes
@@ -264,7 +264,7 @@ recipe, licence, dependency pins and embedded notice hashes. A standalone
 hash-and-roots record cannot substitute for these records. The signature
 covers INDEX. Transfer the catalogue from
 the trusted producer separately and retain it privately for admission.
-For a standalone repository, `okpkg.py pack --record FILE` writes the hash
+For a standalone repository, `oap.py pack --record FILE` writes the hash
 and roots needed for signing. Repeat `--build-root DIR` for source and build
 directories outside the current directory, staged tree and output directory.
 These minimal records alone cannot supply a product seed.
@@ -366,7 +366,7 @@ A missing or rejected index leaves installed rows usable. The product
 image includes `/etc/pkg/licenses`, one manifest SHA-256 and producer
 licence per line, regenerated from the admitted seed at release checks.
 Only an exact manifest match gets that label. Other packages may
-provide notice paths under `share/licenses/`. OKPKG 1 indexes contain
+provide notice paths under `share/licenses/`. OAP 1 indexes contain
 neither descriptions nor exports. Uncached rows show their indexed
 size and the remaining fields become available after download.
 After verification, downloaded archives are published with mode 0644.
@@ -551,7 +551,7 @@ recorded versions and requires both links to match recorded alternatives
 before cleanup. A pre-commit cut discards the prepared link, or removes
 the first `prev`. Neither direction needs a new inode or data block after
 an ordered cut, even when recovery itself is interrupted.
-New records use a permanent 256-byte OKPKGTXN 2 slot. The first switch
+New records use a permanent 256-byte OAPTXN 2 slot. The first switch
 allocates and publishes it by rename. Subsequent transactions reuse that
 inode and block. The slot is readable by all, since list, search, info and
 verify check it. The byte after the header is either idle (-) or active (+).

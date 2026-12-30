@@ -501,7 +501,7 @@ jobs:
           qemu=qemu-system-x86_64
           if [[ $ARCH == arm32 ]]; then qemu=qemu-system-arm; fi
           source .github/checks.sh
-          suffix=$(python3 -IB tools/okpkg.py extension)
+          suffix=$(python3 -IB tools/oap.py extension)
           for package in build/store/packages/*"$suffix"; do
             start_check "Store $(basename "$package" "$suffix")" python3 -B scripts/test_store_package.py --arch "$ARCH" --qemu "$TOOLCHAIN/bin/$qemu" \
               --kernel "$out/distro/kernel.bin" --rootfs "$out/rootfs.ext4.img" --packages-build "$pkg" \
@@ -636,7 +636,7 @@ jobs:
             --userland_manifest_sha256=$(pin $ports/busybox-x86_64-debug)
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
-          suffix=$(python3 -IB tools/okpkg.py extension)
+          suffix=$(python3 -IB tools/oap.py extension)
           python3 -B scripts/test_python_package.py --arch x86_64 --qemu $TOOLCHAIN/bin/qemu-system-x86_64 \
             --kernel $out/distro/kernel.bin --rootfs $out/rootfs.ext4.img --packages-build $ports/packages-x86_64-debug \
             --package $ports/python-x86_64-debug/packages/python-*"$suffix" --timeout 900 --out $out/python-gate

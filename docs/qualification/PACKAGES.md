@@ -81,11 +81,11 @@ Findings of round 2:
 `tests/tools/test_package_manager.py` (run by `xmake artifact-test`; needs a host C
 compiler) — 19 tests:
 
-- `tools/okpkg.py`: Ed25519 against RFC 8032 tests 1–3 and, when installed,
+- `tools/oap.py`: Ed25519 against RFC 8032 tests 1–3 and, when installed,
   the `cryptography` module; a non-canonical S is refused; package round
   trip; refusals of escaping symlinks, set-id modes, bad names, versions,
   exports and over-long components; version order.
-- `lib/okpkg` in C under ASan and UBSan (`tests/packages/okpkg_cli.c`):
+- `lib/oap` in C under ASan and UBSan (`tests/packages/oap_cli.c`):
   SHA-512 against hashlib at the block boundaries, Ed25519 against the Python
   reference with flipped signature and message bytes and S + L, and the same
   accept/refuse decisions as the reference for 13 malformed packages, 4
@@ -177,7 +177,7 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
   `pkg` runs with umask 0 and gives directories their exact mode at mkdir.
 - musl's printf family pulls the long double conversions, which do not
   link on MIPS64 without the binary128 runtime; the tools format without
-  stdio (`lib/okpkg/src/text.c`).
+  stdio (`lib/oap/src/text.c`).
 
 ## Scope of round 1
 

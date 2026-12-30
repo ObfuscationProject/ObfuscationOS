@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_compositor as wl
-import okpkg
+import oap
 
 
 def package_test(host, out, arch, cc, sources, libs):
@@ -45,7 +45,7 @@ def package_test(host, out, arch, cc, sources, libs):
                 path.parent.mkdir(exist_ok=True)
                 path.write_text("host fixture\n")
         licences = wl.bridge_licences(stage, trees, scratch, softfp)
-        package = okpkg.parse(wl.bridge_package(scratch, arch).read_bytes())
+        package = oap.parse(wl.bridge_package(scratch, arch).read_bytes())
         assert package["exports"] == ["bin/wayland-bridge"] and package["arch"] == arch
         files = {e["path"]: e["data"] for e in package["entries"] if e["kind"] == "file"}
         assert len(files) == 1 + len(wl.STAGED_XKB) + len(licences)

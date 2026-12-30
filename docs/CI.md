@@ -107,7 +107,7 @@ scratch=$(mktemp -d)
 python3 -B scripts/test_store_package.py --arch x86_64 \
   --qemu "$toolchain/bin/qemu-system-x86_64" --kernel "$out/distro/kernel.bin" \
   --rootfs "$out/rootfs.ext4.img" --packages-build build/ports/packages-x86_64-debug \
-  --package build/store/packages/lua-*.okpkg --out "$scratch/lua"
+  --package build/store/packages/lua-*.oap --out "$scratch/lua"
 ```
 
 ## Hosted tool tests

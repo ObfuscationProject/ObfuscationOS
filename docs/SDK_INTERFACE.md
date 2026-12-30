@@ -54,7 +54,7 @@ target. The SDK refuses it with a rebuild instruction.
 
 Use `oksdk check-package FILE --record RECORD` before publication.
 Treat the record as trusted producer input. It cannot authenticate itself
-or prove the history of a bare ELF file. The low-level `tools/okpkg.py`
+or prove the history of a bare ELF file. The low-level `tools/oap.py`
 format tool and the guest have no destination SDK. Release operators must
 still separate incompatible signing tracks. Keep testing older applications
 on the target image, especially ones using experimental C++ or direct UAPI.

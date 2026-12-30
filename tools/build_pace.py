@@ -12,7 +12,7 @@ import tarfile
 from pathlib import Path
 
 import build_libstdcxx
-import okpkg
+import oap
 import package_seed
 import ports
 from build_python import ARCH_CFLAGS, RUNTIME, RUNTIME_ARCHES, Log, new_directory
@@ -234,7 +234,7 @@ class Build:
 def recipe_files():
     return {ROOT / name for name in (
         "tools/build_pace.py", "tools/build_libstdcxx.py", "tools/build_python.py", "tools/build_shared_musl_tests.py",
-        "tools/release_paths.py", "tools/static_elf.py", "tools/ports.py", "tools/package_seed.py", "tools/okpkg.py",
+        "tools/release_paths.py", "tools/static_elf.py", "tools/ports.py", "tools/package_seed.py", "tools/oap.py",
         "tests/musl/shared/cxx_crt.c", "tests/musl/shared/ppc_eabi.c", "ports/cacert/NOTICE",
         "ports/python/runtime.c", "ports/libstdcxx/i386-alltypes.h", "ports/openssl/obfuscation.conf",
         "tests/pace/guest.cpp", "tests/pace/fairness.hpp", "tests/pace/queue_model.cpp")}
@@ -284,7 +284,7 @@ def package(out, sdk, sources, licenses, arch, version, profile, archives, direc
         shutil.copyfile(source, path)
         path.chmod(0o755 if name == "bin/paced" else 0o644)
     (tree / "bin/pace-get").symlink_to("paced")
-    # A compressed byte stream can contain accidental drive paths in OKPKG's text audit.
+    # A compressed byte stream can contain accidental drive paths in OAP's text audit.
     archive = out / "sdk.tar.xz"
     write_sdk(sdk, archive, [out, *directories, *package_seed.profile_roots(profile)])
     encoded = tree / "share/pace/sdk.tar.xz.b64"
@@ -294,13 +294,13 @@ def package(out, sdk, sources, licenses, arch, version, profile, archives, direc
         if directory.is_dir():
             directory.chmod(0o755)
     exports = ["bin/pace-get", "bin/paced"]
-    blob = okpkg.pack("pace", version, arch, "store", tree, exports, "PACE gateway, HTTP client and C++20 libraries")
-    okpkg.admit_bytes("package", blob)
-    path = out / "packages" / okpkg.package_filename("pace", version)
+    blob = oap.pack("pace", version, arch, "store", tree, exports, "PACE gateway, HTTP client and C++20 libraries")
+    oap.admit_bytes("package", blob)
+    path = out / "packages" / oap.package_filename("pace", version)
     path.parent.mkdir()
     path.write_bytes(blob)
     record = package_seed.producer(path, profile, archives, *directories)
-    okpkg.check_producer(path.name, blob, record)
+    oap.check_producer(path.name, blob, record)
     return {"file": path.relative_to(out).as_posix(), "sha256": ports.digest(path), "bytes": len(blob),
             "exports": exports, "producer": record}
 
@@ -346,7 +346,7 @@ def build_package(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    parser.add_argument("--arch", choices=oap.ARCHES, required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     parser.add_argument("--archives", type=Path, action="append", required=True)
     for option in ("shared", "libstdcxx"):

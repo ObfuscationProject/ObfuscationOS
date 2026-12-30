@@ -46,9 +46,9 @@ HOST_FILES = (
     *("lib/image/" + name for name in ("image.h", "internal.h", "inflate.h", "image.c", "probe.c",
                                         "png.c", "inflate.c", "jpeg.c", "gif.c")),
     "tools/app_sdk.py", "tools/app_build.py", "tools/musl_cc.py", "tools/static_elf.py",
-    "tools/okpkg.py", "tools/release_paths.py", "xmake/app.lua", "tests/packages/okpkg_cli.c",
-    "lib/okpkg/include/okpkg/okpkg.h", "lib/okpkg/src/crypto.c", "lib/okpkg/src/format.c",
-    "lib/okpkg/src/text.c", "lib/netproto/include/netproto/netproto.h", "lib/netproto/src/sha256.c",
+    "tools/oap.py", "tools/release_paths.py", "xmake/app.lua", "tests/packages/oap_cli.c",
+    "lib/oap/include/oap/oap.h", "lib/oap/src/crypto.c", "lib/oap/src/format.c",
+    "lib/oap/src/text.c", "lib/netproto/include/netproto/netproto.h", "lib/netproto/src/sha256.c",
     "docs/APPKIT.md", "sdk/appkit.symbols",
     "examples/app-sdk/xmake.lua", "examples/app-sdk/hello.c", "examples/app-sdk/button.c",
     "examples/app-sdk/welcome.c", "examples/app-sdk/sdk-welcome.desktop", "examples/app-sdk/notes.c",
@@ -252,9 +252,9 @@ def main() -> int:
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(root.resolve() / "tools"))
     if args.command == "pkg":
-        import okpkg
-        sys.argv = ["okpkg.py", *args.args]
-        return okpkg.main(sdk)
+        import oap
+        sys.argv = ["oap.py", *args.args]
+        return oap.main(sdk)
     import app_build
     if args.command == "check":
         print(json.dumps(app_build.check(args.program, args.arch), sort_keys=True))

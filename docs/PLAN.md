@@ -475,10 +475,10 @@ Package format and repository, installer and recovery image, update rollback.
 Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, then
 kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
 [qualification/PACKAGES](qualification/PACKAGES.md)):
-- `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
+- `OAP 1` packages (text manifest with per-file SHA-256, then the payload)
   in local repositories whose `INDEX` is Ed25519-signed and carries a serial
-  (replays of older indexes are refused); `tools/okpkg.py` is the host
-  reference and signer, `lib/okpkg` the C parser and verifier.
+  (replays of older indexes are refused); `tools/oap.py` is the host
+  reference and signer, `lib/oap` the C parser and verifier.
 - `pkg` (static musl, `apps/pkg`) unpacks store packages under
   `/var/pkg/store/NAME/VERSION`, switches versions by renaming the `cur`
   symlink inside a recorded transaction, keeps `prev` for `rollback`, and

@@ -197,11 +197,11 @@ int main(void) {
         fields = startup_size.elf(data)
         self.assertGreaterEqual(fields[1], 2)
         self.assertGreater(fields[5], 0)
-        package = startup_size.okpkg.pack("example", "1", "x86_64", "system", self.work, [])
+        package = startup_size.oap.pack("example", "1", "x86_64", "system", self.work, [])
         (self.work / "example.pkg").write_bytes(package)
         output = io.StringIO()
         self.assertEqual(startup_size.part(Path("bin/setupd")), "startup")
-        with patch.object(startup_size.okpkg, "EXTENSION", ".pkg"), contextlib.redirect_stdout(output):
+        with patch.object(startup_size.oap, "EXTENSION", ".pkg"), contextlib.redirect_stdout(output):
             self.assertEqual(startup_size.part(Path("example.pkg")), "archives")
             startup_size.inventory(self.work)
         self.assertIn(f"root total={len(data)+len(package)} ", output.getvalue())

@@ -17,5 +17,5 @@
     "builder": "tools/build_store.py",
     "source_version": "3.5a"
   },
-  "notes": "Upstream release 3.5a is encoded as 3.5-1 for OKPKG. Static ncursesw and libevent core. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
+  "notes": "Upstream release 3.5a is encoded as 3.5-1 for OAP. Static ncursesw and libevent core. Pin from ports4 SHA256SUMS. Verify against upstream before qualification."
 }

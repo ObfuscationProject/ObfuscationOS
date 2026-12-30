@@ -83,7 +83,7 @@ package and architecture, use a fresh journalled rootfs-ext4 built with
 the matching disposable packages build and its test signing key.
 
 ```sh
-suffix=$(python3 -IB tools/okpkg.py extension)
+suffix=$(python3 -IB tools/oap.py extension)
 python3 -B scripts/test_store_package.py --arch x86_64 --qemu QEMU --kernel KERNEL \
     --rootfs ROOTFS --packages-build PACKAGES --package "OUT/packages/sqlite-3.50.4$suffix" \
     --out EVIDENCE
@@ -237,7 +237,7 @@ hashes and replay checks remain necessary. The existing `pkg` and `fetch`
 clients still use HTTP.
 
 For a future static consumer, extract `include/headers.tar` into a private
-include directory (some header names exceed OKPKG's component limit).
+include directory (some header names exceed OAP's component limit).
 Use that include path and `-DMBEDTLS_USER_CONFIG_FILE='"store_config.h"'`.
 Link the matching profile's `libmbedtls.a`, `libmbedx509.a` and
 `libmbedcrypto.a` in that order. The last includes the guest entropy hook.

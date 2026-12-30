@@ -14,9 +14,9 @@ The output is the okcrt rescue tree plus:
   bin/mke2fs, bin/e2fsck           the guest e2fsprogs port (ports/e2fsprogs),
                                    with --e2fsprogs-build: `pkg format /disk/NAME`
   srv/recovery/                    the signed recovery repository:
-      base-<version>.okpkg         system package: the rescue tree with pkg
+      base-<version>.oap         system package: the rescue tree with pkg
                                    and the key (what the installer lays down)
-      greet-<version>.okpkg        the gate's store packages
+      greet-<version>.oap        the gate's store packages
       INDEX, INDEX.sig             serial 1, signed with the packages build key
 
 The installed system is therefore the rescue tree's okcrt root plus the
@@ -35,7 +35,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 from build_packages import admit  # noqa: E402
 from stage_rootfs import copy_admitted  # noqa: E402
 
@@ -107,8 +107,8 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
     manifest = admit(build, pin, arch, mode)
     if manifest["key"]["source"] != "generated":
         raise ValueError("recovery requires disposable gate fixtures")
-    secret = okpkg.read_secret(build / "key/signing.key")
-    if okpkg.public_key(secret).hex() != manifest["key"]["public"]:
+    secret = oap.read_secret(build / "key/signing.key")
+    if oap.public_key(secret).hex() != manifest["key"]["public"]:
         raise ValueError("the packages build signing key differs from its trusted key")
     if out.exists() or out.is_symlink():
         shutil.rmtree(out)
@@ -116,7 +116,7 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
         base_tree = Path(temporary) / "base"
         copy_tree(rescue, base_tree)
         add_package_manager(base_tree, build, manifest)
-        base = okpkg.pack(BASE_NAME, BASE_VERSION, arch, "system", base_tree, [],
+        base = oap.pack(BASE_NAME, BASE_VERSION, arch, "system", base_tree, [],
                           "ObfuscationOS base system (okcrt root and the package manager)")
     copy_tree(rescue, out)
     add_package_manager(out, build, manifest)
@@ -128,18 +128,18 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
     repo = out / "srv/recovery"
-    (repo / okpkg.package_filename(BASE_NAME, BASE_VERSION)).write_bytes(base)
+    (repo / oap.package_filename(BASE_NAME, BASE_VERSION)).write_bytes(base)
     for name, info in sorted(manifest["packages"].items()):
-        package = build / "packages" / (name + okpkg.EXTENSION)
-        if okpkg.parse(package.read_bytes())["layout"] != "store":
+        package = build / "packages" / (name + oap.EXTENSION)
+        if oap.parse(package.read_bytes())["layout"] != "store":
             raise ValueError(f"{name}: the gate packages are store packages")
         from musl_source import digest
         if digest(package) != info["sha256"]:
             raise ValueError(f"{name}: package differs from the packages build manifest")
         copy_admitted(build, {"files": {f"packages/{package.name}": info["sha256"]}},
                       f"packages/{package.name}", repo / package.name, 0o644)
-    result = okpkg.write_index(repo, arch, SERIAL, secret)
-    okpkg.verify_repo(repo, okpkg.public_key(secret))
+    result = oap.write_index(repo, arch, SERIAL, secret)
+    oap.verify_repo(repo, oap.public_key(secret))
     for path in repo.iterdir():
         path.chmod(0o644)
     return {"base_bytes": len(base), "index_sha256": result["index_sha256"], "key_id": result["key_id"]}
@@ -147,7 +147,7 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    parser.add_argument("--arch", choices=oap.ARCHES, required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     parser.add_argument("--packages-build", type=Path, required=True)
     parser.add_argument("--packages-manifest-sha256", required=True)

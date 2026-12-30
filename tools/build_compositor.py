@@ -441,7 +441,7 @@ def bridge_inputs() -> dict:
     files = [*BRIDGE, *BRIDGE_HEADERS, *BRIDGE_NOTICES.values(), *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             ROOT / "tools/kernel_sdk.py", ROOT / "tools/okpkg.py", ROOT / "tools/package_seed.py"]
+             ROOT / "tools/kernel_sdk.py", ROOT / "tools/oap.py", ROOT / "tools/package_seed.py"]
     return ports.target_inputs(ports.source_hashes(files, PORT_NAMES))
 
 
@@ -482,19 +482,19 @@ def bridge_files(arch: str) -> set[str]:
 
 
 def bridge_package(out: Path, arch: str) -> Path:
-    import okpkg
+    import oap
     root = out / "stage"
     expected = bridge_files(arch)
     for entry in root.rglob("*"):
         if entry.is_symlink() or (not entry.is_dir() and entry.relative_to(root).as_posix() not in expected):
             raise ValueError(f"unexpected bridge package entry: {entry}")
         entry.chmod(0o755 if entry.is_dir() or entry == root / "bin/wayland-bridge" else 0o644)
-    blob = okpkg.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
+    blob = oap.pack("wayland-bridge", "1.0", arch, "store", root, ["bin/wayland-bridge"],
                       "Wayland support for native window sessions")
-    info = okpkg.parse(blob)
+    info = oap.parse(blob)
     if {e["path"] for e in info["entries"] if e["kind"] == "file" and e["data"].strip()} != expected:
         raise ValueError("incomplete bridge package")
-    package = out / okpkg.package_filename("wayland-bridge", "1.0")
+    package = out / oap.package_filename("wayland-bridge", "1.0")
     package.write_bytes(blob)
     return package
 

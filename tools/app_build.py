@@ -10,7 +10,7 @@ import tempfile
 
 import app_sdk
 import musl_cc
-import okpkg
+import oap
 from static_elf import inspect_static_elf
 
 SOURCE_DATE_EPOCH = 1708128000
@@ -162,8 +162,8 @@ def run(root: Path, sdk: dict, args) -> None:
         (out / "driver.json").write_bytes(app_sdk.encoded({**driver, "cxx": sdk["cxx"]}))
         return
     name, version = args.name, args.version
-    okpkg.check_identity(name, version, sdk["arch"], "store")
-    filename = okpkg.package_filename(name, version)
+    oap.check_identity(name, version, sdk["arch"], "store")
+    filename = oap.package_filename(name, version)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
         stage = work / "stage"
@@ -181,11 +181,11 @@ def run(root: Path, sdk: dict, args) -> None:
             entry = directory / launcher.name
             entry.write_bytes(launcher.read_bytes())
             entry.chmod(0o644)
-        blob = okpkg.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
-        okpkg.admit_bytes("package", blob)
-        record = okpkg.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
+        blob = oap.pack(name, version, sdk["arch"], "store", stage, ["bin/" + name])
+        oap.admit_bytes("package", blob)
+        record = oap.producer_record(blob, [root, tools, Path.cwd(), out, *source_dirs])
         record["app_sdk"] = app_sdk.package_target(sdk)
-        okpkg.check_producer(filename, blob, record)
+        oap.check_producer(filename, blob, record)
         publish(out, filename, blob, record, {stage / "bin" / name: out / "bin" / name})
     print(f"{filename} {record['sha256']}")
 
@@ -199,11 +199,11 @@ def publish(out: Path, filename: str, blob: bytes, record: dict, products: dict[
         work = Path(temp)
         (work / "record").write_bytes(app_sdk.encoded(record))
         (work / "package").write_bytes(blob)
-        with okpkg.repository_lock(repo):
+        with oap.repository_lock(repo):
             if (repo / "INDEX").exists() or (repo / "INDEX.sig").exists():
                 raise ValueError("cannot publish into an indexed repository")
             if package.exists():
-                old, new = okpkg.parse(package.read_bytes()), okpkg.parse(blob)
+                old, new = oap.parse(package.read_bytes()), oap.parse(blob)
                 if any(old[k] != new[k] for k in ("name", "version", "arch", "layout")):
                     raise ValueError(f"package identity collision: {filename}")
             changes = [*products.items(), (work / "record", records / (filename + ".json")),

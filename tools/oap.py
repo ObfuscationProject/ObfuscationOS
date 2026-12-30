@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """ObfuscationOS package format (decision 0005, docs/PACKAGES.md): host side.
 
-  okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
-  okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
+  oap.py keygen  --out DIR                         new Ed25519 signing key pair
+  oap.py pack    --name N --version V --arch A --layout store|system --root DIR
                    [--export PATH]... [--summary TEXT] --out FILE
                    [--record FILE [--build-root DIR]...]
-  okpkg.py index   --repo DIR --arch A --serial N   write unsigned INDEX
-  okpkg.py sign    --repo DIR --key FILE --catalogue FILE   recheck and sign INDEX separately
-  okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
-  okpkg.py inspect FILE                              print the manifest
-  okpkg.py extension                                 print the archive suffix
+  oap.py index   --repo DIR --arch A --serial N   write unsigned INDEX
+  oap.py sign    --repo DIR --key FILE --catalogue FILE   recheck and sign INDEX separately
+  oap.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
+  oap.py inspect FILE                              print the manifest
+  oap.py extension                                 print the archive suffix
 
 A package is the format line, `manifest <length>\\n`, the manifest text and the
 file payloads in manifest order. The repository index lists every package
@@ -44,15 +44,15 @@ if __name__ == "__main__":
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-_header = Path(__file__).resolve().parents[1] / "lib/okpkg/include/okpkg/okpkg.h"
-_format = dict(re.findall(r'^#define OKPKG_(\w+) "([^"]+)"$', _header.read_text(), re.M))
+_header = Path(__file__).resolve().parents[1] / "lib/oap/include/oap/oap.h"
+_format = dict(re.findall(r'^#define OAP_(\w+) "([^"]+)"$', _header.read_text(), re.M))
 FORMAT = int(_format["FORMAT_VERSION"])
 EXTENSION = _format["EXTENSION"]
 FORMAT_NAME = _format["FORMAT_NAME"]
 MAGIC = f"{FORMAT_NAME} {FORMAT}\n".encode("ascii")
 INDEX_MAGIC = f"{FORMAT_NAME}INDEX {FORMAT}"
 LAYOUTS = ("store", "system")
-# OKPKG 1 limits mirror lib/okpkg/include/okpkg/okpkg.h.
+# OAP 1 limits mirror lib/oap/include/oap/oap.h.
 COMPONENT_MAX = 31
 PATH_MAX = 200
 NAME = re.compile(r"[a-z0-9][a-z0-9+_-]{0,23}")
@@ -70,14 +70,14 @@ ROWS_MAX = 128
 @functools.cache
 def hosted_parser(launchers: bool = False) -> Path:
     root = Path(__file__).resolve().parents[1]
-    work = tempfile.TemporaryDirectory(prefix="okpkg-parser-")
+    work = tempfile.TemporaryDirectory(prefix="oap-parser-")
     atexit.register(work.cleanup)
-    cli = Path(work.name) / "okpkg"
-    images = ["-DOKPKG_HOST_ICONS", *[root / "lib/image" / (name + ".c") for name in
+    cli = Path(work.name) / "oap"
+    images = ["-DOAP_HOST_ICONS", *[root / "lib/image" / (name + ".c") for name in
               ("image", "probe", "png", "inflate", "jpeg", "gif")]] if launchers else []
-    subprocess.run(["cc", "-std=c11", *images, "-I", root / "lib/okpkg/include", "-I", root / "lib/netproto/include",
-                    *sorted((root / "lib/okpkg/src").glob("*.c")), root / "lib/netproto/src/sha256.c",
-                    root / "tests/packages/okpkg_cli.c", "-o", cli], check=True)
+    subprocess.run(["cc", "-std=c11", *images, "-I", root / "lib/oap/include", "-I", root / "lib/netproto/include",
+                    *sorted((root / "lib/oap/src").glob("*.c")), root / "lib/netproto/src/sha256.c",
+                    root / "tests/packages/oap_cli.c", "-o", cli], check=True)
     return cli
 
 
@@ -517,18 +517,18 @@ def signature_text(secret: bytes, message: bytes) -> str:
 def read_secret(path: Path) -> bytes:
     text = path.read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{64}", text):
-        raise ValueError(f"not an okpkg signing key: {path}")
+        raise ValueError(f"not an OAP signing key: {path}")
     return bytes.fromhex(text)
 
 
 def public_text(public: bytes) -> str:
-    return f"okpkg-ed25519-public {public.hex()}\n"
+    return f"oap-ed25519-public {public.hex()}\n"
 
 
 def read_public(path: Path) -> bytes:
-    match = re.fullmatch(rb"okpkg-ed25519-public ([0-9a-f]{64})\n", path.read_bytes())
+    match = re.fullmatch(rb"oap-ed25519-public ([0-9a-f]{64})\n", path.read_bytes())
     if not match:
-        raise ValueError(f"not a tagged okpkg public key: {path}")
+        raise ValueError(f"not a tagged oap public key: {path}")
     return bytes.fromhex(match[1].decode())
 
 
@@ -652,7 +652,7 @@ def main(sdk: dict | None = None) -> int:
             print(EXTENSION)
         elif args.command == "keygen":
             public = keygen(args.out)
-            print(f"[okpkg] key {key_id(public)} SHA-256 {hashlib.sha256(public).hexdigest()}: {args.out}")
+            print(f"[oap] key {key_id(public)} SHA-256 {hashlib.sha256(public).hexdigest()}: {args.out}")
         elif args.command == "pack":
             if sdk is not None and sdk["arch"] != args.arch:
                 raise ValueError("The package architecture differs from the application SDK.")
@@ -670,21 +670,21 @@ def main(sdk: dict | None = None) -> int:
                     json.dump(record, file, indent=2)
             with args.out.open("xb") as file:
                 file.write(blob)
-            print(f"[okpkg] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
+            print(f"[oap] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
         elif args.command == "index":
             unsigned_index(args.repo, args.arch, args.serial)
         elif args.command == "sign":
             sign_index(args.repo, args.key, args.catalogue, sdk=sdk)
         elif args.command == "verify":
             rows = verify_repo(args.repo, read_public(args.pub))
-            print(f"[okpkg] {len(rows)} packages verified")
+            print(f"[oap] {len(rows)} packages verified")
         else:
             info = parse(args.package.read_bytes())
             print(f"{info['name']} {info['version']} {info['arch']} {info['layout']}")
             for entry in info["entries"]:
                 print(f"  {entry['kind']} {entry['path']}")
     except (ValueError, OSError) as error:
-        print(f"okpkg: {error}", file=sys.stderr)
+        print(f"oap: {error}", file=sys.stderr)
         return 1
     return 0
 

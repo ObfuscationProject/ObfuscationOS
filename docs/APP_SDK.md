@@ -287,7 +287,7 @@ rebuild. See [decision 0012](decisions/0012-application-sdk.md).
 | Desktop | `<gui/gui.h>` for windows, drawing, text and widgets, `<gui/find.h>` for searching and `<gui/theme.h>` for colours and sizes. The rule enables `OK_GUI_NATIVE` and `OK_GUI_SERVER_FRAME`. |
 | Images | `<image/image.h>` for the desktop decoder in `libokgui.a`. Keep input bytes until `image_free`. Use `<image/png_encode.h>` and `png_encode` in `libimage.a`. The caller frees the returned buffer. The stride counts pixels. |
 | Window protocol | `<ok/uapi/window.h>` for the program role and `<ok/uapi/input.h>` for key and button codes. Prefer the toolkit. Direct record access is provisional and bound to the recorded window version. |
-| Packages | OKPKG 1 store layout, the host `pkg` subcommands and private producer records. The guest accepts signed repository indexes using keys it already trusts. |
+| Packages | OAP 1 store layout, the host `pkg` subcommands and private producer records. The guest accepts signed repository indexes using keys it already trusts. |
 
 AppKit loads fonts automatically. With low-level okgui, open UI fonts with `gui_open_ui_fonts(NULL, OK_THEME_FONT_UI)`. At runtime
 `GUI_FONT_DIR` is `/usr/share/fonts/okgui`. The UI uses

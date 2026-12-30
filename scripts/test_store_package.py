@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 
 import build_store  # noqa: E402
-import okpkg  # noqa: E402
+import oap  # noqa: E402
 from test_durable_ext4 import debugfs, fsck  # noqa: E402
 from test_packages import Guest, PROMPT  # noqa: E402
 from test_python_package import DISK_BYTES, add_files  # noqa: E402
@@ -212,18 +212,18 @@ CHECKS = {"git": (git, ["bin/git"]), "curl": (curl, ["bin/curl"]), "tmux": (tmux
 
 
 def admit(path, arch):
-    info = okpkg.parse(path.read_bytes())
+    info = oap.parse(path.read_bytes())
     name = info["name"]
     if (info["arch"] != arch or info["layout"] != "store" or name not in CHECKS
             or (name in build_store.RECIPES and arch not in build_store.RECIPES[name].offered)
-            or info["exports"] != CHECKS[name][1] or path.name != okpkg.package_filename(name, info["version"])):
+            or info["exports"] != CHECKS[name][1] or path.name != oap.package_filename(name, info["version"])):
         raise ValueError("wrong store package, architecture, exports or filename")
     return info
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    parser.add_argument("--arch", choices=oap.ARCHES, required=True)
     for option in ("qemu", "kernel", "rootfs", "packages-build", "package", "out"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=600)
@@ -241,7 +241,7 @@ def main():
         subprocess.run(["resize2fs", str(disk)], check=True, capture_output=True)
         repo.mkdir()
         shutil.copyfile(args.package, repo / args.package.name)
-        okpkg.write_index(repo, args.arch, 1, okpkg.read_secret(args.packages_build / "key/signing.key"))
+        oap.write_index(repo, args.arch, 1, oap.read_secret(args.packages_build / "key/signing.key"))
         files = {f"/srv/store/{p.name}": p for p in sorted(repo.iterdir())}
         if name in ("curl", "less", "make", "htop"):
             files["/srv/store-peer"] = store_peer(args.packages_build, args.arch)

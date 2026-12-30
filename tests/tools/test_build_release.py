@@ -222,8 +222,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({name for name, mode in modes.items() if mode != 0o644}, {"start.sh"})
         self.assertEqual({name.split("/")[1] for name in files if "/" in name},
                          {"ObfuscationOS", "wlroots", "packages", *self.records})
-        self.assertIn(b"greet-2.0.okpkg", files["SOURCES.txt"])
-        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.okpkg.txt"])
+        self.assertIn(b"greet-2.0.oap", files["SOURCES.txt"])
+        self.assertIn((ROOT / "LICENSE").read_bytes(), files["LICENSES/packages/greet-1.0.oap.txt"])
         self.assertIn(BUILD_ROOT, json.loads(self.record.read_bytes())["local"]["paths"])
         self.assertNotIn(b"build_roots", files["BUILD.json"])
         self.assertNotIn(BUILD_ROOT.encode(), files["BUILD.json"])
@@ -441,13 +441,13 @@ class ReleaseTests(unittest.TestCase):
         files = {"share/licenses/python/" + leaf: notices[name] for name, leaf in package_seed.PYTHON_NOTICES.items()}
         version = descriptors["python"]["version"]
         repo = build_repo(self.base / "python", bytes(range(32)), 1, {version: {"files": files}}, "python")
-        package = repo / f"python-{version}.okpkg"
+        package = repo / f"python-{version}.oap"
         item = producer(package, "python", "zlib")
         record = json.loads(self.record.read_bytes())
         seed = record["seed"]
         catalogue = seed["sources"]["catalogue"]
         catalogue["packages"] = {package.name: item}
-        seed.update(package_seed.inspect(repo, [package_seed.okpkg.public_key(bytes(range(32))).hex()],
+        seed.update(package_seed.inspect(repo, [package_seed.oap.public_key(bytes(range(32))).hex()],
                                          "x86_64", catalogue))
         seed.pop("build_roots")
         seed["catalogue_sha256"] = release.sha(release.encoded(seed["sources"]["catalogue"]))
@@ -511,7 +511,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_catalogue_cannot_drop_a_package_with_shared_sources(self):
         record = json.loads(self.record.read_bytes())
-        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.okpkg"]
+        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.oap"]
         self.record.write_text(json.dumps(record))
         with self.assertRaisesRegex(SystemExit, "source inventory"):
             self.package()

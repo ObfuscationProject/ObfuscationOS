@@ -15,7 +15,7 @@ import build_desktop
 import kernel_sdk
 import musl_cc
 import musl_source
-import okpkg
+import oap
 import ports
 import sdk_contract
 import sdk_cross
@@ -262,7 +262,7 @@ def produce(args, root: Path) -> dict:
                                      "license": "LGPL-2.1-or-later with linked-executable permission and " +
                                                 components["libgcc"]["license"]}
     record = {"name": "ObfuscationOS-app-sdk", "schema": 1, "interface": app_sdk.INTERFACE, "arch": arch, "mode": mode,
-            "target_release": VERSION, "backend": "native", "driver": settings, "cxx": cxx, "package_format": okpkg.FORMAT,
+            "target_release": VERSION, "backend": "native", "driver": settings, "cxx": cxx, "package_format": oap.FORMAT,
             "components": components, "kernel_sdk": {"version": kernel["kernel_version"], "abi": kernel["abi_version"],
                 "sha256": kernel_pin, "window_version": kernel_sdk.WINDOW_VERSION},
             "toolchain": {"triple": tools["triple"], "version": tools["version"], "linux_target": tools["linux_target"],
