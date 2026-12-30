@@ -425,6 +425,48 @@ class ProfileTests(unittest.TestCase):
             source = sdk_port.unpack(dict(port, source_dir="sqlite-autoconf-3500400"), root, work)
             self.assertEqual((source / "test").read_bytes(), bundle.read_bytes())
 
+    def test_recipe_links_and_local_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / "README.md", "text")
+            (root / "README").symlink_to("README.md")
+            archive = root / "sample.tar"
+            with tarfile.open(archive, "w") as stream:
+                for name in ("README.md", "README"):
+                    stream.add(root / name, arcname="sample-1/" + name)
+            port = dict(name="sample", version="1", archive=archive.name, sha256=app_sdk.digest(archive))
+            for skip, error in (([], "archive member"), (["sample-1/README", "sample-1/other"], "no such symlink")):
+                work = root / f"refused{len(skip)}"
+                work.mkdir()
+                with self.assertRaisesRegex(ValueError, error):
+                    sdk_port.unpack(dict(port, skip_symlinks=skip), root, work)
+            work = root / "work"
+            work.mkdir()
+            tree = sdk_port.unpack(dict(port, skip_symlinks=["sample-1/README"]), root, work)
+            self.assertEqual([path.name for path in tree.iterdir()], ["README.md"])
+
+            sdk = dict(toolchain=dict(linux_target="x86_64-linux-musl"), mode="debug", cxx=None)
+            builder = sdk_port.Builder(root, sdk, {}, work)
+            write(root / app_sdk.USR / "share/licenses/musl/COPYRIGHT", "notice")
+            project = dict(name="demo", version="1", exports=["demo"], system="recipe", summary="sample")
+            files = {"bin/demo": root / "README.md", "libexec/helper": root / "README.md", "libexec/again": "helper"}
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                self.assertEqual(builder.local("README.md"), (root / "README.md").resolve())
+                self.assertEqual(builder.inputs, {"README.md": app_sdk.digest(root / "README.md")})
+                for name in ("README", "missing", str(root / "README.md")):
+                    with self.assertRaisesRegex(ValueError, "local file"):
+                        builder.local(name)
+                blob = sdk_project.pack(root, project, "x86_64", files, root / "stage")
+                with self.assertRaisesRegex(ValueError, "stay inside"):
+                    sdk_project.pack(root, project, "x86_64", {**files, "libexec/out": "../../x"}, root / "outside")
+            finally:
+                os.chdir(previous)
+            entries = {entry["path"]: entry for entry in oap.parse(blob)["entries"]}
+            self.assertEqual(entries["libexec/helper"]["mode"], 0o755)
+            self.assertEqual(entries["libexec/again"]["target"], "helper")
+
     def test_asset_enumeration_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
