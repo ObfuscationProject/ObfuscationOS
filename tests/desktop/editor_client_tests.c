@@ -811,7 +811,11 @@ int main(int argc, char** argv)
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     char path[] = "./editor-XXXXXX";
     int fd = mkstemp(path);
-    assert(fd >= 0 && !ftruncate(fd, EDITOR_MAX_DOCUMENT));
+    char* text = malloc(EDITOR_MAX_DOCUMENT);
+    assert(fd >= 0 && text);
+    memset(text, 'a', EDITOR_MAX_DOCUMENT);
+    assert(write(fd, text, EDITOR_MAX_DOCUMENT) == EDITOR_MAX_DOCUMENT);
+    free(text);
     app.ed.io.context = &app.ed;
     app.ed.io.load = real_load;
     editor_open(&app.ed, path);
