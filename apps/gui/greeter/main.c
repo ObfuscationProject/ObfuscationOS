@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include "../../lib/startup.h"
 #include "../installer/setup.h"
+#include "../local_clock.h"
 #include "greeter.h"
 #include "shell.h"
 
@@ -40,6 +41,7 @@
 struct greeter
 {
     gr_app app;
+    struct gui_clock clock;
     struct setup first;
     int live;
     gui_shell* shell;
@@ -205,7 +207,10 @@ static void tick(void* user)
     }
     time_t now = time(NULL);
     struct tm local;
-    localtime_r(&now, &local);
+    if (!gui_local_time(&g->clock, now, &local))
+    {
+        local = (struct tm){0};
+    }
     start_watch(g);
     struct tm old = g->app.now;
     int clock_changed = old.tm_min != local.tm_min || old.tm_hour != local.tm_hour || old.tm_mday != local.tm_mday

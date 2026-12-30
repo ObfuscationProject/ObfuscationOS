@@ -79,12 +79,12 @@ class StageRootfsModeTests(unittest.TestCase):
         for name in ('services.conf', 'services-login.conf'):
             self.assertNotIn(b'mountctl', (ROOT / 'config' / name).read_bytes())
 
-    def test_desktop_follows_runtime_zone(self):
+    def test_desktop_follows_system_zone(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
             (out / "etc").mkdir()
             stage.stage_desktop_session(out, ROOT, None)
-            self.assertEqual(os.readlink(out / "etc/localtime"), "../run/timed.zone")
+            self.assertEqual(os.readlink(out / "etc/localtime"), "okgui/localtime")
 
     def test_exact_guest_modes_ignore_host_umask_sgid_and_source_special_bits(self):
         with tempfile.TemporaryDirectory() as directory:

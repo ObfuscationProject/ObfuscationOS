@@ -226,11 +226,18 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
             copy_admitted(build, builds[name], relative, target, 0o644)
 
 
+def stage_time_zone(out: Path) -> None:
+    """Musl's default path. The target appears on setup or the first change."""
+    (out / "etc/okgui").mkdir(exist_ok=True)
+    (out / "etc/okgui").chmod(0o755)
+    (out / "etc/localtime").symlink_to("okgui/localtime")
+
+
 def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
     """The graphical service graph's device policy, and with a stand-in the
     programs scripts/test_desktop_services.py runs in the session's place."""
     if not stand_in:
-        (out / "etc/localtime").symlink_to("../run/timed.zone")
+        stage_time_zone(out)
     policy = out / "etc/devd.conf"
     policy.write_bytes((project / "config/devd-desktop.conf").read_bytes())
     policy.chmod(0o644)
@@ -660,6 +667,9 @@ def main() -> int:
         stage_desktop(out, args, desktop)
     if args.desktop_session:
         stage_desktop_session(out, project, stand_in)
+    elif userland or shared_musl or packages or net_services:
+        # The minimal okcrt boot archive cannot encode symbolic links.
+        stage_time_zone(out)
     if shared_musl:
         from build_shared_musl_tests import stage as stage_shared_musl
         stage_shared_musl(args.shared_musl_build, shared_musl, out)

@@ -161,7 +161,7 @@ ENTRIES = ROOT / "apps/gui/entries"
 NAMES = ROOT / "apps/gui/names/names.tsv"
 HEADERS = [*startup_flags.INPUTS, ROOT / "apps/gui/media.h", ROOT / "apps/gui/desktop/media_actions.h", ROOT / "lib/gui/appkit.h", ROOT / "lib/gui/appkit.hpp", ROOT / "lib/gui/controls.h",
            ROOT / "lib/gui/kit_internal.h", ROOT / "apps/about/content.h",
-           ROOT / "apps/time/zone.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
+           ROOT / "apps/time/zone.h", ROOT / "apps/time/zone_read.h", ROOT / "apps/gui/local_clock.h", ROOT / "lib/gui/seat_options.h", ROOT / "lib/gui/notify.h", ROOT / "apps/gui/control.h",
            ROOT / "apps/gui/desktop/inbox.h", ROOT / "apps/gui/desktop/notification_service.h",
            ROOT / "apps/gui/settings/pages.h", ROOT / "apps/gui/settings/system.h",
            ROOT / "apps/gui/taskmgr/history.h", ROOT / "apps/gui/taskmgr/services.h",

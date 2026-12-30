@@ -52,7 +52,8 @@ password. Keep private files off it.
 1. **Installer** opens automatically. If you close it, open **Desktop**
    at the top left and select **Installer**.
 2. Pick a language and keyboard. Test the keys with ordinary text.
-   The box shows every character.
+   The box shows every character. Choose a time zone for the live system.
+   Type the first letters of a city or use the arrows.
 3. Check the name, model and size of the destination. Selecting a whole
    disk replaces all its partitions. Allow at least 130 MiB for this.
    **Empty** means an existing Linux partition filled with zeroes.
@@ -150,6 +151,19 @@ shortcuts. The end of Help lists the current bindings.
 - **Logs**, **Task Manager** and **About** help identify problems.
   **Settings** changes the desktop. Reopen programs after a language
   change. This guide uses the plain program names.
+
+## Change the time zone
+
+Open **Settings → System → Date and time**. Search for a city in English
+or Chinese and choose a row. Give the administrator password and choose
+**Apply**. This saves the zone for everyone. The listed cities follow
+2026 rules. To use a fixed offset, enter minutes east of UTC instead.
+For example, enter `330` for UTC+05:30. Fixed offsets have no summer time.
+
+New Terminal commands follow the system unless you set `TZ` yourself.
+Some programs already running may need to be restarted.
+For example, `export TZ=UTC0` keeps that shell on UTC. Run `unset TZ`
+to follow the system again.
 
 ## Connect to a network
 
@@ -308,7 +322,7 @@ Wait for shutdown. Closing the QEMU window cuts power.
 | Only `root` appears after an interrupted setup | Choose **Create account** if offered. Use the existing root password twice. For a pending account change see [account recovery](native-users.md#login-and-session-entry). |
 | Setup stopped | Resume with the same name and password. For an unfinished disk installation see [installer recovery](INSTALLING.md#if-something-goes-wrong). |
 | No network | Check the launcher for an offline message. Wait for DHCP. Check **Status** and try `ip addr` and `ip route` in Terminal if installed. |
-| Wrong time | Check **Settings → System → Date and time**. **Sync now** needs a configured time server. With a reachable server use `admin sntp SERVER`. The initial clock can be wrong on ppc and loongarch64. A manual time zone lasts until reboot. Programs may still use the first-start zone. |
+| Wrong time | Check **Settings → System → Date and time**. **Sync now** needs a configured time server. With a reachable server use `admin sntp SERVER`. The initial clock can be wrong on ppc and loongarch64. See [Change the time zone](#change-the-time-zone). |
 | No sound | The release launcher starts without a sound device. On a native build with playback, check **Settings → Sound** and try **Test sound**. |
 | An app hangs or closes | Let saves finish. Check the name in **Task Manager** before **End task**. Use **Force end** only if you can lose the work. After a crash try **Open again** and check the saved file. |
 | A stick is missing or busy | Check boot attachment and format. Close programs using the drive. Refresh Disks. If unmount fails, keep the drive connected. |

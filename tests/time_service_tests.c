@@ -96,6 +96,11 @@ static inline int sync_unlink(const char* path)
 
 static int t_open(const char* name, int flags, ...)
 {
+    if (!strcmp(name, "/etc/okgui"))
+    {
+        errno = ENOENT;
+        return -1;
+    }
     if (!strcmp(name, "/run/timed.sync"))
     {
         assert(flags == (O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
@@ -718,6 +723,7 @@ static void parser_tests(void)
     const char* valid[] = {
         "OKT1 ZONE -720\n",
         "OKT1 ZONE 840\n",
+        "OKT1 ZONE @3\n",
         "OKT1 SYNC\n",
         "OKT1 STATUS\n",
         "OKT1 SET 0 0\n",
@@ -738,6 +744,8 @@ static void parser_tests(void)
     const char* bad[] = {
         "OKT1 ZONE -721\n",
         "OKT1 ZONE 841\n",
+        "OKT1 ZONE @99\n",
+        "OKT1 ZONE @03\n",
         "OKT1 ZONE 20x\n",
         "OKT1 SYNC 1\n",
         "OKT1 STATUS\r\n",
@@ -1386,10 +1394,12 @@ static void configuration_tests(void)
     stale.configure = apply_change;
     assert(!step(&stale, 101) && !configured && stale.client.fd < 0);
     finish(&stale);
-    for (int user = 1; user >= 0; --user)
+    for (int pass = 0; pass < 4; ++pass)
     {
+        int user = !(pass % 2);
+        configured = 0;
         struct ts_server server;
-        start(&server, "OKT1 ZONE -720\n");
+        start(&server, pass < 2 ? "OKT1 ZONE -720\n" : "OKT1 ZONE @3\n");
         peer_uid = user;
         server.configure = apply_change;
         assert(!step(&server, 101) && !step(&server, 102));
@@ -1402,9 +1412,15 @@ static void configuration_tests(void)
 int main(void)
 {
     unsigned char zone[TS_ZONE_SIZE];
-    assert(!ts_zone_encode(-210, zone) && !memcmp(zone, "TZif", 4) && !strcmp((char*)zone + 50, "-0330"));
+    assert(
+        ts_zone_encode((struct ts_zone){-1, -210}, zone) && !memcmp(zone, "TZif", 4)
+        && !strcmp((char*)zone + 50, "-0330")
+    );
     assert(!memcmp(zone + 44, "\xff\xff\xce\xc8", 4));
-    assert(!ts_zone_encode(840, zone) && !strcmp((char*)zone + 50, "+1400") && ts_zone_encode(841, zone) < 0);
+    assert(
+        ts_zone_encode((struct ts_zone){-1, 840}, zone) && !strcmp((char*)zone + 50, "+1400")
+        && !ts_zone_encode((struct ts_zone){-1, 841}, zone)
+    );
     configuration_tests();
     parser_tests();
     dispatch_tests();

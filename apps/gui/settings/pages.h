@@ -1,6 +1,9 @@
 /* The system pages share a pair of choices and a bounded set of fields. */
 #ifndef OK_PREFS_PAGES_H
 #define OK_PREFS_PAGES_H
+#include "../../time/zone.h"
+
+#include <strings.h>
 
 static const char* page_title(const prefs_app* app, enum prefs_page page)
 {
@@ -31,6 +34,93 @@ static void pair(gui_widget* choice, const char* a, const char* b, const char* c
     choice->visible = 1;
 }
 
+/* The entry filters the bilingual list. A signed minute count remains
+ * available for fixed-offset clocks and never selects a city. */
+static int city_match(const struct ts_city* city, const char* query)
+{
+    size_t n = strlen(query);
+    for (const char* p = city->en; *p; ++p)
+    {
+        if (!strncasecmp(p, query, n))
+        {
+            return 1;
+        }
+    }
+    return strstr(city->zh, query) != NULL;
+}
+
+static void city_list(prefs_app* app)
+{
+    gui_widget* list = app->pages;
+    gui_list_clear(list);
+    const char* query = app->value->text;
+    snprintf(app->city_query, sizeof(app->city_query), "%s", query);
+    list->visible = 0;
+    if (strlen(query) >= sizeof(app->city_query))
+    {
+        return;
+    }
+    int selected = 0;
+    for (int i = 0; i < TS_CITY_COUNT; ++i)
+    {
+        if (city_match(&ts_cities[i], query))
+        {
+            char label[96];
+            snprintf(label, sizeof(label), "%s   %s", ts_cities[i].en, ts_cities[i].zh);
+            if (gui_list_add(list, label))
+            {
+                gui_list_clear(list);
+                return;
+            }
+            app->city_rows[list->item_count - 1] = i;
+            if (i == app->info.first)
+            {
+                selected = list->item_count - 1;
+            }
+        }
+    }
+    list->visible = list->item_count > 0;
+    gui_list_restore(list, selected, selected);
+}
+
+void prefs_filter_cities(prefs_app* app)
+{
+    if (app->page == PREFS_TIME && app->value->visible && strcmp(app->city_query, app->value->text))
+    {
+        city_list(app);
+    }
+}
+
+int prefs_refresh_time(prefs_app* app)
+{
+    if (app->page != PREFS_TIME || app->waiting || !app->io.inspect)
+    {
+        return 0;
+    }
+    prefs_info next = {0};
+    app->io.inspect(PREFS_TIME, &next);
+    int changed = app->info.first != next.first || strcmp(app->info.zone, next.zone);
+    if (!changed && !strcmp(app->info.summary, next.summary))
+    {
+        return 0;
+    }
+    /* Refresh the selection only while the field and list still show the
+     * old system value. Keep searches and unsubmitted edits intact. */
+    int row = app->pages->selected;
+    int untouched = !strcmp(app->value->text, app->info.zone)
+                    && (app->info.first < 0
+                        || (row >= 0 && row < app->pages->item_count && app->city_rows[row] == app->info.first));
+    app->info = next;
+    if (changed && untouched && app->value->visible)
+    {
+        gui_set_text(app->value, next.zone);
+        app->value->caret = app->value->length;
+        city_list(app);
+    }
+    app->ui.dirty = 1;
+    return 1;
+}
+
 static void system_fields(prefs_app* app)
 {
     int choice = app->first->selected;
@@ -38,6 +128,7 @@ static void system_fields(prefs_app* app)
     int zone = app->page == PREFS_TIME && !choice;
     app->value->visible = (network && choice) || zone;
     app->router->visible = network && choice == 1;
+    app->pages->visible = 0;
     if (network)
     {
         gui_set_text(app->value, choice == 2 ? app->info.dns : app->info.address);
@@ -50,7 +141,8 @@ static void system_fields(prefs_app* app)
     else if (zone)
     {
         gui_set_text(app->value, app->info.zone);
-        app->first_label = text(app, "Minutes east of UTC (−720 to 840)", "相对 UTC 的分钟数（−720 至 840）");
+        app->first_label = text(app, "Search city or enter minutes east of UTC", "搜索城市或输入相对 UTC 的分钟数");
+        city_list(app);
     }
     app->value->caret = app->value->length;
     app->router->caret = app->router->length;
@@ -71,17 +163,20 @@ static void system_page(prefs_app* app, enum prefs_page page)
 #endif
     app->return_button->visible = !home;
     app->pages->visible = menu || report;
+    app->pages->y = SECTION_NAMES + (page == PREFS_TIME ? 134 : 48);
+    app->pages->height = page == PREFS_TIME ? 66 : app->submit->y - SECTION_NAMES - 60;
     app->value->visible = app->router->visible = app->first->visible = app->second->visible = 0;
     app->submit->visible = !home && !report;
     app->admin->visible = privileged && !app->io.administrator;
     gui_set_text(app->submit, menu ? text(app, "Open", "打开") : text(app, "Apply", "应用"));
     gui_set_text(
         app->status,
-        home         ? text(app, "Changes save at once.", "改动会立即保存。")
-        : menu       ? text(app, "Choose a page and press Enter.", "选择页面并按回车。")
-        : report     ? text(app, "Use arrows to read. Esc goes back.", "使用方向键阅读，Esc 返回。")
-        : privileged ? text(app, "Applies to this machine until restart.", "适用于本机，重启前有效。")
-                     : text(app, "Applies to your apps for this boot.", "本次开机期间对您的应用生效。")
+        home                 ? text(app, "Changes save at once.", "改动会立即保存。")
+        : menu               ? text(app, "Choose a page and press Enter.", "选择页面并按回车。")
+        : report             ? text(app, "Use arrows to read. Esc goes back.", "使用方向键阅读，Esc 返回。")
+        : page == PREFS_TIME ? text(app, "Time zone is saved for everyone.", "时区设置保存后对所有人有效。")
+        : privileged         ? text(app, "Applies to this machine until restart.", "适用于本机，重启前有效。")
+                             : text(app, "Applies to your apps for this boot.", "本次开机期间对您的应用生效。")
     );
     gui_list_clear(app->pages);
     app->info = (prefs_info){0};
@@ -188,6 +283,13 @@ int prefs_command(const prefs_app* app, char command[96])
         {
             strcpy(command, "OKT1 SYNC");
         }
+        else if (
+            app->pages->visible && app->pages->selected >= 0 && app->pages->selected < app->pages->item_count
+            && !strcmp(value, app->city_query)
+        )
+        {
+            snprintf(command, 96, "OKT1 ZONE @%d", app->city_rows[app->pages->selected]);
+        }
         else
         {
             char* end;
@@ -223,15 +325,16 @@ void prefs_system_result(prefs_app* app, enum pw_result result)
 {
     prefs_clear_password(app);
     app->waiting = result == PW_WAITING;
-    app->first->disabled = app->second->disabled = app->value->disabled = app->router->disabled = app->admin->disabled =
-        app->submit->disabled = app->return_button->disabled = app->waiting;
+    app->pages->disabled = app->first->disabled = app->second->disabled = app->value->disabled = app->router->disabled =
+        app->admin->disabled = app->submit->disabled = app->return_button->disabled = app->waiting;
     if (result == PW_CHANGED)
     {
         system_page(app, app->page);
     }
     gui_set_text(
         app->status,
-        app->waiting           ? text(app, "Checking…", "正在验证…")
+        app->waiting                                      ? text(app, "Checking…", "正在验证…")
+        : result == PW_CHANGED && app->page == PREFS_TIME ? text(app, "Accepted.", "已接受。")
         : result == PW_CHANGED ? text(app, "Accepted. Reopen to refresh status.", "已接受。重新打开可刷新状态。")
         : result == PW_UNCERTAIN
             ? text(app, "No confirmation. Check the current state.", "未收到确认，请检查当前状态。")
@@ -269,6 +372,10 @@ static void system_action(gui_widget* widget, int index, void* user)
         {
             system_page(app, (enum prefs_page)(PREFS_NETWORK + app->pages->selected));
         }
+    }
+    else if (app->page == PREFS_TIME && widget == app->pages)
+    {
+        gui_focus(&app->ui, app->admin->visible ? app->admin : app->submit);
     }
     else if (widget == app->first)
     {

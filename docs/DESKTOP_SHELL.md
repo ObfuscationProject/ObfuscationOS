@@ -352,8 +352,11 @@ standalone Wayland backend keeps its own keyboard handling.
 The shell watches the system and user settings in their parent directories
 on both backends. A replacement or write triggers a settings read and an
 appearance report if needed. Queue overflow also triggers a fresh read.
-The shell also watches the network report and the time zone.
-Without a working watch it checks every five seconds, or every second
+The shell also watches the network report and the
+[system time zone](time-service.md#system-time-zone). The panel and
+calendar use the same libc conversion as the greeter and lock screen.
+The clock checks the zone file once per minute even without a watch.
+The shell retries missing watches every five seconds, or every second
 while Settings is open. If the package watch fails, the open menu uses
 that interval too.
 It reads a changed network report even if the size stayed the same.

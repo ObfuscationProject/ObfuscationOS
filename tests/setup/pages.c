@@ -30,6 +30,12 @@ static void pages(void)
     key(&a, GUI_KEY_DOWN);
     assert(a.page == KEYBOARD && a.prefs.keyboard);
     key(&a, GUI_KEY_ENTER);
+    assert(a.page == ZONE);
+    setup_key(&a, &(gui_key){.sym = GUI_KEY_CHAR, .pressed = 1, .utf8 = "S"});
+    assert(a.prefs.zone > 3);
+    key(&a, GUI_KEY_ENTER);
+    assert(a.request.kind == SETUP_LIVE_ZONE && a.request.zone == a.prefs.zone);
+    reply(&a, SAVED);
     assert(a.page == SCAN && a.request.kind == SETUP_LIST);
     for (int i = 0; i < 6; ++i)
     {

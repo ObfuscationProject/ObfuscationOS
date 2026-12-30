@@ -47,7 +47,7 @@ struct network_job
 struct app
 {
     struct network_job network;
-    int on_network_page;
+    int on_network_page, on_time_page;
     prefs_app prefs;
     gui_chrome chrome;
     gui_window* window;
@@ -115,12 +115,13 @@ static void connect_display(struct app* app)
 
 static void password_done(struct app* app, enum pw_result result)
 {
-    gui_window_set_timer(app->window, 0);
+    gui_window_set_timer(app->window, app->on_time_page ? 1000 : 0);
     gui_window_unwatch(app->window, app->password.fd);
     close(app->password.fd);
     app->password.fd = -1;
     if (app->prefs.page)
     {
+        settings_clock.valid = 0;
         prefs_system_result(&app->prefs, result);
     }
     else
@@ -420,6 +421,14 @@ static void timeout(void* user)
     {
         password_done(user, PW_UNCERTAIN);
     }
+    else if (app->on_time_page)
+    {
+        if (prefs_refresh_time(&app->prefs))
+        {
+            gui_window_redraw(app->window);
+        }
+        gui_window_set_timer(app->window, 1000);
+    }
 }
 
 static enum pw_result watch_password(struct app* app, enum pw_result result)
@@ -484,6 +493,13 @@ static void after_event(struct app* app)
         app->on_network_page = app->prefs.network_page;
         gui_window_set_timer(app->window, app->on_network_page ? 1000 : 0);
     }
+    if (app->on_time_page != (app->prefs.page == PREFS_TIME))
+    {
+        settings_clock.valid = 0;
+        app->on_time_page = app->prefs.page == PREFS_TIME;
+        gui_window_set_timer(app->window, app->on_time_page ? 1000 : 0);
+    }
+    prefs_filter_cities(&app->prefs);
     if (app->prefs.retitled)
     {
         app->prefs.retitled = 0;

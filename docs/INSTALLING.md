@@ -38,6 +38,8 @@ and `--usb-uas` also use temporary writes for those disks.
 2. Select English or Simplified Chinese. Choose the US or UK keyboard and
    try the keys in the box. The UK option changes the ASCII punctuation keys.
    The test box shows what you type, so keep passwords out of it.
+   Select a city or UTC for the live drive. This leaves the installation
+   image on the destination unchanged.
 3. Choose a destination. Check its name, model, capacity and contents.
    A whole drive has a name like `vdb`. A partition has a number after
    a dash, such as `nvme32n1-2`. Names can change when you move a drive.
@@ -124,8 +126,10 @@ handoff in this build. Copying `kernel.bin` to a FAT partition will not boot it.
 
 ## First start
 
-Select the language and keyboard for the installed desktop. Choose UTC,
-Beijing, Tokyo or London for the desktop clock, then choose a background.
+Select the language and keyboard for the installed desktop. Choose UTC
+or type the first letters of a city's English name. Use the arrows or
+Page Up and Page Down to browse the bilingual list. Press Enter, then
+choose a background.
 Settings offers the same three backgrounds. The live drive keeps its
 own choices separate.
 

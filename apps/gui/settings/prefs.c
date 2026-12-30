@@ -1022,7 +1022,14 @@ void prefs_key(prefs_app* app, const gui_key* key)
         page_action(app->back, 0, app);
         return;
     }
+    if (app->page == PREFS_TIME && app->pages->visible && gui_focused(&app->ui) == app->value
+        && (key->sym == GUI_KEY_DOWN || key->sym == GUI_KEY_UP))
+    {
+        gui_focus(&app->ui, app->pages);
+        return;
+    }
     gui_ui_key(&app->ui, key);
+    prefs_filter_cities(app);
 }
 
 void prefs_pointer_button(prefs_app* app, int x, int y, unsigned button, int pressed)

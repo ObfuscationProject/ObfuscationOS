@@ -10,7 +10,7 @@ struct shot_image
     uint32_t* pixels;
     int width, height;
     gui_rect area;
-    time_t when;
+    struct tm when;
     unsigned char* png;
     size_t length;
     char name[64];

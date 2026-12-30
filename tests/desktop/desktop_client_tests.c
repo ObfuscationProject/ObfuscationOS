@@ -1,5 +1,6 @@
 /* Exercise the desktop callbacks with a model clock, launcher and layers. */
 #define _GNU_SOURCE
+#define TS_ZONE_DIR "."
 #define main desktop_main
 #define gui_shell_set_timer test_timer
 #define gui_layer_redraw queue_redraw
@@ -869,6 +870,7 @@ static void idle(struct desktop* d)
 {
     memset(d->surfaces, 0, sizeof(d->surfaces));
     memset(redraws, 0, sizeof(redraws));
+    assert(!unsetenv("TZ"));
     d->net_path = "state";
     assert(!setenv(AUDIO_CHANNEL, "-1", 1));
     FILE* grant = fopen(AUDIO_GRANT, "w");
@@ -949,6 +951,16 @@ static void idle(struct desktop* d)
     ms += 5000;
     tick(d);
     assert(d->net.state == DK_NET_UP && !strcmp(d->net.address, "192.0.2.3"));
+    /* A zone notification must redraw the same minute on both backends. */
+    int hour = d->panel.now.tm_hour;
+    unsigned char record[TS_ZONE_SIZE];
+    size_t length = ts_zone_encode((struct ts_zone){.city = 2}, record);
+    assert(length && !gui_durable_write(TS_ZONE_PATH, record, length));
+    ready(d, d->watches[TIME_ZONE].fd, POLLIN);
+    assert(d->panel.now.tm_hour == (hour + 9) % 24 && !getenv("TZ"));
+    assert(!unlink(TS_ZONE_PATH));
+    ready(d, d->watches[TIME_ZONE].fd, POLLIN);
+    assert(d->panel.now.tm_hour == hour);
     deny_watch = 0;
     stop_watch(d, &d->watches[TIME_ZONE]);
     stop_watch(d, &d->watches[USER_SETTINGS]);

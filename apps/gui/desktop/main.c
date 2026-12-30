@@ -25,7 +25,7 @@
 #include "../../../lib/audio/protocol.h"
 #include "../../disks/client.h"
 #include "../../lib/startup.h"
-#include "../../time/zone.h"
+#include "../local_clock.h"
 #include "../media.h"
 #include "../session/fault.h"
 #include "client.h"
@@ -136,6 +136,7 @@ struct desktop
     struct surface surfaces[SURFACES];
     int wallpaper;
     dk_panel panel;
+    struct gui_clock clock;
     struct panel_picture drawn, visible;
     dk_menu menu;
     dk_powermenu power;
@@ -2667,15 +2668,9 @@ static void tick(void* user)
     }
     time_t now = time(NULL);
     struct tm local;
-    int minutes;
-    if (!ts_zone_read(&minutes))
+    if (!gui_local_time(&d->clock, now, &local))
     {
-        now += minutes * 60;
-        gmtime_r(&now, &local);
-    }
-    else
-    {
-        localtime_r(&now, &local);
+        local = (struct tm){0};
     }
     d->minute_due = ms + (uint64_t)(local.tm_sec < 60 ? 60 - local.tm_sec : 1) * 1000;
     if (!d->space_due || d->space_due > d->minute_due)
@@ -2687,6 +2682,10 @@ static void tick(void* user)
 #ifdef OK_GUI_NATIVE
     if (changed && d->surfaces[SURFACE_SHEET].layer && d->sheet.kind == DK_DATE)
     {
+        if (d->sheet.date.tm_year == d->panel.now.tm_year && d->sheet.date.tm_mon == d->panel.now.tm_mon)
+        {
+            d->sheet.date = local;
+        }
         d->sheet.today =
             d->sheet.date.tm_year == local.tm_year && d->sheet.date.tm_mon == local.tm_mon ? local.tm_mday : 0;
         gui_layer_redraw(d->surfaces[SURFACE_SHEET].layer);
@@ -2793,6 +2792,7 @@ static void ready(void* user, int fd, short revents)
         }
         else if (changes && i == TIME_ZONE)
         {
+            d->clock.valid = 0;
             tick(d);
         }
         else if (changes && i == STORE)

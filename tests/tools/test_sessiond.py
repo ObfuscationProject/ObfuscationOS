@@ -327,7 +327,8 @@ class SessiondTests(unittest.TestCase):
                        env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
         [installer] = self.log('wlinstall')
         self.assertEqual((installer['uid'], installer['env']['WAYLAND_DISPLAY']), (1000, '/run/wayland/session-1'))
-        self.assertEqual((installer['env']['TZ'], installer['env']['OK_KEYBOARD']), ('CST-8', 'gb'))
+        self.assertNotIn('TZ', installer['env'])
+        self.assertEqual(installer['env']['OK_KEYBOARD'], 'gb')
 
     def test_setup_workers_under_interruption(self):
         self.worker(name="live", expected=2)
@@ -371,7 +372,8 @@ class SessiondTests(unittest.TestCase):
         (self.base / 'event').write_text('OKCOMP1 EVENT ready id=1\n')
         installer = self.until(lambda: self.log('wlinstall'), 'automatic installer')[0]
         self.assertEqual((installer['uid'], installer['env']['WAYLAND_DISPLAY']), (1000, '/run/wayland/session-1'))
-        self.assertEqual((leader['env']['TZ'], leader['env']['OK_KEYBOARD']), ('CST-8', 'gb'))
+        self.assertNotIn('TZ', leader['env'])
+        self.assertEqual(leader['env']['OK_KEYBOARD'], 'gb')
         self.assertFalse((self.base / 'account').exists())
 
     def test_setup_resumes_only_the_authenticated_first_add(self):
