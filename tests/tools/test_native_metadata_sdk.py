@@ -39,7 +39,7 @@ class NativeMetadataSdkTests(unittest.TestCase):
     def test_exact_profile_and_uapi_admitted_on_both_sides(self):
         for validate in (producer.validate_native_metadata_profile, consumer.validate_native_metadata_profile):
             validate(self.sdk / 'include')
-        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 106)
+        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 107)
         self.assertEqual(consumer.NATIVE_METADATA_DEFINES, producer.NATIVE_METADATA_DEFINES)
         self.assertEqual(consumer.NATIVE_METADATA_HEADERS, producer.NATIVE_METADATA_HEADERS)
 
@@ -62,9 +62,9 @@ class NativeMetadataSdkTests(unittest.TestCase):
         good = self.good_profile
         for value in (good + good, '#if 0\n' + good + '#endif\n', '/*\n' + good + '*/\n',
                       'const char *decoy = R"(\n' + good + ')";\n',
-                      '#define native_metadata_module_abi 106\n' + good,
-                      good.replace('module_abi = 106', 'module_abi = 69'),
-                      good.replace('module_abi = 106', 'module_abi = 107'),
+                      '#define native_metadata_module_abi 107\n' + good,
+                      good.replace('module_abi = 107', 'module_abi = 69'),
+                      good.replace('module_abi = 107', 'module_abi = 108'),
                       good.replace('version = 1', 'version = 2'),
                       good.replace('checked-mode-root-owner-u32-v1', 'unchecked-v1'),
                       good.replace('#pragma once', '#pragma once\n#define u32 unsigned')):
@@ -86,7 +86,7 @@ class NativeMetadataSdkTests(unittest.TestCase):
                 with self.subTest(macro=name, replacement=replacement):
                     self.refused()
         for old in (11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 23', f'MINOR {old}'))
+            self.uapi.write_text(self.good_uapi.replace('MINOR 24', f'MINOR {old}'))
             self.rehash(self.uapi)
             with self.subTest(minor=old):
                 self.refused()

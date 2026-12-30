@@ -26,7 +26,7 @@ First boot
              closed, opened again from the launcher
   viewer     open the sample, rotate it, check actual size and fit against the hosted renderer
   runaway    the task manager finds a busy loop and ends it
-  fault      Files stops on SIGSEGV, its notice opens Files again
+  fault      Files shows a new file from Terminal, stops on SIGSEGV and reopens from its notice
   lock       the lock screen follows the user's language, names and wallpaper.
              While locked, a program of the session that starts and maps a
              window is offered no clipboard and the greeter pastes nothing; a
@@ -603,7 +603,12 @@ def runaway(g: Guest) -> dict:
 def fault(g: Guest) -> None:
     started(g, "files", "OK_FILES")
     title = g.expect(r"^OK_FILES ready .* title=([0-9a-f]+)$", "the Files display name")[1]
+    g.expect_since("OK_FILES ready", r"^OK_FILES io=list .* result=0 ", "the home directory")
     show(g, "terminal")
+    g.type("echo live > watch.txt\n", "terminal")
+    g.expect_since("OK_FILES ready", rf"^OK_FILES io=list .* result=0 .*data=.*{b'f 5 watch.txt'.hex()}",
+                   "the terminal's new file in Files without input")
+    g.expect_since("OK_FILES io=list", r"^OK_FILES frame=.* entries=[1-9]", "the refreshed Files window")
     g.type("kill -11 $(pidof wlfiles)\n", "terminal")
     g.until_tasks(lambda rows: all(app != "org.obfuscationos.files" for app, _ in rows), "Files gone")
     g.expect_since("OK_FILES ready", rf"^OK_DESKTOP frame=\d+ surface=notice .* title={title} body=[0-9a-f]+ fault=1 pressed=0$",

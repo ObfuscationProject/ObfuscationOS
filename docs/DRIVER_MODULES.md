@@ -30,7 +30,7 @@ strips debug information, and refuses the module unless its `.ok_module`
 descriptor carries the expected name and the SDK's ABI and every undefined
 symbol is in the SDK's `module/exports.txt`. A driver that needs a kernel
 function the kernel does not export fails here, at build time, not at boot.
-The SMP desktop requires a matching ABI 106, UAPI 0.23.0 SDK. Admission
+The SMP desktop requires a matching ABI 107, UAPI 0.24.0 SDK. Admission
 checks the hashed PCI, display, interrupt and extension headers. Input v2
 uses `InputSample` with poll or interrupt origin and retains `report_loss()`.
 The extension must provide storage capability, preflight and seal, producer
@@ -114,7 +114,7 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
-Module ABI 106, with public UAPI 0.23.0, window interface version 3 and
+Module ABI 107, with public UAPI 0.24.0, window interface version 3 and
 playback UAPI v1, changes the input device, display seat, scheduler and
 process layouts. Rebuild all modules against the matching SDK. The TCP
 profile has 192 streams, 160 connections, 32 listeners, a backlog of 64,

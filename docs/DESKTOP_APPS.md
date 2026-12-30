@@ -64,6 +64,13 @@ requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank. On pointer leave, windows and shell
 layers cancel presses and drags without invoking a release action.
 
+Files, Text Editor, Picture Viewer and the shell share `lib/gui/filewatch.h`.
+On both backends the existing poll loop accepts a nonblocking, close-on-exec
+inotify descriptor. A single-file subscription filters names in the parent
+directory so that replacing the file does not lose the watch. Failure to
+create or register a watch is silent. Applications keep their manual
+operations and the shell can still check periodically.
+
 Editor, Files, Picture Viewer and Logs each allow one filesystem request at a time.
 A musl thread works on a snapshot and closes a pipe when it finishes.
 Both window backends watch the pipe with `gui_window_watch`. Only the
@@ -399,6 +406,13 @@ whose undo step finds no memory is refused, so undo never goes back past
 it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
+- An external change to a clean document reloads it quietly, preserving
+  the caret line and column and the scroll offset within the new bounds.
+  With local edits the status bar offers **Reload** (Ctrl+R) and **Keep mine**
+  (Ctrl+K) once. Typing during a reload also keeps the edits. Saving the
+  retained version uses the Save As replacement question and requires
+  confirmation before overwriting the changed file. The writer pins its
+  own new inode before the window processes the rename notification.
 - Ctrl+N starts an untitled document. Repeat New to discard unsaved edits.
   Ctrl+S on an untitled document and Ctrl+Shift+S on any document switch the
   path field to Save As. It starts in the previous file's folder. Enter saves
@@ -460,8 +474,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   Cooperating writers lock the directory across the final device, inode,
   owner, group and mode check and `renameat`. A mismatch means a conflict.
   **Checking then renaming cannot guarantee protection against foreign
-  programs.** They can change the name between calls. In-place edits
-  that leave the checked fields unchanged can also go undetected.
+  programs.** They can change the name between calls. The editor also
+  checks size and modification time before publishing. Without a write
+  notification, in-place edits that preserve both can go undetected.
   The editor keeps the displayed path and resolves its target at open.
   Relative links start in the containing directory. Traversal is bounded
   by `realpath`. Loops, dangling links and links to unwritable or
@@ -581,6 +596,15 @@ requires fresh confirmation. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir, probe and open calls.
 
+Files watches the open directory for creation, removal, moves and size
+changes. The first event starts a 300 ms delay. A burst or a queue overflow
+requires just one new listing. Files waits for a presented frame, so
+minimising the window or locking the session defers the scan until the
+window is shown again. It watches again before reading. The selected
+entry and the top visible entry follow their names independently, and
+edits in the name and path fields survive. Moving or removing the directory
+itself gives the usual missing-directory view at the original path.
+
 Open looks at the content, never at the name's ending. The worker reads the
 file: a picture's signature selects the viewer, valid UTF-8 without control
 characters (tab, line ends and form feed are allowed) the editor. For
@@ -594,6 +618,9 @@ previous and next picture, fit, actual size, zoom and rotation, the picture,
 and a status line with its size, the zoom and the name. Without an argument it
 shows the first picture of the current directory. The launcher opens the
 sample `/usr/share/desktop-apps/ridge.ppm`.
+When the picture is replaced, the worker reads and decodes the new file.
+A replacement during an animation waits for the current decode to finish.
+Navigation transfers the watch to the new picture.
 
 | Action | Keys | Mouse |
 | --- | --- | --- |
@@ -852,7 +879,8 @@ even the input method's `--trace` requires the marker. Ordinary failures can
 still log an operation and an error without paths, program IDs or payloads.
 Treat test transcripts as private user data. Hex encoding preserves the original content.
 
-Editor, Files and Logs report `async` after `ready`. Picture Viewer reports
+Editor, Files and Logs report `async` after `ready`. A numbered `refresh`
+in Editor or Files replays a filesystem notification. Picture Viewer reports
 one `tick` per picture or frame it installed, and the harness supplies the bytes. A worker result
 takes effect at the numbered `complete` event following its file records.
 Replay can therefore draw a pending operation and apply intervening input

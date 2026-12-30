@@ -1,6 +1,7 @@
 /* wlviewer [--size WxH] [--font-dir DIR] [PICTURE] */
 #define _GNU_SOURCE
 #include "filejob.h"
+#include "filewatch.h"
 #include "viewer.h"
 
 #include <stdio.h>
@@ -12,6 +13,7 @@ typedef struct request
     char path[VIEWER_PATH];
     char* bytes;
     image picture;
+    gui_file_watch watch;
     int direction, advance, result;
 } request;
 
@@ -24,7 +26,8 @@ typedef struct app
     request work;
     unsigned events, drawn, cols, rows;
     int focus, turns, zoom;
-    int timed;
+    gui_file_watch watch;
+    int timed, reload;
 } app;
 
 static void decode(void* context)
@@ -40,6 +43,7 @@ static void decode(void* context)
         r->result = 0;
         return;
     }
+    gui_watch_open(&r->watch, r->path, 0, IN_MOVED_TO | IN_CREATE | IN_CLOSE_WRITE);
     image_free(&r->picture);
     free(r->bytes);
     r->bytes = NULL;
@@ -86,6 +90,11 @@ static void update(app* a)
         v->navigate = 0;
         start(a, 0, direction);
     }
+    else if (a->reload && !a->job.work.run)
+    {
+        a->reload = 0;
+        start(a, 0, 0);
+    }
     else
     {
         gui_window_redraw(a->chrome.window);
@@ -107,6 +116,13 @@ static void completed(app* a)
     request* r = &a->work;
     if (!r->advance)
     {
+        if (r->result)
+        {
+            gui_watch_stop(&a->watch, a->chrome.window);
+            a->watch = r->watch;
+            gui_watch_attach(&a->watch, a->chrome.window);
+            a->reload = 0;
+        }
         v->message = NULL;
     }
     if (r->result < 0)
@@ -168,6 +184,20 @@ static void ready(void* user, int fd, short events)
     if (gui_file_exit_requested(fd))
     {
         close_request(a);
+        return;
+    }
+    if (fd == a->watch.fd)
+    {
+        unsigned changes = gui_watch_read(&a->watch, events);
+        if (changes & GUI_WATCH_LOST)
+        {
+            gui_watch_stop(&a->watch, a->chrome.window);
+        }
+        if (changes)
+        {
+            a->reload = 1;
+            update(a);
+        }
         return;
     }
     if (gui_file_finished(&a->job, fd, events))
@@ -352,6 +382,7 @@ int main(int argc, char** argv)
             title
         );
     }
+    a.watch.fd = -1;
     start(&a, 0, !path);
 
     int status = gui_window_run(window);
@@ -369,6 +400,7 @@ int main(int argc, char** argv)
         image_free(&a.work.picture);
         free(a.work.bytes);
     }
+    gui_watch_stop(&a.watch, window);
     gui_window_close(window);
     image_free(&a.view.picture);
     gui_ui_free(&a.view.ui);

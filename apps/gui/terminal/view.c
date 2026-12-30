@@ -5,25 +5,7 @@
 
 /* The ANSI colours on night ink: red is cinnabar, yellow gamboge, white
  * the terminal's paper-toned text; the rest are muted to sit with them. */
-static const uint32_t palette[17] = {
-    0x161a24,
-    0xc8402a,
-    0x6f9a5b,
-    0xe3a93b,
-    0x5b7fb0,
-    0x9d6b9e,
-    0x5f9ea0,
-    0xc9c3b6,
-    0x8a8f9c,
-    0xe0614a,
-    0x8fbf77,
-    0xf2c46a,
-    0x7fa2d4,
-    0xbf8fbf,
-    0x84c2c4,
-    0xfffcf5,
-    0x000000, /* VT_DEFAULT: replaced below */
-};
+static const uint32_t palette[] = {OK_THEME_ANSI_NORMAL, OK_THEME_ANSI_BRIGHT};
 
 #define DEFAULT_FG OK_THEME_TERM_FG
 #define DEFAULT_BG OK_THEME_TERM_BG

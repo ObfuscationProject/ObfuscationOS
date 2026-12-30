@@ -82,6 +82,10 @@ int watch_completion(gui_window* window, int fd, short events)
         errno = ENOSPC;
         return -1;
     }
+    if (window && ((struct app*)window)->watch.fd == fd)
+    {
+        return 0;
+    }
     if (watched >= 0)
     {
         assert(signal_fd == -1);
@@ -93,6 +97,10 @@ int watch_completion(gui_window* window, int fd, short events)
 
 void unwatch_completion(gui_window* window, int fd)
 {
+    if (window && ((struct app*)window)->watch.fd == fd)
+    {
+        return;
+    }
     if (signal_fd == fd)
     {
         signal_fd = -1;
@@ -162,6 +170,7 @@ static void finish(struct app* app)
 static void test_slow_io(gui_fontset* fonts)
 {
     static struct app app;
+    app.watch.fd = -1;
     editor_io io =
         {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL, report_completion, &app)};
     assert(!pipe(gate));
@@ -370,6 +379,83 @@ static void press(editor* ed, unsigned code, unsigned mods)
     editor_key(ed, &down);
 }
 
+static void test_disk_changes(gui_fontset* fonts)
+{
+    static struct app app;
+    app.window = (void*)&app;
+    app.watch.fd = -1;
+    editor* ed = &app.ed;
+    editor_io io = {
+        .load = real_load,
+        .save = real_save,
+        .context = ed,
+        .queue = gui_file_queue(&app.job, app.window, report_completion, &app)
+    };
+    assert(!editor_init(ed, fonts, NULL, &io, 560, 432));
+    char text[160];
+    for (int i = 0; i < 40; i++)
+    {
+        memcpy(text + i * 4, "abc\n", 4);
+    }
+    assert(!gui_durable_create("live", text, sizeof(text)));
+    editor_open(ed, "live");
+    dispatch(&app, watched);
+    ed->caret = 9;
+    gui_scroll_to(ed->text, 120);
+    text[0] = 'z';
+    assert(!gui_durable_write("live", text, sizeof(text)));
+    dispatch(&app, app.watch.fd);
+    dispatch(&app, watched);
+    assert(!ed->dirty && ed->data[0] == 'z' && ed->caret == 9 && ed->text->offset == 120);
+    press(ed, 30, 0);
+    editor_save(ed);
+    dispatch(&app, app.watch.fd);
+    dispatch(&app, watched);
+    assert(!ed->dirty && !ed->pending && !ed->foreign && ed->change_count == 1);
+    press(ed, 30, 0);
+    int fd = open("live", O_WRONLY);
+    assert(fd >= 0 && write(fd, "x", 1) == 1 && !close(fd));
+    dispatch(&app, app.watch.fd);
+    assert(ed->dirty && ed->disk_prompt && ed->data[0] == 'z');
+    assert(strstr(ed->message, "Reload") && strstr(ed->message, "Keep mine"));
+    unsigned warning = ed->quit_warning;
+    assert(!truncate("live", 1));
+    dispatch(&app, app.watch.fd);
+    assert(ed->quit_warning == warning);
+    press(ed, 37, GUI_MOD_CTRL);
+    assert(!ed->disk_prompt && ed->foreign && ed->dirty);
+    editor_save(ed);
+    dispatch(&app, watched);
+    struct stat st;
+    assert(ed->replace_armed && !stat("live", &st) && st.st_size == 1);
+    ed->quit_shown = ed->quit_warning;
+    press(ed, 28, 0);
+    dispatch(&app, watched);
+    dispatch(&app, app.watch.fd);
+    assert(!ed->foreign && !ed->dirty && !ed->pending && !stat("live", &st) && st.st_size == 162);
+    assert(!gui_durable_write("live", "foreign", 7));
+    dispatch(&app, app.watch.fd);
+    /* A key arriving before the read completes must survive. */
+    press(ed, 30, 0);
+    dispatch(&app, watched);
+    assert(ed->dirty && ed->disk_prompt && ed->length == 163);
+    press(ed, 19, GUI_MOD_CTRL);
+    assert(!ed->pending);
+    ed->quit_shown = ed->quit_warning;
+    press(ed, 19, GUI_MOD_CTRL);
+    dispatch(&app, watched);
+    assert(!ed->dirty && !strcmp(ed->data, "foreign") && !ed->text->offset && ed->caret <= ed->length);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    press(ed, 30, 0);
+    assert(!gui_durable_write("live", "changed", 7));
+    dispatch(&app, app.watch.fd);
+    assert(ed->disk_prompt && strstr(ed->message, "重新载入") && strstr(ed->message, "保留我的修改"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    gui_watch_stop(&app.watch, app.window);
+    assert(!unlink("live"));
+    editor_free(ed);
+}
+
 static void click_text(editor* ed)
 {
     int x = ed->text->x + 8, y = ed->text->y + 8;
@@ -515,6 +601,7 @@ int main(int argc, char** argv)
     setenv("OKGUI_TRACE", "0", 1);
     gui_fontset* fonts = gui_open_ui_fonts(argv[1], 15);
     static struct app app;
+    app.watch.fd = -1;
     editor_io io = {0};
     assert(fonts && !editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     char path[] = "./editor-XXXXXX";
@@ -599,6 +686,7 @@ int main(int argc, char** argv)
     test_untitled_open_error(fonts);
     test_save_from_text(fonts);
     test_refused_save_as(fonts);
+    test_disk_changes(fonts);
     test_slow_io(fonts);
     test_shutdown(argv[1]);
     test_signal_fallback();

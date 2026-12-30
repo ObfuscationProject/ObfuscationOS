@@ -31,7 +31,7 @@ typedef struct editor_request
     char path[512];
     char* data;
     size_t length;
-    int save, save_as, confirmed, error;
+    int save, save_as, confirmed, error, reload;
     uint64_t number;
     gui_document* target;
 } editor_request;
@@ -71,6 +71,7 @@ typedef struct editor
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
     char path[512], open_armed[512], path_before[512], folder[512];
     int save_as, new_armed, replace_armed;
+    int foreign, disk_prompt;
     unsigned replace_revision;
     gui_document* replacement;
     char* data;
@@ -93,6 +94,7 @@ typedef struct editor
 int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor_io* io, int width, int height);
 void editor_free(editor* ed);
 void editor_open(editor* ed, const char* path);
+void editor_disk_changed(editor* ed);
 void editor_save(editor* ed);
 int editor_saving(const editor* ed);
 void editor_request_quit(editor* ed);

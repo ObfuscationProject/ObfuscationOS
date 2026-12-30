@@ -168,6 +168,25 @@ int run_window(gui_window* window)
     gui_canvas_init(&canvas, pixels, 320, 240, 560);
     draw(a, &canvas);
     assert(v->pan_x < far && !v->fit);
+    /* The old name is no longer relevant. Replace the current animation twice,
+     * including once while a frame is being decoded. */
+    start(a, 0, 0);
+    finish(a);
+    assert(!unlink("pictures/e"));
+    timer(a);
+    assert(a->job.work.run);
+    const char* picture = "P3 1 1 1 0 1 0";
+    assert(!gui_durable_write(v->path, picture, strlen(picture)));
+    ready(a, a->watch.fd, POLLIN);
+    assert(a->reload);
+    finish(a);
+    finish(a);
+    assert(v->picture.width == 1 && v->picture.height == 1 && !interval);
+    picture = "P3 2 1 1 0 1 0 0 1 0";
+    assert(!gui_durable_write(v->path, picture, strlen(picture)));
+    ready(a, a->watch.fd, POLLIN);
+    finish(a);
+    assert(v->picture.width == 2 && v->picture.height == 1);
     press(a, 16, GUI_MOD_CTRL);
     assert(closed == 1);
     return 0;

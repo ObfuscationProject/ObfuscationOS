@@ -291,7 +291,7 @@ class BackendTests(unittest.TestCase):
             scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
         self.assertIsNone(scanner)
         self.assertEqual(sdk, fixture.sdk.resolve())
-        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (106, 3))
+        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (107, 3))
         self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
         with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
             build_desktop.backend_inputs(args, compiler)
@@ -327,7 +327,7 @@ class AdmissionTests(unittest.TestCase):
             files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
             changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
             changes.setdefault("window_header_sha256", "e" * 64)
-            changes.setdefault("kernel_sdk_abi", 106)
+            changes.setdefault("kernel_sdk_abi", 107)
             changes.setdefault("window_version", 3)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
@@ -567,6 +567,9 @@ class ReadTests(unittest.TestCase):
                        "-Wl,--wrap=fstatat", "-Wl,--wrap=fstat", "-Wl,--wrap=fchown",
                        "-Wl,--wrap=syscall")
 
+    def test_file_watch(self):
+        self.run_model("tests/desktop/filewatch_tests.c")
+
     def test_whole_file(self):
         self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
 
@@ -635,10 +638,11 @@ class MarkerTests(unittest.TestCase):
     def test_file_completion(self):
         text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT async\n"
                 "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
-                "OK_EDIT io=load path=2f61 result=2 bytes=0 fnv=0x811c9dc5 data=-\nOK_EDIT ev=1 complete\n")
+                "OK_EDIT io=load path=2f61 result=2 bytes=0 fnv=0x811c9dc5 data=-\nOK_EDIT ev=1 complete\n"
+                "OK_EDIT ev=2 refresh\n")
         script, counts = ds.editor_script(text)
-        self.assertEqual(script[2:], ["async", "frame 1 0 00000011 1", "load 2 -", "complete"])
-        self.assertEqual(counts["events"], 1)
+        self.assertEqual(script[2:], ["async", "frame 1 0 00000011 1", "load 2 -", "complete", "refresh"])
+        self.assertEqual(counts["events"], 2)
 
     def test_paste_and_motion(self):
         ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \
@@ -833,10 +837,11 @@ class RegistryTests(unittest.TestCase):
                 "OK_FILES frame=1 events=0 entries=1 selected=0 focus=1 digest=0x00000001\n"
                 "OK_FILES ev=1 key=63 mods=0 pressed=1\n"
                 "OK_FILES io=copy path=2f61 to=2f62 result=0\n"
+                "OK_FILES ev=2 refresh\n"
                 "OK_LOGS ev=9 tick\n")
         script, summary = ds.app_script(text, "OK_FILES")
         self.assertEqual(script, ["files 560 420 15 46696273", "open 2f726f6f74", "list 0 6620332061", "frame 1 0 00000001 1",
-                                  "key 63 0 1", "op 0"])
+                                  "key 63 0 1", "op 0", "refresh"])
         self.assertEqual(summary["io"][1], {"op": "copy", "path": "/a", "to": "/b", "result": 0})
         logs = ("OK_LOGS ready window=600x420 font=14 files=2f61 title=4c6f6773\nOK_LOGS ev=1 select=3\n"
                 "OK_LOGS io=size path=2f61 result=0 size=5\nOK_LOGS io=read path=2f61 result=0 bytes=1 data=61\n"
@@ -876,8 +881,6 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
         import re
         for source in sorted((ROOT / "apps/gui").rglob("*.c")):
-            if source.parent.name == "terminal" and source.name == "view.c":
-                continue  # the ANSI palette
             self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
                               f"{source} has a colour literal; use theme.h")
 

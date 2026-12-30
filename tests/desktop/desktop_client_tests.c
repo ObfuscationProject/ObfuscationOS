@@ -9,6 +9,7 @@
 #define gui_shell_close_toplevel test_close_task
 #define gui_shell_dismissed_press test_dismissed
 #define gui_shell_watch test_watch
+#define gui_shell_unwatch test_unwatch
 #define sc_start test_start
 #include "../../lib/netproto/include/netproto/netproto.h"
 #include "desktop.h"
@@ -133,9 +134,15 @@ void test_close_task(gui_shell* shell, uint32_t id)
     ++closes;
 }
 
+static int deny_watch;
+
+void test_unwatch(gui_shell* shell, int fd)
+{
+}
+
 int test_watch(gui_shell* shell, int fd, short events)
 {
-    return 0;
+    return deny_watch ? -1 : 0;
 }
 
 int test_start(
@@ -595,6 +602,8 @@ static void store_menu(struct desktop* d)
     const char* target = "../../../var/pkg/store/paint/cur/files/bin/draw";
     d->session = 0;
     d->store_root = ".";
+    watch_store(d);
+    assert(d->watches[STORE].fd >= 0);
     d->entry_count = 1;
     d->entries[0] = (dk_entry){.id = "editor", .name_key = "edit", .order = 50, .icon = "editor"};
     assert(!refresh_entries(d));
@@ -638,6 +647,11 @@ static void store_menu(struct desktop* d)
     d->surfaces[SURFACE_MENU].height = height;
     ms += REFRESH_MS;
     tick(d);
+    assert(!strcmp(d->entries[1].en, "Canvas 1"));
+    assert(!gui_durable_create("var/pkg/txn", "done", 4));
+    ready(d, d->watches[STORE].fd, POLLIN);
+    stop_watch(d, &d->watches[STORE]);
+    assert(!unlink("var/pkg/txn"));
     assert(d->entry_count == 2 && d->faults[0] == 0 && d->menu.selected == 0);
     assert(!strcmp(d->entries[0].en, "Canvas 2") && !strcmp(d->entries[0].icon, "editor"));
     assert(!unlink(cur) && !symlink("1", cur) && refresh_entries(d));
@@ -750,6 +764,10 @@ int main(int argc, char** argv)
     write_settings("locale = en\n");
     gui_names_load(NULL, NULL);
     struct desktop* d = &desktop;
+    for (int i = 0; i < WATCH_COUNT; i++)
+    {
+        d->watches[i].fd = -1;
+    }
     d->entry_count = 1;
     strcpy(d->entries[0].id, "private");
     assert(!strcmp(program_id(d, 0), "-"));
@@ -764,8 +782,13 @@ int main(int argc, char** argv)
     }
     read_settings(d);
     assert(!redraws[SURFACE_PANEL] && !redraws[SURFACE_MENU]);
-    write_settings("locale = zh\n# longer\n");
+    assert(d->watches[USER_SETTINGS].fd >= 0);
+    const char* next = "locale = zh\n# longer\n";
+    assert(!gui_durable_write("settings.conf", next, strlen(next)));
     read_settings(d);
+    assert(!redraws[SURFACE_PANEL] && gui_names_locale() == GUI_LOCALE_EN);
+    ready(d, d->watches[USER_SETTINGS].fd, POLLIN);
+    assert(gui_names_locale() == GUI_LOCALE_ZH);
     assert(!redraws[SURFACE_BACKGROUND] && redraws[SURFACE_PANEL] && redraws[SURFACE_MENU]);
     assert(redraws[SURFACE_POWER] && redraws[SURFACE_CONFIRM]);
     /* The open question changes its buttons with its text. */
@@ -783,6 +806,8 @@ int main(int argc, char** argv)
     assert(followed == gui_canvas_digest(&canvas));
     dk_confirm_close(&d->confirm);
     free(pixels);
+    stop_watch(d, &d->watches[USER_SETTINGS]);
+    deny_watch = 1;
     d->session = 7;
     d->appearance.fd = -1;
     write_settings("locale = en\n");
@@ -802,6 +827,8 @@ int main(int argc, char** argv)
     assert(write(service, "OKSESS1 OK\n", 11) == 11 && !close(service));
     report_appearance(d);
     assert(reports == 3 && d->appearance.fd < 0);
+    assert(d->watches[USER_SETTINGS].fd < 0);
+    deny_watch = 0;
     idle(d);
     faults(d);
     store_menu(d);

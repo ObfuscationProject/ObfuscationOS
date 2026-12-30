@@ -853,6 +853,7 @@ int gui_chrome_hit(int width, int x, int y);
     int gui_document_open_private(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
     /* Pin a Save As destination without reading its contents. ENOENT pins an absent name. */
     int gui_document_prepare(gui_document** out, const char* path);
+    int gui_document_changed(const gui_document* doc, const char* path);
     int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
     void gui_document_close(gui_document* doc);
     /* Refuse a final symbolic link. */

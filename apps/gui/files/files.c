@@ -172,8 +172,6 @@ static void listed(void* context, int start_error)
     if (!r->refresh)
     {
         strcpy(app->cwd, r->cwd);
-        app->list->selected = 0;
-        app->list->top = 0;
     }
     int error = r->list_error;
     files_entry* entries = r->entries;
@@ -183,6 +181,22 @@ static void listed(void* context, int start_error)
     {
         /* A refresh can move the chosen row. */
         keep = app->chosen;
+    }
+    char top[FILES_NAME_MAX] = "";
+    int preserve_name = 0;
+    if (r->automatic)
+    {
+        files_entry* current = selected(app);
+        if (current)
+        {
+            strcpy(r->name, current->name);
+        }
+        preserve_name =
+            gui_focused(&app->ui) == app->name_entry || strcmp(app->name_entry->text, current ? current->name : "");
+        if ((size_t)app->list->top < app->count)
+        {
+            strcpy(top, app->entries[app->list->top].name);
+        }
     }
     free(app->entries);
     app->entries = NULL;
@@ -215,6 +229,11 @@ static void listed(void* context, int start_error)
             if (keep && !strcmp(entries[index].name, keep))
             {
                 app->list->selected = (int)index;
+                preserve_name |= r->automatic;
+            }
+            if (r->automatic && !strcmp(entries[index].name, top))
+            {
+                app->list->top = (int)index;
             }
         }
     }
@@ -227,22 +246,31 @@ static void listed(void* context, int start_error)
     {
         app->list->selected = app->count ? (int)app->count - 1 : 0;
     }
-    if (app->list->selected < app->list->top)
+    if (r->automatic)
+    {
+        /* The user can scroll away from the selection. */
+        int limit = (int)app->count - rows;
+        if (app->list->top > limit)
+        {
+            app->list->top = limit > 0 ? limit : 0;
+        }
+    }
+    else if (app->list->selected < app->list->top)
     {
         app->list->top = app->list->selected;
     }
-    if (app->list->selected >= app->list->top + rows)
+    else if (app->list->selected >= app->list->top + rows)
     {
         app->list->top = app->list->selected - rows + 1;
     }
     app->confirm_delete = -1;
     app->last_selected = app->list->selected;
-    if (!app->chosen[0] && !strcmp(app->name_before, app->name_entry->text))
+    if (!preserve_name && !app->chosen[0] && !strcmp(app->name_before, app->name_entry->text))
     {
         app->last_selected = -2;
         sync_name(app);
     }
-    if (!strcmp(app->path_before, app->path_entry->text))
+    if (!r->automatic && !strcmp(app->path_before, app->path_entry->text))
     {
         gui_set_text(app->path_entry, app->cwd);
         app->path_entry->caret = app->path_entry->length;
@@ -344,6 +372,10 @@ static void changed(void* context, int start_error)
     r->operation = FILES_LIST;
     r->refresh = 1;
     app->pending = 1;
+    if (app->io.watch)
+    {
+        app->io.watch(app->io.context, r->cwd);
+    }
     gui_io_submit(app->io.queue, (gui_io_work){run_files, listed, app});
 }
 
@@ -358,11 +390,24 @@ static void start(files_app* app, enum files_operation operation, const char* di
     app->last_selected = app->list->selected;
     app->pending = 1;
     app->confirm_delete = -1;
-    if (app->io.queue.submit)
+    if (operation == FILES_LIST && app->io.watch)
+    {
+        app->io.watch(app->io.context, r->cwd);
+    }
+    if (!r->automatic && app->io.queue.submit)
     {
         set_message(app, gui_text("Working...", "正在处理…"));
     }
     gui_io_submit(app->io.queue, (gui_io_work){run_files, operation == FILES_LIST ? listed : changed, app});
+}
+
+void files_refresh(files_app* app)
+{
+    if (!app->pending)
+    {
+        app->request = (files_request){.automatic = 1};
+        start(app, FILES_LIST, app->cwd);
+    }
 }
 
 void files_chdir(files_app* app, const char* path)

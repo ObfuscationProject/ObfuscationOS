@@ -29,6 +29,7 @@
 #define _GNU_SOURCE
 #include "editor.h"
 #include "filejob.h"
+#include "filewatch.h"
 #include "gui.h"
 
 #include <errno.h>
@@ -46,6 +47,9 @@ struct app
 {
     editor ed;
     gui_file_job job;
+    gui_file_watch watch;
+    char watched[512];
+    unsigned changes;
     gui_chrome chrome;
     int drawn_focus;
     unsigned drawn_warning;
@@ -153,8 +157,48 @@ static void report_file(const editor_request* request)
     }
 }
 
+static void check_disk(struct app* app)
+{
+    editor* ed = &app->ed;
+    if (ed->quit || ed->pending || ed->queued.save || ed->first_input || ed->ui.paste_target >= 0 || ed->ui.reserved)
+    {
+        return;
+    }
+    int changed_path = strcmp(app->watched, ed->path);
+    if (changed_path || (app->changes & (GUI_WATCH_LOST | IN_Q_OVERFLOW)))
+    {
+        strcpy(app->watched, ed->path);
+        app->changes = changed_path ? 0 : IN_ATTRIB;
+        if (!ed->target)
+        {
+            gui_watch_stop(&app->watch, app->window);
+        }
+        else
+        {
+            char* resolved = realpath(ed->path, NULL);
+            gui_watch_start(&app->watch, app->window, resolved ? resolved : ed->path, 0, GUI_WATCH_ENTRIES);
+            free(resolved);
+            /* Cover changes between opening the document and subscribing. */
+            if (app->watch.fd >= 0)
+            {
+                app->changes |= IN_ATTRIB;
+            }
+        }
+    }
+    unsigned changes = app->changes;
+    app->changes = 0;
+    /* Own saves publish a new inode already pinned by the worker. Writes to
+     * the displayed name still count on filesystems with coarse timestamps. */
+    if (changes && ed->target && ((changes & IN_MODIFY) || gui_document_changed(ed->target, ed->path)))
+    {
+        gui_report("OK_EDIT ev=%u refresh\n", ++app->events);
+        editor_disk_changed(ed);
+    }
+}
+
 static void after_event(struct app* app)
 {
+    check_disk(app);
     if (app->ed.quit)
     {
         gui_window_quit(app->window, app->ed.write_error != 0);
@@ -186,6 +230,15 @@ static void ready(void* user, int fd, short events)
         after_event(app);
         return;
     }
+    if (fd >= 0 && fd == app->watch.fd)
+    {
+        app->changes |= gui_watch_read(&app->watch, events);
+        if (app->changes)
+        {
+            after_event(app);
+        }
+        return;
+    }
     if (gui_file_finished(&app->job, fd, events))
     {
         gui_io_complete(app->ed.io.queue, app->job.work);
@@ -210,6 +263,7 @@ static void key(void* user, const gui_key* key_event)
     );
     gui_damage damage = {0};
     editor_key_damage(&app->ed, key_event, &damage);
+    check_disk(app);
     if (app->ed.quit)
     {
         gui_window_quit(app->window, app->ed.write_error != 0);
@@ -475,8 +529,10 @@ int main(int argc, char** argv)
     {
         return fail("signals");
     }
+    app.watch.fd = -1;
     app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
+    check_disk(&app);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     const int ended = status && errno == ENXIO; /* the desktop, not this program */
@@ -501,6 +557,7 @@ int main(int argc, char** argv)
     {
         status = app.ed.write_error != 0;
     }
+    gui_watch_stop(&app.watch, app.window);
     gui_file_stop(&app.job);
     gui_window_close(app.window);
     editor_free(&app.ed);

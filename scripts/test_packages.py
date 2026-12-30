@@ -98,8 +98,10 @@ class Guest:
         for text in expected:
             if text not in output:
                 raise RuntimeError(f"{command!r}: expected {text!r} in:\n{output}")
+        # Not in the kernel's reports: "controller_errors=0" is no error.
+        printed = "\n".join(line for line in output.splitlines() if not re.match(r"OK_(?!PKG)", line))
         for text in refused:
-            if text in output:
+            if text in printed:
                 raise RuntimeError(f"{command!r}: unexpected {text!r} in:\n{output}")
         return output
 
