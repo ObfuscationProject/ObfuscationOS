@@ -18,18 +18,21 @@ import tempfile
 
 import test_desktop_workflow as day
 
-NAME, VERSION = "greet", "2.0"  # the demonstration package of tools/build_packages.py, as the seed
+# The demonstration package of tools/build_packages.py, as the seed. A release seeds the store set:
+# --package lua --version 5.4.9 --run "lua -v" --answer "Lua 5\\.4\\.9"
+NAME, VERSION, RUN, ANSWER = "greet", "2.0", "greet", r"GREET_OK version=2\.0"
 
 
-def installed(g: day.Guest) -> None:
+def installed(g: day.Guest, args) -> None:
+    name, version = args.package, args.version
     day.started(g, "terminal", "OK_TERM")
-    day.output(g, "pkg search", rf"^{NAME} {re.escape(VERSION)} *$", "the seed listed")
-    day.output(g, f"pkg install {NAME}", r'put "admin" in front of it$', "refused, with the way to do it")
-    g.type(f"admin pkg install {NAME}\n", "terminal")
+    day.output(g, "pkg search", rf"^{name} {re.escape(version)} *$", "the seed listed")
+    day.output(g, f"pkg install {name}", r'put "admin" in front of it$', "refused, with the way to do it")
+    g.type(f"admin pkg install {name}\n", "terminal")
     day.admin_password(g, 1, day.PASSWORD)
-    day.output(g, None, rf"^Installed {NAME} {re.escape(VERSION)}\.", "installed")
-    day.output(g, NAME, rf"GREET_OK version={re.escape(VERSION)}", "the program runs")
-    day.output(g, f"pkg verify {NAME}", rf"^{NAME} {re.escape(VERSION)}: ok", "verified")
+    day.output(g, None, rf"^Installed {name} {re.escape(version)}\.", "installed")
+    day.output(g, args.run, args.answer, "the program runs")
+    day.output(g, f"pkg verify {name}", rf"^{name} {re.escape(version)}: ok", "verified")
     g.picture("installed")
 
 
@@ -43,6 +46,10 @@ def main() -> int:
     parser.add_argument("--memory")
     parser.add_argument("--clock-offset", type=int, default=317)
     parser.add_argument("--timeout", type=float, default=900, help="Seconds per boot")
+    parser.add_argument("--package", default=NAME, help="A package of the seed")
+    parser.add_argument("--version", default=VERSION)
+    parser.add_argument("--run", default=RUN, help="A command of the package")
+    parser.add_argument("--answer", default=ANSWER, help="Regular expression its output matches")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -56,7 +63,7 @@ def main() -> int:
             guest = day.Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             day.gate.account(guest)
             day.gate.desktop(guest, 1)
-            installed(guest)
+            installed(guest, args)
             guest.powered_off()
             guest.stop()
             day.clean(disk, out, "boot1")
@@ -71,11 +78,11 @@ def main() -> int:
             day.gate.desktop(guest, 1)
             guest.quiet()
             day.started(guest, "terminal", "OK_TERM")
-            day.output(guest, NAME, rf"GREET_OK version={re.escape(VERSION)}", "still there after the reboot")
+            day.output(guest, args.run, args.answer, "still there after the reboot")
             guest.powered_off()
             guest.stop()
             day.clean(disk, out, "boot2")
-            print(f"PASS scope=hardware arch={args.arch} package={NAME}-{VERSION}", flush=True)
+            print(f"PASS scope=hardware arch={args.arch} package={args.package}-{args.version}", flush=True)
             return 0
         except BaseException as error:
             print(f"FAIL arch={args.arch}: {error}", flush=True)
