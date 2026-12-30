@@ -43,6 +43,8 @@ def main() -> int:
     flags = ["-std=c++23", *manifest["cxxflags"], "-fno-builtin", "-Werror", "-I", str(sdk / "include"), "-I", str(ROOT)]
     driver = out / "driver.o"
     subprocess.run([cxx, *flags, "-c", str(ROOT / "drivers/virtio/block.cpp"), "-o", str(driver)], check=True)
+    runtime = out / "runtime.o"
+    subprocess.run([cxx, *flags, "-c", str(ROOT / "tests/drivers/probe_runtime.cpp"), "-o", str(runtime)], check=True)
     qemu = args.qemu or {"i386":"qemu-system-i386", "x86_64":"qemu-system-x86_64", "aarch64":"qemu-system-aarch64",
                          "arm32":"qemu-system-arm", "rv32":"qemu-system-riscv32", "rv64":"qemu-system-riscv64",
                          "loongarch64":"qemu-system-loongarch64", "mips":"qemu-system-mips",
@@ -58,7 +60,7 @@ def main() -> int:
         define = ["-D" + defines[scenario]] if scenario in defines else []
         subprocess.run([cxx, *flags, *define, "-c", str(ROOT / "tests/drivers/virtio_block_probe.cpp"), "-o", str(obj)], check=True)
         subprocess.run([cxx, *manifest["ldflags"], "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-T," + str(sdk / "boot/linker.ld"),
-                        str(boot), str(driver), str(obj), str(sdk / "lib/libokernel.a"), "-lgcc", "-o", str(elf)], check=True)
+                        str(boot), str(driver), str(obj), str(runtime), str(sdk / "lib/libokernel.a"), "-lgcc", "-o", str(elf)], check=True)
         assemble_image(elf, image, sdk, manifest["image_format"], Path(objcopy))
         if args.arch in ("i386", "x86_64"):
             command = [qemu, "-m", "128M", "-drive", f"file={image},format=raw,if=ide", "-boot", "c"]
@@ -85,12 +87,13 @@ def main() -> int:
                 backing = f"blkdebug:{fault}:{disk}"
             drive = f"file={backing},format=raw,if=none,id=testdisk" + (",readonly=on" if scenario == "readonly" else "")
             if scenario == "delayed": drive += ",iops=1"
-            if scenario == "timeout": drive += ",bps=128"
+            if scenario == "timeout": drive += ",bps=32"
             transport = "virtio-blk-device" if mmio else "virtio-blk-pci"
             command += ["-drive", drive, "-device", transport + ",drive=testdisk" + (",disable-legacy=on" if args.modern_pci else "")]
         command += ["-display", "none", "-serial", "stdio", "-monitor", "none", "-no-reboot"]
+        # The driver gives up after 120 s; QEMU then drains the slowed request before the reset ends.
         try:
-            result = subprocess.run(command, capture_output=True, timeout=10 if scenario in ("delayed", "timeout") else 5)
+            result = subprocess.run(command, capture_output=True, timeout={"delayed": 10, "timeout": 200}.get(scenario, 5))
             serial = result.stdout + result.stderr
         except subprocess.TimeoutExpired as error:
             serial = (error.stdout or b"") + (error.stderr or b"")

@@ -5,10 +5,11 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Account paths and the native notes command in the guest.
+# Account paths, the native notes command and removable disks in the guest.
 IMAGE_STRINGS = {
     "kernel.bin": (b"/home/user\0",),
-    "disk.img": (b"/home/\0", b"/home/notes.txt\0", b"/home/notes.txt (persistent when booted with ext4)\0",
+    "disk.img": (b"/home/\0", b"/home/live\0", b"/media/\0", b"/media/.", b"/media/%s\0", b"/media/usb0",
+                 b"/home/notes.txt\0", b"/home/notes.txt (persistent when booted with ext4)\0",
                  b"/home/wiki/Configuration#%E5%8C%85%E5%90%AB\n"),
 }
 

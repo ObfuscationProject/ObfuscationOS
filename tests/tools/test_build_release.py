@@ -355,6 +355,10 @@ class ReleaseTests(unittest.TestCase):
     def test_guest_literals_do_not_admit_host_paths(self):
         release.check_paths("kernel.bin", b"/home/user\0")
         release.check_paths("disk.img", b"/home/\0" b"/home/notes.txt\0")
+        release.check_paths("disk.img", b"/home/live\0/media/\0/media/.changes\0/media/%s\0/media/usb0.")
+        for path in (b"/home/live/src\0", b"/media/data1/src\0"):
+            with self.assertRaisesRegex(SystemExit, "disk.img"):
+                release.check_paths("disk.img", path)
         for prefix in ("/home/", "/media/", "/Users/", "C:" + "\\", "d:" + "/"):
             for name in ("kernel.bin", "disk.img", "BUILD.json", "LICENSES/test"):
                 with self.subTest(name=name, prefix=prefix), self.assertRaisesRegex(SystemExit, name):

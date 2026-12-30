@@ -129,7 +129,10 @@ extern "C" [[noreturn]] void kernel_main()
 #ifdef OK_BLOCK_TIMEOUT
     check(!status && status.code() == StatusCode::fault, "deadline failure");
     auto finished = arch::monotonic_nanoseconds();
-    check(finished.ok() && finished.value() - started.value() >= 5'000'000'000, "elapsed deadline");
+    check(
+        finished.ok() && finished.value() - started.value() >= os::drivers::detail::request_deadline_ns,
+        "elapsed deadline"
+    );
     check(!disk->geometry().writable, "failed device retired");
     check(disk->read_blocks(40, data).code() == StatusCode::not_initialized, "failed queue cannot be reused");
     check(disk->flush().code() == StatusCode::not_initialized, "failed queue cannot flush");

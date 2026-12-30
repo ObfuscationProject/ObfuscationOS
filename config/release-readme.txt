@@ -15,7 +15,11 @@ Start
      Arch:            sudo pacman -S qemu-full
      macOS:           brew install qemu
      Windows:         https://www.qemu.org/download/#windows
-2. Unpack the whole package. Open a terminal in the extracted folder and run
+   A distribution may supply an older one: check with @QEMU@ --version.
+2. Unpack the whole package into a new folder, not over an earlier release:
+   an old disk.img would start the old system. There is no upgrade of a disk;
+   keep the old folder and copy your documents. Open a terminal in the
+   extracted folder and run
      Linux or macOS       sh ./start.sh
      Windows PowerShell   .\start.cmd
      Command Prompt       start.cmd
@@ -26,6 +30,9 @@ Start
    name takes 1 to 31 characters. Start with a-z or _ and continue with
    a-z, 0-9, _ or -.
    The names root, display, greeter and audio are reserved.
+   This is your own account. The administrator, root, starts with the same
+   password. If you create the first account at the serial console instead, it
+   is an administrator; add an ordinary one there with `:useradd`.
    The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
    characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
@@ -48,6 +55,8 @@ Use
   Picture Viewer, Disks, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
+- `admin COMMAND` in the terminal runs a command as the administrator, `admin`
+  alone a shell.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
   Shut down there: closing the window is like pulling the plug.
 
@@ -74,8 +83,8 @@ checks it. `admin pkg upgrade`, `admin pkg rollback NAME` and
 `admin pkg remove NAME` work in the same way. For a compatible signed repository
 use `admin pkg -r URL update` with its HTTP directory URL. Subsequent
 `admin pkg update` refreshes that index.
-If recovery fails at boot, log in on the console and run `pkg recover`
-before using installed programs.
+If recovery fails at boot, only the serial console starts. Log in there as
+root, run `pkg recover` and then `service-ctl reboot`.
 
 Known limits
 ------------
@@ -87,14 +96,22 @@ Known limits
 - The launchers start without a sound device. Expect no web browser,
   printing or graphics acceleration.
 - The display starts at 1024x768. See Display in Settings for available sizes.
-- The network is IPv4 and IPv6 over QEMU's own network. Programs cannot reach
-  servers on the machine itself (localhost) yet. Without QEMU user
+- The network is IPv4 and IPv6 over QEMU's own network. Without QEMU user
   networking the machine starts offline.
+- Pinyin input stays out of an ordinary hidden password prompt. Within an
+  administrator's shell, a remote login or a program that reads single keys it
+  does not: press Ctrl+Shift+P first, the title then says "Private input".
+- Only the administrator may read the system's log: `admin cat
+  /var/log/system.log`.
+- If making an account is interrupted, log in again as an administrator at the
+  console to finish it. If its home folder could not be made, for example on a
+  full disk, `:canceladd` at the login prompt takes the account back.
 - Writing much data at once can stop the picture for a moment.
-- On the ppc and loongarch64 machines the clock starts wrong. With working
-  networking, run `admin sntp SERVER` in Terminal, replacing
-  SERVER with a reachable NTP host name or address. Bare `sntp` uses a
-  server supplied by DHCP, if available.
+- `admin` cannot start programs with windows. The login screen uses the
+  system's language; `admin desktop-settings locale en` (or `zh`) changes it.
+- If the clock is wrong, run `admin sntp SERVER` in Terminal, replacing SERVER
+  with a reachable NTP host name or address. `admin sntp` alone uses a server
+  supplied by DHCP, if there is one.
 
 Report a fault
 --------------
