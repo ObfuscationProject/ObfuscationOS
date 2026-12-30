@@ -35,7 +35,8 @@ def check_paths(name: str, data: bytes, paths=(), *, source=False) -> None:
                 reject(pos)
             pos = data.find(prefix, pos + 1)
     # Look for a drive at a string boundary, not the end of a URI scheme
-    # or a chance three-byte sequence in compressed data.
+    # or a chance three-byte sequence in compressed data. The pointer
+    # 0x402f3a58 is "X:/@" in memory; no build directory is that short.
     for match in re.finditer(rb":[/\\]", data):
         pos = match.start() - 1
         if pos < 0 or not data[pos:pos + 1].isalpha():
@@ -49,5 +50,5 @@ def check_paths(name: str, data: bytes, paths=(), *, source=False) -> None:
                 br"g:\)\=\%(\h\w*#"), pos):
             continue
         tail = data[pos + 3:pos + 259].decode("utf-8", "replace")
-        if re.match(r"""[^:\ufffd\x00-\x1f]+(?:[\0 \t\r\n"']|$)""", tail):
+        if re.match(r"""[^:\ufffd\x00-\x1f]{3,}(?:[\0 \t\r\n"']|$)""", tail):
             reject(pos)

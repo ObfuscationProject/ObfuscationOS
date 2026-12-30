@@ -164,7 +164,7 @@ class DistroMarkerTests(unittest.TestCase):
                     self.assertEqual(command.count("-m"), 1)
         for arch in ("i386", "x86_64"):
             command = distro.command_for(Path("qemu"), arch, Path("kernel.bin"), Path("root.img"), "none")
-            self.assertIn("file=kernel.bin,format=raw,if=ide", command)
+            self.assertIn("file=kernel.bin,format=raw,if=ide,snapshot=on", command)
             self.assertEqual(command[command.index("-m") + 1], "512M")
 
     def test_explicit_no_entropy_controls_have_no_rng_device(self):
