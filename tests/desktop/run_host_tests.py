@@ -820,16 +820,15 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
             session.type(name)
             session.until(lambda t: re.findall(r"OK_TASKS frame=\d+ events=\d+ tasks=\d+ shown=(\d+) ", t)[-1] == str(count),
                           f"the search for {name}")
-            session.tap("tab")  # the button is disabled: nothing is selected
             session.tap("down")
 
         def kills() -> list[dict]:
             return [item for item in ds.app_script(session.text(), "OK_TASKS")[1]["io"] if item["op"] == "kill"]
 
-        # The button is disabled for PID 1, so Tab goes from the search to the list.
+        # Down goes from the search to the first task found; Tab would go over the buttons.
         session.tap("f", "ctrl")
         session.type("1")
-        session.tap("tab")
+        session.tap("down")
         session.tap("2", "ctrl")
         session.tap("home")
         session.until(lambda t: re.search(r"OK_TASKS frame=\d+ .* selected=1 ", t) is not None, "PID 1 selected")

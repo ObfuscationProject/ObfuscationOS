@@ -265,8 +265,18 @@ static void draw(void* user, gui_canvas* canvas)
             layout(terminal->tabs, canvas->width, canvas->height);
         }
     }
-    const term_picture* before = &terminal->picture;
+    term_picture* before = &terminal->picture;
     const vt* grid = &terminal->term;
+    if (!before->valid && before->cells && !grid->synchronized)
+    {
+        /* A new size, tab or search draws the whole window. Output that comes
+         * before the next PTY tick must not show in a later small repaint. */
+        gui_damage all = {0};
+        char title[sizeof(before->title)];
+        memcpy(title, before->title, sizeof(title));
+        term_view_damage(&terminal->view, grid, terminal->scrollback, &terminal->select, before, &all);
+        memcpy(before->title, title, sizeof(title)); /* the tick still renames the window */
+    }
     vt frozen;
     int back = terminal->scrollback;
     /* An input event can repaint a small area before the next PTY tick. */
