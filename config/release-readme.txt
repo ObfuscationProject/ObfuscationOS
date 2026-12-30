@@ -45,7 +45,7 @@ Use
 - Click Desktop on the left of the panel. Open Help for the handbook.
   Page Up and Page Down move through the launcher. It includes Terminal,
   Files, Text Editor, Settings, Task Manager, Logs, Calculator, Screenshot,
-  Picture Viewer and Package Manager.
+  Picture Viewer, Disks, Package Manager and About.
 - Ctrl+Space switches pinyin input on and off.
 - Ctrl+C and Ctrl+V copy and paste; in the terminal, with Shift as well.
 - The button at the right of the panel locks, logs out, restarts and shuts down.
