@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import random
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,9 @@ class Session:
             command = [case.bin / argv[0], *argv[1:]]
 
         def acquire():
+            # A background job of a shell starts with both ignored.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
