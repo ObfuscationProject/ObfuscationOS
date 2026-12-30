@@ -516,6 +516,15 @@ int main(void)
     gui_text_input_sync(input);
     dispatch(earlier);
     reset();
+    /* A field that the kernel ended is asked for again at once. */
+    assert(gui_text_input_timeout(input) == 50);
+    start();
+    field = 0;
+    activation(0);
+    gui_text_input_sync(input);
+    assert(gui_text_input_fd(input) < 0);
+    reset();
+    assert(gui_text_input_timeout(input) == 50);
     focus(0);
     assert(!strcmp(entry->text, "a") && !ui.preedit.length);
     focus(1);
