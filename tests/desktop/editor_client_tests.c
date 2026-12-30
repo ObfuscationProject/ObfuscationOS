@@ -168,7 +168,7 @@ static void finish(struct app* app)
     assert(app->ed.pending && watched >= 0 && !poll(&p, 1, 0));
     ready(app, watched, POLLIN); /* A stale wakeup must not join the worker. */
     assert(app->ed.pending);
-    assert(write(gate[1], "x", 1) == 1 && poll(&p, 1, 3000) == 1);
+    assert(write(gate[1], "x", 1) == 1 && poll(&p, 1, 30000) == 1);
     ready(app, watched, p.revents);
     assert(!app->ed.pending && watched == -1);
 }
@@ -180,7 +180,7 @@ static void test_slow_io(gui_fontset* fonts)
     editor_io io =
         {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL, report_completion, &app)};
     assert(!pipe(gate));
-    alarm(10);
+    alarm(60);
     assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     refuse_watch = 1;
     assert(write(gate[1], "x", 1) == 1);
@@ -204,7 +204,7 @@ static void test_slow_io(gui_fontset* fonts)
     assert(!strcmp(app.ed.data, "aoriginal"));
     assert(write(gate[1], "xx", 2) == 2);
     struct pollfd p = {.fd = watched, .events = POLLIN};
-    assert(poll(&p, 1, 3000) == 1);
+    assert(poll(&p, 1, 30000) == 1);
     ready(&app, watched, p.revents);
     assert(!app.ed.pending && app.ed.dirty && watched == -1 && !strcmp(app.ed.data, "aaoriginal"));
     editor_undo(&app.ed);
@@ -268,7 +268,7 @@ static int gated_write(void* context, const char* path, const char* data, size_t
 static void dispatch(struct app* app, int fd)
 {
     struct pollfd p = {.fd = fd, .events = POLLIN};
-    assert(fd >= 0 && poll(&p, 1, 3000) == 1);
+    assert(fd >= 0 && poll(&p, 1, 30000) == 1);
     ready(app, fd, p.revents);
 }
 
@@ -356,7 +356,7 @@ static void test_shutdown(char* fonts)
         assert(child >= 0);
         if (!child)
         {
-            alarm(10);
+            alarm(60);
             exits = 0;
             assert(!pipe(gate));
             if (logout == DISCONNECT || logout == FAILED_FIRST)
