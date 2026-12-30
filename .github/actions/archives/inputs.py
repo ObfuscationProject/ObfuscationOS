@@ -11,7 +11,7 @@ GROUPS = {
     "assets": "wayland harfbuzz noto-sans noto-sans-mono-cjk",
     "desktop": "wayland wayland-protocols pixman libxkbcommon xkeyboard-config freetype harfbuzz unihan jieba",
     "native": "freetype harfbuzz unihan jieba",
-    "notices": "busybox musl freetype harfbuzz pixman wayland libxkbcommon xkeyboard-config",
+    "notices": "busybox musl freetype harfbuzz pixman wayland libxkbcommon xkeyboard-config python zlib",
 }
 
 
