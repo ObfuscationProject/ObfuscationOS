@@ -122,8 +122,8 @@ oksh, login, posix-check and sync are never displaced (decision 0001). The full
 profile also carries the upstream test suite under `/usr/share/<name>` and
 guest scripts under `/usr/share/userland-tests`. `scripts/test_musl_shell.py`
 runs the shell and utility checks. Run the Vim exercise interactively. Without the Vim inputs the
-image is smaller and `vi` is BusyBox's, which keeps UTF-8 text intact but
-shows it as dots. The `rescue` profile (SimpleFS) stays okcrt-only.
+image has no `vim`. `vi` is BusyBox's in every image. It keeps UTF-8 text
+intact but shows it as dots. The `rescue` profile (SimpleFS) stays okcrt-only.
 
 ## System Vim
 
@@ -154,8 +154,7 @@ the ncursesw build recipe and host `tic`. The system database in
 its private database so existing standalone packages still work.
 
 The full, desktop and release musl images carry one stripped `/bin/vim`
-and relative `vi`, `view` and `vimdiff` links. The `vi` name skips Vim's
-interactive defaults for traditional command-line use. The small native
+and relative `view` and `vimdiff` links. The small native
 `notes` remains available on rescue and recovery images. Vim has no store
 package. Its manifest reports the stripped executable and total regular
 file bytes. Compare the latter plus the change in BusyBox size, counting
