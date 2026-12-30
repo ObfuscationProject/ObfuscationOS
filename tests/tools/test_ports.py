@@ -77,17 +77,25 @@ class PortsFrameworkTests(unittest.TestCase):
         for patch in patches:
             self.assertTrue((ROOT / "ports/busybox" / patch).read_text().startswith("SPDX-License-Identifier: GPL-2.0-only\n"))
 
-    def test_busybox_fragment_holds_back_unrouted_applets(self):
+    def test_busybox_fragment_leaves_the_images_own_programs_alone(self):
         requested = ports.config_lines((ROOT / "ports/busybox/busybox.config").read_text())
         names = {line.split("=", 1)[0] for line in requested}
         self.assertIn("CONFIG_ASH", names)
         self.assertIn("CONFIG_STATIC", names)
-        # Decision 0001 keeps sync on okcrt; the others need unrouted syscalls.
-        for held in ("SYNC", "DF", "MKFIFO", "KILLALL"):
+        # Decision 0001 keeps sync on okcrt; the image has its own passwd, login, getty, mount, ip and logger.
+        for held in ("SYNC", "PASSWD", "LOGIN", "GETTY", "MOUNT", "IP", "LOGGER"):
             self.assertNotIn("CONFIG_" + held, names)
         # The kernel routes link, symlink, uname, sysinfo, fchownat and utimensat, and has /proc.
-        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF", "KILL"):
+        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF", "KILL",
+                       "DF", "MKFIFO", "KILLALL", "NC", "LSOF"):
             self.assertIn("CONFIG_" + routed, names)
+
+    def test_busybox_leaves_the_commands_of_store_packages_alone(self):
+        # pkg refuses a package whose command the system already has.
+        import build_store
+        requested = ports.config_lines((ROOT / "ports/busybox/busybox.config").read_text())
+        applets = {line.split("=", 1)[0].removeprefix("CONFIG_").lower() for line in requested if line.endswith("=y")}
+        self.assertEqual(applets & set(build_store.RECIPES), set())
 
     def test_busybox_interactive_tools(self):
         port = ports.load()["busybox"]
