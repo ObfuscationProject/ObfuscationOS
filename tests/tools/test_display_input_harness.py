@@ -117,6 +117,19 @@ class InterjectionTests(unittest.TestCase):
         serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
         self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
 
+    def test_a_terminal_record_is_rejoined_before_the_kernels_reports(self):
+        report = (b"\r\nOK_ENTRY_STACKS version=1 scope=actual-user cpu=0\r\nOK_IRQ_PLATFORM scope=hardware waits=1\r\n")
+        for head, tail in ((b"OK_TERM pty offset=143 hex=666", b"57463"), (b"OK_TERM row=1 text=e4b8", b"ad wide=0"),
+                           (b"OK_TERM row=1 text=e4b8ad", b" wide=0"), (b"OK_TERM row=1 text=e4b8ad wide=0,", b"2,4")):
+            with self.subTest(head=head):
+                view = harness.client_view(b"OK_A\r\n" + head + report + tail + b"\r\nOK_TERM key=sent\r\n")
+                self.assertEqual(view, b"OK_A\r\n" + head + tail + report + b"\r\nOK_TERM key=sent\r\n")
+        for serial in (b"OK_TERM pty offset=1 hex=66" + report + b"OK_TERM key=sent\r\n",
+                       b"OK_TERM pty offset=1 hex=66" + report, b"OK_TERM pty offset=1 hex=66" + report + b"57",
+                       b"OK_TERM pty offset=1 hex=66" + report + b"abc: done\r\n"):
+            with self.subTest(serial=serial[-12:]):
+                self.assertEqual(harness.client_view(serial), serial)
+
     def test_a_report_behind_a_console_prompt_is_a_line(self):
         for prompt in (b"Login:", b"Account name:", b"Password:", b"New account name:", b"Repeat new password:", b"oksh>"):
             for report in (b"OK_GREETER ready output=640x480\r\n", b"netd: configured eth0 dhcp\r\n"):

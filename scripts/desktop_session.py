@@ -42,7 +42,7 @@ def enable_reports(disk: Path) -> None:
 
 TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
-TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
+TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=((?:[0-9a-f]{2})*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})(?: warning=(\d))?\n")
 TERM_FIND = re.compile(r"OK_TERM find=([^\n]+)\n")
