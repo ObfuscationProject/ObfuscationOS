@@ -189,6 +189,10 @@ profiles by default. Before writing checksums, `sums` compares both inner
 archives with fresh Git exports and all upstream archives with the pins.
 It regenerates each ZIP's file list, modes, notices, launchers, README and
 source list, checks the public record, repeats the path scan and verifies both image hashes.
+A package that some profiles lack, such as TinyCC, is missing from their
+records only: the source archive holds the union, so make it from the record
+of a profile with every package, x86_64. `--os-commit` lets a later checkout
+of the tools check a set built from that commit.
 Repeat `--arch` on `sums` for a trial subset. Other files
 in the output directory are excluded.
 
