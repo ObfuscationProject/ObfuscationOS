@@ -27,7 +27,8 @@
     "patches": [
       "patches/0003-runtest-link-only-the-applets-under-test.patch",
       "patches/0006-ash-cell-boundaries.patch",
-      "patches/0007-ash-history.patch"
+      "patches/0007-ash-history.patch",
+      "patches/0008-ash-sigchld-restart.patch"
     ],
     "program": "busybox",
     "testsuite": "testsuite",

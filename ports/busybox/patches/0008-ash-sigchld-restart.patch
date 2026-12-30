@@ -1,0 +1,21 @@
+SPDX-License-Identifier: GPL-2.0-only
+Restart system calls that SIGCHLD interrupts.
+
+A child that stops, goes on or ends while ash writes to the terminal made the
+write fail with EINTR, and musl's stdio then drops its buffer. After bg the
+prompt was missing now and then. The wait builtin sleeps in sigsuspend, which
+a handler ends in any case, and the line editor's poll is never restarted.
+
+--- a/shell/ash.c
++++ b/shell/ash.c
+@@ -3797,7 +3797,9 @@
+ 	/* flags and mask matter only if !DFL and !IGN, but we do it
+ 	 * for all cases for more deterministic behavior:
+ 	 */
+-	act.sa_flags = 0; //TODO: why not SA_RESTART?
++	/* A child that ends or goes on must not cut a write to the terminal short:
++	 * stdio drops what it had not written. wait uses sigsuspend. */
++	act.sa_flags = signo == SIGCHLD ? SA_RESTART : 0;
+ 	sigfillset(&act.sa_mask);
+ 
+ 	sigaction_set(signo, &act);

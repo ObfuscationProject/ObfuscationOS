@@ -14,3 +14,7 @@ inode, so locking the history itself would let a waiting shell append to the
 old file. If the lock is unavailable the editor skips that save. A failed
 read, temporary write, flush, sync, close or rename leaves the history with
 its successful append. An existing temporary name is never truncated.
+
+0008 restarts system calls that SIGCHLD interrupts. A child that stopped or
+went on made a write to the terminal fail, and musl drops what stdio had
+buffered, so the prompt after `bg` was missing now and then.
