@@ -116,9 +116,8 @@ static void changed_directory(struct app* app)
     ready(app, p.fd, p.revents);
     assert(!app->files.pending && interval == 300);
     timer(app);
-    /* Even after the timer, wait for the compositor to show the window. A test
-     * directory below /media is watched like a removable disk. */
-    assert(!app->files.pending && interval == media_interval(app));
+    /* Even after the timer, wait for the compositor to show the window. */
+    assert(!app->files.pending && !interval);
     presented(app, 1, 0);
     assert(app->files.pending);
     finish(app);

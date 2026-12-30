@@ -884,7 +884,8 @@ static void idle(struct desktop* d)
     presented(&d->surfaces[SURFACE_PANEL], 1, 0);
     assert(interval == 1 && !reads);
     tick(d);
-    assert(reads == 1 && d->panel.net == DK_NET_UP && redraws[SURFACE_PANEL] == 1);
+    /* The network state and the volume each ask for a redraw. */
+    assert(reads == 1 && d->panel.net == DK_NET_UP && redraws[SURFACE_PANEL] == 2);
     assert(!redraws[SURFACE_BACKGROUND]);
     redraws[SURFACE_PANEL] = 0;
     d->surfaces[SURFACE_BACKGROUND].shown = 1;
@@ -895,7 +896,8 @@ static void idle(struct desktop* d)
         ms = (unsigned)idle.elapsed;
         tick(d);
     }
-    assert(idle.wakes == 10 && clock_frames == 10 && reads == 1);
+    /* Ten minutes, and the one check set up before the panel was shown. */
+    assert(idle.wakes == 11 && clock_frames == 10 && reads == 1);
     assert(!redraws[SURFACE_PANEL] && !redraws[SURFACE_BACKGROUND]);
     assert(d->mixer >= 0 && subscriptions == 1 && d->panel.volume == 40);
     ready(d, d->mixer, POLLHUP);

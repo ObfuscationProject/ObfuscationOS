@@ -334,7 +334,7 @@ static void watch_directory(void* user, const char* path)
     }
 #endif
     app->delay = app->rescan = 0;
-    app->media_watch = !strncmp(path, "/media/", 7);
+    app->media_watch = files_on_media(path);
     if (strcmp(path, app->files.cwd))
     {
         app->arrival = 0;

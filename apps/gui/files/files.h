@@ -6,6 +6,20 @@
 #include "operations.h"
 
 #include <stdatomic.h>
+#include <string.h>
+
+/* Removable volumes are mounted here. A hosted test may itself run from a disk
+ * below /media, whose directories are ordinary ones. */
+#ifdef OK_HOSTED_GUI_TEST
+#define FILES_MEDIA "/media/test-volumes/"
+#else
+#define FILES_MEDIA "/media/"
+#endif
+
+static inline int files_on_media(const char* path)
+{
+    return !strncmp(path, FILES_MEDIA, sizeof(FILES_MEDIA) - 1);
+}
 
 #define FILES_PICTURE (-1)
 #define FILES_ARCHIVE (-2)

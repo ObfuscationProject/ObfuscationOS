@@ -241,7 +241,7 @@ static void listed(void* context, int start_error)
         files_message(app, message);
         return;
     }
-    if (!app->returning_home && !strncmp(r->cwd, "/media/", 7)
+    if (!app->returning_home && files_on_media(r->cwd)
         && (r->list_error == ENODEV || r->list_error == ENOENT || r->list_error == ESTALE))
     {
         free(r->entries);
