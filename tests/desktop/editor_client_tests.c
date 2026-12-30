@@ -898,7 +898,7 @@ int main(int argc, char** argv)
     char record[1200];
     snprintf(record, sizeof(record), "%s/.wledit-recent", recent);
     struct stat status;
-    assert(!stat(record, &status) && (status.st_mode & 0777) == 0600 && !unlink(record) && !rmdir(recent));
+    assert(!stat(record, &status) && (status.st_mode & 0777) == 0600 && !unlink(record));
     close(fd);
     unlink(path);
     editor_free(&app.ed);

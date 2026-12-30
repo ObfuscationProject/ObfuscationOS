@@ -81,8 +81,14 @@ inline bool drain_block_irqs()
 inline bool check_block_signal(const DeviceSignal& signal)
 {
     // A lost interrupt or an 8259 outside the spin service still needs a hardware check.
-    return signal.pending()
-           || block_passes.fetch_add(1, std::memory_order_relaxed) % silent_passes != silent_passes - 1;
+    // Two CPUs may count one pass: that only moves the check. The i386 has no atomic addition.
+    if (signal.pending())
+    {
+        return true;
+    }
+    const auto pass = block_passes.load(std::memory_order_relaxed);
+    block_passes.store(pass + 1, std::memory_order_relaxed);
+    return pass % silent_passes != silent_passes - 1;
 }
 
 // Under the binding gate. The SDK samples the line event before the final

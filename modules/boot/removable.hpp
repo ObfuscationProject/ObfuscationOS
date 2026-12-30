@@ -41,7 +41,8 @@ inline bool retained()
 }
 
 // Retained nodes keep the old provider alive, but must not serve cached
-// data after removal. Track writes until a successful volume barrier.
+// data after removal. Track writes until a successful volume barrier. The lock
+// covers counting them and forgetting them: the i386 has no compare-exchange.
 inline std::atomic<bool> detached{};
 inline std::atomic<unsigned> pending{}, mutations{};
 
@@ -49,6 +50,7 @@ inline void finish_change(Status status)
 {
     if (status || status.code() == StatusCode::io_error || status.code() == StatusCode::no_device)
     {
+        smp::ScopedSpinLock guard(identities);
         ++pending;
     }
     --mutations;
@@ -272,7 +274,11 @@ public:
             }
             if (st)
             {
-                pending.compare_exchange_strong(before, 0);
+                smp::ScopedSpinLock guard(identities);
+                if (pending == before)
+                {
+                    pending = 0;
+                }
             }
         }
         return st;
