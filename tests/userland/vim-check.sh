@@ -6,15 +6,16 @@ case "$TERM" in
     *) echo "Unexpected terminal $TERM" >&2; exit 1 ;;
 esac
 test -s "/usr/share/terminfo/${TERM%"${TERM#?}"}/$TERM"
-for link in vi view vimdiff; do
+for link in view vimdiff; do
     test "$(readlink /bin/$link)" = vim
 done
+test "$(readlink /bin/vi)" = busybox
 case "$1" in
     prepare)
         set -C
         printf 'old\n' > note.txt
         chmod 644 note.txt
-        vi -c 's/old/ready/' -c wq note.txt
+        vim -c 's/old/ready/' -c wq note.txt
         grep -qx ready note.txt
         yes 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde | head -c 10485760 > large.txt
         test "$(stat -c %s large.txt)" = 10485760

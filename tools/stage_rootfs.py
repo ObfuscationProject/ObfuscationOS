@@ -164,8 +164,6 @@ def stage_vim(out: Path, build: Path, manifest: dict) -> None:
                 (out / parent).chmod(0o755)
         copy_admitted(build, manifest, name, target, 0o755 if name == "stage/bin/vim" else 0o644)
     for name in LINKS:
-        # Vim takes vi over from BusyBox.
-        (out / "bin" / name).unlink(missing_ok=True)
         (out / "bin" / name).symlink_to("vim")
 
 
@@ -477,12 +475,12 @@ def main() -> int:
             raise SystemExit("userland requires an explicit architecture")
         try:
             userland = admit_port(args.userland_build, args.userland_manifest_sha256, args.arch, mode)
-            # A minimal image leaves Vim out and keeps BusyBox's vi.
+            # A minimal image leaves Vim out. vi is BusyBox's in every image.
             vim = args.vim_build and build_vim.admit(args.vim_build, args.vim_manifest_sha256, args.arch,
                                                      userland["mode"])
             if vim and vim["musl_manifest_sha256"] != userland.get("musl_manifest_sha256"):
                 raise ValueError("Vim and BusyBox require the same musl build")
-            if vim and set(userland["applets"]).intersection({"vim", *build_vim.LINKS} - {"vi"}):
+            if vim and set(userland["applets"]).intersection(("vim", *build_vim.LINKS)):
                 raise ValueError("userland applets would displace Vim")
         except ValueError as error:
             raise SystemExit(str(error)) from error

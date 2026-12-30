@@ -250,7 +250,7 @@ class RootfsProfileTests(unittest.TestCase):
             self.run_stage("conflict", "--arch", "x86_64", "--userland-build", str(old),
                            "--userland-manifest-sha256", old_pin)
 
-    def test_vi_is_busybox_without_vim(self):
+    def test_vi_is_busybox_with_and_without_vim(self):
         build, sha = userland_build(self.work, applets=("sh", "vi"))
         args = ("--profile", "release", "--arch", "x86_64", "--userland-build", str(build),
                 "--userland-manifest-sha256", sha)
@@ -258,12 +258,14 @@ class RootfsProfileTests(unittest.TestCase):
         self.assertEqual(os.readlink(small / "bin/vi"), "busybox")
         for name in ("bin/vim", "bin/view", "usr/share/vim"):
             self.assertFalse((small / name).exists())
-        self.check_vim(self.run_stage("default", *args))
+        default = self.run_stage("default", *args)
+        self.check_vim(default)
+        self.assertEqual(os.readlink(default / "bin/vi"), "busybox")
 
     def check_vim(self, out):
         self.assertEqual((out / "bin/vim").read_bytes(), static_elf())
         self.assertEqual(stat.S_IMODE((out / "bin/vim").stat().st_mode), 0o755)
-        for link in ("vi", "view", "vimdiff"):
+        for link in ("view", "vimdiff"):
             self.assertEqual(os.readlink(out / "bin" / link), "vim")
         for name in ("vim/vimrc", "vim/doc/tags", "vim/defaults.vim", "vim/syntax/python.vim", "terminfo/v/vt100",
                      "terminfo/x/xterm", "terminfo/x/xterm-256color", "terminfo/w/wlterm-256color",

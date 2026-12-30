@@ -33,7 +33,7 @@ class Session:
         share = VIM.parent.parent / "usr/share"
         env.update(VIM=str(share / "vim"), VIMRUNTIME=str(share / "vim"), TERMINFO=str(share / "terminfo"))
         command = [BUSYBOX, *argv]
-        if argv[0] in ("vi", "vim", "view", "vimdiff"):
+        if argv[0] in ("vim", "view", "vimdiff"):
             command = [case.bin / argv[0], *argv[1:]]
 
         def acquire():
@@ -101,7 +101,7 @@ class Interactive(unittest.TestCase):
         self.home = Path(scratch.name)
         self.bin = self.home / "bin"
         self.bin.mkdir()
-        for name in ("vi", "vim", "view", "vimdiff"):
+        for name in ("vim", "view", "vimdiff"):
             (self.bin / name).symlink_to(VIM)
         for name in ("cat", "sleep"):
             (self.bin / name).symlink_to(BUSYBOX)
@@ -232,7 +232,7 @@ class Interactive(unittest.TestCase):
     def vi_edit(self, line, keys, expected):
         path = self.home / "note"
         path.write_bytes((line + "\n").encode(errors="surrogateescape"))
-        vi = Session(self, self.home, "vi", "-i", "NONE", "note", cols=80)
+        vi = Session(self, self.home, "vim", "-i", "NONE", "note", cols=80)
         vi.expect(b"note")
         vi.exit(keys + ":wq\r")
         self.assertEqual(path.read_bytes(), (expected + "\n").encode(errors="surrogateescape"), (line, keys))
@@ -381,11 +381,10 @@ class Interactive(unittest.TestCase):
         self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
 
     def test_busybox_vi(self):
-        # The vi of an image without Vim.
         self.assertIn("vi", subprocess.check_output([BUSYBOX, "--list"], text=True).splitlines())
         note = self.home / "note"
         note.write_text("old\n中文\n")
-        vi = Session(self, self.home, "sh", "-c", f"exec '{BUSYBOX}' vi note", cols=80)
+        vi = Session(self, self.home, "vi", "note", cols=80)
         vi.expect(b"old")
         # Escape with more input right behind it is an Alt key to this vi.
         vi.send("cwnew\033")
@@ -442,7 +441,7 @@ class Interactive(unittest.TestCase):
         vi.exit(":qa!\r")
 
     def test_vi_failed_write_keeps_changes(self):
-        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi = Session(self, self.home, "vim", "note", cols=80)
         vi.expect(b"note")
         vi.send("i中文\033:w missing/note\r")
         vi.expect(b"E212")
@@ -508,11 +507,11 @@ qa!
     def test_vi(self):
         path = self.home / "note"
         path.write_text("first\nsecond\n")
-        vi = Session(self, self.home, "vi", "-c", "2", "note", cols=80)
+        vi = Session(self, self.home, "vim", "-c", "2", "note", cols=80)
         vi.expect(b"second")
         vi.exit("A!\033:wq\r")
         self.assertEqual(path.read_text(), "first\nsecond!\n")
-        for program in (("vi", "-R"), ("view",)):
+        for program in (("vim", "-R"), ("view",)):
             vi = Session(self, self.home, *program, "note", cols=80)
             vi.expect(b"second!")
             vi.send(":echo 'ro=' . &readonly\r")

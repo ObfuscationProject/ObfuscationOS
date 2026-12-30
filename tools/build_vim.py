@@ -14,7 +14,7 @@ from static_elf import inspect_static_elf
 PORT = ports.PORTS / "vim"
 TERMINFO = "/usr/share/terminfo"
 RUNTIME = "/usr/share/vim"
-LINKS = ("vi", "view", "vimdiff")
+LINKS = ("view", "vimdiff")
 CONFIGURE = (
     "--with-modified-by=ObfuscationOS", "--with-features=normal", "--with-tlib=ncursesw", "--enable-multibyte",
     "--disable-gui", "--without-x", "--without-wayland", "--disable-xsmp",
