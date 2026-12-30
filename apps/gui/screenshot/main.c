@@ -1,5 +1,6 @@
 /* wlshot receives at most one frame from a sessiond-launched channel. */
 #define _GNU_SOURCE
+#include "../local_clock.h"
 #include "filejob.h"
 #include "notify.h"
 #include "shot.h"
@@ -92,7 +93,11 @@ static int capture(struct app* app)
         return -1;
     }
     struct shot_image* image = &app->view.image;
-    image->when = time(NULL);
+    struct gui_clock clock = {0};
+    if (!gui_local_time(&clock, time(NULL), &image->when))
+    {
+        return -1;
+    }
     size_t bytes = extent.width * extent.height * sizeof(uint32_t);
     image->pixels = malloc(bytes);
     if (!image->pixels || receive(fd, image->pixels, bytes, deadline))

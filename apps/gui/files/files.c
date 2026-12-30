@@ -144,8 +144,12 @@ void files_sync_name(files_app* app)
     {
         return;
     }
+    /* A listing asks for the name again. That leaves a question standing. */
+    if (app->last_selected != -2)
+    {
+        files_forget_question(app);
+    }
     app->last_selected = app->list->selected;
-    files_forget_question(app);
     files_entry* entry = selected(app);
     if (app->pending && entry)
     {

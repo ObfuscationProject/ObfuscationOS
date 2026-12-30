@@ -11,8 +11,7 @@
 static int publish(struct shot_image* image, int directory)
 {
     char stamp[40];
-    struct tm local;
-    if (!localtime_r(&image->when, &local) || !strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &local))
+    if (!strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &image->when))
     {
         return EOVERFLOW;
     }

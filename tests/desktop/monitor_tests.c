@@ -214,6 +214,14 @@ static void processes(void)
     tasks_free(&app);
 }
 
+static int current_city;
+
+static void clock_snapshot(enum prefs_page page, prefs_info* info)
+{
+    assert(page == PREFS_TIME);
+    info->first = current_city;
+}
+
 static void settings(void)
 {
     static prefs_app app;
@@ -248,6 +256,20 @@ static void settings(void)
         }
         else if (page == PREFS_TIME)
         {
+            assert(app.pages->visible && app.pages->item_count > 50);
+            app.io.inspect = clock_snapshot;
+            current_city = 2;
+            assert(prefs_refresh_time(&app) && !prefs_refresh_time(&app));
+            assert(!prefs_command(&app, command) && !strcmp(command, "OKT1 ZONE @2"));
+            gui_set_text(app.value, "LoNd");
+            prefs_filter_cities(&app);
+            current_city = 1;
+            assert(prefs_refresh_time(&app) && !strcmp(app.value->text, "LoNd"));
+            app.io.inspect = NULL;
+            assert(app.pages->item_count == 1 && !prefs_command(&app, command) && !strcmp(command, "OKT1 ZONE @3"));
+            gui_set_text(app.value, "北京");
+            prefs_filter_cities(&app);
+            assert(app.pages->item_count == 1 && !prefs_command(&app, command) && !strcmp(command, "OKT1 ZONE @1"));
             gui_set_text(app.value, "841");
             assert(prefs_command(&app, command) < 0);
             gui_set_text(app.value, "-210");

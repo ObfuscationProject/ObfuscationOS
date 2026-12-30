@@ -244,10 +244,14 @@ static void requests(void)
             {
                 assert(out.row < SETUP_MAX_ROWS && out.confirmation[31] == 0 && !out.step && !out.network);
             }
+            else if (out.kind == SETUP_LIVE_ZONE)
+            {
+                assert(out.zone < TS_CITY_COUNT && !out.step && !out.network && !out.row);
+            }
             else if (out.kind == SETUP_PREFS)
             {
                 assert(
-                    out.step <= 4 && out.language <= 1 && out.keyboard <= 1 && out.zone <= 3 && out.look <= 2
+                    out.step <= 4 && out.language <= 1 && out.keyboard <= 1 && out.zone < TS_CITY_COUNT && out.look <= 2
                     && out.large <= 1 && out.network <= 1 && (!out.network || out.step == 4) && !out.row
                 );
             }

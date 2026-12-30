@@ -328,7 +328,7 @@ class BackendTests(unittest.TestCase):
             for path in ("apps/gui/files/view.h", "apps/gui/files/operations.h", "lib/archive/archive.h",
                          "apps/gui/files/jobs.c", "lib/archive/archive.c", "lib/gui/appkit.h", "lib/gui/controls.h", "lib/gui/kit_internal.h",
                          "apps/gui/settings/pages.h", "apps/gui/settings/system.h",
-                         "lib/gui/seat_options.h", "lib/gui/notify.h", "apps/time/zone.h",
+                         "lib/gui/seat_options.h", "lib/gui/notify.h", "apps/time/zone.h", "apps/time/zone_read.h", "apps/gui/local_clock.h",
                          "apps/gui/desktop/inbox.h", "apps/gui/desktop/notification_service.h",
                          "apps/gui/taskmgr/history.h", "apps/gui/taskmgr/services.h",
                          "apps/gui/installer/flow.c", "apps/gui/about/main.c", "lib/gui/appkit.c"):

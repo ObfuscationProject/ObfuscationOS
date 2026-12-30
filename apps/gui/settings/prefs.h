@@ -79,6 +79,8 @@ typedef struct prefs_app
     int password_page, waiting;
     enum prefs_page page;
     prefs_info info;
+    char city_query[64];
+    int city_rows[80];
     gui_widget *system, *pages, *first, *second, *value, *router, *admin, *submit, *return_button;
     const char *first_label, *second_label;
 #ifdef OK_GUI_NATIVE
@@ -102,6 +104,8 @@ int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const pre
 void prefs_system_result(prefs_app* app, enum pw_result result);
 int prefs_command(const prefs_app* app, char command[96]);
 void prefs_network_result(prefs_app* app, int status);
+int prefs_refresh_time(prefs_app* app);
+void prefs_filter_cities(prefs_app* app);
 void prefs_refresh_sound(prefs_app* app);
 #ifdef OK_GUI_NATIVE
 void prefs_refresh_desktop(prefs_app* app);

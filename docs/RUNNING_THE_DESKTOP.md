@@ -377,7 +377,7 @@ Tab moves. Choose Apply.
 Network offers DHCP, Fixed (IPv4/prefix and optional gateway) or DNS
 (blank resets).
 
-Date and time uses minutes east of UTC. Sync now needs a server.
+Date and time saves a city for everyone. Sync now needs a server.
 
 Settings > Network saves for all users. Leave IPv4 blank for DHCP or
 include /prefix. Manual DNS overrides auto. Choose Save, give the

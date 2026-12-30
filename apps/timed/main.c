@@ -3,7 +3,7 @@
 #include "../lib/server_wait.h"
 #include "../lib/startup.h"
 #include "../time/time_service.h"
-#include "../time/zone.h"
+#include "../time/zone_save.h"
 
 #include <errno.h>
 #include <sys/wait.h>
@@ -46,10 +46,18 @@ static void recover_sync(void)
 
 static int configure(const struct ts_request* request)
 {
-    if (request->operation == TS_ZONE)
+    if (request->operation == TS_ZONE || request->operation == TS_CITY)
     {
-        unsigned char value[TS_ZONE_SIZE];
-        return ts_zone_encode((int)(request->seconds / 60), value) || publish_bytes(TS_ZONE_PATH, value, sizeof(value));
+        struct ts_zone choice = request->operation == TS_CITY
+                                    ? (struct ts_zone){.city = (int)request->seconds}
+                                    : (struct ts_zone){.city = -1, .minutes = (int)(request->seconds / 60)};
+        int directory = open(TS_ZONE_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (directory < 0)
+        {
+            return -1;
+        }
+        int failed = ts_zone_save(directory, ".timed-zone", choice, fsync);
+        return close(directory) || failed;
     }
     if (sync_pid > 0)
     {
@@ -75,6 +83,15 @@ static int configure(const struct ts_request* request)
 
 static void prepare(struct ts_server* server)
 {
+    int directory = open(TS_ZONE_DIR, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (directory >= 0)
+    {
+        if (ts_zone_migrate(directory, fsync))
+        {
+            puts("timed: could not migrate setup time zone");
+        }
+        close(directory);
+    }
     recover_sync();
     server->configure = configure;
 }

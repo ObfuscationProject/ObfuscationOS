@@ -75,6 +75,8 @@ def install(g: SetupGuest, partition: str | None):
     g.tap("ret")
     g.expect(r"OK_INSTALL page=1 ")
     g.tap("ret")
+    g.expect(r"OK_INSTALL page=2 ")
+    g.tap("ret")
     g.expect(r"OK_INSTALL page=7 .*rows=[2-9]")
     g.screendump("disks")
     steps = 2 if partition == "gap" else int(bool(partition))

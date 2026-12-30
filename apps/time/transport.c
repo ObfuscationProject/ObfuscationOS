@@ -421,7 +421,7 @@ int ts_server_step(struct ts_server* server, uint64_t now)
     {
         return errno == EAGAIN ? drop(client) : -1;
     }
-    if (request.operation == TS_ZONE || request.operation == TS_SYNC)
+    if (request.operation == TS_ZONE || request.operation == TS_CITY || request.operation == TS_SYNC)
     {
         if (!count)
         {

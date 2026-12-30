@@ -214,6 +214,16 @@ static unsigned serve(int live)
     {
         return DENIED;
     }
+    if (r.kind == SETUP_LIVE_ZONE)
+    {
+        int dir = open(TS_ZONE_DIR, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+        if (dir < 0)
+        {
+            return SAVE_FAILED;
+        }
+        int failed = ts_zone_save(dir, ".setup-zone", (struct ts_zone){.city = r.zone}, fsync);
+        return close(dir) || failed ? SAVE_FAILED : SAVED;
+    }
     if (r.kind == SETUP_PREFS)
     {
         return preferences(&r);

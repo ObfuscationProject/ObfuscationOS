@@ -1,3 +1,4 @@
+#include "../../time/zone_read.h"
 #include "setup.h"
 
 #include <sys/stat.h>
@@ -75,7 +76,7 @@ static void wheel(void* user, int x, int y, int steps)
     (void)x;
     (void)y;
     struct installer* app = user;
-    if (app->flow.page == DISKS)
+    if (app->flow.page == DISKS || app->flow.page == ZONE)
     {
         setup_action(&app->flow, steps > 0 ? FOLLOWING : PREVIOUS);
         update(app);
@@ -87,7 +88,7 @@ static void tick(void* user)
     struct installer* app = user;
     if (setup_poll(&app->flow))
     {
-        gui_window_redraw(app->window);
+        update(app);
     }
 }
 
@@ -127,6 +128,9 @@ int main(void)
     setup_init(&app.flow, 0, NULL);
     app.flow.rows = calloc(SETUP_MAX_ROWS, sizeof(*app.flow.rows));
     const char* name = gui_display_name("installer", "Installer");
+    char rule[TS_ZONE_SIZE];
+    struct ts_zone zone = ts_zone_read(rule);
+    app.flow.prefs.zone = zone.city >= 0 ? zone.city : 0;
     app.flow.prefs.language = gui_names_locale() == GUI_LOCALE_ZH;
     if (!app.flow.rows || gui_chrome_open(&app.chrome, NULL, name) || !setup_fonts(&app.flow, app.chrome.data))
     {

@@ -1,3 +1,4 @@
+#include "../../time/zone.h"
 #include "setup.h"
 
 #include <stdio.h>
@@ -6,17 +7,9 @@
 void setup_init(struct setup* a, int first, const char* checkpoint)
 {
     *a = (struct setup){.first = first, .fd = -1, .focus = NEXT, .prefs = {.magic = "OKS1", .kind = SETUP_PREFS}};
-    if (first && checkpoint && !strncmp(checkpoint, "# setup ", 8) && strlen(checkpoint) >= 15
-        && checkpoint[14] == '\n')
+    int city = first && checkpoint ? ts_checkpoint_zone(checkpoint, strlen(checkpoint)) : -1;
+    if (city >= 0)
     {
-        const char* limits = "411321";
-        for (int i = 0; i < 6; ++i)
-        {
-            if (checkpoint[i + 8] < '0' || checkpoint[i + 8] > limits[i])
-            {
-                return;
-            }
-        }
         a->page = a->prefs.step = checkpoint[8] - '0';
         if (a->page == KEYBOARD)
         {
@@ -24,7 +17,7 @@ void setup_init(struct setup* a, int first, const char* checkpoint)
         }
         a->prefs.language = checkpoint[9] - '0';
         a->prefs.keyboard = checkpoint[10] - '0';
-        a->prefs.zone = checkpoint[11] - '0';
+        a->prefs.zone = city;
         a->prefs.look = checkpoint[12] - '0';
         a->prefs.large = checkpoint[13] - '0';
     }
@@ -38,7 +31,7 @@ int setup_choices(const struct setup* a)
         case KEYBOARD:
             return 2;
         case ZONE:
-            return 4;
+            return TS_CITY_COUNT;
         case LOOK:
             return 3;
         case DISKS:
@@ -185,7 +178,7 @@ void setup_action(struct setup* a, int action)
     {
         if (a->page == DISKS)
         {
-            go(a, KEYBOARD);
+            go(a, ZONE);
         }
         else if (a->page == REVIEW)
         {
@@ -217,6 +210,12 @@ void setup_action(struct setup* a, int action)
             go(a, KEYBOARD);
             break;
         case KEYBOARD:
+            go(a, ZONE);
+            break;
+        case ZONE:
+            ask(a, SETUP_LIVE_ZONE);
+            a->request.zone = a->prefs.zone;
+            break;
         case FAILED:
             ask(a, SETUP_LIST);
             break;
@@ -261,6 +260,12 @@ void setup_action(struct setup* a, int action)
     }
 }
 
+static const char* city_name(void* context, int row)
+{
+    const gui_key* key = context;
+    return (unsigned char)key->utf8[0] < 128 ? ts_cities[row].en : ts_cities[row].zh;
+}
+
 static const char* target_name(void* context, int row)
 {
     struct setup* a = context;
@@ -273,10 +278,19 @@ void setup_key(struct setup* a, const gui_key* key)
     {
         return;
     }
-    if (a->page == DISKS && a->count)
+    if (a->page == ZONE || (a->page == DISKS && a->count))
     {
-        int index = gui_prefix_key(&a->prefix, key, a->selected, a->count, target_name, a);
-        int last = (int)a->count - 1;
+        int city = a->page == ZONE;
+        unsigned current = setup_selection(a);
+        int last = setup_choices(a) - 1;
+        int index = gui_prefix_key(
+            &a->prefix,
+            key,
+            current,
+            last + 1,
+            city ? city_name : target_name,
+            city ? (void*)key : (void*)a
+        );
         if (key->sym == GUI_KEY_HOME)
         {
             index = 0;
@@ -287,11 +301,11 @@ void setup_key(struct setup* a, const gui_key* key)
         }
         else if (key->sym == GUI_KEY_PAGE_UP)
         {
-            index = a->selected > VISIBLE ? (int)a->selected - VISIBLE : 0;
+            index = current > VISIBLE ? (int)current - VISIBLE : 0;
         }
         else if (key->sym == GUI_KEY_PAGE_DOWN)
         {
-            index = (int)a->selected + VISIBLE < last ? (int)a->selected + VISIBLE : last;
+            index = (int)current + VISIBLE < last ? (int)current + VISIBLE : last;
         }
         if (index >= 0)
         {
@@ -387,6 +401,18 @@ void setup_reply(struct setup* a, const struct setup_reply* r)
         {
             a->submitted = a->page == NETWORK;
             go(a, a->prefs.step);
+        }
+        return;
+    }
+    if (a->page == ZONE)
+    {
+        if (r->event == SAVED)
+        {
+            ask(a, SETUP_LIST);
+        }
+        else
+        {
+            a->error = SAVE_FAILED;
         }
         return;
     }

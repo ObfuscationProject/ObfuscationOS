@@ -1,5 +1,7 @@
 #include "protocol.h"
 
+#include "../time/zone.h"
+
 #include <string.h>
 
 _Static_assert(sizeof(struct setup_request) == 64 && sizeof(struct setup_reply) == 120, "local setup frames");
@@ -37,7 +39,7 @@ int setup_parse(const void* bytes, size_t length, struct setup_request* out)
             break;
         }
         case SETUP_PREFS:
-            if (r.step > 4 || r.language > 1 || r.keyboard > 1 || r.zone > 3 || r.look > 2 || r.large > 1
+            if (r.step > 4 || r.language > 1 || r.keyboard > 1 || r.zone >= TS_CITY_COUNT || r.look > 2 || r.large > 1
                 || r.network > 1 || (r.network && r.step != 4))
             {
                 return 0;
@@ -49,6 +51,13 @@ int setup_parse(const void* bytes, size_t length, struct setup_request* out)
             expected.look = r.look;
             expected.large = r.large;
             expected.network = r.network;
+            break;
+        case SETUP_LIVE_ZONE:
+            if (r.zone >= TS_CITY_COUNT)
+            {
+                return 0;
+            }
+            expected.zone = r.zone;
             break;
         case SETUP_LIST:
         case SETUP_REBOOT:
@@ -66,8 +75,10 @@ int setup_parse(const void* bytes, size_t length, struct setup_request* out)
 
 int setup_allowed(unsigned uid, int live, unsigned kind)
 {
-    return live ? uid == 1000 && (kind == SETUP_LIST || kind == SETUP_INSTALL || kind == SETUP_REBOOT)
-                : uid == 72 && kind == SETUP_PREFS;
+    return live
+               ? uid == 1000
+                     && (kind == SETUP_LIST || kind == SETUP_INSTALL || kind == SETUP_REBOOT || kind == SETUP_LIVE_ZONE)
+               : uid == 72 && kind == SETUP_PREFS;
 }
 
 int setup_confirm(const struct setup_request* request, const struct setup_reply* rows, unsigned count)

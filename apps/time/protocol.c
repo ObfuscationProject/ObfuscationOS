@@ -1,4 +1,5 @@
 #include "time_service.h"
+#include "zone.h"
 
 #include <errno.h>
 #include <time.h>
@@ -144,6 +145,16 @@ int ts_request_parse(const char* bytes, size_t size, struct ts_request* request)
     {
         prepared.operation = TS_SYNC;
     }
+    else if (!take(&in, "OKT1 ZONE @"))
+    {
+        uint64_t city;
+        if (unsigned_value(&in, TS_CITY_COUNT - 1, &city) || take(&in, "\n") || in.at != size)
+        {
+            return -1;
+        }
+        prepared.operation = TS_CITY;
+        prepared.seconds = (int64_t)city;
+    }
     else if (!take(&in, "OKT1 ZONE "))
     {
         int64_t minutes;
@@ -179,6 +190,12 @@ int ts_request_encode(const struct ts_request* request, struct ts_buffer* out)
     else if (request->operation == TS_SYNC)
     {
         text(out, "OKT1 SYNC\n");
+    }
+    else if (request->operation == TS_CITY && request->seconds >= 0 && request->seconds < TS_CITY_COUNT)
+    {
+        text(out, "OKT1 ZONE @");
+        number(out, (uint64_t)request->seconds);
+        text(out, "\n");
     }
     else if (
         request->operation == TS_ZONE && request->seconds >= -43200 && request->seconds <= 50400

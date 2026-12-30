@@ -52,7 +52,7 @@ Add users at the serial Login: prompt with :useradd and administrator credential
 Click the network icon for addresses. Allow time for DHCP.	点网络图标看地址。请等待 DHCP。
 For temporary changes open Settings > System. Use arrows and press Enter. Tab moves. Choose Apply.	临时更改用设置中的系统。方向键选择，Enter 打开。Tab 移动，点应用。
 Network offers DHCP, Fixed (IPv4/prefix and optional gateway) or DNS (blank resets).	网络可选 DHCP、固定地址（IPv4/前缀，网关可选）或 DNS（留空重置）。
-Date and time uses minutes east of UTC. Sync now needs a server.	日期和时间用 UTC 以东分钟。立即同步需要服务器。
+Date and time saves a city for everyone. Sync now needs a server.	日期和时间按城市设置全机时区。立即同步需要服务器。
 Settings > Network saves for all users. Leave IPv4 blank for DHCP or include /prefix. Manual DNS overrides auto. Choose Save, give the administrator password, then Save network.	设置中的网络可为全机保存。IPv4 留空用 DHCP，固定需带 /前缀。手动 DNS 优先。选保存，输管理员口令，点保存网络设置。
 IPv6 Auto and On accept router advertisements. Check Status after saving.	IPv6 自动或开启时接收路由通告。保存后检查状态。
 8 / Sound	8 / 声音

@@ -1,3 +1,4 @@
+#include "../../time/zone.h"
 #include "setup.h"
 
 #include <stdio.h>
@@ -116,18 +117,9 @@ static const char* choice(struct setup* a, int i)
         {"English (US)", "英语（美国）"},
         {"English (UK, ASCII)", "英语（英国，ASCII）"}
     };
-    static const char* const zones[][2] = {
-        {"UTC", "协调世界时 UTC"},
-        {"Beijing  ·  UTC+8", "北京  ·  UTC+8"},
-        {"Tokyo  ·  UTC+9", "东京  ·  UTC+9"},
-        {"London  ·  GMT / BST", "伦敦  ·  GMT / BST"}
-    };
     static const char* const looks[][2] = {{"Night hills", "夜山"}, {"Paper", "白日"}, {"Plain ink", "纯墨"}};
     int lang = a->prefs.language;
-    return a->page == LANGUAGE   ? languages[i]
-           : a->page == KEYBOARD ? keyboards[i][lang]
-           : a->page == ZONE     ? zones[i][lang]
-                                 : looks[i][lang];
+    return a->page == LANGUAGE ? languages[i] : a->page == KEYBOARD ? keyboards[i][lang] : looks[i][lang];
 }
 
 struct view
@@ -312,18 +304,26 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
             32,
             148,
             760,
-            a->page == KEYBOARD
+            a->page == ZONE ? (a->first ? T("Type a city name or use the arrows.", "输入城市英文名或使用方向键。")
+                                        : T("Live system only. Type a city name or use the arrows.",
+                                            "仅更改现场系统。输入城市英文名或使用方向键。"))
+            : a->page == KEYBOARD
                 ? T("Try the keys below. Passwords use 1–128 printable ASCII characters.",
                     "请在下方试用键盘。口令限 1 至 128 个可打印的 ASCII 字符。")
                 : T("Use the arrow keys to choose, then press Enter.", "使用方向键选择，然后按回车键。"),
             GUI_TEXT_SECONDARY,
             0
         );
-        for (int i = 0; i < setup_choices(a); ++i)
+        int start = a->page == ZONE ? (int)setup_selection(a) / VISIBLE * VISIBLE : 0;
+        for (int i = start; i < setup_choices(a) && i < start + VISIBLE; ++i)
         {
-            int top = 172 + i * 60, current = setup_selection(a) == (unsigned)i;
+            int top = 172 + (i - start) * 60, current = setup_selection(a) == (unsigned)i;
             gui_box(canvas, x + 32, y + top, 760, 48, 6, current ? GUI_BORDER : GUI_SURFACE, GUI_BORDER, 1);
-            label(v, 52, top + 31, 700, choice(a, i), current ? GUI_SURFACE : GUI_TEXT, 0);
+            if (a->page == ZONE)
+            {
+                snprintf(buf, sizeof(buf), "%s   %s", ts_cities[i].en, ts_cities[i].zh);
+            }
+            label(v, 52, top + 31, 700, a->page == ZONE ? buf : choice(a, i), current ? GUI_SURFACE : GUI_TEXT, 0);
             if (current)
             {
                 gui_disc(canvas, x + 764, y + top + 24, 6, OK_THEME_GAMBOGE);
@@ -333,6 +333,13 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
         if (a->page == KEYBOARD)
         {
             entry(v, 316);
+        }
+        if (a->page == ZONE)
+        {
+            button(v, 174, 478, 140, PREVIOUS, T("Previous", "上一个"));
+            button(v, 328, 478, 140, FOLLOWING, T("Next", "下一个"));
+            snprintf(buf, sizeof(buf), "%d / %d", (int)setup_selection(a) + 1, TS_CITY_COUNT);
+            label(v, 490, 506, 88, buf, GUI_TEXT, 0);
         }
         if (a->page == LOOK)
         {
@@ -623,7 +630,7 @@ void setup_draw(struct setup* a, gui_canvas* canvas, int x, int y)
         }
         next = a->page == DONE ? T("Restart", "重新启动") : a->page == FAILED ? T("Scan again", "重新扫描") : NULL;
     }
-    if (a->first && a->error)
+    if ((a->first || a->page == ZONE) && a->error)
     {
         label(v, 32, 442, 760, setup_event_text(a, a->error), GUI_ACCENT, 0);
     }

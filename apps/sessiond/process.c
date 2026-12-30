@@ -5,6 +5,7 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
+#include "../time/zone.h"
 #include "launch.h"
 
 #include <errno.h>
@@ -236,15 +237,10 @@ pid_t pr_spawn(const struct pr_launch* l, int job, int* exec_fd)
     if (settings >= 0)
     {
         char line[15];
-        if (read(settings, line, sizeof(line)) == sizeof(line) && !memcmp(line, "# setup ", 8) && line[14] == '\n'
-            && line[11] >= '0' && line[11] <= '3')
+        if (read(settings, line, sizeof(line)) == sizeof(line) && ts_checkpoint_zone(line, sizeof(line)) >= 0
+            && line[10] == '1')
         {
-            static const char* const zones[] = {"UTC0", "CST-8", "JST-9", "GMT0BST,M3.5.0/1,M10.5.0/2"};
-            set(&e, "TZ", zones[line[11] - '0']);
-            if (line[10] == '1')
-            {
-                set(&e, "OK_KEYBOARD", "gb");
-            }
+            set(&e, "OK_KEYBOARD", "gb");
         }
         close(settings);
     }

@@ -1116,10 +1116,12 @@ server. The temporary override accepts IPv4 or a blank for automatic DNS.
 Saving the Network settings ends it.
 Reopen to see the outcome of DHCP or
 clock synchronisation. A fixed address can interrupt a DHCP attempt.
-Settings shows the setup time zone until a runtime offset overrides it.
-It shows an interrupted sync after timed restarts during a check.
-If a request has no confirmation, reopen the page to check the current
-state before applying again. These settings are runtime changes.
+Date and time refreshes while open. Search the city list in English or
+Chinese. Down moves from the search field to the results. Alternatively
+enter a fixed number of minutes east of UTC. Apply saves the
+[system zone](time-service.md#system-time-zone) across restarts.
+An interrupted sync is shown if timed restarts during a check. Check
+the current state after an unconfirmed request before applying again.
 
 [Seat preferences](SEAT_SESSION.md#seat-preferences) select QWERTY or
 QWERTZ (swap Y and Z, retaining US or UK punctuation from setup), repeat off, normal or fast, and wheel direction

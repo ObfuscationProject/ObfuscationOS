@@ -19,6 +19,7 @@ enum ts_operation
 {
     TS_INVALID,
     TS_ZONE,
+    TS_CITY,
     TS_SYNC,
     TS_STATUS,
     TS_SET,
@@ -28,7 +29,7 @@ enum ts_operation
 struct ts_request
 {
     enum ts_operation operation;
-    int64_t seconds;
+    int64_t seconds; /* TS_CITY carries the catalogue index in this slot. */
     uint32_t nanoseconds;
 };
 

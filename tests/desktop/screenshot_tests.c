@@ -1,3 +1,4 @@
+#include "../../apps/gui/local_clock.h"
 #include "../../apps/gui/screenshot/shot.h"
 #include "../../lib/image/png_encode.h"
 
@@ -59,7 +60,9 @@ int main(int argc, char** argv)
             pixels[i] = 0xff000000u | (i * 123456789u ^ (i >> 2));
         }
     }
-    struct shot_image image = {.width = W, .height = H, .pixels = pixels, .when = 1704067200};
+    struct shot_image image = {.width = W, .height = H, .pixels = pixels};
+    struct gui_clock clock = {0};
+    assert(gui_local_time(&clock, 1704067200, &image.when));
     assert(png_encode(pixels, 1, 1, 0, &image.png, &image.length) == EINVAL);
     assert(png_encode(pixels, 8193, 1, 8193, &image.png, &image.length) == EOVERFLOW);
     assert(shot_save(&image, argv[1]) == EINVAL);

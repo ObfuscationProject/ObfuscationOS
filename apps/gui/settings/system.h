@@ -1,8 +1,8 @@
 /* Service snapshots are read-only here. All writes go through a request. */
 #ifndef OK_SETTINGS_SYSTEM_H
 #define OK_SETTINGS_SYSTEM_H
-#include "../../time/zone.h"
 #include "../control.h"
+#include "../local_clock.h"
 #include "prefs.h"
 #include "seat_options.h"
 
@@ -149,6 +149,8 @@ static void home_usage(int fd, int depth, struct usage* usage)
     closedir(dir);
 }
 
+static struct gui_clock settings_clock;
+
 static inline void inspect_system(enum prefs_page page, prefs_info* info)
 {
     if (page == PREFS_NETWORK)
@@ -177,20 +179,19 @@ static inline void inspect_system(enum prefs_page page, prefs_info* info)
     }
     else if (page == PREFS_TIME)
     {
-        int minutes = 0;
         char sync[16] = "", date[32] = "";
         field_from("/run/timed.sync", "", sync, sizeof(sync));
-        time_t now = time(NULL);
         struct tm local;
-        if (ts_zone_read(&minutes) && localtime_r(&now, &local))
+        if (gui_local_time(&settings_clock, time(NULL), &local))
         {
-            minutes = (int)(local.tm_gmtoff / 60);
+            strftime(date, sizeof(date), "%Y-%m-%d %H:%M %z", &local);
         }
-        snprintf(info->zone, sizeof(info->zone), "%d", minutes);
-        now += (time_t)minutes * 60;
-        if (gmtime_r(&now, &local))
+        struct ts_zone choice = settings_clock.choice;
+        info->first = choice.city;
+        info->zone[0] = 0;
+        if (choice.city < 0)
         {
-            strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &local);
+            snprintf(info->zone, sizeof(info->zone), "%d", choice.minutes);
         }
         snprintf(
             info->summary,

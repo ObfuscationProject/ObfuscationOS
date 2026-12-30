@@ -1,6 +1,6 @@
 /* Drive the Settings client with a simulated seat and sync record. */
 #define _GNU_SOURCE
-#include "../../apps/time/zone.h"
+#include "../../apps/time/zone_read.h"
 #include "prefs.h"
 
 #include <poll.h>
@@ -39,7 +39,7 @@ static int seat;
 #define getsockopt(fd, level, option, value, length) (memset(value, 0, *(length)), 0)
 #define send(fd, data, size, flags) ((ssize_t)(size))
 static int override;
-#define ts_zone_read(minutes) (override ? (*(minutes) = -210, 0) : -1)
+#define ts_zone_read(rule) ((void)(rule), override ? (struct ts_zone){-1, -210} : (struct ts_zone){2, 0})
 #define fopen sync_file
 #include "system.h"
 #undef fopen
@@ -104,8 +104,9 @@ int main(void)
     inspect_system(PREFS_NETWORK, &info);
     assert(strstr(info.summary, "DNS 2001:db8::53") && !*info.dns);
     inspect_system(PREFS_TIME, &info);
-    assert(!strcmp(info.zone, "540"));
+    assert(info.first == 2 && !*info.zone && strstr(info.summary, "+0900"));
     override = 1;
+    settings_clock.valid = 0;
     int en = strstr(info.summary, "Sync interrupted") != NULL;
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     inspect_system(PREFS_TIME, &info);

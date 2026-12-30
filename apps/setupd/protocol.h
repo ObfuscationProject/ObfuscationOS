@@ -17,7 +17,8 @@ enum setup_kind
     SETUP_LIST = 1,
     SETUP_INSTALL,
     SETUP_REBOOT,
-    SETUP_PREFS
+    SETUP_PREFS,
+    SETUP_LIVE_ZONE
 };
 
 enum setup_content
