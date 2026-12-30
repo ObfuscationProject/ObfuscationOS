@@ -1079,6 +1079,13 @@ class RegistryTests(unittest.TestCase):
             self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
                               f"{source} has a colour literal; use theme.h")
 
+    def test_no_size_format(self):
+        # size_t is unsigned int for the i386 compiler and unsigned long in the C library's
+        # headers: %zu fails the build there. Cast to unsigned long and print %lu.
+        for top in ("apps/gui", "lib/gui", "apps/compositor"):
+            for source in sorted((ROOT / top).rglob("*.[ch]")):
+                self.assertNotRegex(source.read_text(), r"%[-0-9*.]*z[ux]", f"{source} prints a size with %z")
+
 
 if __name__ == "__main__":
     unittest.main()
