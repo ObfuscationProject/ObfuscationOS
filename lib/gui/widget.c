@@ -910,7 +910,7 @@ static void focus_step(gui_ui* ui, int step)
 
 /* Replaces an entry's selection (or nothing at the caret) with text, cut at
  * the entry's limit on a cluster boundary. */
-/* -1: no memory, and nothing changed. */
+/* -1: no memory or no room for the first cluster, and nothing changed. */
 static int entry_replace(gui_widget* widget, const char* text, size_t length)
 {
     size_t from, to;
@@ -919,6 +919,10 @@ static int entry_replace(gui_widget* widget, const char* text, size_t length)
     if (length > GUI_ENTRY_LIMIT || kept + length > GUI_ENTRY_LIMIT)
     {
         length = kept < GUI_ENTRY_LIMIT ? gui_cluster_floor(text, length, GUI_ENTRY_LIMIT - kept) : 0;
+        if (!length)
+        {
+            return -1;
+        }
     }
     if (kept + length + 1 > widget->capacity)
     {
@@ -1290,8 +1294,12 @@ int gui_ui_paste(gui_ui* ui, const char* text, size_t length)
             free(clean);
             return 0;
         }
-        entry_replace(widget, clean, used);
+        int failed = entry_replace(widget, clean, used);
         free(clean);
+        if (failed)
+        {
+            return 0;
+        }
     }
     else
     {

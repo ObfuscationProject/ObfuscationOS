@@ -257,6 +257,7 @@ int vt_resize(vt* term, int cols, int rows)
         free(next);
         return -1;
     }
+    int old_cols = term->cols;
     int cx = term->alternate_active ? term->primary_x : term->x;
     int cy = term->alternate_active ? term->primary_y : term->y;
     int pending = term->alternate_active ? term->primary_wrap : term->wrap_pending;
@@ -349,6 +350,15 @@ cropped:
     }
     else
     {
+        /* A pending wrap points at the last cell, but the next write belongs after it. */
+        if (term->wrap_pending && cols > old_cols && term->y < rows)
+        {
+            ++term->x;
+        }
+        if (cols != old_cols || term->y >= rows)
+        {
+            term->wrap_pending = 0;
+        }
         if (term->x >= cols)
         {
             term->x = cols - 1;
@@ -357,7 +367,6 @@ cropped:
         {
             term->y = rows - 1;
         }
-        term->wrap_pending = 0;
     }
     free(next);
     return 0;

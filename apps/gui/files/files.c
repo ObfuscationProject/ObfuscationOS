@@ -19,16 +19,19 @@ int files_in_trash(files_app* app)
 
 void files_forget_question(files_app* app)
 {
-    app->confirm_delete = -1;
-    app->empty_question = 0;
-    free(app->purge.steps);
-    app->purge = (files_batch){0};
+    if (app->confirm_delete >= 0 || app->empty_question || app->purge.count)
+    {
+        files_message(app, "");
+    }
 }
 
 int files_message(files_app* app, const char* message)
 {
     /* Any other text takes the question off the screen, and its answer with it. */
-    files_forget_question(app);
+    app->confirm_delete = -1;
+    app->empty_question = 0;
+    free(app->purge.steps);
+    app->purge = (files_batch){0};
     if (app->quit_after_write)
     {
         message = gui_text(
@@ -142,7 +145,7 @@ void files_sync_name(files_app* app)
         return;
     }
     app->last_selected = app->list->selected;
-    app->confirm_delete = -1;
+    files_forget_question(app);
     files_entry* entry = selected(app);
     if (app->pending && entry)
     {
@@ -288,25 +291,24 @@ static void listed(void* context, int start_error)
             strcpy(top, row_key(app->entries + app->list->top));
         }
     }
-    if (r->automatic)
+    if (r->automatic && !error && count)
     {
+        /* Search by name even when a file grew and moved in size order.
+         * The outgoing rows are no longer needed, so reuse them for the marks. */
+        size_t marks = 0;
         for (size_t i = 0; i < app->count; i++)
         {
-            if (app->entries[i].selected && count)
+            if (app->entries[i].selected)
             {
-                files_entry* hit = bsearch(
-                    app->entries + i,
-                    entries,
-                    count,
-                    sizeof(*entries),
-                    r->sort == 1   ? by_size
-                    : r->sort == 2 ? reverse
-                                   : compare
-                );
-                if (hit)
-                {
-                    hit->selected = 1;
-                }
+                app->entries[marks++] = app->entries[i];
+            }
+        }
+        if (marks)
+        {
+            qsort(app->entries, marks, sizeof(*entries), compare);
+            for (size_t i = 0; i < count; i++)
+            {
+                entries[i].selected = bsearch(entries + i, app->entries, marks, sizeof(*entries), compare) != NULL;
             }
         }
     }

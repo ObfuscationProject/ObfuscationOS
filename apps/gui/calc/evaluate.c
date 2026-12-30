@@ -189,10 +189,18 @@ static void trig(struct parser* p, const char* name, decimal* a, double radian)
 }
 
 /* Two Newton steps take the double's 15 digits past the 40 of a decimal. */
-static void root(struct parser* p, decimal* a, double x)
+static void root(struct parser* p, decimal* a)
 {
+    if (a->sign < 0)
+    {
+        p->error = CALC_DOMAIN;
+        return;
+    }
+    /* Keep the double seed near one, even at the decimal exponent limits. */
+    int scale = a->exponent / 2;
+    a->exponent -= 2 * scale;
     const decimal square = *a, half = constant("0.5");
-    approximate(p, a, x);
+    approximate(p, a, sqrt(real(p, a)));
     for (int step = 0; step < 2 && a->sign && !p->error; ++step)
     {
         decimal other = square;
@@ -201,6 +209,7 @@ static void root(struct parser* p, decimal* a, double x)
             p->error = CALC_RANGE;
         }
     }
+    a->exponent += scale;
 }
 
 static void function(struct parser* p, const char* name, decimal* a)
@@ -222,18 +231,18 @@ static void function(struct parser* p, const char* name, decimal* a)
         trig(p, name, a, radian);
         return;
     }
+    if (!strcmp(name, "sqrt"))
+    {
+        root(p, a);
+        return;
+    }
     double x = real(p, a);
     if (p->error)
     {
         return;
     }
     double result;
-    if (!strcmp(name, "sqrt") && x >= 0)
-    {
-        root(p, a, sqrt(x));
-        return;
-    }
-    else if ((!strcmp(name, "ln") || !strcmp(name, "log")) && x > 0)
+    if ((!strcmp(name, "ln") || !strcmp(name, "log")) && x > 0)
     {
         if (x >= 0.5 && x <= 1.5)
         {

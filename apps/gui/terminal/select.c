@@ -253,8 +253,12 @@ char* term_paste_bytes(const char* text, size_t length, int bracketed, size_t* o
     /* Cleaned of ESC and every other control, the text can neither end the
      * bracket early nor act on the terminal. */
     char* clean = gui_clean_text(text, length, 0, &used);
-    char* out = clean ? malloc(used + sizeof(open) + sizeof(close)) : NULL;
     *out_length = 0;
+    if (!used)
+    {
+        return clean;
+    }
+    char* out = malloc(used + sizeof(open) + sizeof(close));
     if (!out)
     {
         free(clean);

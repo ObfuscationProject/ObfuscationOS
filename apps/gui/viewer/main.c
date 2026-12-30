@@ -230,9 +230,23 @@ static void timer(void* user)
     }
 }
 
+/* A navigation notice must not cover the picture once the user returns to it.
+ * Keep the loading message and any error that is all we have to show. */
+static void uncover(app* a)
+{
+    if (a->view.picture.pixels && (!a->job.work.run || a->work.advance))
+    {
+        a->view.message = NULL;
+    }
+}
+
 static void key(void* user, const gui_key* k)
 {
     app* a = user;
+    if (k->pressed == 1)
+    {
+        uncover(a);
+    }
     gui_report("OK_VIEWER ev=%u key=%u mods=%u pressed=%d\n", ++a->events, k->code, k->mods, k->pressed);
     viewer_key(&a->view, k);
     update(a);
@@ -245,6 +259,10 @@ static void button(void* user, int x, int y, uint32_t b, int pressed)
     if (b == 0x110 && pressed && gui_chrome_hit(a->view.width, x, y) == GUI_CHROME_MINIMIZE)
     {
         gui_window_minimize(a->chrome.window);
+    }
+    if (b == 0x110 && pressed)
+    {
+        uncover(a);
     }
     viewer_button(&a->view, x, y, b, pressed);
     update(a);
@@ -273,6 +291,7 @@ static void cancel(void* user)
 static void wheel(void* user, int x, int y, int steps)
 {
     app* a = user;
+    uncover(a);
     gui_report("OK_VIEWER ev=%u wheel=%d x=%d y=%d\n", ++a->events, steps, x, y);
     viewer_wheel(&a->view, x, y, steps);
     update(a);

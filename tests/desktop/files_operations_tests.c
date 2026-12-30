@@ -202,6 +202,21 @@ static void transfers(void)
     task.keep = 1;
     assert(!files_transfer(&task, &src, "target", 0));
     intact("target (2)");
+    /* At the component limit, make room for the suffix between whole characters. */
+    char name[FILES_NAME_MAX], other[FILES_NAME_MAX];
+    for (int i = 0; i < 83; ++i)
+    {
+        memcpy(name + 3 * i, "中", 3);
+    }
+    strcpy(name + 249, "ab.txt");
+    memcpy(other, name, 246);
+    strcpy(other + 246, " (2).txt");
+    make(name);
+    assert(!truncate(name, 0));
+    assert(!files_transfer(&task, &src, name, 0));
+    intact(other);
+    assert(!stat(name, &mode) && !mode.st_size);
+    assert(!unlink(name) && !unlink(other));
     task = (file_task){.replace = 1};
     assert(!truncate("target", 0) && !files_transfer(&task, &src, "target", 0));
     intact("target");
