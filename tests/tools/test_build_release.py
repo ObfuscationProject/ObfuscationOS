@@ -829,6 +829,12 @@ exit 37
             release.sums(out, ROOT, self.archives, ["ppc"])
         self.assertEqual((out / "SHA256SUMS").read_bytes(), old)
 
+    def test_a_package_may_be_missing_from_some_profiles(self):
+        musl, tcc = {"version": "1"}, {"version": "2"}
+        self.assertEqual(release.closure([{"musl": musl}, {"musl": musl, "tcc": tcc}, {"musl": musl}]), {"musl": musl, "tcc": tcc})
+        with self.assertRaisesRegex(SystemExit, "source closure: tcc"):
+            release.closure([{"tcc": tcc}, {"musl": musl}, {"tcc": musl}])
+
     def test_sums_rebuilds_every_zip_member(self):
         made = self.package()
         (made.parent / f"{release.PREFIX}-sources.tar").touch()

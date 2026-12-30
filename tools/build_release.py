@@ -333,29 +333,38 @@ def sources(args) -> Path:
     return out
 
 
-def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> Path:
+def closure(sets) -> dict:
+    """The sources of a release: a package that some profiles lack is missing from their records only."""
+    merged = {}
+    for pins in sets:
+        for name, pin in pins.items():
+            if merged.setdefault(name, pin) != pin:
+                raise SystemExit(f"release set has inconsistent package track or source closure: {name}")
+    return merged
+
+
+def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES, os_commit: str | None = None) -> Path:
     source = directory / f"{PREFIX}-sources.tar"
     files = [source, *(directory / f"{PREFIX}-{arch}.zip" for arch in arches)]
     if any(path.is_symlink() or not path.is_file() for path in files):
         raise SystemExit("incomplete release: require the source tar and every selected ZIP")
     os_revision = records.revision(ROOT)
     paths = {directory.resolve(), kernel_repo.resolve(), archives.resolve()}
-    commits = None
+    found = []
     for arch, path in zip(arches, files[1:]):
         with zipfile.ZipFile(path) as archive:
             record = json.loads(archive.read(f"{path.stem}/BUILD.json"))
         check_record(record, arch)
-        if commits is None:
-            commits = record["commits"]
-            shared_pins = record["pins"]
-            track = record["seed"]["sources"]["catalogue"]["track"]
-            notices = licences(archives, shared_pins)
-            verify_sources(source, source_files(commits, kernel_repo, archives, shared_pins), paths)
-        if record["pins"] != shared_pins or record["seed"]["sources"]["catalogue"]["track"] != track:
+        found.append(record)
+    commits, track = found[0]["commits"], found[0]["seed"]["sources"]["catalogue"]["track"]
+    for path, record in zip(files[1:], found):
+        if record["seed"]["sources"]["catalogue"]["track"] != track:
             raise SystemExit("release set has inconsistent package track or source closure")
-        if record["commits"] != commits or commits["os"] != os_revision or "local" in record:
+        if record["commits"] != commits or commits["os"] != (os_commit or os_revision) or "local" in record:
             raise SystemExit(f"{path.name} differs from the release set")
-        verify_package(path, record, package_files(record, notices), paths)
+    verify_sources(source, source_files(commits, kernel_repo, archives, closure(r["pins"] for r in found)), paths)
+    for path, record in zip(files[1:], found):
+        verify_package(path, record, package_files(record, licences(archives, record["pins"])), paths)
     out = directory / "SHA256SUMS"
     with publishing(out, replace=True) as temporary:
         temporary.write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(files)))
@@ -396,13 +405,14 @@ def main() -> int:
     total = commands.add_parser("sums")
     total.add_argument("--kernel-repo", required=True, type=Path)
     total.add_argument("--archives", required=True, type=Path)
+    total.add_argument("--os-commit", type=commit, help="expected revision (default: this checkout's)")
     total.add_argument("--arch", action="append", choices=ARCHES, help="repeat for a subset, default all ten")
     for command in (one, source, total):
         command.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     try:
         if args.command == "sums":
-            made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)))
+            made = sums(args.out, args.kernel_repo, args.archives, sorted(set(args.arch or ARCHES)), args.os_commit)
         else:
             made = {"snapshot": snapshot, "sdk-record": records.sdk_record, "product": records.product,
                     "package": package, "sources": sources}[args.command](args)
