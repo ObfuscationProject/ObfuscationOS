@@ -26,7 +26,7 @@ events that QMP sends there travel xHCI -> usb-hid -> seat0 -> the compositor
   second    of two keyboards the first one types, also after the seat was
             released and taken again with keys typed in between; when it is
             removed the second one takes over without its earlier keys;
-  full      twelve devices fill the host and one more waits: the keyboard
+  full      eight devices fill the host and one more waits: the keyboard
             keeps its place when the seat is taken again after such keys, and
             the waiting one is served when another device leaves.
 
@@ -56,7 +56,7 @@ from test_display_input import USB
 from test_tablet_input import EVENT, FRAME, axis_value
 
 ROUNDS = 20
-DEVICES = 12  # max_devices of drivers/usb/usb.hpp
+DEVICES = 8  # max_slots of drivers/usb/xhci.cpp
 # Free memory may be this much less after the rounds than before them.
 MEMORY_SLACK_KIB = 64
 MEMORY_LEVELS_KIB = 1024  # Two readings further apart are the two levels (case_rounds).
