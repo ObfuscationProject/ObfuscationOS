@@ -26,7 +26,7 @@ static size_t file_size, file_read_at, file_chunk;
 static int64_t file_reported_size;
 static char file_bytes[RS_HOSTS_BYTES + 2];
 static int socket_exists, socket_kind, socket_mode, socket_uid, socket_gid, socket_links, socket_inode, socket_swap;
-static int connect_error, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
+static int connect_error, connect_full, bind_error, listen_error, mask_value, unlinks, accepted, accept_available;
 static int peer_uid, peer_gid, peer_pid, peer_short, peer_error;
 static int recv_again, recv_interrupt, peek_interrupt, recv_flags, recv_control, recv_oversize, recv_eof;
 static int send_again, send_interrupt, send_error, send_oversize, send_zero;
@@ -277,6 +277,13 @@ int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t size)
     if (connect_error)
     {
         errno = connect_error;
+        return -1;
+    }
+    if (connect_full)
+    {
+        --connect_full; /* another client is queued */
+        advance(10);
+        errno = EAGAIN;
         return -1;
     }
     return 0;
@@ -651,8 +658,8 @@ static void reset(void)
     file_chunk = 0;
     file_path_error = file_path_swap = file_path_kind = file_path_mode_flip = 0;
     set_file(seed, sizeof(seed) - 1);
-    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = bind_error = listen_error = unlinks =
-        accepted = accept_available = 0;
+    socket_exists = socket_uid = socket_gid = socket_swap = connect_error = connect_full = bind_error = listen_error =
+        unlinks = accepted = accept_available = 0;
     socket_kind = 0140000;
     socket_mode = 0666;
     socket_links = 1;
@@ -1490,6 +1497,17 @@ static void client_tests(void)
     feed("OKR1 ERROR errno=2\nEND\n");
     recv_eof = 1;
     assert(!exchange(request, &reply) && reply.operation == RS_ERROR && reply.error == ENOENT && !held);
+    /* Two other clients are ahead: wait for the place in the queue, within the same deadline. */
+    reset();
+    socket_exists = 1;
+    connect_full = 3;
+    feed(status);
+    recv_eof = 1;
+    assert(!exchange(request, &reply) && reply.operation == RS_STATUS && !connect_full && !held);
+    reset();
+    socket_exists = 1;
+    connect_full = 1000;
+    assert(exchange(request, &reply) < 0 && errno == EAGAIN && !output_size && milliseconds == 1100 && !held);
     const uint64_t delays[] = {999, 1000, 1001};
     for (size_t i = 0; i < sizeof(delays) / sizeof(*delays); ++i)
     {

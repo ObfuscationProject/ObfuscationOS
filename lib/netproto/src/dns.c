@@ -64,7 +64,9 @@ int np_dns_query_build(uint16_t id, const char* name, uint16_t type, uint8_t* ou
 
 /* Reads the (possibly compressed) name at `*at` into dotted lower-case text.
  * Pointers must point strictly backwards, which bounds the walk; the total
- * expanded length is limited to 255 wire bytes. */
+ * expanded length is limited to 255 wire bytes. A dot or a control byte inside
+ * a label becomes '?', which no host name contains: the text neither gains a
+ * label boundary nor ends early, so it cannot equal another name. */
 static int read_name(const uint8_t* message, size_t size, size_t* at, char out[NP_NAME_MAX + 2])
 {
     size_t cursor = *at, written = 0, wire = 0, limit = *at;
@@ -122,6 +124,10 @@ static int read_name(const uint8_t* message, size_t size, size_t* at, char out[N
             if (c >= 'A' && c <= 'Z')
             {
                 c = (char)(c - 'A' + 'a');
+            }
+            else if (c == '.' || (unsigned char)c < 32 || c == 127)
+            {
+                c = '?';
             }
             out[written++] = c;
         }

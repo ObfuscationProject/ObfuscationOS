@@ -237,6 +237,16 @@ static void test_dns(void)
     CHECK(
         answer.addresses[0].family == 4 && answer.addresses[0].bytes[3] == 100 && answer.addresses[1].bytes[3] == 101
     );
+    /* A single wire label containing a dot is not two labels. A zero byte
+     * inside a label cannot terminate the question name early either. */
+    struct dns_writer other = w;
+    other.bytes[12] = 13;
+    other.bytes[18] = '.';
+    np_dns_response_parse(other.bytes, other.size, 0x1234, "files.example.test", NP_DNS_A, &answer);
+    CHECK(answer.status == NP_DNS_MISMATCH && !answer.count);
+    other.bytes[18] = 0;
+    np_dns_response_parse(other.bytes, other.size, 0x1234, "files", NP_DNS_A, &answer);
+    CHECK(answer.status == NP_DNS_MISMATCH && !answer.count);
     /* Mismatches are ignored: wrong ID, a query (QR clear), another name or type. */
     np_dns_response_parse(w.bytes, w.size, 0x1235, "files.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MISMATCH);
@@ -534,6 +544,15 @@ static void test_dhcp_client(void)
     now += 50;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_BOUND && c.state == NP_DHCP_BOUND);
     CHECK(!memcmp(c.lease.address, offered_ip, 4) && c.lease.prefix == 24 && c.lease.dns_count == 2);
+    /* Replug with a single millisecond left on the lease. The next
+     * retransmission is seconds away, but the address must expire first. */
+    struct np_dhcp_client replug = c;
+    uint64_t end = requested_at + 100000;
+    CHECK(!np_dhcp_client_confirm(&replug, end - 1));
+    CHECK(np_dhcp_client_poll(&replug, end - 1, &out) == NP_DHCP_EVENT_SEND);
+    CHECK(np_dhcp_client_wait_ms(&replug, end - 1) == 1);
+    CHECK(!np_dhcp_client_wait_ms(&replug, end));
+    CHECK(np_dhcp_client_poll(&replug, end, &out) == NP_DHCP_EVENT_EXPIRED);
     struct np_dhcp_client conflict = c;
     CHECK(np_dhcp_client_receive(&conflict, now, reply, ack, &out) == NP_DHCP_EVENT_NONE);
     CHECK(!np_dhcp_decline(&conflict, now, &out));

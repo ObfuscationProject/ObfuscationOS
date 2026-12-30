@@ -564,7 +564,7 @@ int rs_exchange(const struct rs_request* request, struct rs_buffer* wire, struct
         goto done;
     }
     fd = new_socket();
-    if (fd < 0 || connect_socket(fd) < 0)
+    if (fd < 0 || client_connect(fd, connect_socket, budget, deadline, &last) < 0)
     {
         goto done;
     }

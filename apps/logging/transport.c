@@ -523,7 +523,7 @@ int lg_exchange(const unsigned char* payload, size_t size, uint64_t* sequence)
         goto done;
     }
     fd = new_socket();
-    if (fd < 0 || connect_socket(fd) < 0)
+    if (fd < 0 || client_connect(fd, connect_socket, budget, deadline, &last) < 0)
     {
         goto done;
     }

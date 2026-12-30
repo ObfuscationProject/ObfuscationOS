@@ -131,6 +131,12 @@ class HostedShell(unittest.TestCase):
 
 
 class ShellTests(HostedShell):
+    def test_echo_reports_a_full_disk(self):
+        result = self.run_shell('echo lost > /dev/full')
+        self.assertIn(b'No space left on device', result.stderr)
+        result = self.run_shell('echo lost > /dev/full || echo failed')
+        self.assertEqual(result.stdout, b'failed\n')
+
     def test_children_get_only_login_fields_and_fixed_search_path(self):
         for user in ('alice', 'bob'):
             login = dict(HOME='/home/' + user, USER=user, LOGNAME=user, TERM='vt100', LANG='C.UTF-8',
@@ -286,6 +292,19 @@ class ShellTests(HostedShell):
             with self.subTest(command=command):
                 self.assertEqual(self.run_shell(command).returncode, 2)
                 self.assertFalse((self.work / 'side').exists())
+
+    def test_binary_line_cannot_run_a_truncated_redirection(self):
+        victim = self.work / 'report'
+        victim.write_bytes(b'original')
+        for end in (b'\n', b''):
+            with self.subTest(end=end):
+                result = self.run_shell(input=b'echo new > report\0.old' + end)
+                self.assertEqual(victim.read_bytes(), b'original')
+                self.assertEqual(result.returncode, 2)
+        result = self.run_shell(input=b'echo bad\0;echo unexpected\necho recovered\nexit\n')
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn(b'bad', result.stdout)
+        self.assertIn(b'recovered\n', result.stdout)
 
     def test_capacity_failures_are_explicit(self):
         for command in ('echo ' + ' '.join(['x'] * 31), '|'.join(['echo'] * 17),

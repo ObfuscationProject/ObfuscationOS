@@ -37,8 +37,19 @@ static inline unsigned setup_save(int directory, const struct setup_request* r, 
     {
         return SAVE_FAILED;
     }
+    int fd;
+    /* The same holds for the choice to stay offline: a finished setup without
+     * the marker would start the network. */
+    if (r->step == 4 && !r->network)
+    {
+        fd = openat(directory, "offline", O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0 || close(fd))
+        {
+            return SAVE_FAILED;
+        }
+    }
     (void)unlinkat(directory, temp, 0);
-    int fd = openat(directory, temp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
+    fd = openat(directory, temp, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
     if (fd < 0)
     {
         return SAVE_FAILED;
@@ -48,23 +59,9 @@ static inline unsigned setup_save(int directory, const struct setup_request* r, 
     {
         return SAVE_FAILED;
     }
-    if (r->step == 4)
+    if (r->step == 4 && r->network && unlinkat(directory, "offline", 0) && errno != ENOENT)
     {
-        if (r->network)
-        {
-            if (unlinkat(directory, "offline", 0) && errno != ENOENT)
-            {
-                return SAVE_FAILED;
-            }
-        }
-        else
-        {
-            fd = openat(directory, "offline", O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0644);
-            if (fd < 0 || close(fd))
-            {
-                return SAVE_FAILED;
-            }
-        }
+        return SAVE_FAILED;
     }
     return persist(directory) ? SAVE_FAILED : SAVED;
 }
