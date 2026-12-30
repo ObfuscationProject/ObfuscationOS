@@ -19,13 +19,11 @@ ARCH_TRIPLES = {
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
     "loongarch64": "loongarch64-elf", "mips": "mips-elf", "mips64": "mips64-elf", "ppc": "powerpc-eabi",
 }
-# BIOS loader extents: the unversioned 4 MiB loader, and the versioned (OKB2)
-# loaders of 8 MiB and, since kernel smp-scaling WP7b, 16 MiB. The payload
-# is loaded at 1 MiB, so the largest extent ends below 17 MiB.
-LEGACY_BIOS_PAYLOAD_CAPACITY = 256 * 32 * 512
-EXTENDED_BIOS_PAYLOAD_CAPACITY = 512 * 32 * 512
-LARGE_BIOS_PAYLOAD_CAPACITY = 1024 * 32 * 512
-VERSIONED_BIOS_PAYLOAD_CAPACITIES = (EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY)
+# The BIOS loader's record at 0x1f0: the largest payload in bytes and the number
+# of 16 KiB transfers, which an image lowers to what its payload needs.
+BIOS_PAYLOAD_CAPACITY = 32 * 1024 * 1024
+BIOS_CHUNK = 32 * 512
+BIOS_RECORD = 0x1f0
 COMMON_PROFILE = "serialized-common-eight-family-directory-create-ordered-free-init-zero-refill-optional-revoke-legacy-v4"
 NATIVE_TERMINATION_PROFILE = "bootcpu-positive-pid-probe-term-kill-deferred-v1"
 
@@ -1356,20 +1354,14 @@ def validate_common_profile(sdk: Path) -> None:
 
 
 def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
-    """Bind the manifest extent to the actual versioned BIOS loader."""
-    capacity = manifest.get("bios_payload_bytes", LEGACY_BIOS_PAYLOAD_CAPACITY)
-    if type(capacity) is not int or capacity not in (LEGACY_BIOS_PAYLOAD_CAPACITY,
-                                                     *VERSIONED_BIOS_PAYLOAD_CAPACITIES):
+    """Bind the manifest extent to the actual BIOS loader."""
+    capacity = manifest.get("bios_payload_bytes")
+    if type(capacity) is not int or capacity != BIOS_PAYLOAD_CAPACITY:
         raise ValueError("kernel SDK has invalid BIOS payload extent")
     if len(boot_sector) != 512 or boot_sector[-2:] != b"\x55\xaa":
         raise ValueError("invalid BIOS boot sector in kernel SDK")
-    marker = boot_sector[0x1f0:0x1f4]
-    if marker == b"OKB2":
-        declared = struct.unpack_from("<I", boot_sector, 0x1f4)[0]
-        if ("bios_payload_bytes" not in manifest or declared != capacity or
-                declared not in VERSIONED_BIOS_PAYLOAD_CAPACITIES):
-            raise ValueError("BIOS loader and manifest payload extent mismatch")
-    elif capacity != LEGACY_BIOS_PAYLOAD_CAPACITY:
+    record = struct.pack("<4sIH", b"OKB3", capacity, capacity // BIOS_CHUNK)
+    if boot_sector[BIOS_RECORD:BIOS_RECORD + len(record)] != record:
         raise ValueError("BIOS loader and manifest payload extent mismatch")
     return capacity
 
@@ -2070,9 +2062,14 @@ def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcop
     boot_sector = (sdk / "boot/boot16.bin").read_bytes()
     manifest = json.loads((sdk / "manifest.json").read_text())
     capacity = bios_payload_capacity(manifest, boot_sector)
+    if not payload:
+        raise ValueError("kernel payload is empty")
     if len(payload) > capacity:
         raise ValueError(f"kernel payload too large: {len(payload)} > {capacity}")
-    output.write_bytes(boot_sector + payload + bytes(capacity - len(payload)))
+    chunks = (len(payload) + BIOS_CHUNK - 1) // BIOS_CHUNK
+    count = BIOS_RECORD + 8
+    output.write_bytes(boot_sector[:count] + struct.pack("<H", chunks) + boot_sector[count + 2:] +
+                       payload + bytes(chunks * BIOS_CHUNK - len(payload)))
 
 
 NATIVE_MODULE_PROFILE = "okmod-elf-rel-v1"

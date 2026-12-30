@@ -13,8 +13,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from kernel_sdk import (module_exports, NATIVE_PROCESS_JOBS_DEFINES, NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
                         scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
-                        ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
-                        LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
+                        ARCH_TRIPLES, BIOS_PAYLOAD_CAPACITY,
+                        assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
                         NATIVE_UDP_PROFILE, LINUX_UDP_PROFILE, CONNECTED_UDP_PROFILE,
                         TCP_PROFILE_HEADER, TCP_PROFILE_HEADERS, NATIVE_TCP_PROFILE, LINUX_TCP_PROFILE,
@@ -863,7 +863,8 @@ class KernelSdkTests(unittest.TestCase):
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            content = (bytes(510) + b"\x55\xaa" if name.endswith("boot16.bin") else
+            content = (bytes(0x1f0) + struct.pack("<4sIH", b"OKB3", BIOS_PAYLOAD_CAPACITY, 2048) + bytes(4) +
+                       b"\x55\xaa" if name.endswith("boot16.bin") else
                        f"inline constexpr usize max_processes = {PROCESS_CAPACITY};\n".encode()
                        if name == "include/" + TASK_TABLE_HEADER else
                        (f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n"
@@ -926,7 +927,7 @@ class KernelSdkTests(unittest.TestCase):
                          "ext4_first_data_profile": "bounded-mounted-dirty-fresh-empty-first-block-ordered-home-v1",
                          "ext4_next_data_profile": "bounded-mounted-dirty-aligned-inline-next-block-ordered-home-v1",
                          "ext4_directory_rename_profile": "bounded-mounted-dirty-same-dir-absent-fit-or-relocate-ordered-home-v2", "arch": "x86_64",
-                         "mode": "debug", "triple": "x86_64-elf", "image_format": "bios-disk",
+                         "mode": "debug", "triple": "x86_64-elf", "image_format": "bios-disk", "bios_payload_bytes": BIOS_PAYLOAD_CAPACITY,
                          "cxxflags": [], "asflags": [], "ldflags": [], "defines": ["OK_NATIVE_SIGNAL_RUNTIME"],
                          "native_signal_profile": "bounded-bootcpu-v1",
                          "native_init_profile": "designated-pid1-native-linux-adoption-v2",
@@ -1850,81 +1851,46 @@ class KernelSdkTests(unittest.TestCase):
             assemble_image(self.sdk / "image/kernel.elf", output, self.sdk, "bios-disk", Path("objcopy"))
         return output.read_bytes()
 
-    def set_extended_bios_loader(self, capacity=EXTENDED_BIOS_PAYLOAD_CAPACITY):
+    def set_bios_record(self, record):
         boot = bytearray((self.sdk / "boot/boot16.bin").read_bytes())
-        boot[0x1f0:0x1f8] = b"OKB2" + struct.pack("<I", capacity)
+        boot[0x1f0:0x1f0 + len(record)] = record
         (self.sdk / "boot/boot16.bin").write_bytes(boot)
         self.manifest["files"]["boot/boot16.bin"] = hashlib.sha256(boot).hexdigest()
-        self.manifest["bios_payload_bytes"] = capacity
         self.save()
 
-    def test_bios_sector_payload_and_padding(self):
-        image = self.assemble_bios(b"payload")
-        self.assertEqual(len(image), 512 + LEGACY_BIOS_PAYLOAD_CAPACITY)
-        self.assertEqual(image[510:519], b"\x55\xaapayload")
-        self.assertFalse(any(image[519:]))
-
-    def test_bios_payload_overflow_fails(self):
-        with self.assertRaisesRegex(ValueError, "too large"):
-            self.assemble_bios(bytes(LEGACY_BIOS_PAYLOAD_CAPACITY + 1))
-
-    def test_extended_bios_manifest_admits_8mib_payload(self):
-        self.set_extended_bios_loader()
-        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["bios_payload_bytes"],
-                         EXTENDED_BIOS_PAYLOAD_CAPACITY)
-        payload = bytes(LEGACY_BIOS_PAYLOAD_CAPACITY + 1)
-        image = self.assemble_bios(payload)
-        self.assertEqual(len(image), 512 + EXTENDED_BIOS_PAYLOAD_CAPACITY)
-        self.assertEqual(image[512:512 + len(payload)], payload)
-
-    def test_extended_bios_payload_overflow_fails(self):
-        self.set_extended_bios_loader()
-        with self.assertRaisesRegex(ValueError, "too large"):
-            self.assemble_bios(bytes(EXTENDED_BIOS_PAYLOAD_CAPACITY + 1))
-
-    def test_large_bios_manifest_admits_16mib_payload(self):
-        # The 16 MiB loader (kernel smp-scaling WP7b) takes a payload the
-        # 8 MiB one refused, up to its last byte, and refuses one byte more.
-        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
-        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["bios_payload_bytes"],
-                         LARGE_BIOS_PAYLOAD_CAPACITY)
-        for size in (EXTENDED_BIOS_PAYLOAD_CAPACITY + 1, LARGE_BIOS_PAYLOAD_CAPACITY):
+    def test_bios_image_reads_only_its_payload(self):
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["bios_payload_bytes"], BIOS_PAYLOAD_CAPACITY)
+        sector = (self.sdk / "boot/boot16.bin").read_bytes()
+        for size, chunks in ((7, 1), (32 * 512, 1), (32 * 512 + 1, 2), (BIOS_PAYLOAD_CAPACITY, 2048)):
             with self.subTest(size=size):
-                payload = bytes([0x5a]) * size
+                payload = b"\x5a" * size
                 image = self.assemble_bios(payload)
-                self.assertEqual(len(image), 512 + LARGE_BIOS_PAYLOAD_CAPACITY)
+                self.assertEqual(len(image), 512 + chunks * 32 * 512)
+                self.assertEqual(image[:0x1f8] + image[0x1fa:512], sector[:0x1f8] + sector[0x1fa:])
+                self.assertEqual(image[0x1f8:0x1fa], struct.pack("<H", chunks))
                 self.assertEqual(image[512:512 + size], payload)
+                self.assertFalse(any(image[512 + size:]))
+
+    def test_bios_payload_bounds(self):
         with self.assertRaisesRegex(ValueError, "too large"):
-            self.assemble_bios(bytes(LARGE_BIOS_PAYLOAD_CAPACITY + 1))
+            self.assemble_bios(bytes(BIOS_PAYLOAD_CAPACITY + 1))
+        with self.assertRaisesRegex(ValueError, "empty"):
+            self.assemble_bios(b"")
 
-    def test_reject_large_loader_with_8mib_manifest_extent(self):
-        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
-        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
-        self.save()
-        with self.assertRaisesRegex(ValueError, "loader and manifest"):
-            validate_sdk(self.sdk, "x86_64", "debug")
-
-    def test_reject_extended_manifest_with_legacy_loader(self):
-        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
-        self.save()
-        with self.assertRaisesRegex(ValueError, "loader and manifest"):
-            validate_sdk(self.sdk, "x86_64", "debug")
-        with self.assertRaisesRegex(ValueError, "loader and manifest"):
-            self.assemble_bios(b"payload")
-
-    def test_reject_versioned_loader_with_missing_or_wrong_manifest_extent(self):
-        self.set_extended_bios_loader()
-        for value in (None, LEGACY_BIOS_PAYLOAD_CAPACITY):
-            if value is None:
-                self.manifest.pop("bios_payload_bytes", None)
-            else:
-                self.manifest["bios_payload_bytes"] = value
-            self.save()
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "loader and manifest"):
-                validate_sdk(self.sdk, "x86_64", "debug")
+    def test_reject_foreign_bios_loader_record(self):
+        # The earlier 16 MiB loader, no record, another extent, transfers already lowered.
+        for record in (struct.pack("<4sIH", b"OKB2", 16 * 1024 * 1024, 0), bytes(10),
+                       struct.pack("<4sIH", b"OKB3", 16 * 1024 * 1024, 2048),
+                       struct.pack("<4sIH", b"OKB3", BIOS_PAYLOAD_CAPACITY, 1)):
+            self.set_bios_record(record)
+            with self.subTest(record=record):
+                with self.assertRaisesRegex(ValueError, "loader and manifest"):
+                    validate_sdk(self.sdk, "x86_64", "debug")
+                with self.assertRaisesRegex(ValueError, "loader and manifest"):
+                    self.assemble_bios(b"payload")
 
     def test_reject_malformed_bios_payload_extent(self):
-        for value in (0, 4 * 1024 * 1024 + 512, 12 * 1024 * 1024, 32 * 1024 * 1024, "16777216", None, True):
+        for value in (0, 4 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024, "33554432", None, True):
             self.manifest["bios_payload_bytes"] = value
             self.save()
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "BIOS payload extent"):
