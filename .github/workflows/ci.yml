@@ -66,15 +66,17 @@ jobs:
       x86_64: ${{ steps.pin.outputs.x86_64 }}
       arm32: ${{ steps.pin.outputs.arm32 }}
       ppc: ${{ steps.pin.outputs.ppc }}
+      i386: ${{ steps.pin.outputs.i386 }}
       key_x86_64: ${{ steps.pin.outputs.key_x86_64 }}
       key_arm32: ${{ steps.pin.outputs.key_arm32 }}
       key_ppc: ${{ steps.pin.outputs.key_ppc }}
+      key_i386: ${{ steps.pin.outputs.key_i386 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, arm32, ppc]
+        arch: [x86_64, arm32, ppc, i386]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -193,7 +195,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, arm32, ppc]
+        # i386 has no atomic instruction that returns a value: only the module check finds one.
+        arch: [x86_64, arm32, ppc, i386]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-sdk
